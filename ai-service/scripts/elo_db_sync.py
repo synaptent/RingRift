@@ -56,7 +56,7 @@ from concurrent.futures import (
     TimeoutError as FuturesTimeoutError,
     as_completed,
 )
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -69,11 +69,14 @@ from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.distributed.aria2_transport import data_server_headers
 from app.utils.file_utils import atomic_write
-from app.utils.sqlite_utils import open_readonly_sqlite
+from app.utils.sqlite_utils import (
+    SQLITE_SIDECAR_SUFFIXES,
+    open_readonly_sqlite,
+    write_sqlite_snapshot,
+)
 from app.training.elo_aliases import resolve_participant_alias
 from app.training.elo_match_layout import iso_timestamp, normalize_match, table_columns
 from app.training.elo_merge import merge_matches, take_in_database
-from app.training.elo_rebuild import copy_database
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +353,24 @@ def push_to_coordinator(coordinator: str, db_path: Path, port: int = 8766):
         print(f"Push failed: {e}")
 
 
+def _snapshot_sqlite_file(source: Path, destination: Path) -> None:
+    """Write a standalone, WAL-complete, integrity-checked snapshot of *source* to *destination*."""
+    with tempfile.TemporaryDirectory(
+        dir=destination.parent,
+        prefix=f".{destination.name}.snapshot-",
+    ) as tmp_dir:
+        staged = Path(tmp_dir) / destination.name
+        with (
+            closing(open_readonly_sqlite(source, recover_hot_journal=True)) as src_conn,
+            closing(sqlite3.connect(str(staged))) as dst_conn,
+        ):
+            write_sqlite_snapshot(src_conn, dst_conn)
+        os.replace(str(staged), str(destination))
+        for suffix in SQLITE_SIDECAR_SUFFIXES:
+            with suppress(OSError):
+                Path(f"{destination}{suffix}").unlink(missing_ok=True)
+
+
 def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_PORT):
     """Take over the coordinator's ratings and matches, as a push from there does.
 
@@ -373,7 +394,7 @@ def pull_from_coordinator(coordinator: str, db_path: Path, port: int = DEFAULT_P
             received = Path(file.name)
             file.write(response.read())
         if db_path.exists():
-            copy_database(db_path, Path(f"{db_path}.backup"))
+            _snapshot_sqlite_file(db_path, Path(f"{db_path}.backup"))
         result = take_in_database(db_path, received)
     except Exception as e:
         print(f"Pull failed, so {db_path} was not changed: {e}")
@@ -439,18 +460,29 @@ class SyncHandler(ClusterTokenHandler):
 
     def do_GET(self):
         if self.path == '/db':
-            # Checkpoint WAL before serving to ensure consistent snapshot
-            # This flushes pending writes from WAL to main database file
-            with self.db_lock:
-                try:
-                    with closing(sqlite3.connect(self.db_path)) as checkpoint_conn:
-                        checkpoint_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                except Exception as e:
-                    print(f"Warning: WAL checkpoint failed: {e}")
-
-                # Serve the database file
-                with open(self.db_path, 'rb') as f:
-                    data = f.read()
+            # Build a standalone, WAL-complete, integrity-checked SQLite snapshot
+            # so concurrent WAL readers/writers cannot cause stale or torn downloads.
+            try:
+                with self.db_lock:
+                    with tempfile.TemporaryDirectory(
+                        dir=self.db_path.parent,
+                        prefix=f".{self.db_path.name}.serve-",
+                    ) as tmp_dir:
+                        snapshot = Path(tmp_dir) / self.db_path.name
+                        with (
+                            closing(
+                                open_readonly_sqlite(self.db_path, recover_hot_journal=True)
+                            ) as src_conn,
+                            closing(sqlite3.connect(str(snapshot))) as dst_conn,
+                        ):
+                            write_sqlite_snapshot(src_conn, dst_conn)
+                        data = snapshot.read_bytes()
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps({'error': str(e)}).encode())
+                return
             self.send_response(200)
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Length', len(data))
