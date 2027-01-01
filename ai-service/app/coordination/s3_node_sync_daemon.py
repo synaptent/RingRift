@@ -38,10 +38,13 @@ import json
 import logging
 import os
 import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +62,96 @@ from app.coordination.event_handler_utils import extract_config_key
 from app.coordination.handler_base import HandlerBase
 from app.coordination.contracts import CoordinatorStatus, HealthCheckResult
 from app.utils.paths import AWS_CLI
+from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
+
+_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+_HEAD_OBJECT_TIMEOUT_SECONDS = 30.0
+
+
+def _sidecar_size_and_mtime(db_path: Path, suffix: str) -> tuple[int, float]:
+    try:
+        st = db_path.with_name(f"{db_path.name}{suffix}").stat()
+        return st.st_size, st.st_mtime
+    except OSError:
+        return 0, 0.0
+
+
+def _has_nonempty_wal_or_journal(db_path: Path) -> bool:
+    if db_path.suffix.lower() != ".db":
+        return False
+    wal_size, _ = _sidecar_size_and_mtime(db_path, "-wal")
+    if wal_size > 0:
+        return True
+    journal_size, _ = _sidecar_size_and_mtime(db_path, "-journal")
+    return journal_size > 0
+
+
+def _sqlite_effective_size_and_mtime(db_path: Path) -> tuple[int, float]:
+    """Return the logical snapshot size and WAL-inclusive mtime for a SQLite DB."""
+    st = db_path.stat()
+    if not _has_nonempty_wal_or_journal(db_path):
+        return st.st_size, st.st_mtime
+
+    wal_size, wal_mtime = _sidecar_size_and_mtime(db_path, "-wal")
+    journal_size, journal_mtime = _sidecar_size_and_mtime(db_path, "-journal")
+    effective_mtime = max(
+        st.st_mtime,
+        wal_mtime if wal_size > 0 else 0.0,
+        journal_mtime if journal_size > 0 else 0.0,
+    )
+    try:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        logical_size = int(page_count) * int(page_size)
+        if logical_size > 0:
+            return logical_size, effective_mtime
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        pass
+    return max(st.st_size, wal_size, journal_size), effective_mtime
+
+
+def _build_sqlite_snapshot(db_path: Path, snap_path: Path) -> int:
+    """Create a standalone, integrity-checked SQLite snapshot if temp space allows."""
+    db_size = db_path.stat().st_size
+    wal_size, _ = _sidecar_size_and_mtime(db_path, "-wal")
+    journal_size, _ = _sidecar_size_and_mtime(db_path, "-journal")
+    required_bytes = db_size + wal_size + journal_size + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
+
+    free_bytes = shutil.disk_usage(snap_path.parent).free
+    if free_bytes < required_bytes:
+        raise OSError(
+            f"Insufficient temp space for snapshot of {db_path.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
+
+    snap_path.touch(mode=0o600)
+    with (
+        closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as src,
+        closing(sqlite3.connect(snap_path)) as dst,
+    ):
+        write_sqlite_snapshot(src, dst)
+    return snap_path.stat().st_size
+
+
+async def _reap_subprocess(process: asyncio.subprocess.Process | None) -> None:
+    if process is None:
+        return
+    with suppress(ProcessLookupError, OSError):
+        process.kill()
+    with suppress(ProcessLookupError, OSError):
+        await process.wait()
+
+
+def _promote_staged_download(staged: Path, target: Path) -> None:
+    """Atomically install a staged download, preserving target's mode if it exists."""
+    existing_mode: int | None = None
+    with suppress(OSError):
+        existing_mode = stat.S_IMODE(target.stat().st_mode)
+    if existing_mode is not None:
+        with suppress(OSError):
+            os.chmod(staged, existing_mode)
+    os.replace(staged, target)
 
 
 def get_node_id() -> str:
@@ -472,9 +565,10 @@ class S3NodeSyncDaemon(HandlerBase):
         if self.config.games_dir.exists():
             for db_file in self.config.games_dir.glob("*.db"):
                 if db_file.is_file():
+                    size_bytes, mtime = _sqlite_effective_size_and_mtime(db_file)
                     manifest.files[f"games/{db_file.name}"] = {
-                        "size": db_file.stat().st_size,
-                        "mtime": db_file.stat().st_mtime,
+                        "size": size_bytes,
+                        "mtime": mtime,
                         "type": "database",
                     }
 
@@ -532,8 +626,9 @@ class S3NodeSyncDaemon(HandlerBase):
             if not db_file.is_file():
                 continue
 
-            # Skip very small databases (likely empty)
-            if db_file.stat().st_size < 10000:  # < 10KB
+            # Skip very small databases (likely empty), accounting for uncheckpointed WAL
+            effective_size, _ = _sqlite_effective_size_and_mtime(db_file)
+            if effective_size < 10000:  # < 10KB
                 continue
 
             s3_path = f"nodes/{self.node_id}/games/{db_file.name}"
@@ -543,11 +638,22 @@ class S3NodeSyncDaemon(HandlerBase):
 
             if should_upload:
                 try:
-                    uploaded = await self._s3_upload(str(db_file), s3_path)
-                    if uploaded:
-                        result.uploaded_files.append(db_file.name)
-                        result.bytes_transferred += db_file.stat().st_size
-                except (OSError, asyncio.TimeoutError) as e:
+                    if _has_nonempty_wal_or_journal(db_file):
+                        with tempfile.TemporaryDirectory(prefix="s3-sqlite-snap-") as tmp_dir:
+                            snap_path = Path(tmp_dir) / db_file.name
+                            snap_size = await asyncio.to_thread(
+                                _build_sqlite_snapshot, db_file, snap_path
+                            )
+                            uploaded = await self._s3_upload(str(snap_path), s3_path)
+                            if uploaded:
+                                result.uploaded_files.append(db_file.name)
+                                result.bytes_transferred += snap_size
+                    else:
+                        uploaded = await self._s3_upload(str(db_file), s3_path)
+                        if uploaded:
+                            result.uploaded_files.append(db_file.name)
+                            result.bytes_transferred += db_file.stat().st_size
+                except (sqlite3.Error, OSError, asyncio.TimeoutError) as e:
                     result.errors.append(f"{db_file.name}: {e}")
 
         return result
@@ -610,6 +716,7 @@ class S3NodeSyncDaemon(HandlerBase):
 
     async def _should_upload(self, local_path: Path, s3_path: str) -> bool:
         """Check if file should be uploaded (not in S3 or different size)."""
+        process: asyncio.subprocess.Process | None = None
         try:
             # Check if exists in S3 with same size
             cmd = [
@@ -623,7 +730,10 @@ class S3NodeSyncDaemon(HandlerBase):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _ = await process.communicate()
+            stdout, _ = await asyncio.wait_for(
+                process.communicate(),
+                timeout=_HEAD_OBJECT_TIMEOUT_SECONDS,
+            )
 
             if process.returncode != 0:
                 # File doesn't exist in S3
@@ -632,17 +742,24 @@ class S3NodeSyncDaemon(HandlerBase):
             # Parse response to get size
             response = json.loads(stdout.decode())
             s3_size = response.get("ContentLength", 0)
-            local_size = local_path.stat().st_size
+            if local_path.suffix.lower() == ".db":
+                local_size, _ = _sqlite_effective_size_and_mtime(local_path)
+            else:
+                local_size = local_path.stat().st_size
 
             # Upload if sizes differ
             return local_size != s3_size
 
+        except asyncio.CancelledError:
+            await _reap_subprocess(process)
+            raise
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             # Dec 2025: Narrowed from bare Exception - S3 response parsing failed
             logger.warning(f"S3 head-object response parsing failed for {s3_path}: {e}")
             return True
-        except (OSError, asyncio.TimeoutError, asyncio.CancelledError) as e:
+        except (OSError, asyncio.TimeoutError) as e:
             # Dec 2025: Network/process errors - assume upload needed
+            await _reap_subprocess(process)
             logger.debug(f"S3 head-object failed for {s3_path} (will upload): {e}")
             return True
 
@@ -676,9 +793,12 @@ class S3NodeSyncDaemon(HandlerBase):
 
             return True
 
+        except asyncio.CancelledError:
+            await _reap_subprocess(process)
+            raise
         except asyncio.TimeoutError:
             logger.warning(f"S3 upload timed out: {local_path}")
-            process.kill()
+            await _reap_subprocess(process)
             return False
 
     async def pull_training_data(self, config_key: str) -> SyncResult:
@@ -697,13 +817,18 @@ class S3NodeSyncDaemon(HandlerBase):
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            downloaded = await self._s3_download(s3_path, str(local_path))
-            if downloaded:
-                result.downloaded_files.append(config_key + ".npz")
-                result.bytes_transferred += local_path.stat().st_size
-                logger.info(f"Downloaded training data for {config_key}")
-            else:
-                logger.warning(f"No consolidated training data for {config_key} in S3")
+            with tempfile.TemporaryDirectory(
+                dir=local_path.parent, prefix=f".{local_path.name}."
+            ) as tmp_dir:
+                staged = Path(tmp_dir) / local_path.name
+                downloaded = await self._s3_download(s3_path, str(staged))
+                if downloaded and staged.is_file():
+                    _promote_staged_download(staged, local_path)
+                    result.downloaded_files.append(config_key + ".npz")
+                    result.bytes_transferred += local_path.stat().st_size
+                    logger.info(f"Downloaded training data for {config_key}")
+                else:
+                    logger.warning(f"No consolidated training data for {config_key} in S3")
         except (OSError, asyncio.TimeoutError) as e:
             result.errors.append(f"{config_key}.npz: {e}")
 
@@ -722,11 +847,16 @@ class S3NodeSyncDaemon(HandlerBase):
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            downloaded = await self._s3_download(s3_path, str(local_path))
-            if downloaded:
-                result.downloaded_files.append(model_name)
-                result.bytes_transferred += local_path.stat().st_size
-                logger.info(f"Downloaded model {model_name}")
+            with tempfile.TemporaryDirectory(
+                dir=local_path.parent, prefix=f".{local_path.name}."
+            ) as tmp_dir:
+                staged = Path(tmp_dir) / local_path.name
+                downloaded = await self._s3_download(s3_path, str(staged))
+                if downloaded and staged.is_file():
+                    _promote_staged_download(staged, local_path)
+                    result.downloaded_files.append(model_name)
+                    result.bytes_transferred += local_path.stat().st_size
+                    logger.info(f"Downloaded model {model_name}")
         except (OSError, asyncio.TimeoutError) as e:
             result.errors.append(f"{model_name}: {e}")
 
@@ -761,9 +891,12 @@ class S3NodeSyncDaemon(HandlerBase):
 
             return True
 
+        except asyncio.CancelledError:
+            await _reap_subprocess(process)
+            raise
         except asyncio.TimeoutError:
             logger.warning(f"S3 download timed out: {s3_path}")
-            process.kill()
+            await _reap_subprocess(process)
             return False
 
     async def list_all_node_data(self) -> dict[str, FileManifest]:
