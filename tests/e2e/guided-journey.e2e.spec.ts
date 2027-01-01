@@ -86,6 +86,10 @@ test('a guest plays from setup to a points loss and plays again', async ({ page 
 
   const result = page.getByTestId('victory-modal');
   await expect(result.getByRole('heading', { name: 'You lost' })).toBeVisible();
+  // A longer reason moves the title up to where the save notice opens.
+  const notice = page.locator('.sandbox-save-success');
+  await expect(notice).toHaveText('Game saved on this device');
+  await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
   const reason =
     'The computer scored 48 points. The first to 48 wins. Winning turn: 1 ring out × 6 stacks = 6 points.';
   await expect(result.getByText(reason)).toBeInViewport({ ratio: 1 });
