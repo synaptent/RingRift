@@ -37,6 +37,7 @@ from app.db.replay_serialization import UnreadableInitialStateError, UnreadableM
 from app.game_engine import GameEngine
 from app.models import BoardType, GameState
 from app.rules.serialization import serialize_game_state
+from app.utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -730,7 +731,7 @@ def dump_divergence_bundle(
     bundle_name = f"{Path(db_path).stem}__{safe_game_id}__k{div_k}.parity_failure.json"
     bundle_path = output_dir / bundle_name
 
-    with bundle_path.open("w", encoding="utf-8") as f:
+    with atomic_write(bundle_path, mode="w", encoding="utf-8") as f:
         json.dump(bundle, f, indent=2, sort_keys=True)
 
     return bundle_path

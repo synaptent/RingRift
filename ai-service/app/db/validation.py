@@ -38,6 +38,7 @@ from app.db.replay_serialization import (
 )
 from app.models import GameState, Move
 from app.rules.core import hash_game_state, legacy_game_fingerprint
+from app.utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -293,7 +294,7 @@ def export_fixture(
     if result.computed_state:
         fixture_data["computed_state"] = json.loads(_serialize_state(result.computed_state))
 
-    with open(fixture_path, "w") as f:
+    with atomic_write(fixture_path, mode="w", encoding="utf-8") as f:
         json.dump(fixture_data, f, indent=2)
 
     logger.info(f"Exported fixture to {fixture_path}")
