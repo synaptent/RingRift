@@ -32,6 +32,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 from contextlib import closing, suppress
 from dataclasses import asdict, dataclass
@@ -43,7 +44,7 @@ from app.utils.file_utils import atomic_write
 
 from app.utils.checksum_utils import compute_file_checksum
 from app.utils.paths import AI_SERVICE_ROOT
-from app.utils.sqlite_utils import open_readonly_sqlite
+from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
 
 logger = logging.getLogger(__name__)
 DEFAULT_BACKUP_DIR = AI_SERVICE_ROOT / "data" / "registry_backups"
@@ -227,8 +228,9 @@ class RegistryBackupManager:
             self._backups.append(metadata)
             self._save_manifest()
 
-            # Rotate old backups
-            self._rotate_backups(protected_backup_ids=protected_backup_ids)
+            # Rotate old backups while always protecting the newly created backup itself
+            protected = {backup_id} | (protected_backup_ids or set())
+            self._rotate_backups(protected_backup_ids=protected)
 
             logger.info(f"Created backup {backup_id}: {stats['model_count']} models, {stats['version_count']} versions")
             return backup_db_path
@@ -396,29 +398,33 @@ class RegistryBackupManager:
             if pre_restore:
                 result["pre_restore_backup"] = str(pre_restore)
 
-        tmp_path: Path | None = None
         try:
-            # Stage a clean snapshot beside registry_path, replace atomically, and clear stale
-            # SQLite sidecars (-wal/-shm/-journal) so old WAL frames cannot replay over the restore.
+            # Stage a clean snapshot beside registry_path inside a TemporaryDirectory
+            # (so new files keep kernel umask instead of mkstemp's 0600, and temp files
+            # are always cleaned up), preserve existing permissions, replace atomically,
+            # and clear stale SQLite sidecars (-wal/-shm/-journal).
             self.registry_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
+            existing_mode: int | None = None
+            with suppress(OSError):
+                existing_mode = stat.S_IMODE(self.registry_path.stat().st_mode)
+
+            with tempfile.TemporaryDirectory(
                 dir=self.registry_path.parent,
                 prefix=f".{self.registry_path.name}.restore.",
-                suffix=".tmp",
-            )
-            os.close(fd)
-            tmp_path = Path(tmp_name)
-            with (
-                closing(open_readonly_sqlite(backup_db, recover_hot_journal=True)) as source_conn,
-                closing(sqlite3.connect(str(tmp_path))) as dest_conn,
-            ):
-                source_conn.backup(dest_conn)
-            for suffix in ("-wal", "-shm", "-journal"):
-                with suppress(OSError):
-                    Path(f"{tmp_path}{suffix}").unlink(missing_ok=True)
+            ) as tmp_dir:
+                tmp_path = Path(tmp_dir) / self.registry_path.name
+                with (
+                    closing(open_readonly_sqlite(backup_db, recover_hot_journal=True)) as source_conn,
+                    closing(sqlite3.connect(str(tmp_path))) as dest_conn,
+                ):
+                    write_sqlite_snapshot(source_conn, dest_conn)
+                with suppress(OSError), open(tmp_path, "rb") as f:
+                    os.fsync(f.fileno())
+                if existing_mode is not None:
+                    with suppress(OSError):
+                        os.chmod(tmp_path, existing_mode)
+                os.replace(tmp_path, self.registry_path)
 
-            os.replace(tmp_path, self.registry_path)
-            tmp_path = None
             for suffix in ("-wal", "-shm", "-journal"):
                 with suppress(OSError):
                     Path(f"{self.registry_path}{suffix}").unlink(missing_ok=True)
@@ -432,10 +438,6 @@ class RegistryBackupManager:
             logger.info(f"Restored backup {backup_id}: {stats['model_count']} models, {stats['version_count']} versions")
 
         except Exception as e:
-            if tmp_path is not None:
-                for suffix in ("", "-wal", "-shm", "-journal"):
-                    with suppress(OSError):
-                        Path(f"{tmp_path}{suffix}").unlink(missing_ok=True)
             result["error"] = str(e)
             logger.error(f"Restore failed: {e}")
 
