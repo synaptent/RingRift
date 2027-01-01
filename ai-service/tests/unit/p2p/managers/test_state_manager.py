@@ -719,13 +719,25 @@ class TestJobOperations:
         assert count == 0
 
     def test_delete_nonexistent_job(self, tmp_path: Path) -> None:
-        """Test deleting a job that doesn't exist."""
+        """Test deleting a nonexistent job leaves other saved jobs intact."""
         db_path = tmp_path / "state.db"
         manager = StateManager(db_path)
         manager.init_database()
 
-        # Should not raise
+        with manager._db_connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs "
+                "(job_id, job_type, node_id, board_type, num_players, engine_mode, pid, started_at, status) "
+                "VALUES ('existing-job', 'selfplay', 'node-1', 'hex8', 2, 'heuristic', 123, ?, 'running')",
+                (time.time(),),
+            )
+            conn.commit()
+
         manager.delete_job("nonexistent-job")
+
+        with manager._db_connection() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM jobs WHERE job_id = 'existing-job'").fetchone()[0]
+        assert count == 1
 
     def test_update_job_status(self, tmp_path: Path) -> None:
         """Test updating job status."""
@@ -905,15 +917,18 @@ class TestDbConnectionContextManager:
             assert cursor.fetchone()[0] == 1
 
     def test_read_only_uses_read_timeout(self, tmp_path: Path) -> None:
-        """Test that read_only uses READ_TIMEOUT."""
+        """Test that read_only configures PRAGMA busy_timeout with READ_TIMEOUT."""
+        from app.config.coordination_defaults import SQLiteDefaults
+
         db_path = tmp_path / "state.db"
         manager = StateManager(db_path)
         manager.init_database()
 
-        # Just verify it doesn't raise
         with manager._db_connection(read_only=True) as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT 1")
+            assert cursor.execute("SELECT 1").fetchone()[0] == 1
+            busy_timeout = cursor.execute("PRAGMA busy_timeout").fetchone()[0]
+        assert busy_timeout == int(SQLiteDefaults.READ_TIMEOUT * 1000)
 
 
 # =============================================================================
@@ -960,17 +975,18 @@ class TestStalLeaseInvalidation:
         db_path = tmp_path / "state.db"
         manager = StateManager(db_path)
 
+        expiry = time.time() + 30
         leader_state = PersistedLeaderState(
             leader_id="node-2",
-            leader_lease_expires=time.time() + 30,  # Still valid
+            leader_lease_expires=expiry,  # Still valid
             role="follower",
         )
 
         manager._invalidate_stale_lease(leader_state, "node-1")
 
-        # Should preserve leader info since we're follower and lease is valid
-        # Note: The actual implementation may still clear this - checking actual behavior
-        # The key is that we're not the leader and lease is valid
+        assert leader_state.leader_id == "node-2"
+        assert leader_state.role == "follower"
+        assert leader_state.leader_lease_expires == expiry
 
 
 # =============================================================================
@@ -1077,12 +1093,14 @@ class TestErrorHandling:
         assert state.jobs == []
 
     def test_save_state_handles_db_error(self, tmp_path: Path) -> None:
-        """Test that save_state handles database errors gracefully."""
+        """Test that save_state records a persistence failure when tables are missing."""
         db_path = tmp_path / "state.db"
         manager = StateManager(db_path)
         # Don't init database
 
         leader_state = PersistedLeaderState()
+        before = manager._persistence_failures
 
-        # Should not raise
         manager.save_state("node-1", {}, {}, leader_state)
+
+        assert manager._persistence_failures == before + 1
