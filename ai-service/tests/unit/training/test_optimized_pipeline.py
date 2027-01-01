@@ -552,11 +552,13 @@ class TestOptimizedTrainingPipelineCalibration:
         pipeline = OptimizedTrainingPipeline()
         pipeline._calibration = None
 
-        # Should not raise
-        pipeline.add_calibration_samples(
+        result = pipeline.add_calibration_samples(
             predictions=MagicMock(),
             outcomes=MagicMock(),
         )
+
+        assert result is None
+        assert pipeline._calibration is None
 
 
 class TestOptimizedTrainingPipelineUnifiedSignals:
