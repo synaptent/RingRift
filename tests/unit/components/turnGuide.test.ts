@@ -530,6 +530,20 @@ describe('describeLastTurn', () => {
     expect(describeLastTurn(turn, 1, nameOf)).toBe('Computer slid a marker.');
   });
 
+  it('distinguishes skipping placement with no move left from a forced pass', () => {
+    const rest = [
+      move(2, 'no_movement_action'),
+      move(2, 'no_line_action'),
+      move(2, 'no_territory_action'),
+    ];
+    expect(describeLastTurn([move(2, 'skip_placement'), ...rest], 1, nameOf)).toBe(
+      'Computer skipped placing and had no move left.'
+    );
+    expect(describeLastTurn([move(2, 'no_placement_action'), ...rest], 1, nameOf)).toBe(
+      'Computer could not move.'
+    );
+  });
+
   it('reports a turn without any action', () => {
     expect(describeLastTurn([move(2, 'no_movement_action')], 1, nameOf)).toBe(
       'Computer could not move.'

@@ -206,11 +206,11 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   recovery_action: {
     title: 'Coming back with a marker',
     description:
-      'With no stacks left you can still play, if you have a marker on the board and one of your rings is buried inside a stack. Slide one of your markers to a space next to it.',
+      'If you control no stacks and one of your rings is buried inside a stack, you may be able to slide a marker one space. If no marker can slide, skipping placement leaves you without a move.',
     alsoKnownAs: 'recovery action buried rings stack-strike temporarily eliminated',
     tips: [
-      'If any slide would make a line, you have to choose one that does. The line becomes your territory.',
-      'If no slide can make a line, move the marker to an empty space, or onto a stack. Sliding onto a stack uses up the marker and knocks out the top ring of that stack.',
+      'If you slide and can make a line, choose a slide that makes one. The line becomes your territory.',
+      'If no slide makes a line, you can slide to a neighboring empty space or onto a neighboring stack. Sliding onto a stack uses up the marker and knocks out the top ring of that stack.',
       'It costs you one buried ring. If your line is longer than it needs to be, you can take just the length it needs for free, but that part must include the marker you just moved.',
       'You can do this even with rings left to place, if you skip placing. You can also skip the slide and keep your buried ring.',
     ],

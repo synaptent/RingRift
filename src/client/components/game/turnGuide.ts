@@ -788,7 +788,12 @@ export function describeLastTurn(
     has('forced_elimination') && 'got stuck and lost rings',
   ].filter((part): part is string => !!part);
 
-  if (did.length === 0) return say(`${nameOf(player)} could not move.`);
+  if (did.length === 0) {
+    const passed = has('skip_placement') && has('no_movement_action');
+    return say(
+      `${nameOf(player)} ${passed ? 'skipped placing and had no move left' : 'could not move'}.`
+    );
+  }
   const last = did.pop();
   return say(`${nameOf(player)} ${did.length ? `${did.join(', ')} and ${last}` : last}.`);
 }
