@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -256,14 +257,43 @@ def _normalize_hex_board_size(board: "BoardState") -> "BoardState":
     # Convention A: size = radius + 1 = 13
     # Convention B: size = 2*radius + 1 = 25
     if board.size == 13:
-        # Create a new BoardState with corrected size
-        return BoardState(
-            type=board.type,
-            size=25,  # Correct bounding box size
-            stacks=board.stacks,
-        )
+        return board.model_copy(update={"size": 25})
 
     return board
+
+
+def _parse_optional_elo(*candidates: Any, default: float = 1500.0) -> float:
+    """Return the first finite numeric Elo value among candidates, else default."""
+    for value in candidates:
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(parsed):
+            return parsed
+    return default
+
+
+class _OwnedDBCloser:
+    """Track GameReplayDB handles opened by export_replay_dataset_multi and close them safely."""
+
+    def __init__(self) -> None:
+        self._handles: list[GameReplayDB] = []
+
+    def track(self, db: GameReplayDB) -> None:
+        self._handles.append(db)
+
+    def close(self) -> None:
+        handles = self._handles
+        self._handles = []
+        for db in handles:
+            with contextlib.suppress(Exception):
+                db.close()
+
+    def __del__(self) -> None:
+        self.close()
 
 
 def _normalize_hex_move_coords(move: Move, board_type: BoardType, board_size: int) -> Move:
@@ -618,6 +648,7 @@ def export_replay_dataset_multi(
     # Each game is used once, however many copies and ids it has
     tally = Tally()
     databases: dict[str, GameReplayDB] = {}
+    owned_dbs = _OwnedDBCloser()
     keys: dict[tuple[str, str], str] = {}  # Database and id to the key of the game
     copies_by_key: dict[str, list[Copy]] = {}
     refused: set[str] = set()
@@ -837,77 +868,84 @@ def export_replay_dataset_multi(
             MoveDataValidator,
         )
 
-        validation_result = MoveDataValidator.validate_database(db_path, min_moves=MIN_MOVES_REQUIRED)
-        if validation_result.invalid_count > 0:
-            orphan_msg = (
-                f"    Found {validation_result.invalid_count} orphan games "
-                f"(games with insufficient move data) in {os.path.basename(db_path)}"
-            )
-            if fail_on_orphans:
-                # Get the list of orphan game IDs for the exception
-                try:
-                    from app.utils.sqlite_utils import open_readonly_sqlite
+        if readers is None:
+            owned_dbs.track(db)
 
-                    with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
-                        conn.row_factory = sqlite3.Row
-                        orphan_games = MoveDataValidator.get_games_without_moves(conn, MIN_MOVES_REQUIRED)
-                    orphan_ids = [gid for gid, _ in orphan_games]
-                except Exception:
-                    orphan_ids = []  # Can't get IDs, use empty list
-
-                example = f", such as {orphan_ids[0]}" if orphan_ids else ""
-                raise MoveDataValidationError(
-                    orphan_ids,
-                    f"Cannot export {db_path}: "
-                    f"{validation_result.invalid_count} games missing move data{example}. "
-                    f"Use --no-strict to skip validation and continue (NOT RECOMMENDED)."
+        try:
+            validation_result = MoveDataValidator.validate_database(db_path, min_moves=MIN_MOVES_REQUIRED)
+            if validation_result.invalid_count > 0:
+                orphan_msg = (
+                    f"    Found {validation_result.invalid_count} orphan games "
+                    f"(games with insufficient move data) in {os.path.basename(db_path)}"
                 )
-            else:
-                # Warn and continue - orphan games will be filtered by require_moves
-                print(f"{orphan_msg} (continuing due to --no-strict)")
-        elif not validation_result.has_any_move_data:
-            raise ValueError(f"Replay source has no move data: {db_path}")
-        elif validation_result.has_inline_moves and not validation_result.has_game_moves_table:
-            # Database has inline moves only - will use fallback parsing
-            print(f"    Using inline moves: {validation_result.inline_moves_count} games with games.moves data")
+                if fail_on_orphans:
+                    # Get the list of orphan game IDs for the exception
+                    try:
+                        from app.utils.sqlite_utils import open_readonly_sqlite
 
-        databases[str(db_path)] = db
-        for meta, initial_state, moves, game_move_probs in db.iterate_games_with_probs(**query_filters):
-            game_id = str(meta["game_id"])
-            # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
-            # Filter games by source type (selfplay, gauntlet, tournament, etc.)
-            metadata_dict = _metadata_dict_from_game_meta(meta)
-            if game_id in reserved or not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
-                games_skipped += 1
-                refused.add(game_id)
-                continue
-            reject_reason: list[str] = []
-            lf_reject_reason: list[str] = []
-            if selection(
-                meta,
-                metadata_dict,
-                len(moves or ()),
-                reject_reason=reject_reason,
-                learn_from_reason=lf_reject_reason,
-            ) is None:
-                games_skipped += 1
-                if lf_reject_reason:
-                    key = game_key(with_right_board_size(initial_state), moves or [], keys_in_file)
-                    learn_from_rejected.setdefault(key, []).append((game_id, lf_reject_reason[0]))
-                elif reject_reason:
-                    key = game_key(with_right_board_size(initial_state), moves or [], keys_in_file)
-                    bad_move_origins_rejected.setdefault(key, []).append((game_id, reject_reason[0]))
-                continue
-            key = game_key(with_right_board_size(initial_state), moves, keys_in_file)
-            keys[str(db_path), game_id] = key
-            copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
+                        with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
+                            conn.row_factory = sqlite3.Row
+                            orphan_games = MoveDataValidator.get_games_without_moves(conn, MIN_MOVES_REQUIRED)
+                        orphan_ids = [gid for gid, _ in orphan_games]
+                    except (sqlite3.Error, OSError):
+                        orphan_ids = []  # Can't get IDs, use empty list
 
-        if db.unreadable_games:
-            message = unreadable_report(db_path, db.unreadable_games, None if fail_on_orphans else tally)
-            if fail_on_orphans:
-                raise MoveDataValidationError(list(db.unreadable_games), message)
-            print(f"    WARNING: {message}")
-            games_skipped += len(db.unreadable_games)
+                    example = f", such as {orphan_ids[0]}" if orphan_ids else ""
+                    raise MoveDataValidationError(
+                        orphan_ids,
+                        f"Cannot export {db_path}: "
+                        f"{validation_result.invalid_count} games missing move data{example}. "
+                        f"Use --no-strict to skip validation and continue (NOT RECOMMENDED)."
+                    )
+                else:
+                    # Warn and continue - orphan games will be filtered by require_moves
+                    print(f"{orphan_msg} (continuing due to --no-strict)")
+            elif not validation_result.has_any_move_data:
+                raise ValueError(f"Replay source has no move data: {db_path}")
+            elif validation_result.has_inline_moves and not validation_result.has_game_moves_table:
+                # Database has inline moves only - will use fallback parsing
+                print(f"    Using inline moves: {validation_result.inline_moves_count} games with games.moves data")
+
+            databases[str(db_path)] = db
+            for meta, initial_state, moves, game_move_probs in db.iterate_games_with_probs(**query_filters):
+                game_id = str(meta["game_id"])
+                # Source filtering (December 2025 - Phase 5 Unified NN/NNUE training)
+                # Filter games by source type (selfplay, gauntlet, tournament, etc.)
+                metadata_dict = _metadata_dict_from_game_meta(meta)
+                if game_id in reserved or not source_is_eligible(meta, metadata_dict, include_sources, exclude_sources):
+                    games_skipped += 1
+                    refused.add(game_id)
+                    continue
+                reject_reason: list[str] = []
+                lf_reject_reason: list[str] = []
+                if selection(
+                    meta,
+                    metadata_dict,
+                    len(moves or ()),
+                    reject_reason=reject_reason,
+                    learn_from_reason=lf_reject_reason,
+                ) is None:
+                    games_skipped += 1
+                    if lf_reject_reason:
+                        key = game_key(with_right_board_size(initial_state), moves or [], keys_in_file)
+                        learn_from_rejected.setdefault(key, []).append((game_id, lf_reject_reason[0]))
+                    elif reject_reason:
+                        key = game_key(with_right_board_size(initial_state), moves or [], keys_in_file)
+                        bad_move_origins_rejected.setdefault(key, []).append((game_id, reject_reason[0]))
+                    continue
+                key = game_key(with_right_board_size(initial_state), moves, keys_in_file)
+                keys[str(db_path), game_id] = key
+                copies_by_key.setdefault(key, []).append(make_copy(db_path, meta, game_move_probs))
+
+            if db.unreadable_games:
+                message = unreadable_report(db_path, db.unreadable_games, None if fail_on_orphans else tally)
+                if fail_on_orphans:
+                    raise MoveDataValidationError(list(db.unreadable_games), message)
+                print(f"    WARNING: {message}")
+                games_skipped += len(db.unreadable_games)
+        except BaseException:
+            owned_dbs.close()
+            raise
 
     for key, copies in list(copies_by_key.items()):
         # An id refused in one database is refused everywhere, whatever their order
@@ -1030,7 +1068,11 @@ def export_replay_dataset_multi(
 
             # Extract opponent ELO for ELO-weighted training (December 2025)
             # Use 1500.0 as default (baseline ELO) if not available
-            opponent_elo = float(meta.get("opponent_elo", meta.get("model_elo", 1500.0)))
+            opponent_elo = _parse_optional_elo(
+                meta.get("opponent_elo"),
+                meta.get("model_elo"),
+                default=1500.0,
+            )
 
             # Extract opponent type for diversity tracking (December 2025)
             # Check both new column and legacy metadata locations
@@ -1380,7 +1422,7 @@ def export_replay_dataset_multi(
                     if heuristic_vec is not None:
                         heuristics_list.append(heuristic_vec)
                     else:
-                        heuristics_list.append(np.zeros(NUM_HEURISTIC_FEATURES, dtype=np.float32))
+                        heuristics_list.append(np.zeros(effective_num_heuristics, dtype=np.float32))
 
             samples_added = len(features_list) - samples_before
             if samples_added > 0:
@@ -1438,6 +1480,8 @@ def export_replay_dataset_multi(
         if max_samples is not None and len(features_list) >= max_samples:
             print(f"  Reached max_samples limit ({max_samples})")
             break
+
+    owned_dbs.close()
 
     games_left_out, copies_left_out = tally.games, tally.copies
     if report is not None:
