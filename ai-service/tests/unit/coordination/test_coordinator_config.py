@@ -424,13 +424,18 @@ class TestGlobalConfigFunctions:
         config = get_config()
         assert config.pipeline.max_history == 200
 
-    def test_update_config_unknown_key_warning(self):
-        """Test update_config logs warning for unknown keys."""
+    def test_update_config_unknown_key_warning(self, caplog):
+        """Test update_config logs warning for unknown keys without adding attributes."""
+        import logging
+
         from app.coordination.coordinator_config import get_config, update_config
 
         get_config()  # Initialize
-        # Should not raise, just log warning
-        update_config(unknown_section="value")
+        with caplog.at_level(logging.WARNING, logger="app.coordination.coordinator_config"):
+            config = update_config(unknown_section="value")
+
+        assert not hasattr(config, "unknown_section")
+        assert "Unknown config section: unknown_section" in caplog.text
 
 
 # =============================================================================
@@ -647,12 +652,16 @@ class TestDaemonExclusionConfig:
         assert "temp-node" not in config.excluded_nodes
 
     def test_remove_excluded_node_not_present(self):
-        """Test remove_excluded_node handles missing node gracefully."""
+        """Test remove_excluded_node handles missing node without disturbing other entries."""
         from app.coordination.coordinator_config import DaemonExclusionConfig
 
         config = DaemonExclusionConfig()
-        # Should not raise
+        config.add_excluded_node("keep-node")
+
         config.remove_excluded_node("never-existed")
+
+        assert "never-existed" not in config.excluded_nodes
+        assert "keep-node" in config.excluded_nodes
 
     def test_min_disk_free_gb_default(self):
         """Test min_disk_free_gb has correct default."""
