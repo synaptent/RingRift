@@ -26,6 +26,7 @@ import {
   DECLINE_LABEL,
   areasOnOffer,
   describeJumps,
+  describePlacement,
   describeClaimCost,
   describeLandings,
   describeLastTurn,
@@ -298,8 +299,7 @@ export function BackendTurnGuide({
       },
       choice,
       linePaymentWaived,
-      canPlace: validMoves.some((move) => move.type === 'place_ring'),
-      canMoveNow: phase !== 'ring_placement' || validMoves.some((m) => m.type !== 'place_ring'),
+      ...describePlacement(gameState, validMoves),
       picked: from && height > 0 ? { height, ...describeLandings(board, from, landings) } : null,
       canAddRing:
         phase === 'ring_placement' &&

@@ -313,7 +313,7 @@ describe('sandbox undo', () => {
     });
   }
 
-  it('keeps a double tap on Undo within one player’s turn on a shared board', async () => {
+  it('keeps rapid taps on Undo within one player’s turn on a shared board', async () => {
     const game = await open('You and a friend');
     const stack = { x: 3, y: 2 };
     await game.press({ x: 3, y: 4 });
@@ -327,17 +327,19 @@ describe('sandbox undo', () => {
     expect(game.moves()).toEqual(opening);
     await tapUndo(game.undoButton(), 1080);
     expect(game.moves()).toEqual(opening);
+    await tapUndo(game.undoButton(), 1299);
+    expect(game.moves()).toEqual(opening);
     expect(game.engine().getGameState().currentPlayer).toBe(2);
     expect(game.engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
 
     // A fresh gesture can still take back both steps of the previous turn.
-    await tapUndo(game.undoButton(), 1500);
+    await tapUndo(game.undoButton(), 1300);
     expect(game.moves()).toEqual(['place_ring']);
-    await tapUndo(game.undoButton(), 1580);
+    await tapUndo(game.undoButton(), 1380);
     expect(game.moves()).toEqual([]);
   });
 
-  it('keeps a double tap on Undo from also taking back the computer’s reply', async () => {
+  it('keeps rapid taps on Undo from also taking back the computer’s reply', async () => {
     jest.spyOn(rng, 'generateGameSeed').mockReturnValue(1);
     jest.useFakeTimers();
     try {
@@ -358,7 +360,9 @@ describe('sandbox undo', () => {
       expect(game.moves()).toEqual(answered);
       await tapUndo(game.undoButton(), 1080);
       expect(game.moves()).toEqual(answered);
-      await tapUndo(game.undoButton(), 1500);
+      await tapUndo(game.undoButton(), 1299);
+      expect(game.moves()).toEqual(answered);
+      await tapUndo(game.undoButton(), 1300);
       expect(game.moves()).toEqual(['place_ring']);
     } finally {
       jest.useRealTimers();
