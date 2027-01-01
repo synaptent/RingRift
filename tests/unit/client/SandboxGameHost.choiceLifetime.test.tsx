@@ -1144,6 +1144,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         .getValidMoves(1)
         .map((m) => m.type)
     ).toEqual(['process_line', 'process_line']);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('You made more than one line');
     const across = screen.queryByRole('button', { name: 'Take a6–d6 for free' });
     const down = screen.getByRole('button', { name: 'Take b8–b5 for free' });
     expect(across).toBeInTheDocument();
@@ -1264,6 +1265,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         .getValidMoves(1)
         .map((move) => move.type)
     ).toEqual(Array(3).fill('choose_line_option'));
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('extra-long line');
     const take = screen.getByRole('button', { name: 'Take b6–e6 for free' });
     await act(async () => {
       fireEvent.click(take);
