@@ -32,13 +32,29 @@ async function openPosition(page: Page, state: ReturnType<typeof createTestGameS
   await page.getByRole('button', { name: /My Scenarios/ }).tap();
 }
 
+async function rotateFromHint(page: Page) {
+  const board = page.getByTestId('board-view');
+  await page.setViewportSize({ width: 667, height: 375 });
+  await page
+    .getByTestId('turn-guide-help')
+    .evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await expect(board).toBeInViewport({ ratio: 1 });
+  const width = await board.evaluate((el) => el.getBoundingClientRect().width);
+  await page.setViewportSize({ width: 375, height: 667 });
+  // Wait for the new width before checking visibility, while nothing has tapped the board.
+  await expect
+    .poll(() => board.evaluate((el) => el.getBoundingClientRect().width))
+    .toBeGreaterThan(width);
+  await expect(board).toBeInViewport({ ratio: 1 });
+}
+
 for (const [boardType, goal] of [
   ['square8', 'line'],
   ['hex8', 'line'],
   ['square8', 'territory'],
   ['hex8', 'territory'],
 ] as const) {
-  test(`${boardType}: closing ${goal} help brings the marked choices back into view`, async ({
+  test(`${boardType}: turning upright and closing ${goal} help bring marked choices back into view`, async ({
     page,
   }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -89,6 +105,8 @@ for (const [boardType, goal] of [
     });
     await expect(choices).toHaveCount(line ? 2 : 1);
 
+    await rotateFromHint(page);
+    await expect(choices).toHaveCount(line ? 2 : 1);
     const help = page.getByTestId('turn-guide-help');
     await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await expect(board).not.toBeInViewport({ ratio: 1 });
@@ -107,6 +125,7 @@ for (const [boardType, goal] of [
       await expect(
         board.getByRole('button', { name: /Remove 3 rings from this stack/ })
       ).toBeVisible();
+      await rotateFromHint(page);
     }
   });
 }

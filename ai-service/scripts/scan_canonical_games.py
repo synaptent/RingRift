@@ -289,31 +289,30 @@ def fast_validate_game(db_path: Path, game_id: str) -> ValidationResult:
         )
         from app.db.game_replay import GameReplayDB
 
-        db = GameReplayDB(str(db_path), enforce_canonical_history=False)
+        with closing(GameReplayDB(str(db_path), enforce_canonical_history=False)) as db:
+            # Check structure
+            structure, reason = classify_game_structure(db, game_id)
+            if structure not in ("good", "mid_snapshot"):
+                return ValidationResult(
+                    game_id=game_id,
+                    status="invalid",
+                    reason=f"Invalid structure: {structure} - {reason}",
+                )
 
-        # Check structure
-        structure, reason = classify_game_structure(db, game_id)
-        if structure not in ("good", "mid_snapshot"):
+            # Check canonical history (phase-move alignment)
+            canonical_report = validate_canonical_history_for_game(db, game_id)
+            if not canonical_report.is_canonical:
+                return ValidationResult(
+                    game_id=game_id,
+                    status="non_canonical_history",
+                    reason=f"Non-canonical at move {canonical_report.first_violation_move}: {canonical_report.first_violation_reason}",
+                )
+
             return ValidationResult(
                 game_id=game_id,
-                status="invalid",
-                reason=f"Invalid structure: {structure} - {reason}",
+                status="candidate",  # Passed fast validation, needs TS parity
+                reason=None,
             )
-
-        # Check canonical history (phase-move alignment)
-        canonical_report = validate_canonical_history_for_game(db, game_id)
-        if not canonical_report.is_canonical:
-            return ValidationResult(
-                game_id=game_id,
-                status="non_canonical_history",
-                reason=f"Non-canonical at move {canonical_report.first_violation_move}: {canonical_report.first_violation_reason}",
-            )
-
-        return ValidationResult(
-            game_id=game_id,
-            status="candidate",  # Passed fast validation, needs TS parity
-            reason=None,
-        )
 
     except Exception as e:
         return ValidationResult(
