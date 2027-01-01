@@ -169,12 +169,21 @@ class ConnectionPool:
         try:
             yield conn
         except sqlite3.Error:
-            # On error, invalidate the connection
+            # On SQLite error, roll back and invalidate the connection
             self._local.conn = None
             with self._lock:
                 self._connections.discard(conn)
             with suppress(Exception):
+                if conn.in_transaction:
+                    conn.rollback()
+            with suppress(Exception):
                 conn.close()
+            raise
+        except BaseException:
+            # Roll back any uncommitted transaction so the reused connection stays clean
+            with suppress(sqlite3.Error):
+                if conn.in_transaction:
+                    conn.rollback()
             raise
 
     def close_all(self) -> None:
