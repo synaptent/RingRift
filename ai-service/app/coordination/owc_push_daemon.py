@@ -440,7 +440,7 @@ class OWCPushDaemon(HandlerBase):
             if mkdir_result.returncode != 0:
                 logger.warning(f"[OWCPush] Failed to create directory: {mkdir_result.stderr}")
 
-            # Rsync the file with --protect-args (-s) and safely quoted ssh key
+            # Rsync the file with safely quoted ssh key
             remote_dest = f"{self.config.owc_user}@{self.config.owc_host}:{dest_path}"
             ssh_opts = (
                 f"ssh -i {shlex.quote(ssh_key)} "
@@ -450,7 +450,7 @@ class OWCPushDaemon(HandlerBase):
             result = await asyncio.to_thread(
                 subprocess.run,
                 [
-                    "rsync", "-avz", "-s", "--progress",
+                    "rsync", "-avz", "--progress",
                     "-e", ssh_opts,
                     str(local_path),
                     remote_dest,

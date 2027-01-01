@@ -72,7 +72,7 @@ async def test_owc_push_local_stages_atomically_preserves_mode_fsyncs_and_keeps_
 
 
 @pytest.mark.asyncio
-async def test_owc_push_remote_quotes_dest_dir_and_ssh_key_and_uses_protect_args(
+async def test_owc_push_remote_quotes_dest_dir_and_ssh_key_and_omits_s_flag(
     tmp_path: Path,
 ) -> None:
     src = tmp_path / "hex8_2p.npz"
@@ -106,9 +106,10 @@ async def test_owc_push_remote_quotes_dest_dir_and_ssh_key_and_uses_protect_args
     syntax_check = subprocess.run(["/bin/sh", "-n", "-c", mkdir_remote_cmd], capture_output=True)
     assert syntax_check.returncode == 0, syntax_check.stderr.decode(errors="replace")
 
-    # 2. rsync must pass -s and quote ssh key path with spaces inside -e
+    # 2. rsync must NOT pass -s/--protect-args (macOS openrsync rejects -s), and must quote ssh key
     rsync_cmd = seen_cmds[1]
-    assert "-s" in rsync_cmd
+    assert "-s" not in rsync_cmd
+    assert "--protect-args" not in rsync_cmd
     e_idx = rsync_cmd.index("-e")
     assert f"'{key_path}'" in rsync_cmd[e_idx + 1]
 
@@ -127,12 +128,36 @@ async def test_external_drive_sync_s3_methods_reap_on_timeout_and_cancellation(
         receive_npz=True,
         receive_models=True,
     )
+    default_cfg = ExternalDriveSyncConfig()
+    assert default_cfg.s3_sync_timeout == 21600
+    assert default_cfg.s3_sync_timeout > default_cfg.rsync_timeout
+
     daemon = ExternalDriveSyncDaemon(
-        config=ExternalDriveSyncConfig(rsync_timeout=5),
+        config=ExternalDriveSyncConfig(rsync_timeout=5, s3_sync_timeout=21600),
         storage_config=storage,
     )
 
     for method in (daemon._sync_npz_from_s3, daemon._sync_models_from_s3):
+        # Verify the generous s3_sync_timeout (not rsync_timeout) is passed
+        seen_timeouts: list[float | None] = []
+        ok_proc = AsyncMock()
+        ok_proc.returncode = 0
+        ok_proc.communicate = AsyncMock(return_value=(b"", b""))
+
+        async def record_timeout(proc, *, timeout=None, _seen=seen_timeouts, **_kwargs):
+            _seen.append(timeout)
+            return await proc.communicate()
+
+        with (
+            patch("asyncio.create_subprocess_exec", return_value=ok_proc),
+            patch(
+                "app.coordination.external_drive_sync.communicate_or_kill",
+                side_effect=record_timeout,
+            ),
+        ):
+            await method()
+        assert seen_timeouts == [21600]
+
         # Timeout must kill, await wait(), and increment sync_errors
         errors_before = daemon._sync_stats["sync_errors"]
         t_proc = AsyncMock()

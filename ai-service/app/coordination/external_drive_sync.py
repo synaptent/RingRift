@@ -74,8 +74,9 @@ class ExternalDriveSyncConfig:
     # Bandwidth limits (KB/s per node)
     bandwidth_limit_kbps: int = 50000  # 50 MB/s default
 
-    # Rsync options
+    # Rsync & S3 sync timeouts
     rsync_timeout: int = 600  # 10 min timeout per node
+    s3_sync_timeout: int = 21600  # 6 h timeout for full S3 model/training tree sync
     # Feb 2026: 5 → 1 to prevent OOM from parallel rsync processes
     max_concurrent_syncs: int = int(os.getenv("RINGRIFT_DRIVE_SYNC_MAX_CONCURRENT", "1"))
 
@@ -417,7 +418,7 @@ class ExternalDriveSyncDaemon(HandlerBase):
                 stderr=asyncio.subprocess.PIPE,
             )
             stdout, stderr = await communicate_or_kill(
-                proc, timeout=self.config.rsync_timeout
+                proc, timeout=self.config.s3_sync_timeout
             )
 
             if proc.returncode == 0:
@@ -461,7 +462,7 @@ class ExternalDriveSyncDaemon(HandlerBase):
                 stderr=asyncio.subprocess.PIPE,
             )
             stdout, stderr = await communicate_or_kill(
-                proc, timeout=self.config.rsync_timeout
+                proc, timeout=self.config.s3_sync_timeout
             )
 
             if proc.returncode == 0:
