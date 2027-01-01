@@ -35,6 +35,16 @@ describe('rematchChoice', () => {
     expect(rematchChoice(game)).toEqual({});
   });
 
+  it('plays joined sides from before leaving rings again by the rules of a new game', () => {
+    const before = { leaveRing: false, realMoves: false };
+    const game = { rulesOptions: rulesForNewGame('square8', 2, { edges: 'sides', ...before }) };
+    expect(game.rulesOptions).toMatchObject({ pointsTarget: 40 });
+    const next = rulesForNewGame('square8', 2, rematchChoice(game));
+    expect(next).toMatchObject({ pointsTarget: 54, leaveRing: 'either', realMoves: 'played' });
+    // Only who switched the rules off in the setup keeps them off.
+    expect(rulesForNewGame('square8', 2, rematchChoice(game, before))).toEqual(game.rulesOptions);
+  });
+
   it('drops a trial that the game did not have', () => {
     const game = { rulesOptions: rulesForNewGame('square8', 3) };
     expect(rematchChoice(game, { claimStacks: false })).toEqual({});
