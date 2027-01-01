@@ -32,6 +32,7 @@ from torch.utils.data import Dataset
 
 from app.ai.feature_versions import refuse_if_version_gets_lost
 from app.training.checked_games import add_option, refuse_unchecked_files
+from app.utils.file_utils import atomic_write
 from app.utils.numpy_utils import safe_load_npz
 
 logging.basicConfig(level=logging.INFO)
@@ -422,31 +423,33 @@ def main():
 
         if val_acc > best_val_acc:
             best_val_acc = val_acc
-            torch.save({
-                "model_state_dict": model.state_dict(),
-                "epoch": epoch,
-                "val_acc": val_acc,
-                "action_space_size": action_space_size,
-                "board_type": args.board_type,
-                "hidden_dim": args.hidden_dim,
-                "num_layers": args.num_layers,
-                "conv_type": args.conv_type,
-            }, output_dir / "gnn_policy_best.pt")
+            with atomic_write(output_dir / "gnn_policy_best.pt", mode="wb") as handle:
+                torch.save({
+                    "model_state_dict": model.state_dict(),
+                    "epoch": epoch,
+                    "val_acc": val_acc,
+                    "action_space_size": action_space_size,
+                    "board_type": args.board_type,
+                    "hidden_dim": args.hidden_dim,
+                    "num_layers": args.num_layers,
+                    "conv_type": args.conv_type,
+                }, handle)
             logger.info(f"  -> New best model saved (val_acc={val_acc:.4f})")
 
     logger.info(f"Training complete. Best val_acc: {best_val_acc:.4f}")
 
     # Save final model
-    torch.save({
-        "model_state_dict": model.state_dict(),
-        "epoch": args.epochs,
-        "val_acc": val_acc,
-        "action_space_size": action_space_size,
-        "board_type": args.board_type,
-        "hidden_dim": args.hidden_dim,
-        "num_layers": args.num_layers,
-        "conv_type": args.conv_type,
-    }, output_dir / "gnn_policy_final.pt")
+    with atomic_write(output_dir / "gnn_policy_final.pt", mode="wb") as handle:
+        torch.save({
+            "model_state_dict": model.state_dict(),
+            "epoch": args.epochs,
+            "val_acc": val_acc,
+            "action_space_size": action_space_size,
+            "board_type": args.board_type,
+            "hidden_dim": args.hidden_dim,
+            "num_layers": args.num_layers,
+            "conv_type": args.conv_type,
+        }, handle)
 
 
 if __name__ == "__main__":
