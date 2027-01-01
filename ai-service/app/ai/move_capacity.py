@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from typing import Any, TypeVar
 
+from .finished_trees import release_player
 from .search_gc import full_collections
 from .turn_budget import cancellation_signal
 
+logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
@@ -74,6 +77,31 @@ class MoveSlot:
         self.cache_keys: set[str] = set()
         self._workers = 0
         self._closed = False
+        self._released = False
+        self._deferred_releases: list[tuple[Any, Callable[[Any], None]]] = []
+
+    def defer_release(
+        self,
+        player: Any,
+        release: Callable[[Any], None] = release_player,
+    ) -> None:
+        """Release ``player`` once this slot is closed and all of its workers have exited."""
+        release_now = False
+        with self.owner._lock:
+            if self._released:
+                release_now = True
+            else:
+                self._deferred_releases.append((player, release))
+        if release_now:
+            self._run_deferred([(player, release)])
+
+    @staticmethod
+    def _run_deferred(items: list[tuple[Any, Callable[[Any], None]]]) -> None:
+        for player, release in items:
+            try:
+                release(player)
+            except Exception:
+                logger.exception("Deferred AI tree release failed")
 
     async def run(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         with cancellation_signal() as stop:
@@ -89,23 +117,32 @@ class MoveSlot:
                 stop.set()
                 raise
 
-    def _release_locked(self) -> None:
+    def _release_locked(self) -> list[tuple[Any, Callable[[Any], None]]]:
+        self._released = True
         self.owner._active.difference_update(self.keys)
         self.owner._requests -= 1
         full_collections.search_finished()
         if not self.owner._requests:
             self.owner._idle.set()
+        deferred, self._deferred_releases = self._deferred_releases, []
+        return deferred
 
     def _finished(self, _: Future[Any]) -> None:
+        deferred: list[tuple[Any, Callable[[Any], None]]] = []
         with self.owner._lock:
             self._workers -= 1
             if self._closed and not self._workers:
-                self._release_locked()
+                deferred = self._release_locked()
+        if deferred:
+            self._run_deferred(deferred)
 
     def close(self) -> None:
+        deferred: list[tuple[Any, Callable[[Any], None]]] = []
         with self.owner._lock:
             if self._closed:
                 return
             self._closed = True
             if not self._workers:
-                self._release_locked()
+                deferred = self._release_locked()
+        if deferred:
+            self._run_deferred(deferred)
