@@ -129,8 +129,6 @@ def request_bandwidth(host: str, mbps: float = 100.0, priority=None):
 def release_bandwidth(host: str) -> None:
     release_bandwidth_safe(host)
 
-import contextlib
-
 from scripts.lib.logging_config import setup_script_logging
 
 # Import robust transfer utilities for connection reset handling
@@ -150,6 +148,8 @@ except ImportError:
     TransferConfig = None
 
 logger = setup_script_logging("sync_models")
+
+LOCK_FILE = Path("/tmp/ringrift_sync_models.lock")
 
 # Storage provider/NFS-aware helpers (optional)
 try:
@@ -1358,12 +1358,11 @@ def main():
 
     # Singleton lock to prevent multiple instances from stacking up
     # (cron runs every 30 min, but sync can take longer with slow hosts)
-    lock_file = Path("/tmp/ringrift_sync_models.lock")
     lock_fd = None
     if not args.no_lock:
         import fcntl
         try:
-            lock_fd = open(lock_file, "w")
+            lock_fd = open(LOCK_FILE, "w")
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             lock_fd.write(str(os.getpid()))
             lock_fd.flush()
@@ -1378,10 +1377,10 @@ def main():
     finally:
         if lock_fd:
             import fcntl
+            # The file stays: if it were deleted, a process that has it open and one that
+            # makes a new file could both hold the lock.
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             lock_fd.close()
-            with contextlib.suppress(OSError):
-                lock_file.unlink()
 
 
 def _main_impl(args):

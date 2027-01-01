@@ -1165,8 +1165,17 @@ class TestEventEmission:
     @pytest.mark.asyncio
     async def test_emit_sync_completed_no_router(self, daemon):
         """Test _emit_sync_completed handles publish failures gracefully."""
-        with patch("app.coordination.event_router.publish", side_effect=RuntimeError("boom")):
-            await daemon._emit_sync_completed(games_synced=100, bytes_transferred=1000000)
+        with patch(
+            "app.coordination.event_router.publish",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("boom"),
+        ) as mock_publish:
+            result = await daemon._emit_sync_completed(
+                games_synced=100, bytes_transferred=1000000
+            )
+
+        assert result is None
+        mock_publish.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_emit_sync_failed(self, daemon):
@@ -1185,18 +1194,11 @@ class TestEventEmission:
 
     @pytest.mark.asyncio
     async def test_emit_sync_failed_handles_import_error(self, daemon):
-        """Test _emit_sync_failed handles import errors gracefully."""
-        # When the import fails, should not raise
-        with patch.object(
-            daemon,
-            "_emit_sync_failed",
-            side_effect=ImportError("No module named 'app.coordination.event_router'"),
-        ):
-            # Should not raise - we verify by ensuring the test completes
-            try:
-                await daemon._emit_sync_failed("Test error")
-            except ImportError:
-                pass  # Expected behavior - import failed
+        """Test _emit_sync_failed handles unavailable emit_data_sync_failed gracefully."""
+        with patch("app.coordination.event_router.emit_data_sync_failed", None):
+            result = await daemon._emit_sync_failed("Test error")
+
+        assert result is None
 
     @pytest.mark.asyncio
     async def test_emit_sync_verification_failed_uses_publish(self, daemon):

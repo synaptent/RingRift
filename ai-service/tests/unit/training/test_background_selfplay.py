@@ -127,9 +127,10 @@ class TestBackgroundSelfplayTask:
         assert code == -1
 
     def test_terminate_no_process(self):
-        """Test terminate does nothing when no process."""
+        """Test terminate does nothing when no process is attached."""
         task = BackgroundSelfplayTask(iteration=1)
-        task.terminate()  # Should not raise
+        assert task.terminate() is None
+        assert task.process is None
 
     def test_terminate_not_running(self):
         """Test terminate does nothing when process not running."""
@@ -547,12 +548,17 @@ class TestEventEmission:
                     mock_run.assert_called_once()
 
     def test_emit_selfplay_complete_import_error(self, manager):
-        """Test event emission handles ImportError gracefully."""
+        """Test event emission catches ImportError without attempting asyncio.run."""
         task = BackgroundSelfplayTask(iteration=1)
 
-        # This should not raise
-        with mock.patch.dict("sys.modules", {"app.coordination.selfplay_orchestrator": None}):
-            manager._emit_selfplay_complete(task, success=True, games_generated=50)
+        with (
+            mock.patch.dict("sys.modules", {"app.coordination.selfplay_orchestrator": None}),
+            mock.patch("asyncio.run") as mock_run,
+        ):
+            result = manager._emit_selfplay_complete(task, success=True, games_generated=50)
+
+        assert result is None
+        mock_run.assert_not_called()
 
 
 # =============================================================================

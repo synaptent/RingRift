@@ -698,8 +698,10 @@ class GossipProtocolMixin(GossipPersistenceMixin, GossipPartitionMixin, _GossipM
 
         # Track lock acquisition time for contention metrics
         start_time = time.time()
+        acquired = False
         try:
             await asyncio.wait_for(lock.acquire(), timeout=timeout)
+            acquired = True
             wait_time = time.time() - start_time
 
             # Record wait time for metrics
@@ -714,8 +716,14 @@ class GossipProtocolMixin(GossipPersistenceMixin, GossipPartitionMixin, _GossipM
 
             return True
         except asyncio.TimeoutError:
+            if acquired:
+                lock.release()
             self._log_warning(f"Per-peer lock timeout for {peer_id} after {timeout}s")
             return False
+        except BaseException:
+            if acquired:
+                lock.release()
+            raise
 
     def _get_sharded_lock(self, peer_id: str) -> asyncio.Lock:
         """Get the sharded lock for a peer based on peer_id hash.

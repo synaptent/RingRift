@@ -1033,10 +1033,9 @@ class TestTaskCoordinator:
         coordinator.emergency_stop()
         assert coordinator.get_state() == CoordinatorState.EMERGENCY
 
-    def test_can_spawn_when_running(self, coordinator):
+    def test_can_spawn_when_running(self, coordinator, monkeypatch):
         """Should allow spawning when running."""
-        # Wait for cooldown
-        time.sleep(coordinator.limits.spawn_cooldown_seconds + 0.1)
+        monkeypatch.setattr(coordinator.limits, "spawn_cooldown_seconds", 0)
 
         allowed, reason = coordinator.can_spawn_task(
             TaskType.SELFPLAY,
@@ -1091,9 +1090,10 @@ class TestTaskCoordinator:
         tasks = coordinator.get_tasks(task_type=TaskType.SELFPLAY)
         assert not any(t.task_id == task_id for t in tasks)
 
-    def test_node_limit_enforcement(self, coordinator):
+    def test_node_limit_enforcement(self, coordinator, monkeypatch):
         """Should enforce per-node limits."""
         coordinator.limits.max_selfplay_per_node = 3
+        monkeypatch.setattr(coordinator.limits, "spawn_cooldown_seconds", 0)
 
         # Register up to limit
         for i in range(3):
@@ -1102,8 +1102,6 @@ class TestTaskCoordinator:
                 TaskType.SELFPLAY,
                 "node-1",
             )
-            # Wait for cooldown
-            time.sleep(coordinator.limits.spawn_cooldown_seconds + 0.05)
 
         # Next should be denied
         allowed, reason = coordinator.can_spawn_task(

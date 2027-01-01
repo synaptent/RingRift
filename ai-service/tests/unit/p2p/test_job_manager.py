@@ -255,8 +255,12 @@ class TestDistributedSelfplay:
             jobs_lock=threading.Lock(),
         )
 
-        # Should return without error
-        await mgr.run_distributed_selfplay("nonexistent-job")
+        with patch.object(mgr, "run_local_selfplay", new_callable=AsyncMock) as mock_local:
+            result = await mgr.run_distributed_selfplay("nonexistent-job")
+
+        assert result is None
+        mock_local.assert_not_awaited()
+        assert mgr.active_jobs == {}
 
     @pytest.mark.asyncio
     async def test_run_local_selfplay_updates_progress(self):
@@ -312,7 +316,10 @@ class TestTournamentMethods:
             jobs_lock=threading.Lock(),
         )
 
-        await mgr.run_distributed_tournament("nonexistent-job")
+        result = await mgr.run_distributed_tournament("nonexistent-job")
+
+        assert result is None
+        assert mgr.active_jobs == {}
 
     @pytest.mark.asyncio
     async def test_run_distributed_tournament_completes(self):

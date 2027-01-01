@@ -200,7 +200,7 @@ class GauntletResultsDB:
         ts = timestamp or time.time()
         metadata_json = json.dumps(metadata) if metadata else None
 
-        with self._get_conn() as conn:
+        with self._get_conn() as conn, conn:
             # Insert match
             conn.execute("""
                 INSERT INTO gauntlet_matches
@@ -225,8 +225,6 @@ class GauntletResultsDB:
                     last_updated = excluded.last_updated
             """, (model_id, board_type, num_players, opponent,
                   wins + losses + draws, wins, losses, draws, ts))
-
-            conn.commit()
 
         logger.debug(f"Stored gauntlet result: {model_id} vs {opponent} = {wins}/{losses}/{draws}")
         return match_id

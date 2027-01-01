@@ -802,7 +802,16 @@ export function GameProvider({
             // invitation after the room disappeared or access was denied.
             disconnect();
           }
-          if (err.event === 'rematch_request') finishRematchRequest();
+          if (err.event === 'rematch_request') {
+            // A manual retry can overtake a slow failure from the first request.
+            if (
+              err.rematchRequestId !== undefined &&
+              err.rematchRequestId !== rematchRequestId.current
+            ) {
+              return;
+            }
+            finishRematchRequest();
+          }
           if (err.event === 'rematch_respond') {
             // The previous vote can fail after another invitation has arrived.
             const current = activeRematch.current;

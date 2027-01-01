@@ -467,12 +467,14 @@ class TestTriggerEloSyncAfterMatches:
 
     @pytest.mark.asyncio
     async def test_no_manager_returns_early(self):
-        """No manager returns without action."""
+        """No manager returns early without initializing pending-match counters."""
         handler = EloSyncHandlersTestClass(elo_sync_manager=None)
 
-        await handler._trigger_elo_sync_after_matches(5)
+        result = await handler._trigger_elo_sync_after_matches(5)
 
-        # Should not raise
+        assert result is None
+        assert not hasattr(handler, "_pending_sync_matches")
+        assert not hasattr(handler, "_last_elo_sync_trigger")
 
     @pytest.mark.asyncio
     async def test_accumulates_pending_matches(self, handler):
@@ -543,15 +545,18 @@ class TestTriggerEloSyncAfterMatches:
 
     @pytest.mark.asyncio
     async def test_handles_sync_exception(self, handler):
-        """Handles sync exception gracefully."""
+        """Handles sync exception gracefully without raising and resets pending counter."""
         handler._last_elo_sync_trigger = 0
         handler._pending_sync_matches = 9
         handler.elo_sync_manager.sync_with_cluster = AsyncMock(
             side_effect=Exception("Network error")
         )
 
-        # Should not raise
-        await handler._trigger_elo_sync_after_matches(1)
+        result = await handler._trigger_elo_sync_after_matches(1)
+
+        assert result is None
+        handler.elo_sync_manager.sync_with_cluster.assert_awaited_once()
+        assert handler._pending_sync_matches == 0
 
 
 # =============================================================================

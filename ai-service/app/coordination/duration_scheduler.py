@@ -480,13 +480,13 @@ class DurationScheduler:
         expected_end = start + expected_duration
 
         try:
-            conn.execute(
-                '''INSERT OR REPLACE INTO scheduled_tasks
-                   (task_id, task_type, host, scheduled_start, expected_end, priority, created_at, metadata)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                (task_id, task_type, host, start, expected_end, priority, now, json.dumps(metadata or {}))
-            )
-            conn.commit()
+            with conn:
+                conn.execute(
+                    '''INSERT OR REPLACE INTO scheduled_tasks
+                       (task_id, task_type, host, scheduled_start, expected_end, priority, created_at, metadata)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (task_id, task_type, host, start, expected_end, priority, now, json.dumps(metadata or {}))
+                )
             return True
         except sqlite3.Error as e:
             logger.error(f"Error scheduling task: {e}")

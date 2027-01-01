@@ -14,6 +14,7 @@ Features:
 - Supports canonical difficulty tiers (D1-D10)
 - Calculates Elo ratings from match results (deterministic replay for reporting)
 - Reports per-matchup win/loss/draw + Wilson intervals (decisive games)
+- Reports games that crashed in every attempt as errors, never as a win, loss or draw
 - Generates comprehensive strength reports
 - Fault-tolerant with automatic retry
 
@@ -229,6 +230,7 @@ class TournamentState:
     matches: list[MatchResult] = field(default_factory=list)
     tier_stats: dict[str, TierStats] = field(default_factory=dict)
     completed_matchups: list[tuple[str, str]] = field(default_factory=list)
+    errors: dict[str, int] = field(default_factory=dict)  # Games that crashed in every attempt, by matchup
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -243,6 +245,7 @@ class TournamentState:
             "matches": [m.to_dict() for m in self.matches],
             "tier_stats": {k: v.to_dict() for k, v in self.tier_stats.items()},
             "completed_matchups": self.completed_matchups,
+            "errors": dict(self.errors),
         }
 
     @classmethod
@@ -257,6 +260,7 @@ class TournamentState:
             think_time_scale=float(data.get("think_time_scale", 1.0)),
             nn_model_id=data.get("nn_model_id"),
             completed_matchups=[tuple(m) for m in data.get("completed_matchups", [])],
+            errors=dict(data.get("errors", {})),
         )
         state.matches = [
             MatchResult(**m) for m in data.get("matches", [])
@@ -514,7 +518,10 @@ def run_single_game(
 
     Winner is reported as 1 if tier_a won, 2 if tier_b won, None for filler/draw.
 
+    A game that crashes has no result: the error is raised and nothing of the game is stored.
+
     Args:
+        fail_fast: Has no effect on a single game, which raises its errors either way.
         record_training_data: If True, capture full game history for training export.
         record_replay_db: If True, record canonical replay data to GameReplayDB.
     """
@@ -610,7 +617,6 @@ def run_single_game(
     board_type_value = board_type.value if hasattr(board_type, "value") else str(board_type)
 
     move_count = 0
-    winner_override: int | None = None
 
     duration = 0.0
     actual_winner: int | None = None
@@ -634,61 +640,51 @@ def run_single_game(
             current_ai = ai_map.get(current_player)
 
             if current_ai is None:
-                logger.error(f"No AI for player {current_player}")
-                break
+                raise RuntimeError(f"No AI for player {current_player}")
 
-            try:
-                move = current_ai.select_move(state)
-                if move is None:
-                    requirement = GameEngine.get_phase_requirement(state, current_player)
-                    if requirement is not None:
-                        move = GameEngine.synthesize_bookkeeping_move(requirement, state)
+            move = current_ai.select_move(state)
+            if move is None:
+                requirement = GameEngine.get_phase_requirement(state, current_player)
+                if requirement is not None:
+                    move = GameEngine.synthesize_bookkeeping_move(requirement, state)
 
-                if move is None:
-                    # Current player cannot move - they lose, pick another winner
-                    # For simplicity in multiplayer, just use tiebreak
-                    winner_override = _tiebreak_winner(state)
-                    break
-
-                # Record move for training data if requested
-                if record_training_data and move is not None:
-                    try:
-                        if hasattr(move, "model_dump"):
-                            move_record = move.model_dump(mode="json")
-                        elif hasattr(move, "dict"):
-                            raw = move.dict()
-                            move_record = json.loads(json.dumps(raw, cls=GameRecordEncoder))
-                        else:
-                            move_record = {"raw": str(move)}
-                        move_history_list.append(move_record)
-                    except (TypeError, AttributeError, json.JSONDecodeError):
-                        pass
-
-                state_before = state
-                state = engine.apply_move(state, move, trace_mode=True)
-                move_count += 1
-                recorded_move_types.append(move.type.value)
-                stored_game.add_move(
-                    move,
-                    state_after=state,
-                    state_before=state_before,
-                    available_moves_count=None,
+            if move is None:
+                # The rules give the player of an active game a move or a bookkeeping move,
+                # so this is a fault of the AI or the engine and not a lost game.
+                raise RuntimeError(
+                    f"{type(current_ai).__name__} returned no move for player {current_player} "
+                    f"in phase {state.current_phase.value}, which requires one"
                 )
-            except Exception as e:
-                if fail_fast:
-                    raise
-                logger.warning(f"Error in game {game_id}: {e}")
-                winner_override = _tiebreak_winner(state)
-                break
+
+            # Record move for training data if requested
+            if record_training_data:
+                try:
+                    if hasattr(move, "model_dump"):
+                        move_record = move.model_dump(mode="json")
+                    elif hasattr(move, "dict"):
+                        raw = move.dict()
+                        move_record = json.loads(json.dumps(raw, cls=GameRecordEncoder))
+                    else:
+                        move_record = {"raw": str(move)}
+                    move_history_list.append(move_record)
+                except (TypeError, AttributeError, json.JSONDecodeError):
+                    pass
+
+            state_before = state
+            state = engine.apply_move(state, move, trace_mode=True)
+            move_count += 1
+            recorded_move_types.append(move.type.value)
+            stored_game.add_move(
+                move,
+                state_after=state,
+                state_before=state_before,
+                available_moves_count=None,
+            )
 
         duration = time.time() - start_time
 
         # Determine the actual winner player number
-        actual_winner = winner_override
-        if actual_winner is None and state.winner is not None:
-            actual_winner = int(state.winner)
-        if actual_winner is None:
-            actual_winner = _tiebreak_winner(state)
+        actual_winner = int(state.winner) if state.winner is not None else _tiebreak_winner(state)
 
         # Convert to tier winner (1=tier_a, 2=tier_b, None=filler/draw)
         if actual_winner == 1:
@@ -795,6 +791,10 @@ def run_single_game(
 # ============================================================================
 # Distributed Tournament Runner
 # ============================================================================
+
+def _matchup_key(tier_a: str, tier_b: str) -> str:
+    return f"{tier_a}_vs_{tier_b}"
+
 
 class DistributedTournament:
     """Orchestrates distributed AI strength evaluation tournament."""
@@ -965,6 +965,10 @@ class DistributedTournament:
             (tier_a, tier_b, self.state.base_seed, self.board_type.value)
         ) & 0xFFFFFFFF
 
+        # A resumed tournament plays an unfinished matchup again from its first game
+        matchup = _matchup_key(tier_a, tier_b)
+        self.state.errors.pop(matchup, None)
+
         for game_idx in range(self.games_per_matchup):
             if game_idx % 2 == 0:
                 actual_a, actual_b = tier_a, tier_b
@@ -1005,6 +1009,7 @@ class DistributedTournament:
                         time.sleep(delay)
                     else:
                         logger.error(f"Game {game_idx} failed after {self.game_retries} attempts: {e}")
+                        self.state.errors[matchup] = self.state.errors.get(matchup, 0) + 1
                         if self.fail_fast:
                             raise
 
@@ -1125,7 +1130,8 @@ class DistributedTournament:
                             draws = sum(1 for r in results if r.winner is None)
                             logger.info(
                                 f"Completed {completed}/{total_matchups}: "
-                                f"{tier_a} vs {tier_b} = {wins_a}-{wins_b}-{draws}"
+                                f"{tier_a} vs {tier_b} = {wins_a}-{wins_b}-{draws}, "
+                                f"{self.state.errors.get(_matchup_key(tier_a, tier_b), 0)} errors"
                             )
 
                             if completed % 5 == 0:
@@ -1178,6 +1184,7 @@ class DistributedTournament:
     def generate_report(self, duration: float) -> dict[str, Any]:
         tiers = list(self.tiers)
         matches = list(self.state.matches)
+        errors = dict(self.state.errors)
 
         def _canonical_match_key(result: MatchResult) -> tuple[str, str, int | None]:
             """Return ordered matchup key and winner in that orientation."""
@@ -1326,6 +1333,7 @@ class DistributedTournament:
                         "wins_a": wins_a,
                         "wins_b": wins_b,
                         "draws": draws,
+                        "errors": errors.get(_matchup_key(tier_a, tier_b), 0),
                         "decisive_games": decisive,
                         "decisive_win_rate_b": round(win_rate_b, 4),
                         "decisive_wilson_ci_b": [ci_low, ci_high],
@@ -1374,6 +1382,7 @@ class DistributedTournament:
             },
             "summary": {
                 "total_games": total_games,
+                "errors": sum(errors.values()),
                 "total_matchups": len(self.all_matchups),
                 "avg_game_length": round(avg_game_length, 1),
                 "avg_game_duration_sec": round(avg_game_duration, 3),
@@ -1766,6 +1775,7 @@ def main() -> None:
     print("TOURNAMENT RESULTS")
     print("=" * 60)
     print(f"\nTotal games: {report['summary']['total_games']}")
+    print(f"Errors (crashed games, not counted above): {report['summary']['errors']}")
     print(f"Duration: {report['duration_sec']:.1f} seconds")
     print("\nRANKINGS BY ELO:")
     print("-" * 50)
