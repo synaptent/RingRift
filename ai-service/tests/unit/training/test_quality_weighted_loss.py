@@ -481,15 +481,29 @@ class TestRankingLossFromQuality:
         assert loss.item() >= 0
 
     def test_gradient_flow(self):
-        """Gradients flow through the loss."""
-        policy_log_probs = torch.log(
-            torch.softmax(torch.randn(5, 10, requires_grad=True), dim=1)
+        """Gradients flow through the ranking loss back to the leaf logits."""
+        # Low-quality samples have peaked logits while high-quality samples are uniform,
+        # ensuring non-zero ranking violations and finite non-zero gradients.
+        logits = torch.tensor(
+            [
+                [0.0, 0.0, 0.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+            dtype=torch.float32,
+            requires_grad=True,
         )
-        quality_scores = torch.rand(5)
+        policy_log_probs = torch.log_softmax(logits, dim=1)
+        quality_scores = torch.tensor([0.95, 0.1, 0.9, 0.15])
 
         loss = ranking_loss_from_quality(policy_log_probs, quality_scores)
         loss.backward()
-        # Note: gradients may be None if loss is 0 (no violations)
+
+        assert loss.item() > 0.0
+        assert logits.grad is not None
+        assert torch.isfinite(logits.grad).all()
+        assert logits.grad.abs().sum().item() > 0.0
 
 
 # ==============================================================================

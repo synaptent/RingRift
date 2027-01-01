@@ -298,8 +298,8 @@ class TestValidatePolicyTargets:
         """Test validation passes for normalized targets."""
         targets = torch.softmax(torch.randn(batch_size, policy_size), dim=1)
         valid_mask = torch.ones(batch_size, dtype=torch.bool)
-        # Should not raise
-        validate_policy_targets(targets, valid_mask, batch_idx=0)
+        result = validate_policy_targets(targets, valid_mask, batch_idx=0)
+        assert result is None
 
     def test_severely_denormalized_raises(self, batch_size, policy_size):
         """Test validation raises for severely denormalized targets."""
