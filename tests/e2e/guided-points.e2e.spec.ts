@@ -226,6 +226,30 @@ test('a guest can see how the computer passed 48 points and start over', async (
   await page.setViewportSize({ width: 640, height: 320 });
   await expectScore();
   await expect(result.getByRole('button', { name: 'Review game' })).toBeInViewport({ ratio: 1 });
+  // At standard text size the replay board and the whole last step fit together.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '100%';
+  });
+  await page.setViewportSize({ width: 568, height: 320 });
+  await result.getByRole('button', { name: 'Review game' }).tap();
+  const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+  const forward = review.getByRole('button', { name: 'Step forward', exact: true });
+  // The landing, no line and no territory are separate recorded actions.
+  for (let i = 0; i < 3; i++) await forward.tap();
+  const step = review.getByTestId('review-step');
+  await expect(step).toContainText(explanation);
+  await expect(step).toBeInViewport({ ratio: 1 });
+  await expect(review.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+  // At double text the board still fits. The explanation needs a scroll.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
+  await review.getByRole('button', { name: 'Jump to start' }).tap();
+  for (let i = 0; i < 3; i++) await forward.tap();
+  await expect(review.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+  await expect(step).toBeInViewport();
+  await expect(step).toContainText(explanation);
+  await review.getByRole('button', { name: 'Back to result' }).tap();
   await page.setViewportSize({ width: 320, height: 480 });
   await result.getByRole('button', { name: 'See the board' }).tap();
   const guide = page.getByTestId('turn-guide');

@@ -45,6 +45,36 @@ describe('HistoryPlaybackPanel', () => {
       expect(screen.getByRole('slider', { name: 'Move scrubber' })).toHaveFocus();
     });
 
+    it.each([
+      ['Step forward', 9, 10, 1, 1],
+      ['Step back', 1, 0, 1, 1],
+      ['Step forward', 5, 6, 1, 0],
+      ['Step back', 5, 4, 1, 0],
+      ['Step forward', 9, 10, 0, 0],
+      ['Step back', 1, 0, 0, 0],
+    ] as const)(
+      'reveals a review endpoint only after a pointer step (%s from %i to %i, detail %i)',
+      (label, from, to, detail, reveals) => {
+        const reveal = jest.fn();
+        const frame = (index: number) => (
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            reviewOnly
+            currentMoveIndex={index}
+            onPointerJump={reveal}
+          />
+        );
+        const { rerender } = render(frame(from));
+        const button = screen.getByLabelText(label);
+        button.focus();
+        fireEvent.click(button, { detail });
+        expect(reveal).not.toHaveBeenCalled();
+        rerender(frame(to));
+        expect(reveal).toHaveBeenCalledTimes(reveals);
+        if (to === 0 || to === 10) expect(screen.getByLabelText('Move scrubber')).toHaveFocus();
+      }
+    );
+
     it('keeps keyboard control when the return button disappears', () => {
       const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
       const back = screen.getByRole('button', { name: 'Back to the game' });

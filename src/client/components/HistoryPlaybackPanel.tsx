@@ -186,25 +186,33 @@ export function HistoryPlaybackPanel({
     );
   }, [isPlaying, canAdvance, currentMoveIndex, playbackSpeed]);
 
-  const handleStepBack = useCallback(() => {
-    if (currentMoveIndex > 0) {
-      if (!isViewingHistory) {
-        onEnterHistoryView();
+  const handleStepBack = useCallback(
+    (event?: MouseEvent) => {
+      if (currentMoveIndex > 0) {
+        pointerJump.current = !!event?.detail && currentMoveIndex === 1;
+        if (!isViewingHistory) {
+          onEnterHistoryView();
+        }
+        setIsPlaying(false);
+        onMoveIndexChange(currentMoveIndex - 1);
       }
-      setIsPlaying(false);
-      onMoveIndexChange(currentMoveIndex - 1);
-    }
-  }, [currentMoveIndex, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+    },
+    [currentMoveIndex, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
+  );
 
-  const handleStepForward = useCallback(() => {
-    if (currentMoveIndex < totalMoves) {
-      if (!isViewingHistory) {
-        onEnterHistoryView();
+  const handleStepForward = useCallback(
+    (event?: MouseEvent) => {
+      if (currentMoveIndex < totalMoves) {
+        pointerJump.current = !!event?.detail && currentMoveIndex === totalMoves - 1;
+        if (!isViewingHistory) {
+          onEnterHistoryView();
+        }
+        setIsPlaying(false);
+        onMoveIndexChange(currentMoveIndex + 1);
       }
-      setIsPlaying(false);
-      onMoveIndexChange(currentMoveIndex + 1);
-    }
-  }, [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+    },
+    [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
+  );
 
   const handlePlayPause = useCallback(() => {
     if (!reviewOnly && currentMoveIndex >= totalMoves && isViewingHistory) {
