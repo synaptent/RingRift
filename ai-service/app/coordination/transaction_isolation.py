@@ -206,11 +206,11 @@ class TransactionIsolation(SingletonMixin):
             except Exception as e:
                 logger.error(f"Failed to rollback transaction {transaction_id}: {e}")
                 # Mark as failed
-                conn.execute(
-                    "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
-                    (TransactionState.FAILED.value, datetime.now().isoformat(), transaction_id)
-                )
-                conn.commit()
+                with conn:
+                    conn.execute(
+                        "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
+                        (TransactionState.FAILED.value, datetime.now().isoformat(), transaction_id)
+                    )
 
     def begin_transaction(
         self,
@@ -234,23 +234,23 @@ class TransactionIsolation(SingletonMixin):
             conn = self._get_conn()
             now = datetime.now().isoformat()
 
-            cursor = conn.execute(
-                """
-                INSERT INTO transactions (source_host, dest_host, merge_type, state,
-                                         created_at, updated_at, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    source_host,
-                    dest_host,
-                    merge_type,
-                    TransactionState.PENDING.value,
-                    now,
-                    now,
-                    json.dumps(metadata or {}),
+            with conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO transactions (source_host, dest_host, merge_type, state,
+                                             created_at, updated_at, metadata)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        source_host,
+                        dest_host,
+                        merge_type,
+                        TransactionState.PENDING.value,
+                        now,
+                        now,
+                        json.dumps(metadata or {}),
+                    )
                 )
-            )
-            conn.commit()
 
             transaction_id = cursor.lastrowid
             if transaction_id is None:
@@ -336,23 +336,23 @@ class TransactionIsolation(SingletonMixin):
                 atomic_copy(Path(dest_path), Path(backup_path))
                 checksum_before = self._compute_checksum(dest_path)
 
-            cursor = conn.execute(
-                """
-                INSERT INTO operations (transaction_id, operation_type, source_path,
-                                        dest_path, backup_path, checksum_before, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    transaction_id,
-                    operation_type,
-                    source_path,
-                    dest_path,
-                    backup_path,
-                    checksum_before,
-                    now,
+            with conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO operations (transaction_id, operation_type, source_path,
+                                            dest_path, backup_path, checksum_before, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        transaction_id,
+                        operation_type,
+                        source_path,
+                        dest_path,
+                        backup_path,
+                        checksum_before,
+                        now,
+                    )
                 )
-            )
-            conn.commit()
 
             operation_id = cursor.lastrowid
             if operation_id is None:
@@ -397,15 +397,15 @@ class TransactionIsolation(SingletonMixin):
                 if row and Path(row["dest_path"]).exists():
                     checksum_after = self._compute_checksum(row["dest_path"])
 
-            conn.execute(
-                """
-                UPDATE operations
-                SET completed_at = ?, checksum_after = ?
-                WHERE operation_id = ? AND transaction_id = ?
-                """,
-                (now, checksum_after, operation_id, transaction_id)
-            )
-            conn.commit()
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE operations
+                    SET completed_at = ?, checksum_after = ?
+                    WHERE operation_id = ? AND transaction_id = ?
+                    """,
+                    (now, checksum_after, operation_id, transaction_id)
+                )
 
     def prepare_commit(self, transaction_id: int) -> bool:
         """Prepare transaction for commit (validation phase).
@@ -420,11 +420,11 @@ class TransactionIsolation(SingletonMixin):
             conn = self._get_conn()
 
             # Update state to preparing
-            conn.execute(
-                "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
-                (TransactionState.PREPARING.value, datetime.now().isoformat(), transaction_id)
-            )
-            conn.commit()
+            with conn:
+                conn.execute(
+                    "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
+                    (TransactionState.PREPARING.value, datetime.now().isoformat(), transaction_id)
+                )
 
             # Verify all operations completed
             cursor = conn.execute(
@@ -490,11 +490,11 @@ class TransactionIsolation(SingletonMixin):
                 )
 
             # Update state to committing
-            conn.execute(
-                "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
-                (TransactionState.COMMITTING.value, now, transaction_id)
-            )
-            conn.commit()
+            with conn:
+                conn.execute(
+                    "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
+                    (TransactionState.COMMITTING.value, now, transaction_id)
+                )
 
             try:
                 # Clean up backups since we're committing
@@ -508,15 +508,15 @@ class TransactionIsolation(SingletonMixin):
                     wal_path.unlink()
 
                 # Mark as committed
-                conn.execute(
-                    """
-                    UPDATE transactions
-                    SET state = ?, updated_at = ?, committed_at = ?
-                    WHERE transaction_id = ?
-                    """,
-                    (TransactionState.COMMITTED.value, now, now, transaction_id)
-                )
-                conn.commit()
+                with conn:
+                    conn.execute(
+                        """
+                        UPDATE transactions
+                        SET state = ?, updated_at = ?, committed_at = ?
+                        WHERE transaction_id = ?
+                        """,
+                        (TransactionState.COMMITTED.value, now, now, transaction_id)
+                    )
 
                 # Remove from active transactions
                 self._active_transactions.pop(transaction_id, None)
@@ -548,11 +548,11 @@ class TransactionIsolation(SingletonMixin):
         now = datetime.now().isoformat()
 
         # Update state to rolling back
-        conn.execute(
-            "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
-            (TransactionState.ROLLING_BACK.value, now, transaction_id)
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
+                (TransactionState.ROLLING_BACK.value, now, transaction_id)
+            )
 
         try:
             # Restore backups in reverse order
@@ -592,11 +592,11 @@ class TransactionIsolation(SingletonMixin):
                 wal_path.unlink()
 
             # Mark as rolled back
-            conn.execute(
-                "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
-                (TransactionState.ROLLED_BACK.value, now, transaction_id)
-            )
-            conn.commit()
+            with conn:
+                conn.execute(
+                    "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
+                    (TransactionState.ROLLED_BACK.value, now, transaction_id)
+                )
 
             # Remove from active transactions
             self._active_transactions.pop(transaction_id, None)
@@ -606,11 +606,11 @@ class TransactionIsolation(SingletonMixin):
 
         except Exception as e:
             logger.error(f"Failed to rollback transaction {transaction_id}: {e}")
-            conn.execute(
-                "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
-                (TransactionState.FAILED.value, now, transaction_id)
-            )
-            conn.commit()
+            with conn:
+                conn.execute(
+                    "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
+                    (TransactionState.FAILED.value, now, transaction_id)
+                )
             return False
 
     @contextmanager
@@ -733,38 +733,38 @@ class TransactionIsolation(SingletonMixin):
         cutoff = datetime.now().timestamp() - (max_age_days * 86400)
         cutoff_iso = datetime.fromtimestamp(cutoff).isoformat()
 
-        # Delete old operations first
-        conn.execute(
-            """
-            DELETE FROM operations
-            WHERE transaction_id IN (
-                SELECT transaction_id FROM transactions
+        with conn:
+            # Delete old operations first
+            conn.execute(
+                """
+                DELETE FROM operations
+                WHERE transaction_id IN (
+                    SELECT transaction_id FROM transactions
+                    WHERE state IN (?, ?, ?) AND created_at < ?
+                )
+                """,
+                (
+                    TransactionState.COMMITTED.value,
+                    TransactionState.ROLLED_BACK.value,
+                    TransactionState.FAILED.value,
+                    cutoff_iso,
+                )
+            )
+
+            # Delete old transactions
+            cursor = conn.execute(
+                """
+                DELETE FROM transactions
                 WHERE state IN (?, ?, ?) AND created_at < ?
+                """,
+                (
+                    TransactionState.COMMITTED.value,
+                    TransactionState.ROLLED_BACK.value,
+                    TransactionState.FAILED.value,
+                    cutoff_iso,
+                )
             )
-            """,
-            (
-                TransactionState.COMMITTED.value,
-                TransactionState.ROLLED_BACK.value,
-                TransactionState.FAILED.value,
-                cutoff_iso,
-            )
-        )
 
-        # Delete old transactions
-        cursor = conn.execute(
-            """
-            DELETE FROM transactions
-            WHERE state IN (?, ?, ?) AND created_at < ?
-            """,
-            (
-                TransactionState.COMMITTED.value,
-                TransactionState.ROLLED_BACK.value,
-                TransactionState.FAILED.value,
-                cutoff_iso,
-            )
-        )
-
-        conn.commit()
         count = cursor.rowcount
 
         if count > 0:
