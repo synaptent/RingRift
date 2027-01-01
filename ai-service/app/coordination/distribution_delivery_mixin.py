@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shlex
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,7 @@ from app.coordination.distribution_shared import (
     get_adaptive_timeout,
 )
 from app.utils.async_utils import communicate_or_kill
+from app.utils.remote_database import quote_remote_path
 
 logger = logging.getLogger(__name__)
 
@@ -425,15 +428,17 @@ class DistributionDeliveryMixin:
                     # December 28, 2025: Discover remote path for this node
                     remote_path = await self._discover_remote_path(host)
 
-                    # Build symlink commands with discovered path
+                    # Build atomic symlink swap commands with safe quoting
+                    models_dir_remote = quote_remote_path(f"{remote_path.rstrip('/')}/models")
                     symlink_cmds = []
                     for canonical_name, symlink_name in symlink_info:
-                        # Create relative symlink in models directory
-                        # rm -f to avoid "file exists" errors, -sf for force symlink
+                        tmp_name = f".{symlink_name}.{uuid.uuid4().hex[:8]}.tmp"
+                        quoted_tmp = shlex.quote(tmp_name)
                         symlink_cmds.append(
-                            f"cd {remote_path}/models && "
-                            f"rm -f {symlink_name} && "
-                            f"ln -sf {canonical_name} {symlink_name}"
+                            f"cd {models_dir_remote} && "
+                            f"ln -sfn {shlex.quote(canonical_name)} {quoted_tmp} && "
+                            f"(mv -f {quoted_tmp} {shlex.quote(symlink_name)} || "
+                            f"{{ rm -f {quoted_tmp}; false; }})"
                         )
 
                     combined_cmd = " && ".join(symlink_cmds)
