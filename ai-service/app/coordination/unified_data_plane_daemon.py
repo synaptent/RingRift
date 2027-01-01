@@ -45,12 +45,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
 import socket
 import sqlite3
 import tempfile
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -67,43 +66,6 @@ from app.coordination.sync_planner_v2 import (
     SyncPriority,
     get_sync_planner,
 )
-from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
-
-_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
-
-
-def _has_nonempty_wal_or_journal(db_path: Path) -> bool:
-    if db_path.suffix.lower() != ".db":
-        return False
-    for suffix in ("-wal", "-journal"):
-        try:
-            if db_path.with_name(f"{db_path.name}{suffix}").stat().st_size > 0:
-                return True
-        except OSError:
-            pass
-    return False
-
-
-def _build_sqlite_snapshot(source: Path, destination: Path) -> int:
-    required_bytes = source.stat().st_size + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
-    for suffix in ("-wal", "-journal"):
-        try:
-            required_bytes += source.with_name(f"{source.name}{suffix}").stat().st_size
-        except OSError:
-            pass
-    free_bytes = shutil.disk_usage(destination.parent).free
-    if free_bytes < required_bytes:
-        raise OSError(
-            f"Insufficient temp space for snapshot of {source.name}: "
-            f"{free_bytes} bytes free, need at least {required_bytes}"
-        )
-    destination.touch(mode=0o600)
-    with (
-        closing(open_readonly_sqlite(source, recover_hot_journal=True)) as src_conn,
-        closing(sqlite3.connect(str(destination))) as dst_conn,
-    ):
-        write_sqlite_snapshot(src_conn, dst_conn)
-    return destination.stat().st_size
 from app.coordination.transport_manager import (
     TransportManager,
     Transport,
@@ -121,6 +83,10 @@ from app.coordination.handler_base import HandlerBase
 from app.core.async_context import fire_and_forget
 from app.config.cluster_auth import cluster_auth_headers
 from app.config.s3_switch import s3_enabled
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    write_sqlite_snapshot_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -913,14 +879,14 @@ class UnifiedDataPlaneDaemon(HandlerBase, CoordinatorProtocol):
                 with ExitStack() as stack:
                     upload_path = local_path
                     uploaded_size = entry.size_bytes
-                    if _has_nonempty_wal_or_journal(local_path):
+                    if has_nonempty_sqlite_journal(local_path):
                         tmp_dir = stack.enter_context(
                             tempfile.TemporaryDirectory(prefix="udp-s3-snap-")
                         )
                         upload_path = Path(tmp_dir) / local_path.name
                         try:
                             uploaded_size = await asyncio.to_thread(
-                                _build_sqlite_snapshot, local_path, upload_path
+                                write_sqlite_snapshot_file, local_path, upload_path
                             )
                         except (sqlite3.Error, OSError) as e:
                             logger.warning(

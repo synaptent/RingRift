@@ -4,6 +4,7 @@ fail-closed/quoted/staged S3 & base64 transfers in TransportManager.
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -191,7 +192,10 @@ async def test_transfer_s3_quotes_paths_and_stages_remote_download_atomically(
 
 
 @pytest.mark.asyncio
-async def test_transfer_base64_quotes_paths_and_stages_remote_write_atomically() -> None:
+async def test_transfer_base64_quotes_paths_and_verifies_size_on_missing_and_cutoff_source(
+    tmp_path: Path,
+) -> None:
+    """_transfer_base64 must reject missing or cut-off sources without overwriting target."""
     manager = TransportManager()
     recorded_shell_cmds: list[str] = []
 
@@ -203,18 +207,61 @@ async def test_transfer_base64_quotes_paths_and_stages_remote_write_atomically()
         recorded_shell_cmds.append(cmd)
         return mock_proc
 
+    src_path = tmp_path / "src dir" / "a b.npz"
+    src_path.parent.mkdir(parents=True)
+    src_payload = b"valid-payload-" * 32
+    src_path.write_bytes(src_payload)
+
+    dst_path = tmp_path / "dst dir" / "a b.npz"
+    dst_path.parent.mkdir(parents=True)
+    original_dst = b"EXISTING_GOOD_TARGET_DATA"
+    dst_path.write_bytes(original_dst)
+
+    def _extract_remote_commands(shell_cmd: str) -> tuple[str, str]:
+        tokens = shlex.split(shell_cmd)
+        pipe_idx = tokens.index("|")
+        return tokens[pipe_idx - 1], tokens[-1]
+
+    # 1. Missing source must fail and leave existing target intact with no leftover temp file
+    missing_src = tmp_path / "src dir" / "does_not_exist.npz"
     with (
         patch.object(manager, "_get_ssh_target", return_value="ubuntu@10.0.0.1"),
         patch("asyncio.create_subprocess_shell", side_effect=fake_shell),
     ):
-        res = await manager._transfer_base64(
-            "node-1", "node-2", "/data/a b.npz", "/dest/a b.npz"
-        )
+        await manager._transfer_base64("node-1", "node-2", str(missing_src), str(dst_path))
+    remote_src_missing, remote_dst_missing = _extract_remote_commands(recorded_shell_cmds[-1])
+    proc_missing = subprocess.run(
+        f"/bin/sh -c {shlex.quote(remote_src_missing)} | /bin/sh -c {shlex.quote(remote_dst_missing)}",
+        shell=True,
+        capture_output=True,
+    )
+    assert proc_missing.returncode != 0
+    assert dst_path.read_bytes() == original_dst
+    assert list(dst_path.parent.iterdir()) == [dst_path]
 
-    assert res.success is True
-    assert len(recorded_shell_cmds) == 1
-    cmd = recorded_shell_cmds[0]
-    assert "mv -f " in cmd
-    assert ".tmp." in cmd
-    assert "a b.npz" in cmd
-    assert "> /dest/a b.npz" not in cmd
+    # 2. Cut-off source (truncated stream shorter than declared size) must fail and preserve target
+    with (
+        patch.object(manager, "_get_ssh_target", return_value="ubuntu@10.0.0.1"),
+        patch("asyncio.create_subprocess_shell", side_effect=fake_shell),
+    ):
+        await manager._transfer_base64("node-1", "node-2", str(src_path), str(dst_path))
+    remote_src_ok, remote_dst_ok = _extract_remote_commands(recorded_shell_cmds[-1])
+    cutoff_src = f"printf '%d\\n' {len(src_payload)}; printf 'cut' | base64"
+    proc_cutoff = subprocess.run(
+        f"/bin/sh -c {shlex.quote(cutoff_src)} | /bin/sh -c {shlex.quote(remote_dst_ok)}",
+        shell=True,
+        capture_output=True,
+    )
+    assert proc_cutoff.returncode != 0
+    assert dst_path.read_bytes() == original_dst
+    assert list(dst_path.parent.iterdir()) == [dst_path]
+
+    # 3. Full valid source succeeds and atomically replaces target
+    proc_ok = subprocess.run(
+        f"/bin/sh -c {shlex.quote(remote_src_ok)} | /bin/sh -c {shlex.quote(remote_dst_ok)}",
+        shell=True,
+        capture_output=True,
+    )
+    assert proc_ok.returncode == 0
+    assert dst_path.read_bytes() == src_payload
+    assert list(dst_path.parent.iterdir()) == [dst_path]

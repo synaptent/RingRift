@@ -820,15 +820,26 @@ class TransportManager:
 
         target_dir = str(Path(target_path).parent)
         staged_path = f"{target_path}.tmp.{uuid.uuid4().hex[:8]}"
-        remote_src = f"cat {shlex.quote(source_path)} | base64"
+        q_source = shlex.quote(source_path)
+        q_staged = shlex.quote(staged_path)
+        q_target = shlex.quote(target_path)
+        # Prefix the base64 stream with the exact source byte count so a missing
+        # or cut-off source never replaces target_path with an empty/partial file.
+        remote_src = (
+            f"f={q_source}; [ -f \"$f\" ] || exit 1; "
+            "wc -c < \"$f\" | tr -d '[:space:]'; printf '\\n'; base64 < \"$f\""
+        )
         remote_dst = (
             f"mkdir -p {shlex.quote(target_dir)} && "
-            f"(base64 -d > {shlex.quote(staged_path)} && "
-            f"mv -f {shlex.quote(staged_path)} {shlex.quote(target_path)} "
-            f"|| {{ rm -f {shlex.quote(staged_path)}; exit 1; }})"
+            "{ IFS= read -r sz && [ -n \"$sz\" ] && "
+            "case \"$sz\" in *[!0-9]*) false;; esac && "
+            f"base64 -d > {q_staged} && "
+            f"actual=$(wc -c < {q_staged} | tr -d '[:space:]') && "
+            f"[ \"$actual\" = \"$sz\" ] && mv -f {q_staged} {q_target}; }} "
+            f"|| {{ rm -f {q_staged}; exit 1; }}"
         )
 
-        # Pipe: cat on source | base64 | ssh target | base64 -d > staged && mv -f staged target
+        # Pipe: size + base64 on source | ssh target | verify decoded size && mv -f staged target
         cmd = (
             f"ssh {q_opts} -i {q_key} {q_src_host} {shlex.quote(remote_src)} | "
             f"ssh {q_opts} -i {q_key} {q_dst_host} {shlex.quote(remote_dst)}"
