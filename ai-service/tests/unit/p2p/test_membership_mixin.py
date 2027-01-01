@@ -215,14 +215,18 @@ class TestSwimMemberCallbacks:
         assert mock_peer.last_failure_time > 0
 
     def test_on_swim_member_alive_unknown_peer(self, mock_orchestrator):
-        """Test alive callback for unknown peer doesn't crash."""
-        # Should not raise
-        mock_orchestrator._on_swim_member_alive("unknown-peer")
+        """Test alive callback for unknown peer leaves known peers unchanged."""
+        peers_before = dict(mock_orchestrator.peers)
+        assert mock_orchestrator._on_swim_member_alive("unknown-peer") is None
+        assert "unknown-peer" not in mock_orchestrator.peers
+        assert mock_orchestrator.peers == peers_before
 
     def test_on_swim_member_failed_unknown_peer(self, mock_orchestrator):
-        """Test failed callback for unknown peer doesn't crash."""
-        # Should not raise
-        mock_orchestrator._on_swim_member_failed("unknown-peer")
+        """Test failed callback for unknown peer leaves known peers unchanged."""
+        peers_before = dict(mock_orchestrator.peers)
+        assert mock_orchestrator._on_swim_member_failed("unknown-peer") is None
+        assert "unknown-peer" not in mock_orchestrator.peers
+        assert mock_orchestrator.peers == peers_before
 
 
 class TestSwimMembershipSummary:

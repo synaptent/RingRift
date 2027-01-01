@@ -32,11 +32,11 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
 import re
-import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
@@ -592,8 +592,9 @@ class ClusterModelEnumerator:
                 return
 
             # Query for all ratings with composite IDs
-            conn = sqlite3.connect(str(elo_db_path))
-            try:
+            from app.utils.sqlite_utils import open_readonly_sqlite
+
+            with contextlib.closing(open_readonly_sqlite(elo_db_path, timeout=5.0)) as conn:
                 cursor = conn.cursor()
 
                 # Get all ratings - format is typically model_hash:harness:config
@@ -643,9 +644,6 @@ class ClusterModelEnumerator:
                                     )
                                 )
                                 break  # Found match, don't check other formats
-
-            finally:
-                conn.close()
 
         except Exception as e:
             logger.warning(

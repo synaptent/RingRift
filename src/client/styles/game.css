@@ -136,7 +136,9 @@
   /* Use a separate clock row when a side clock would leave the
      first action only a few words per line. Keep the board stationary. */
   @container local-guide (width < 13rem) {
-    .game-table:has([data-turn-clock])
+    /* The guide measures the reply just before the human clock restarts.
+       Reserve its row even in that frame so the last line stays visible. */
+    .game-table:has(.player-panel [role='timer'])
       .game-table-guide
       :is([data-phase='ring_placement'], [data-phase='movement'])
       h2:first-child {

@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -319,7 +320,6 @@ def main():
         sys.exit(1)
 
     # Create output database
-    db = GameReplayDB(args.output)
     source_file = Path(args.input).stem
 
     print(f"Importing games from {args.input} to {args.output}")
@@ -328,38 +328,39 @@ def main():
     games_failed = 0
 
     non_empty_lines = 0
-    with open(args.input) as f:
-        for line_num, line in enumerate(f, 1):
-            if args.limit > 0 and games_imported >= args.limit:
-                break
+    with contextlib.closing(GameReplayDB(args.output)) as db:
+        with open(args.input) as f:
+            for line_num, line in enumerate(f, 1):
+                if args.limit > 0 and games_imported >= args.limit:
+                    break
 
-            line = line.strip()
-            if not line:
-                continue
-            non_empty_lines += 1
+                line = line.strip()
+                if not line:
+                    continue
+                non_empty_lines += 1
 
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError as e:
-                print(f"  Warning: Invalid JSON at line {line_num}: {e}")
-                games_failed += 1
-                continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as e:
+                    print(f"  Warning: Invalid JSON at line {line_num}: {e}")
+                    games_failed += 1
+                    continue
 
-            if import_game(db, record, source_file, verbose=args.verbose, skip_expansion=args.skip_expansion, skip_invalid_moves=args.skip_invalid_moves):
-                games_imported += 1
-                if games_imported % 50 == 0:
-                    print(f"  Imported {games_imported} games...")
-            else:
-                games_failed += 1
+                if import_game(db, record, source_file, verbose=args.verbose, skip_expansion=args.skip_expansion, skip_invalid_moves=args.skip_invalid_moves):
+                    games_imported += 1
+                    if games_imported % 50 == 0:
+                        print(f"  Imported {games_imported} games...")
+                else:
+                    games_failed += 1
 
-    print("\nImport complete:")
-    print(f"  Successfully imported: {games_imported}")
-    print(f"  Failed: {games_failed}")
-    print(f"  Output: {args.output}")
+        print("\nImport complete:")
+        print(f"  Successfully imported: {games_imported}")
+        print(f"  Failed: {games_failed}")
+        print(f"  Output: {args.output}")
 
-    # Verify the database
-    count = db.get_game_count()
-    print(f"  Total games in DB: {count}")
+        # Verify the database
+        count = db.get_game_count()
+        print(f"  Total games in DB: {count}")
 
     if non_empty_lines == 0:
         print("Error: No JSONL records found in input file", file=sys.stderr)

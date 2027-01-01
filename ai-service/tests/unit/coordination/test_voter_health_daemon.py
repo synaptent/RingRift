@@ -575,20 +575,19 @@ class TestQuorumStatus:
         assert daemon._had_quorum is True
 
     def test_check_quorum_status_at_risk(self, daemon: VoterHealthMonitorDaemon, mock_cluster_config):
-        """Test quorum at risk detection."""
+        """Test quorum at risk detection triggers _emit_quorum_at_risk at threshold."""
         daemon._load_voters()
 
-        # Mark 1 voter offline (5 voters, quorum_warning_threshold=5)
+        # Mark 1 voter offline (5 voters -> 4 online, at quorum_size=4 and below warning threshold 5)
         daemon._voter_states["voter5"].is_online = False
 
         with patch.object(daemon, "_emit_quorum_at_risk") as mock_emit:
             daemon._check_quorum_status()
 
-            # 4 online, threshold is 5, but still have quorum (4)
-            # Actually need to be AT threshold to emit at risk
-            # With 4 online and threshold 5, we are "at risk"
-            # But quorum_size is 4, so we have exactly quorum
-            # This should trigger QUORUM_AT_RISK
+        assert daemon._stats_extra["voters_online"] == 4
+        assert daemon._stats_extra["voters_offline"] == 1
+        assert daemon._had_quorum is True
+        mock_emit.assert_called_once()
 
     def test_check_quorum_status_lost(self, daemon: VoterHealthMonitorDaemon, mock_cluster_config):
         """Test quorum lost detection."""
@@ -708,16 +707,19 @@ class TestEventEmission:
 
     @pytest.mark.asyncio
     async def test_emit_handles_import_error(self, daemon: VoterHealthMonitorDaemon, mock_cluster_config):
-        """Test event emission handles helper failure gracefully."""
+        """Test event emission handles helper failure gracefully for offline and online events."""
         daemon._load_voters()
 
         with patch(
             "app.coordination.voter_health_daemon.safe_emit_event",
             return_value=False,
-        ):
-            # Should not raise
+        ) as mock_emit:
             await daemon._emit_voter_offline("voter1", "test")
             await daemon._emit_voter_online("voter1", "p2p_http")
+
+        assert mock_emit.call_count == 2
+        emitted_events = [call.args[0] for call in mock_emit.call_args_list]
+        assert emitted_events == ["voter_offline", "voter_online"]
 
 
 # ============================================================================
