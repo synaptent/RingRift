@@ -64,6 +64,7 @@ from app.ai.heuristic_weights import (  # type: ignore
     HeuristicWeights,
 )
 from app.models import BoardType  # type: ignore
+from app.utils.file_utils import atomic_write
 from app.utils.progress_reporter import (
     OptimizationProgressReporter,
 )
@@ -291,7 +292,7 @@ def _save_best_weights(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "weights": best.weights,
     }
-    with open(out_path, "w", encoding="utf-8") as f:
+    with atomic_write(out_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, sort_keys=True)
 
 

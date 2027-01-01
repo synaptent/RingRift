@@ -43,6 +43,7 @@ HYPERPARAMS_PATH = AI_SERVICE_ROOT / "config" / "hyperparameters.json"
 
 # Canonical DB gating
 from app.training.canonical_sources import enforce_canonical_sources
+from app.utils.file_utils import atomic_write
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -91,7 +92,7 @@ def save_hyperparams_config(config: dict[str, Any]) -> None:
     """Save the hyperparameters configuration file."""
     config["last_updated"] = datetime.utcnow().isoformat() + "Z"
     HYPERPARAMS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(HYPERPARAMS_PATH, "w") as f:
+    with atomic_write(HYPERPARAMS_PATH, "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
 
 
@@ -474,7 +475,7 @@ def run_tuning_session(
 
         # Save session state
         session.last_updated = datetime.utcnow().isoformat() + "Z"
-        with open(session_path, "w") as f:
+        with atomic_write(session_path, "w", encoding="utf-8") as f:
             json.dump({
                 "board_type": session.board_type,
                 "num_players": session.num_players,
