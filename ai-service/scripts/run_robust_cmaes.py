@@ -103,6 +103,7 @@ from app.ai.cmaes_diversity import (
     inject_elites_into_population,
 )
 from app.rules.core import BOARD_CONFIGS, BoardType
+from app.utils.file_utils import atomic_write
 
 # Logging
 logging.basicConfig(
@@ -685,7 +686,7 @@ def run_robust_cmaes(config: RobustCMAESConfig) -> dict[str, Any]:
 
         if (gen + 1) % config.checkpoint_interval == 0:
             checkpoint_path = output_dir / f"checkpoint_gen{gen + 1:03d}.json"
-            with open(checkpoint_path, "w") as f:
+            with atomic_write(checkpoint_path, "w", encoding="utf-8") as f:
                 json.dump(checkpoint, f, indent=2)
 
         # Elite injection for diversity
@@ -733,12 +734,12 @@ def run_robust_cmaes(config: RobustCMAESConfig) -> dict[str, Any]:
 
     # Save final results
     results_path = output_dir / "final_results.json"
-    with open(results_path, "w") as f:
+    with atomic_write(results_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     # Save optimized weights separately
     weights_path = output_dir / "optimized_weights.json"
-    with open(weights_path, "w") as f:
+    with atomic_write(weights_path, "w", encoding="utf-8") as f:
         json.dump(
             {
                 "weights": problem.best_weights,

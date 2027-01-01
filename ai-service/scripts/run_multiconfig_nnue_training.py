@@ -49,6 +49,7 @@ from app.training.crossboard_strength import (
     aggregate_cross_board_elos,
     config_key,
 )
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
@@ -527,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output_json:
         output_path = Path(args.output_json)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w", encoding="utf-8") as f:
+        with atomic_write(output_path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, sort_keys=True)
         logger.info(f"Report written to {args.output_json}")
 
