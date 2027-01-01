@@ -164,3 +164,42 @@ describe('repeated taps across the payment dialog', () => {
     }
   );
 });
+
+it.each([420, 800])(
+  'keeps the question in view if a free claim starts at %i in a short dialog',
+  async (top) => {
+    const user = userEvent.setup();
+    const onChoose = jest.fn();
+    const free: Move = {
+      ...payments[0],
+      id: 'free',
+      recoveryOption: 2,
+      extractionStacks: [],
+      collapsePositions: [1, 2, 3, 4].map((x) => ({ x, y: 3 })),
+    };
+    const rect = jest
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'BUTTON') return { top, bottom: top + 80 } as DOMRect;
+        return { top: 20, bottom: 460 } as DOMRect;
+      });
+    try {
+      render(
+        <RecoveryLineChoiceDialog
+          boardType="square8"
+          choices={[...payments, free]}
+          onChoose={onChoose}
+        />
+      );
+      expect(screen.getByRole('heading', { name: 'How do you want to pay?' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(onChoose).not.toHaveBeenCalled();
+      await user.tab();
+      expect(screen.getByRole('button', { name: /for free/ })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(onChoose.mock.calls).toEqual([[free]]);
+    } finally {
+      rect.mockRestore();
+    }
+  }
+);
