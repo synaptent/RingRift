@@ -8,8 +8,7 @@ import {
 
 /**
  * E2E Test Suite: Sandbox Touch-First Flows (Mobile)
- * =====================================================================  });
-
+ * ============================================================================
  *
  * Exercises the /sandbox local sandbox host using tap-first interactions:
  * - Starts from the sandbox setup view.
@@ -642,7 +641,8 @@ test.describe('Keeping the opening cell under a finger', () => {
     await expect(title).toHaveText('Player 2: place a ring');
     await expect(stack).toHaveAccessibleName(/Stack height 1, cap 1, player 1/i);
     await expect(board).toBeInViewport({ ratio: 1 });
-=======
+  });
+
   test('shows both opening instructions without scrolling at double text size', async ({
     page,
   }) => {
