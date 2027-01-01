@@ -41,7 +41,7 @@ NEW_LADDER: list[tuple[int, dict]] = [
     (5, {"ai_type": AIType.MINIMAX, "think_time_ms": 1_000, "turn_limit": None,
          "whole_turn_ms": 15_000, "whole_turn_bot": "styles", "whole_turn_share": 0.5}),
     (6, {"whole_turn_ms": 15_000, "whole_turn_bot": "styles"}),  # one of six styles a game, mostly 2 to 3 s a turn
-    (7, {"whole_turn_ms": 500, "whole_turn_style": "alpha_beta"}),
+    (7, {"whole_turn_ms": 4_000, "whole_turn_style": "alpha_beta"}),
     (8, {"whole_turn_ms": 1_000, "whole_turn_style": "descent"}),
     (9, {"whole_turn_ms": 20_000, "whole_turn_bot": "tree"}),  # mostly 1 to 2 s a turn
     # The gumbel search with turn_net_square8_2p.bin and 2 s was no level above it: 52% [47, 56] of 400.
