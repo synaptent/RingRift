@@ -273,7 +273,7 @@ class RunPodProvider(CloudProvider):
 
     async def _get_session(self) -> Any:
         """Get or create aiohttp session."""
-        if self._session is None:
+        if self._session is None or self._session.closed:
             try:
                 import aiohttp
 
