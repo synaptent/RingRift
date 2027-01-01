@@ -42,13 +42,13 @@ RingRift uses a comprehensive CI/CD pipeline to ensure code quality, automated t
 
 **What it does**:
 
-- Executes all unit and integration tests
-- Generates code coverage reports
+- Executes all unit and integration tests, split into five parts that run at the same time
+- Merges the coverage of the parts into one report (`scripts/merge_lcov.py`)
 - Uploads coverage to Codecov (optional)
 - Archives coverage reports as artifacts
 - Fails if coverage thresholds (80%) are not met
 
-**Command**: `npm run test:ci`
+**Command**: `npm run test:ci -- --shard=1/5` (then `2/5` up to `5/5`)
 
 **Coverage Artifacts**:
 
@@ -298,9 +298,13 @@ with:
 
 ### Parallelization
 
-Every job in `ci.yml` starts at once. Each one checks out and builds what it
-needs, so none waits for another.
+Nearly every job in `ci.yml` starts at once. Each one checks out and builds what it
+needs. Only two jobs wait: `test-coverage` for the parts of `test`, and `all-checks`
+for every other job.
 
+- `test` splits the Jest suite across five machines with Jest's `--shard`. Each part
+  saves its coverage, and `test-coverage` merges the five reports, prints the totals
+  and uploads the result to Codecov. It fails if a part's report is missing.
 - `e2e-tests` splits the functional browser tests across three machines and runs
   the move latency contract on a fourth. Playwright divides the tests, so new
   spec files are included automatically. The latency machine needs no AI service

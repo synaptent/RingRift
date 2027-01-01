@@ -4,7 +4,7 @@ name: RingRift CI/CD
 #
 # Current state:
 # - lint-and-typecheck: ESLint + TS compilation for server/client.
-# - test: npm run test:coverage (all Jest suites together).
+# - test: npm run test:ci (all Jest suites together, in five parts).
 # - build, security-scan, docker-build: packaging and security.
 #
 # Target state (to be implemented in a future workflow refactor):
@@ -54,8 +54,9 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Jobs do not wait for each other: each checks out and builds what it needs, and
-# none downloads another job's output. Only all-checks waits, for every job.
+# Jobs do not wait for each other: each checks out and builds what it needs. Only
+# test-coverage waits, for the parts of the test job whose reports it merges, and
+# all-checks, for every job.
 jobs:
   lint-and-typecheck:
     name: Lint and Type Check
@@ -88,11 +89,15 @@ jobs:
         run: npx tsc -p tsconfig.client.json --noEmit
 
   test:
-    name: Run Tests
+    name: Run Tests (part ${{ matrix.part }} of 5)
     runs-on: ubuntu-latest
     # CI Safety: Prevent test jobs from hanging indefinitely
     # 30 minutes allows for full test suite execution while catching hangs
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     env:
       # TS shared engine is authoritative; orchestrator adapter is ON by default.
       # FSM is now canonical (shadow mode removed).
@@ -110,14 +115,45 @@ jobs:
         with:
           run-prisma-generate: 'true'
 
+      # One part covers too little to judge, so it prints no coverage table.
       - name: Run tests with coverage report
         run: |
-          npm run test:ci -- --coverageThreshold='{"global":{"branches":0,"functions":0,"lines":0,"statements":0}}'
+          npm run test:ci -- --shard=${{ matrix.part }}/5 --coverageReporters=lcovonly --coverageThreshold='{"global":{"branches":0,"functions":0,"lines":0,"statements":0}}'
+
+      - name: Save the coverage of this part
+        uses: actions/upload-artifact@v7
+        with:
+          name: jest-coverage-part-${{ matrix.part }}
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 7
+
+  test-coverage:
+    name: Merge Test Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Download the coverage of every part
+        uses: actions/download-artifact@v8
+        with:
+          pattern: jest-coverage-part-*
+          path: coverage-parts
+
+      # Naming each part makes a missing one an error.
+      - name: Merge the coverage
+        run: python3 scripts/merge_lcov.py coverage/lcov.info coverage-parts/jest-coverage-part-{1,2,3,4,5}/lcov.info
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v6
         with:
           files: ./coverage/lcov.info
+          # The search would add the reports of the single parts.
+          disable_search: true
           flags: unittests
           name: codecov-umbrella
           fail_ci_if_error: false
@@ -1281,6 +1317,7 @@ jobs:
     needs:
       - lint-and-typecheck
       - test
+      - test-coverage
       - ts-rules-engine
       - ts-orchestrator-parity
       - ts-parity

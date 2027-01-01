@@ -96,6 +96,80 @@ def test_python_unit_parts_cover_every_file() -> None:
     assert job["steps"][0]["with"]["fetch-depth"] == "2"
 
 
+def test_jest_parts_cover_every_file_and_their_coverage_is_merged() -> None:
+    jobs = _workflow("ci.yml")["jobs"]
+    job = jobs["test"]
+    parts = job["strategy"]["matrix"]["part"]
+    count = len(parts)
+    assert parts == [str(n) for n in range(1, count + 1)]
+    assert job["name"].endswith(f"of {count})")
+    # Another total would leave some files out of every part.
+    runs = [step["run"] for step in job["steps"] if "test:ci" in step.get("run", "")]
+    assert len(runs) == 1 and f" --shard=${{{{ matrix.part }}}}/{count} " in runs[0]
+    # Jest fails a part without tests unless it is told not to.
+    package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    settings = runs[0] + package["scripts"]["test:ci"] + (ROOT / "jest.config.js").read_text(encoding="utf-8")
+    assert "passWithNoTests" not in settings
+    merge = jobs["test-coverage"]
+    assert merge["needs"] == "test"
+    inputs = f"coverage-parts/jest-coverage-part-{{{','.join(parts)}}}/lcov.info"
+    assert [step["run"] for step in merge["steps"] if "run" in step] == [
+        f"python3 scripts/merge_lcov.py coverage/lcov.info {inputs}"
+    ]
+
+
+def _lcov(function: int, lines: tuple[int, int], branches: tuple[int, int], name: str = "src/a.ts") -> str:
+    def hit(counts: tuple[int, ...]) -> int:
+        return sum(count > 0 for count in counts)
+
+    return (
+        f"TN:\nSF:{name}\nFN:1,pick,one\nFNF:1\nFNH:{hit((function,))}\nFNDA:{function},pick,one\n"
+        f"DA:1,{lines[0]}\nDA:2,{lines[1]}\nLF:2\nLH:{hit(lines)}\n"
+        f"BRDA:2,0,0,{branches[0]}\nBRDA:2,0,1,{branches[1]}\nBRF:2\nBRH:{hit(branches)}\nend_of_record\n"
+    )
+
+
+def _merge_lcov(root: Path, *reports: str | None) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """None stands for a part that left no report."""
+    inputs = [root / f"part-{number}.info" for number in range(1, len(reports) + 1)]
+    for path, report in zip(inputs, reports, strict=True):
+        if report is not None:
+            path.write_text(report, encoding="utf-8")
+    output = root / "coverage" / "lcov.info"
+    command = [sys.executable, str(ROOT / "scripts" / "merge_lcov.py"), str(output), *map(str, inputs)]
+    return subprocess.run(command, capture_output=True, text=True, timeout=60, check=False), output
+
+
+def test_merged_coverage_counts_what_any_part_ran(tmp_path: Path) -> None:
+    unused = _lcov(0, (0, 0), (0, 0), "src/b.ts")
+    first = _lcov(2, (2, 0), (0, 0)) + unused
+    second = _lcov(1, (1, 3), (3, 0)) + unused
+    result, output = _merge_lcov(tmp_path, first, second, unused.replace("b.ts", "a.ts") + unused)
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8") == _lcov(3, (3, 3), (3, 0)) + unused
+    assert "Lines        : 50.00% ( 2/4 )" in result.stdout
+    assert "Branches     : 25.00% ( 1/4 )" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        None,
+        "",
+        _lcov(1, (1, 1), (1, 1)),
+        _lcov(1, (1, 1), (1, 1)) * 2,
+        (_lcov(1, (1, 1), (1, 1)) + _lcov(1, (1, 1), (1, 1), "src/b.ts")).replace("DA:2,", "DA:3,"),
+    ],
+    ids=["missing", "empty", "one file short", "other file", "other line"],
+)
+def test_incomplete_or_different_coverage_is_not_merged(tmp_path: Path, second: str | None) -> None:
+    first = _lcov(1, (1, 1), (1, 1)) + _lcov(1, (1, 1), (1, 1), "src/b.ts")
+    result, output = _merge_lcov(tmp_path, first, second)
+    assert result.returncode == 1
+    assert "Cannot merge the coverage of 2 parts" in result.stderr
+    assert not output.exists()
+
+
 def _python_unit_tree(root: Path, files: dict[str, str], known: str = "") -> None:
     files = {f"tests/unit/{name}": source for name, source in files.items()} | {"tests/known_failures.txt": known}
     (root / "ai-service/tests/unit").mkdir(parents=True)

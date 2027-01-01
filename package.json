@@ -89,7 +89,7 @@
     "test:diagnostics": "jest --passWithNoTests --testPathPattern='(ClientSandboxEngine\\.territoryDecisionPhases\\.MoveDriven|MovementCaptureParity\\.RuleEngine_vs_Sandbox|GameSession\\.setup\\.branchCoverage)\\.test\\.ts$'",
     "test:diagnostic": "jest --passWithNoTests --forceExit --workerIdleMemoryLimit=512MB --testPathPattern='tests/parity/' --testPathIgnorePatterns='/node_modules/' '/dist/'",
     "test:parity": "jest --passWithNoTests --forceExit --workerIdleMemoryLimit=512MB --testPathPattern='tests/parity/' --testPathIgnorePatterns='/node_modules/' '/dist/'",
-    "test:ci": "jest --ci --coverage --maxWorkers=2 --testPathIgnorePatterns='/node_modules/' '/dist/' '/build/' '<rootDir>/tests/e2e/' '<rootDir>/tests/unit/archive/' 'ClientSandboxEngine\\.territoryDecisionPhases\\.MoveDriven\\.test\\.ts$' 'MovementCaptureParity\\.RuleEngine_vs_Sandbox\\.test\\.ts$' 'Sandbox_vs_Backend\\.aiHeuristicCoverage\\.test\\.ts$' 'GameSession\\.setup\\.branchCoverage\\.test\\.ts$'",
+    "test:ci": "jest --ci --coverage --maxWorkers=3 --testPathIgnorePatterns='/node_modules/' '/dist/' '/build/' '<rootDir>/tests/e2e/' '<rootDir>/tests/unit/archive/' 'ClientSandboxEngine\\.territoryDecisionPhases\\.MoveDriven\\.test\\.ts$' 'MovementCaptureParity\\.RuleEngine_vs_Sandbox\\.test\\.ts$' 'Sandbox_vs_Backend\\.aiHeuristicCoverage\\.test\\.ts$' 'GameSession\\.setup\\.branchCoverage\\.test\\.ts$'",
     "test:unit": "jest --testPathPattern=tests/unit",
     "test:integration": "jest --testPathPattern=tests/integration",
     "test:verbose": "jest --verbose",

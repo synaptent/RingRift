@@ -82,7 +82,8 @@ For reference when working on S‑05.F.x tracks, this is the current CI job set 
 The CI workflow currently defines the following human‑readable job display names (as they appear under `name:` in `.github/workflows/ci.yml`):
 
 - Lint and Type Check
-- Run Tests
+- Run Tests (five parts)
+- Merge Test Coverage
 - TS Rules Engine (rules-level)
 - TS Orchestrator Parity (adapter-ON)
 - TS Parity (trace-level & host parity)
@@ -115,7 +116,8 @@ The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **
 - **Lint & type safety**
   - `lint-and-typecheck` (**"Lint and Type Check" job**) – ESLint plus TypeScript compilation for root, server, and client (`npx tsc`, `npx tsc -p tsconfig.server.json`, `npx tsc -p tsconfig.client.json`).
 - **General Jest tests & coverage**
-  - `test` (**"Run Tests" job**) – `npm run test:ci` over the Jest suite with coverage enabled (see `tests/README.md`, `tests/TEST_LAYERS.md`, and `tests/TEST_SUITE_PARITY_PLAN.md` for the core vs diagnostics split and rules/trace/integration taxonomy). The full test is gating; coverage uploads to Codecov as non-gating reporting, with no separate LCOV comment action.
+  - `test` (**"Run Tests" job**) – `npm run test:ci` over the Jest suite with coverage enabled, split into five parts with Jest's `--shard` (see `tests/README.md`, `tests/TEST_LAYERS.md`, and `tests/TEST_SUITE_PARITY_PLAN.md` for the core vs diagnostics split and rules/trace/integration taxonomy). The full test is gating.
+  - `test-coverage` (**"Merge Test Coverage" job**) – adds up the coverage of the five parts with `scripts/merge_lcov.py` and fails if a part is missing. The upload to Codecov is non-gating reporting, with no separate LCOV comment action.
 - **Rules-level Jest focus**
   - `ts-rules-engine` (**"TS Rules Engine (rules-level)" job**) – `npm run test:ts-rules-engine` targeting the shared‑engine / rules‑level suites (helpers → aggregates → orchestrator → contracts). This job is the primary TS rules semantics signal for CI.
 - **Orchestrator & parity-focused Jest jobs**
