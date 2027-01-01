@@ -173,6 +173,19 @@ function useLocalGuide(
   useLayoutEffect(() => {
     if (!choosing) return;
     const layout = window.matchMedia(SIDE_BY_SIDE);
+    // The board can push an offer entirely below the screen on rotation.
+    // Only follow that offer if it was in view beside the board.
+    const offer = scoring
+      ? panel.current?.closest('.game-table-guide')?.querySelector('[data-line-reward]')
+      : null;
+    let visibleBesideBoard = false;
+    let visibility: IntersectionObserver | undefined;
+    if (offer && typeof IntersectionObserver !== 'undefined') {
+      visibility = new IntersectionObserver(([entry]) => {
+        if (layout.matches) visibleBesideBoard = entry.isIntersecting;
+      });
+      visibility.observe(offer);
+    }
     let resize: ResizeObserver | undefined;
     const restore = () => {
       if (
@@ -201,21 +214,31 @@ function useLocalGuide(
           return;
         const { top, bottom, height } = menu.getBoundingClientRect();
         const room = window.innerHeight;
-        if (top >= room || bottom <= 0) return;
+        if (bottom <= 0 || (top >= room && !(visibleBesideBoard && offer === menu))) return;
         if (height > room) {
           // The labels can still span an extra row after both frames.
           // Recheck the same offer once it fits, unless the reader moved.
           if (typeof ResizeObserver === 'undefined') return;
-          const start = window.scrollY;
+          let scroll = window.scrollY;
+          let menuTop = top;
           resize = new ResizeObserver((_, observer) => {
-            if (!menu.isConnected || window.scrollY !== start) {
+            // Scroll anchoring can change scrollY as the board above shrinks
+            // while leaving the menu at the same pixel in the viewport.
+            const bounds = menu.getBoundingClientRect();
+            const moved = window.scrollY !== scroll && Math.abs(bounds.top - menuTop) > 1;
+            if (!menu.isConnected || moved) {
               observer.disconnect();
-            } else if (menu.getBoundingClientRect().height <= window.innerHeight) {
+            } else if (bounds.height <= window.innerHeight) {
               observer.disconnect();
               restore();
+            } else {
+              scroll = window.scrollY;
+              menuTop = bounds.top;
             }
           });
           resize.observe(menu);
+          // The board can finish resizing before the labels wrap.
+          if (table) resize.observe(table);
         } else if (top < 0 || bottom > room) {
           // Leave a little room on either side for late layout shifts.
           window.scrollBy({ top: (top + bottom - room) / 2, behavior: 'instant' });
@@ -248,6 +271,7 @@ function useLocalGuide(
     layout.addEventListener('change', rotate);
     return () => {
       layout.removeEventListener('change', rotate);
+      visibility?.disconnect();
       resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
