@@ -1297,23 +1297,52 @@ print(json.dumps({{
         logger.info("  Threshold")
 
         if winrate >= PROMOTION_THRESHOLD and candidate_path:
-            # Promote candidate to best
-            state.best_model_path = candidate_path
-            state.best_winrate = winrate
+            if not os.path.exists(candidate_path):
+                logger.info(f"Cannot promote: candidate model not found at {candidate_path}")
+                return
 
-            # Save best model to well-known location
+            # Save best model to well-known location atomically
             best_model_dir = os.path.join(
                 self._get_ai_service_path(), "models", "best"
             )
             os.makedirs(best_model_dir, exist_ok=True)
 
+            import contextlib
             import shutil
+            import stat
+            import uuid
+
             best_path = os.path.join(best_model_dir, f"{state.board_type}_{state.num_players}p.pt")
-            if os.path.exists(candidate_path):
-                shutil.copy2(candidate_path, best_path)
-                logger.info(f"PROMOTED: New best model at {best_path}")
-                logger.info(f"  Win rate: {winrate:.2%}")
-            else:
-                logger.info(f"Cannot promote: candidate model not found at {candidate_path}")
+            same_file = os.path.exists(best_path) and os.path.samefile(candidate_path, best_path)
+            if not same_file:
+                tmp_path = os.path.join(
+                    best_model_dir,
+                    f".{os.path.basename(best_path)}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp",
+                )
+                replaced = False
+                try:
+                    shutil.copy2(candidate_path, tmp_path)
+                    with contextlib.suppress(OSError), open(tmp_path, "rb") as f:
+                        os.fsync(f.fileno())
+                    existing_mode: int | None = None
+                    with contextlib.suppress(OSError):
+                        existing_mode = stat.S_IMODE(os.stat(best_path).st_mode)
+                    if existing_mode is not None:
+                        with contextlib.suppress(OSError):
+                            os.chmod(tmp_path, existing_mode)
+                    os.replace(tmp_path, best_path)
+                    replaced = True
+                except (OSError, shutil.Error) as e:
+                    logger.error(f"Failed to promote model {candidate_path} -> {best_path}: {e}")
+                    return
+                finally:
+                    if not replaced:
+                        with contextlib.suppress(OSError):
+                            os.unlink(tmp_path)
+
+            state.best_model_path = best_path
+            state.best_winrate = winrate
+            logger.info(f"PROMOTED: New best model at {best_path}")
+            logger.info(f"  Win rate: {winrate:.2%}")
         else:
             logger.info(f"No promotion: candidate ({winrate:.2%}) below threshold ({PROMOTION_THRESHOLD:.0%})")
