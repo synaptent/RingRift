@@ -261,6 +261,35 @@ test.describe('First turn on a landscape phone', () => {
     expect(await board.boundingBox()).toEqual(pinned);
   });
 
+  test('closing help after rotation restores partially hidden landings', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=hex8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="0"][data-y="0"]').tap();
+    const landing = board.locator('button[data-x="0"][data-y="-1"]');
+    await expect(landing).toHaveClass(/valid-move-cell/);
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await help.tap();
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close' });
+    await expect(close).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 568 });
+    // Keep the lower part of the board visible as the columns stack.
+    await board.evaluate((el) => {
+      const { top, height } = el.getBoundingClientRect();
+      window.scrollBy({ top: top + height / 2, behavior: 'instant' });
+    });
+    await expect(board).toBeInViewport();
+    await expect(board).not.toBeInViewport({ ratio: 1 });
+    await close.tap();
+    await expect(close).toBeHidden();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(landing).toHaveClass(/valid-move-cell/);
+  });
+
   test('closing help after rotation brings the local board back into view', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     await page.evaluate(() => {
