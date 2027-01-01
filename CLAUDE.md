@@ -77,7 +77,9 @@ cd ai-service && pytest           # Python tests
 - **No training fleet is running.** The seven GH200 computers are no longer available, and no other fleet has replaced
   them. Don't plan work that needs them. See `docs/operations/TRAINING_FLEET_RUNBOOK.md`.
 - The supported training loop is `ai-service/scripts/minimal_alphazero_loop.py`. It needs only one machine with a
-  GPU, and `scripts/run_proven_experiment.sh` starts it. Its baseline uses the fixed learning rate `5e-5`.
+  GPU and a starting network, which isn't in the repository. `scripts/run_proven_experiment.sh` starts it, but only
+  for `hex8_2p` and `square8_2p`. `docs/REPRODUCIBILITY.md` says how to get a starting network for `square8_2p`; the
+  published `hex8_2p` file is quarantined. The loop's baseline uses the fixed learning rate `5e-5`.
 - Training supports only the classic rules, while new games are decided by points.
 - Published ratings and their dates are in `docs/RESULTS.md`.
 - The core Python `tests/unit + tests/contracts` surface is in the `33k+` passing range locally.
@@ -183,8 +185,8 @@ python scripts/check_ts_python_replay_parity.py --db data/games/my_games.db
 
 ## Cluster Infrastructure
 
-RingRift has a P2P-backed layer for training on several computers. It is not in use now. The last fleet had five
-trainers and two selfplay workers on GH200 computers, which are no longer available, and one evaluator.
+RingRift has a P2P-backed layer for training on several computers. It is not in use now. On April 16, 2026, the fleet
+had five trainers and two selfplay workers on GH200 computers, which are no longer available, and one evaluator.
 
 With a running fleet:
 

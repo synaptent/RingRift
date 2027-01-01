@@ -14,6 +14,9 @@ AI assistant context for the Python AI training service. Complements `AGENTS.md`
 | **Training networks** | Possible    | `scripts/minimal_alphazero_loop.py` on one machine, classic rules only       |
 
 - Don't plan work that needs the old fleet. Its instructions are kept in `../docs/operations/TRAINING_FLEET_RUNBOOK.md`.
+- Training also needs a starting network, which isn't in the repository. `../scripts/run_proven_experiment.sh` starts the
+  loop, but only for `hex8_2p` and `square8_2p`. `../docs/REPRODUCIBILITY.md` says how to get a starting network for
+  `square8_2p`; the published `hex8_2p` file is quarantined.
 - New games are decided by points, which training does not support yet. See `../docs/rules/STANDARD_RULES.md`.
 - The fixed learning rate `5e-5` is the proven baseline of the training loop.
 - Published ratings and their dates are in `../docs/RESULTS.md`.

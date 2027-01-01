@@ -9,7 +9,7 @@ The supported system is narrower than the historical codebase. Read the document
 The AI service in [`app/main.py`](/ai-service/app/main.py) chooses the computer players' moves for the website.
 
 No training fleet is running. The GH200 computers of the last one are no longer available, see the
-[fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). That fleet was role-based, and the code still supports this layout:
+[fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). The code still supports the role-based layout recorded on April 16, 2026:
 
 - 5 trainer nodes ran [`minimal_alphazero_loop.py`](/ai-service/scripts/minimal_alphazero_loop.py)
 - 2 selfplay-worker nodes ran [`policy_selfplay_worker.py`](/ai-service/scripts/policy_selfplay_worker.py)
@@ -25,8 +25,9 @@ The deployment contract is systemd-managed and role-aware through [`deploy_train
 3. Trainers generate canonical `iter_*.npz` artifacts.
 4. Selfplay workers generate policy-bearing JSONL, then ingest it into supplemental NPZ shards.
 5. Supplemental shards land in trainer supplemental directories without breaking the trainer’s lexical `iter_*.npz` window.
+6. At its next combine step, a trainer merges the newest supplemental shards with its own data.
 
-On the last fleet, worker shard landing was proven end-to-end.
+In April 2026, worker shard landing was proven end-to-end.
 
 ## Recommended Reading Order
 
