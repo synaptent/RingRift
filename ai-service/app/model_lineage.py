@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -374,7 +375,7 @@ def export_lineage_report(output_path: str | None = None) -> dict:
     }
 
     if output_path:
-        with open(output_path, "w") as f:
+        with atomic_write(output_path, encoding="utf-8") as f:
             json.dump(report, f, indent=2)
         print(f"Report exported to: {output_path}")
 

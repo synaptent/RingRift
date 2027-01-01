@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from app.coordination.event_emission_helpers import safe_emit_event
+from app.utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -2698,9 +2699,7 @@ class QualityFeedbackWatcher:
             },
         }
 
-        output = Path(output_path)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with open(output, "w") as f:
+        with atomic_write(output_path, encoding="utf-8") as f:
             json.dump(export_data, f, indent=2)
 
         logger.debug(f"Exported quality budget multipliers to {output_path}")
