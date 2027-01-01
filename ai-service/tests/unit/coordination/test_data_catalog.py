@@ -501,8 +501,10 @@ class TestDataCatalogMarkSynced:
 
     def test_mark_synced_unknown_path(self, catalog):
         """mark_synced should be no-op for unknown path."""
-        catalog.mark_synced("unknown/path.db", "node-1")
-        # Should not raise
+        result = catalog.mark_synced("unknown/path.db", "node-1")
+
+        assert result is None
+        assert catalog.get("unknown/path.db") is None
 
     def test_mark_removed_removes_location(self, catalog, sample_entry):
         """mark_removed should remove node from locations."""
@@ -519,8 +521,13 @@ class TestDataCatalogMarkSynced:
         catalog.register(sample_entry)
         catalog.mark_removed(sample_entry.path, "node-1")
 
-        catalog.mark_removed(sample_entry.path, "node-1")  # Already removed
-        # Should not raise
+        result = catalog.mark_removed(sample_entry.path, "node-1")  # Already removed
+
+        assert result is None
+        entry = catalog.get(sample_entry.path)
+        assert entry is not None
+        assert "node-1" not in entry.locations
+        assert "node-2" in entry.locations
 
 
 # =============================================================================

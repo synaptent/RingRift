@@ -227,12 +227,17 @@ class TestAdaptivePromotionThreshold:
 class TestRecordTrainingInCurriculum:
     """Tests for record_training_in_curriculum."""
 
-    def test_records_training(self, handler):
-        """Test that training is recorded."""
+    def test_records_training(self, handler, monkeypatch):
+        """Test that training is recorded and counter increments."""
+        feedback = MagicMock()
+        curriculum_feedback = importlib.import_module("app.training.curriculum_feedback")
+        monkeypatch.setattr(curriculum_feedback, "get_curriculum_feedback", lambda: feedback)
+
         before = handler._training_recordings
         handler.record_training_in_curriculum("hex8_2p")
-        # May or may not increment depending on curriculum_feedback availability
-        # At minimum, should not raise
+
+        feedback.record_training.assert_called_once_with("hex8_2p")
+        assert handler._training_recordings == before + 1
 
     def test_emit_curriculum_training_feedback_uses_publish_sync(self, handler, monkeypatch):
         """Training feedback should publish synchronously from sync handler code."""
@@ -294,13 +299,20 @@ class TestEventHandlers:
 
         assert mock_states["hex8_2p"].current_curriculum_weight > 1.0
 
-    def test_on_training_completed(self, handler):
-        """Test TRAINING_COMPLETED handler."""
+    def test_on_training_completed(self, handler, monkeypatch):
+        """Test TRAINING_COMPLETED handler records training in curriculum."""
+        feedback = MagicMock()
+        curriculum_feedback = importlib.import_module("app.training.curriculum_feedback")
+        monkeypatch.setattr(curriculum_feedback, "get_curriculum_feedback", lambda: feedback)
+
         event = MagicMock()
         event.payload = {"config": "hex8_2p"}
 
-        # Should not raise
+        before = handler._training_recordings
         handler._on_training_completed(event)
+
+        feedback.record_training.assert_called_once_with("hex8_2p")
+        assert handler._training_recordings == before + 1
 
     def test_event_handler_ignores_empty_config(self, handler, mock_states):
         """Test that event handlers ignore empty config."""

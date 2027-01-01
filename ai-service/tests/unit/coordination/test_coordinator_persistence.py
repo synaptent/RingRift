@@ -320,8 +320,11 @@ class TestStatePersistenceMixin:
     def test_default_restore_state_does_nothing(self):
         """Test default _restore_state_from_persistence does nothing."""
         mixin = StatePersistenceMixin()
-        # Should not raise
-        mixin._restore_state_from_persistence({"counter": 42})
+        result = mixin._restore_state_from_persistence({"counter": 42})
+
+        assert result is None
+        assert not hasattr(mixin, "counter")
+        assert mixin._get_state_for_persistence() == {}
 
 
 # ============================================
@@ -377,9 +380,15 @@ class TestSnapshotCoordinator:
         assert "test_coordinator" not in snapshot_coordinator._coordinators
 
     def test_unregister_nonexistent_coordinator(self, snapshot_coordinator):
-        """Test unregistering non-existent coordinator doesn't raise."""
-        # Should not raise
+        """Test unregistering non-existent coordinator leaves registered ones intact."""
+        mock_coord = MagicMock()
+        mock_coord._name = "existing_coordinator"
+        snapshot_coordinator.register_coordinator(mock_coord)
+
         snapshot_coordinator.unregister_coordinator("nonexistent")
+
+        assert "existing_coordinator" in snapshot_coordinator._coordinators
+        assert "nonexistent" not in snapshot_coordinator._coordinators
 
     @pytest.mark.asyncio
     async def test_snapshot_all_no_coordinators(self, snapshot_coordinator):
