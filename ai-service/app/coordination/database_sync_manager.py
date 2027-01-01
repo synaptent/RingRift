@@ -29,6 +29,7 @@ See also:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -41,6 +42,7 @@ import time
 import urllib.request
 from abc import abstractmethod
 from collections.abc import Callable
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,11 @@ from app.coordination.wal_sync_utils import (
 )
 from app.utils.remote_database import quote_remote_path
 from app.utils.retry import RetryConfig
+from app.utils.sqlite_utils import (
+    SQLITE_SIDECAR_SUFFIXES,
+    open_readonly_sqlite,
+    write_sqlite_snapshot,
+)
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
 
 logger = logging.getLogger(__name__)
@@ -142,12 +149,27 @@ def atomic_copy(src: Path, dst: Path) -> None:
         tmp_path = Path(tmp.name)
 
     try:
-        # Copy to temp file
-        shutil.copy2(src, tmp_path)
+        wal_path = Path(f"{src}-wal")
+        has_nonempty_wal = wal_path.exists() and wal_path.stat().st_size > 0
+        if has_nonempty_wal:
+            # Fold committed WAL frames into a standalone integrity-checked snapshot;
+            # never fall back to raw copy2 and silently drop pending WAL data.
+            with (
+                closing(open_readonly_sqlite(src)) as src_conn,
+                closing(sqlite3.connect(str(tmp_path))) as dst_conn,
+            ):
+                write_sqlite_snapshot(src_conn, dst_conn)
+        else:
+            # Copy to temp file
+            shutil.copy2(src, tmp_path)
         # Atomic rename (POSIX guarantees atomicity for same-filesystem renames)
-        tmp_path.rename(dst)
-    except (OSError, shutil.Error):
-        # Clean up temp file on failure (file operations can raise OSError or shutil.Error)
+        os.replace(tmp_path, dst)
+        if dst.suffix.lower() == ".db":
+            for suffix in SQLITE_SIDECAR_SUFFIXES:
+                with suppress(OSError):
+                    Path(f"{dst}{suffix}").unlink(missing_ok=True)
+    except (OSError, shutil.Error, sqlite3.Error):
+        # Clean up temp file on failure
         tmp_path.unlink(missing_ok=True)
         raise
 
@@ -539,15 +561,30 @@ class DatabaseSyncManager(SyncManagerBase):
 
                         tmp_path = await asyncio.to_thread(_write_temp_file)
 
-                        # Merge or replace
-                        if self.enable_merge:
-                            result = await self._merge_databases(tmp_path)
-                        else:
-                            atomic_copy(tmp_path, self.db_path)
-                            result = True
+                        try:
+                            is_valid, errors = await asyncio.to_thread(
+                                validate_synced_database,
+                                tmp_path,
+                                check_integrity=True,
+                                require_move_data=self.require_move_data,
+                            )
+                            if not is_valid:
+                                logger.warning(
+                                    f"[{self.db_type}] HTTP synced database from {node.name} "
+                                    f"failed validation: {errors}"
+                                )
+                                return False
 
-                        tmp_path.unlink(missing_ok=True)  # A merge can have deleted it
-                        return result
+                            # Merge or replace
+                            if self.enable_merge:
+                                result = await self._merge_databases(tmp_path)
+                            else:
+                                atomic_copy(tmp_path, self.db_path)
+                                result = True
+
+                            return result
+                        finally:
+                            tmp_path.unlink(missing_ok=True)  # A merge can have deleted it
 
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
                 last_error = e
@@ -747,7 +784,12 @@ class DatabaseSyncManager(SyncManagerBase):
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
-                proc.kill()
+                with suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                with suppress(Exception):
+                    wait_result = proc.wait()
+                    if inspect.isawaitable(wait_result):
+                        await wait_result
                 logger.warning(f"[{self.db_type}] Rsync push to {host} timed out")
                 return False
 
