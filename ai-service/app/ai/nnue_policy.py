@@ -885,7 +885,10 @@ class NNUEPolicyTrainer:
     def save_learning_curves(self, path: str) -> None:
         """Save learning curves to JSON file."""
         import json
-        with open(path, "w") as f:
+
+        from app.utils.file_utils import atomic_write
+
+        with atomic_write(path, encoding="utf-8") as f:
             json.dump(self.history, f, indent=2)
 
     def plot_learning_curves(self, path: str) -> None:

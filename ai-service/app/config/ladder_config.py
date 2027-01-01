@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.models import AIType, BoardType
+from app.utils.file_utils import atomic_write
 
 LadderKey = tuple[int, BoardType, int]
 
@@ -1583,7 +1584,7 @@ def save_runtime_overrides() -> None:
         key_str = f"{difficulty}_{board_type.value}_{num_players}"
         data[key_str] = overrides
 
-    with _RUNTIME_OVERRIDES_PATH.open("w", encoding="utf-8") as f:
+    with atomic_write(_RUNTIME_OVERRIDES_PATH, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
 
