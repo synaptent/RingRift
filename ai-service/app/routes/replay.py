@@ -23,7 +23,11 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.db.game_replay import GameReplayDB
 from app.db.replay_choice_queries import read_recorded_choices
-from app.db.replay_serialization import _serialize_state
+from app.db.replay_serialization import (
+    UnreadableInitialStateError,
+    UnreadableMovesError,
+    _serialize_state,
+)
 from app.db.replay_snapshot_queries import (
     read_recorded_final_state,
     read_recorded_initial_state,
@@ -400,6 +404,12 @@ async def get_game(game_id: str):
         raise HTTPException(status_code=500, detail=sanitize_error_detail(e))
 
 
+def _valid_engine_pv(value: Any) -> list[str] | None:
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    return None
+
+
 @router.get("/games/{game_id}/state", response_model=ReplayStateResponse)
 async def get_state_at_move(
     game_id: str,
@@ -439,6 +449,12 @@ async def get_state_at_move(
             state = await asyncio.to_thread(reader, game_id, move_number - 1)
         except ReplayIntegrityError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (UnreadableInitialStateError, UnreadableMovesError) as exc:
+            logger.warning("Unreadable replay record for game %s: %s", game_id, exc)
+            raise HTTPException(
+                status_code=409,
+                detail="Unreadable replay initial state or moves.",
+            ) from exc
 
         if state is None:
             raise HTTPException(
@@ -450,12 +466,23 @@ async def get_state_at_move(
         engine_eval = None
         engine_pv = None
         if move_number > 0:
-            move_records = await asyncio.to_thread(
-                db.get_move_records, game_id, start=move_number - 1, end=move_number
-            )
+            try:
+                move_records = await asyncio.to_thread(
+                    db.get_move_records, game_id, start=move_number - 1, end=move_number
+                )
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "Ignoring unreadable optional engine metadata for game %s at move %d: %s",
+                    game_id,
+                    move_number,
+                    exc,
+                )
+                move_records = []
             if move_records:
-                engine_eval = move_records[0].get("engineEval")
-                engine_pv = move_records[0].get("enginePV")
+                raw_eval = move_records[0].get("engineEval")
+                if isinstance(raw_eval, (int, float)) and not isinstance(raw_eval, bool):
+                    engine_eval = float(raw_eval)
+                engine_pv = _valid_engine_pv(move_records[0].get("enginePV"))
 
         return ReplayStateResponse(
             gameState=_with_opponents(state, meta, move_number),
@@ -502,9 +529,13 @@ async def get_moves(
             effective_end = min(end, effective_end)
 
         # Fetch moves - wrap blocking SQLite call
-        move_records = await asyncio.to_thread(
-            db.get_move_records, game_id, start=start, end=effective_end
-        )
+        try:
+            move_records = await asyncio.to_thread(
+                db.get_move_records, game_id, start=start, end=effective_end
+            )
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            logger.warning("Corrupt replay move JSON for game %s: %s", game_id, exc)
+            raise HTTPException(status_code=409, detail="Corrupt replay move record.") from exc
 
         # The player seeks by totalMoves. A short final page would let it seek
         # past its move list. Validate the zero-based DB rows, not the payload IDs.
@@ -515,7 +546,11 @@ async def get_moves(
         ):
             raise HTTPException(status_code=409, detail="Replay moves do not match the requested range.")
 
-        moves = [MoveRecord(**r) for r in move_records]
+        try:
+            moves = [MoveRecord(**r) for r in move_records]
+        except (ValidationError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Invalid replay move record schema for game %s: %s", game_id, exc)
+            raise HTTPException(status_code=409, detail="Corrupt replay move record.") from exc
         return MovesResponse(moves=moves, hasMore=effective_end < total_moves)
 
     except HTTPException:
@@ -540,18 +575,21 @@ async def get_choices(
             raise HTTPException(status_code=404, detail=f"Game {game_id} not found")
 
         # Wrap blocking SQLite call
-        choices = await asyncio.to_thread(db.get_choices_at_move, game_id, move_number)
-
-        choice_records = [
-            ChoiceRecord(
-                choiceType=c["choice_type"],
-                player=c["player"],
-                options=c["options"],
-                selected=c["selected"],
-                reasoning=c.get("reasoning"),
-            )
-            for c in choices
-        ]
+        try:
+            choices = await asyncio.to_thread(db.get_choices_at_move, game_id, move_number)
+            choice_records = [
+                ChoiceRecord(
+                    choiceType=c["choice_type"],
+                    player=c["player"],
+                    options=c["options"],
+                    selected=c["selected"],
+                    reasoning=c.get("reasoning"),
+                )
+                for c in choices
+            ]
+        except (json.JSONDecodeError, ValidationError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("Corrupt replay choice record for game %s at move %d: %s", game_id, move_number, exc)
+            raise HTTPException(status_code=409, detail="Corrupt replay choice record.") from exc
 
         return ChoicesResponse(choices=choice_records)
 
