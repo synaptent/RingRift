@@ -454,11 +454,12 @@ def merge_distributed_dbs(
         return {"error": "no_source_dbs", "returncode": 1}
 
     archived_path: str | None = None
-    if reset_db and dest_db.exists():
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        archived = dest_db.with_suffix(dest_db.suffix + f".archived_{ts}")
-        dest_db.replace(archived)
-        archived_path = str(archived)
+    if reset_db:
+        if dest_db.exists():
+            archived = archive_db_in_place(dest_db)
+            archived_path = str(archived)
+        else:
+            _refuse_orphaned_db_sidecars(dest_db)
 
     replay = ReplayRound(dest_db, NO_LIMIT)
     merged = 0
@@ -712,6 +713,26 @@ def _acquire_exclusive_archive_locks(paths: list[Path]) -> list[int]:
         raise RuntimeError(
             f"Cannot archive database while another program has it open or locked: {e}"
         ) from e
+
+
+def _refuse_orphaned_db_sidecars(db_path: Path) -> None:
+    """Refuse to reset into a missing DB path when orphaned WAL/journal/lock sidecars exist."""
+    write_lock_path = db_path.parent / f"{db_path.name}.writing"
+    wal_path = db_path.parent / f"{db_path.name}-wal"
+    journal_path = db_path.parent / f"{db_path.name}-journal"
+
+    if write_lock_path.exists():
+        raise RuntimeError(
+            f"Refusing to reset {db_path}: active write lock {write_lock_path} exists"
+        )
+    if journal_path.exists():
+        raise RuntimeError(
+            f"Refusing to reset {db_path}: orphaned rollback journal {journal_path} exists"
+        )
+    if wal_path.exists() and wal_path.stat().st_size > 0:
+        raise RuntimeError(
+            f"Refusing to reset {db_path}: orphaned non-empty WAL sidecar {wal_path} exists"
+        )
 
 
 def archive_db_in_place(db_path: Path) -> Path:
@@ -1237,9 +1258,12 @@ def main(argv: list[str] | None = None) -> int:
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     archived_dest_db: str | None = None
-    if bool(args.reset_db) and num_games > 0 and db_path.exists() and not hosts:
-        archived = archive_db_in_place(db_path)
-        archived_dest_db = str(archived)
+    if bool(args.reset_db) and num_games > 0 and not hosts:
+        if db_path.exists():
+            archived = archive_db_in_place(db_path)
+            archived_dest_db = str(archived)
+        else:
+            _refuse_orphaned_db_sidecars(db_path)
 
     soak_attempts_used = 0
     parity_summary: dict[str, Any] | None = None
