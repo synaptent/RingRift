@@ -228,9 +228,10 @@ class TestSendTrainingHeartbeat:
 
     def test_send_heartbeat_works(self):
         from app.training.task_lifecycle_integration import (
-            send_training_heartbeat,
+            get_training_task_tracker,
             register_training_job,
             reset_training_task_tracker,
+            send_training_heartbeat,
         )
         reset_training_task_tracker()
 
@@ -241,8 +242,10 @@ class TestSendTrainingHeartbeat:
             auto_heartbeat=False,
         )
 
-        # Should not raise
-        send_training_heartbeat(task_id=task.task_id)
+        sent = send_training_heartbeat(task_id=task.task_id)
+        assert sent is True
+        tracker = get_training_task_tracker()
+        assert tracker.get_task(task.task_id) is not None
 
 
 class TestCompleteTrainingTask:
@@ -251,6 +254,7 @@ class TestCompleteTrainingTask:
     def test_complete_task_works(self):
         from app.training.task_lifecycle_integration import (
             complete_training_task,
+            get_training_task_tracker,
             register_training_job,
             reset_training_task_tracker,
         )
@@ -263,12 +267,13 @@ class TestCompleteTrainingTask:
             auto_heartbeat=False,
         )
 
-        # Should not raise
         complete_training_task(
             task_id=task.task_id,
             success=True,
             result={"loss": 0.01},
         )
+        tracker = get_training_task_tracker()
+        assert tracker.get_task(task.task_id) is None
 
 
 class TestFailTrainingTask:
@@ -277,6 +282,7 @@ class TestFailTrainingTask:
     def test_fail_task_works(self):
         from app.training.task_lifecycle_integration import (
             fail_training_task,
+            get_training_task_tracker,
             register_training_job,
             reset_training_task_tracker,
         )
@@ -289,11 +295,12 @@ class TestFailTrainingTask:
             auto_heartbeat=False,
         )
 
-        # Should not raise
         fail_training_task(
             task_id=task.task_id,
             error="Training failed",
         )
+        tracker = get_training_task_tracker()
+        assert tracker.get_task(task.task_id) is None
 
 
 class TestTrainingTaskContext:
