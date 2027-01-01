@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.training_autostart import may_autostart_training
 from app.core.async_context import safe_create_task
+from app.utils.async_utils import communicate_or_kill
 from app.utils.file_utils import atomic_output_path
 
 if TYPE_CHECKING:
@@ -268,9 +269,9 @@ print(json.dumps(result))
                 env=env,
             )
 
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self.config.match_timeout
+            stdout, stderr = await communicate_or_kill(
+                proc,
+                timeout=self.config.match_timeout,
             )
 
             if proc.returncode != 0:
@@ -444,9 +445,9 @@ print(json.dumps(result))
                 env=env,
             )
 
-            _stdout, _stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self.config.tournament_timeout
+            _stdout, stderr = await communicate_or_kill(
+                proc,
+                timeout=self.config.tournament_timeout,
             )
 
             if proc.returncode == 0:
@@ -484,10 +485,23 @@ print(json.dumps(result))
                     )
                     self._stats.tournaments_completed += 1
 
-            with self._orchestrator.ssh_tournament_lock:
-                if tournament_id in self._orchestrator.ssh_tournament_runs:
-                    self._orchestrator.ssh_tournament_runs[tournament_id].status = "completed"
-                    self._orchestrator.ssh_tournament_runs[tournament_id].completed_at = time.time()
+                with self._orchestrator.ssh_tournament_lock:
+                    if tournament_id in self._orchestrator.ssh_tournament_runs:
+                        self._orchestrator.ssh_tournament_runs[tournament_id].status = "completed"
+                        self._orchestrator.ssh_tournament_runs[tournament_id].completed_at = time.time()
+            else:
+                err_msg = (
+                    stderr.decode("utf-8", errors="replace")[:200]
+                    if stderr
+                    else f"Tournament exited with code {proc.returncode}"
+                )
+                logger.warning(f"Tournament {tournament_id} failed (rc={proc.returncode}): {err_msg}")
+                self._stats.tournaments_failed += 1
+                with self._orchestrator.ssh_tournament_lock:
+                    if tournament_id in self._orchestrator.ssh_tournament_runs:
+                        self._orchestrator.ssh_tournament_runs[tournament_id].status = "failed"
+                        self._orchestrator.ssh_tournament_runs[tournament_id].error = err_msg
+                        self._orchestrator.ssh_tournament_runs[tournament_id].completed_at = time.time()
 
         except Exception as e:  # noqa: BLE001
             logger.info(f"Tournament {tournament_id} error: {e}")
