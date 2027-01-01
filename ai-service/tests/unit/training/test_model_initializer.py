@@ -417,14 +417,16 @@ class TestWeightLoading:
             initializer.load_init_weights(mock_model, "/nonexistent/path.pth")
 
     def test_load_checkpoint_no_file(self, default_config, mock_device):
-        """Test loading checkpoint from nonexistent file (silent)."""
+        """Test loading checkpoint from nonexistent file returns silently without loading weights."""
         from app.training.model_initializer import ModelInitializer
 
         initializer = ModelInitializer(default_config, mock_device)
         mock_model = MagicMock()
 
-        # Should not raise - silent return
-        initializer.load_checkpoint_weights(mock_model, "/nonexistent/path.pth")
+        result = initializer.load_checkpoint_weights(mock_model, "/nonexistent/path.pth")
+
+        assert result is None
+        mock_model.load_state_dict.assert_not_called()
 
 
 class TestDDPWrapping:
@@ -478,8 +480,7 @@ class TestValueHeadValidation:
         mock_model.num_players = 2
         mock_model.value_fc3.out_features = 2  # Match expected players
 
-        # Should not raise
-        initializer._validate_value_head(mock_model)
+        assert initializer._validate_value_head(mock_model) is None
 
     def test_validate_value_head_mismatched_players(self, mock_device):
         """Test validation fails with mismatched players."""
@@ -723,5 +724,4 @@ class TestMetadataValidation:
             globals_dim=20,
         )
 
-        # Should not raise
-        initializer._validate_metadata(metadata, "/test.npz")
+        assert initializer._validate_metadata(metadata, "/test.npz") is None

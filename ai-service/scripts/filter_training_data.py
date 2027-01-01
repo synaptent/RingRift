@@ -47,6 +47,7 @@ TRAINING_DIR = AI_SERVICE_ROOT / "data" / "training"
 ELO_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
 
 from app.config.thresholds import PRODUCTION_ELO_THRESHOLD
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 try:  # pragma: no cover
     from app.training.selfplay_config import normalize_engine_mode as _normalize_engine_mode
@@ -353,12 +354,13 @@ def create_weighted_training_data(
     output_dir.mkdir(parents=True, exist_ok=True)
     weights_file = output_dir / f"{board_type}_{num_players}p_quality_weights.npz"
 
-    np.savez_compressed(
-        weights_file,
-        weights=weights,
-        game_ids=np.array([g.game_id for g in games]),
-        avg_elos=np.array([g.avg_elo for g in games]),
-    )
+    with atomic_write(weights_file, mode="wb") as handle:
+        np.savez_compressed(
+            handle,
+            weights=weights,
+            game_ids=np.array([g.game_id for g in games]),
+            avg_elos=np.array([g.avg_elo for g in games]),
+        )
 
     print(f"Saved quality weights to {weights_file}")
     return weights_file

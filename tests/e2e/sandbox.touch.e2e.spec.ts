@@ -452,6 +452,7 @@ test.describe('First turn on a landscape phone', () => {
   test('keeps the board after reading the computer reply and choosing two rings', async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const from = { x: 7, y: 6 };
     const to = { x: 7, y: 7 };
@@ -474,6 +475,13 @@ test.describe('First turn on a landscape phone', () => {
     await cell(3, 2).tap();
     await expect(cell(7, 7)).toHaveAccessibleName(/stack height 1, cap 1, player 2/i);
     await expect(heading).toContainText('Your turn: place');
+
+    // Check both choices before any tap or rotation can scroll them into view.
+    await expect(heading).toContainText('place a ring or move a stack');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 568, height: 320 });
 
     const readAndRotate = async () => {
       await page.getByTestId('turn-guide-help').evaluate((el) => {

@@ -603,6 +603,7 @@ class TestModelFetchConfig:
         assert config.fetch_timeout_seconds == 180.0
         assert config.max_fetch_retries == 3
         assert config.retry_delay_seconds == 30.0
+        assert config.pause_between_fetches_seconds == 5.0
 
     def test_validation_check_interval_zero(self):
         """Test validation rejects check_interval_seconds <= 0."""
@@ -613,6 +614,11 @@ class TestModelFetchConfig:
         """Test validation rejects fetch_timeout_seconds <= 0."""
         with pytest.raises(ValueError, match="fetch_timeout_seconds"):
             ModelFetchConfig(fetch_timeout_seconds=0)
+
+    def test_validation_negative_pause(self):
+        """Test validation rejects a negative pause between fetches."""
+        with pytest.raises(ValueError, match="pause_between_fetches_seconds"):
+            ModelFetchConfig(pause_between_fetches_seconds=-1)
 
 
 # =============================================================================
@@ -639,7 +645,7 @@ class TestModelFetchLoop:
             "fetch_model": AsyncMock(return_value=True),
             "mark_model_fetched": MagicMock(),
             "is_model_fetched": MagicMock(return_value=False),
-            "config": None,
+            "config": ModelFetchConfig(pause_between_fetches_seconds=0),
         }
         defaults.update(overrides)
         return ModelFetchLoop(**defaults)
@@ -712,7 +718,7 @@ class TestModelFetchLoop:
         get_jobs = MagicMock(return_value=[mock_job])
         is_fetched = MagicMock(return_value=False)
         fetch_model = AsyncMock(return_value=True)
-        config = ModelFetchConfig(max_fetch_retries=3)
+        config = ModelFetchConfig(max_fetch_retries=3, pause_between_fetches_seconds=0)
         loop = self._create_loop(
             get_completed_training_jobs=get_jobs,
             is_model_fetched=is_fetched,
@@ -753,7 +759,7 @@ class TestModelFetchLoop:
         mock_job = self._create_mock_job("job-1")
         get_jobs = MagicMock(return_value=[mock_job])
         is_fetched = MagicMock(return_value=False)
-        config = ModelFetchConfig(fetch_timeout_seconds=0.01)
+        config = ModelFetchConfig(fetch_timeout_seconds=0.01, pause_between_fetches_seconds=0)
         loop = self._create_loop(
             get_completed_training_jobs=get_jobs,
             is_model_fetched=is_fetched,

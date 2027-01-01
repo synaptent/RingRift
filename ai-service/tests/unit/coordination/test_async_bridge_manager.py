@@ -364,8 +364,14 @@ class TestBridgeRegistration:
     def test_unregister_nonexistent_bridge(
         self, initialized_manager: AsyncBridgeManager
     ):
-        """Test unregistering a non-existent bridge (should not raise)."""
-        initialized_manager.unregister_bridge("nonexistent")  # Should not raise
+        """Test unregistering a non-existent bridge leaves registered bridges intact."""
+        bridge = MagicMock()
+        initialized_manager.register_bridge("existing", bridge)
+
+        initialized_manager.unregister_bridge("nonexistent")
+
+        assert "existing" in initialized_manager._bridges
+        assert initialized_manager.get_stats()["bridges_registered"] == 1
 
 
 # =============================================================================
@@ -411,9 +417,17 @@ class TestShutdown:
 
     @pytest.mark.asyncio
     async def test_shutdown_idempotent(self, initialized_manager: AsyncBridgeManager):
-        """Test that shutdown is idempotent."""
+        """Test that shutdown is idempotent and invokes callbacks only once."""
+        callback = MagicMock()
+        initialized_manager.register_bridge("test", MagicMock(), shutdown_callback=callback)
+
         await initialized_manager.shutdown(wait=False)
-        await initialized_manager.shutdown(wait=False)  # Should not raise
+        await initialized_manager.shutdown(wait=False)
+
+        callback.assert_called_once()
+        assert initialized_manager._shutting_down is True
+        assert initialized_manager._initialized is False
+        assert initialized_manager._executor is None
 
     @pytest.mark.asyncio
     async def test_shutdown_handles_callback_errors(

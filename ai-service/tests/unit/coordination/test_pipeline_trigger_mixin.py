@@ -608,9 +608,10 @@ class TestTriggerOrphanRecoverySync:
                 raise ConnectionError("Network unreachable")
             return None
 
-        with patch(
-            "app.coordination.sync_facade.get_sync_facade"
-        ) as mock_get_facade:
+        with (
+            patch("app.coordination.sync_facade.get_sync_facade") as mock_get_facade,
+            patch("app.utils.retry.asyncio.sleep", new_callable=AsyncMock),
+        ):
             mock_facade = MagicMock()
             mock_facade.trigger_priority_sync = mock_sync
             mock_get_facade.return_value = mock_facade
@@ -636,7 +637,10 @@ class TestTriggerOrphanRecoverySync:
             )
             mock_get_facade.return_value = mock_facade
 
-            with caplog.at_level(logging.ERROR):
+            with (
+                caplog.at_level(logging.ERROR),
+                patch("app.utils.retry.asyncio.sleep", new_callable=AsyncMock) as sleep,
+            ):
                 result = await mock_host._trigger_orphan_recovery_sync(
                     source_node="worker-1",
                     config_key="hex8_2p",
@@ -644,6 +648,8 @@ class TestTriggerOrphanRecoverySync:
                 )
 
         assert result is False
+        assert mock_facade.trigger_priority_sync.await_count == 4
+        assert sleep.await_count == 2  # The first retry follows at once
         assert "after" in caplog.text and "attempts" in caplog.text
 
     @pytest.mark.asyncio

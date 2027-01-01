@@ -287,12 +287,15 @@ class TestAutoRollbackHandlerExtended:
         assert handler._event_subscribed is False
 
     def test_unsubscribe_when_not_subscribed(self):
-        """Test unsubscribe is no-op when not subscribed."""
+        """Test unsubscribe is no-op without querying event bus when not subscribed."""
         handler = AutoRollbackHandler(self.rollback_manager)
         handler._event_subscribed = False
 
-        # Should not raise
-        handler.unsubscribe_from_regression_events()
+        with patch("app.coordination.event_router.get_router") as mock_get_router:
+            handler.unsubscribe_from_regression_events()
+
+        mock_get_router.assert_not_called()
+        assert handler._event_subscribed is False
 
 
 class TestQualityRollbackWatcher:
@@ -406,12 +409,14 @@ class TestQualityRollbackWatcher:
         assert "hex8_2p" not in watcher._low_quality_start
 
     def test_on_quality_recovered_handles_missing_config(self):
-        """Test recovery handles config not being tracked."""
+        """Test recovery ignores untracked config and preserves other tracked entries."""
         watcher = QualityRollbackWatcher(self.rollback_manager)
+        watcher._low_quality_start["hex8_2p"] = 123.0
 
         event = {"config_key": "nonexistent"}
-        # Should not raise
         watcher._on_quality_recovered(event)
+
+        assert watcher._low_quality_start == {"hex8_2p": 123.0}
 
     def test_sustained_low_quality_triggers_rollback(self):
         """Test that sustained low quality triggers rollback."""
@@ -630,11 +635,13 @@ class TestEdgeCases:
         assert "all" not in watcher._low_quality_start
 
     def test_on_quality_recovered_empty_event(self):
-        """Test recovery handling of empty events."""
+        """Test recovery handling of empty events preserves tracked state."""
         watcher = QualityRollbackWatcher(self.rollback_manager)
+        watcher._low_quality_start["square8_2p"] = 456.0
 
-        # Should not crash
         watcher._on_quality_recovered(object())
+
+        assert watcher._low_quality_start == {"square8_2p": 456.0}
 
     def test_quality_watcher_class_constants(self):
         """Test class-level threshold constants."""
