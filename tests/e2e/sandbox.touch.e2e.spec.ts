@@ -420,6 +420,42 @@ test.describe('First turn on a landscape phone', () => {
     expect(await board.boundingBox()).toEqual(start);
   });
 
+  test('keeps the landing in view when turning upright after reading the hint', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    const stack = cell(3, 2);
+    const instruction = page.getByTestId('turn-guide').getByRole('heading');
+    await cell(3, 4).tap();
+    await expect(stack).toHaveClass(/valid-move-cell/);
+    await stack.tap();
+    await expect(instruction).toContainText('Player 2: place a ring');
+    await stack.tap();
+    await expect(instruction).toHaveText('Press it again to add a ring');
+    await stack.tap();
+    await expect(instruction).toHaveText('Player 2: move 2 or more spaces');
+
+    // Read the hint beside the pinned board without opening the lesson.
+    await page.getByTestId('turn-guide-help').evaluate((el) => {
+      el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(instruction).not.toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(instruction).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    await expect(cell(5, 2)).toHaveClass(/valid-move-cell/);
+    await cell(5, 2).tap();
+    await expect(cell(5, 2)).toHaveAccessibleName(/Stack height 2, cap 1, player 2/i);
+  });
+
   test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     await page.evaluate(() => {

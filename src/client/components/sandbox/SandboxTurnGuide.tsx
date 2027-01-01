@@ -4,6 +4,7 @@ import { storedKey } from '../../../shared/engine/positionKeys';
 import { positionsEqual, type GameState, type Position } from '../../../shared/types/game';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel';
+import { revealLocalBoard } from '../../hooks/useLineRewardVisibility';
 import { describeLastTurn } from '../game/turnGuide';
 import { lastTurnScore } from './lastTurnScore';
 
@@ -67,6 +68,8 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
   return stack?.controllingPlayer === you ? move : null;
 }
 
+const SIDE_BY_SIDE = '(35rem <= width < 64rem) and (orientation: landscape)';
+
 // A player can keep tapping the pinned board after scrolling past
 // the next instruction or the next player's name and clock.
 function revealInstruction(panel: HTMLElement | null, declined: boolean) {
@@ -97,7 +100,7 @@ function revealInstruction(panel: HTMLElement | null, declined: boolean) {
 
   // Only the side-by-side phone layout starts the guide next to the board.
   // A board already sliding past the end of its sticky area would jump.
-  if (!window.matchMedia('(35rem <= width < 64rem) and (orientation: landscape)').matches) return;
+  if (!window.matchMedia(SIDE_BY_SIDE).matches) return;
   const bounds = board.getBoundingClientRect();
   const pinned = parseFloat(getComputedStyle(board).top);
   if (Math.abs(bounds.top - pinned) < 1 && bounds.bottom <= window.innerHeight) {
@@ -152,6 +155,35 @@ function useLocalGuide(
       revealInstruction(panel.current, declined);
     }
   }, [engine, helpOpen, history, human, moves, phase, playing, seat, title]);
+
+  // The landscape board stays beside a long hint. When the phone turns
+  // upright the browser can keep the hint but lose every possible landing.
+  const landing =
+    !!engine &&
+    human &&
+    !playing &&
+    !helpOpen &&
+    phase === 'movement' &&
+    history[moves - 1]?.type === 'place_ring';
+  useLayoutEffect(() => {
+    if (!landing) return;
+    const layout = window.matchMedia(SIDE_BY_SIDE);
+    const restore = () => {
+      if (
+        layout.matches ||
+        !window.matchMedia('(width < 35rem) and (orientation: portrait)').matches
+      )
+        return;
+      const guide = panel.current?.closest('.game-table-guide');
+      // Leave the reader at a focused control or further down at the scores.
+      if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
+      const focus = document.activeElement;
+      if (focus !== document.body && !focus?.closest('.game-table-board')) return;
+      revealLocalBoard({ current: guide.closest<HTMLElement>('.game-table') });
+    };
+    layout.addEventListener('change', restore);
+    return () => layout.removeEventListener('change', restore);
+  }, [landing]);
   return panel;
 }
 
