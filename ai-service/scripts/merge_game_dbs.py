@@ -90,6 +90,90 @@ from app.utils.sqlite_utils import sqlite_cantopen_error
 # Merge state tracking file
 MERGE_STATE_FILE = ".merge_state.json"
 
+# Per-move training/telemetry columns not populated by GameReplayDB.store_game()
+_MOVE_EXTRA_COLUMNS = (
+    "time_remaining_ms",
+    "engine_eval",
+    "engine_eval_type",
+    "engine_depth",
+    "engine_nodes",
+    "engine_pv",
+    "engine_time_ms",
+    "move_probs",
+    "search_stats_json",
+    "heuristic_features",
+)
+
+
+def _table_columns(db: GameReplayDB, table: str) -> set[str]:
+    """Return column names for a table, or an empty set if the table is absent."""
+    with db._get_conn() as conn:
+        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return {row[1] for row in rows}
+
+
+def _load_game_choices(src_db: GameReplayDB, game_id: str, has_choices_table: bool) -> list[dict[str, Any]]:
+    """Read all recorded game_choices rows for *game_id*."""
+    if not has_choices_table:
+        return []
+    with src_db._get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT move_number, choice_type, player, options_json, selected_option_json, ai_reasoning
+            FROM game_choices
+            WHERE game_id = ?
+            ORDER BY move_number, choice_type
+            """,
+            (game_id,),
+        ).fetchall()
+    choices: list[dict[str, Any]] = []
+    for row in rows:
+        choices.append(
+            {
+                "move_number": row["move_number"],
+                "choice_type": row["choice_type"],
+                "player": row["player"],
+                "options": json.loads(row["options_json"]) if row["options_json"] is not None else [],
+                "selected": json.loads(row["selected_option_json"]) if row["selected_option_json"] is not None else {},
+                "reasoning": row["ai_reasoning"],
+            }
+        )
+    return choices
+
+
+def _load_move_extras(
+    src_db: GameReplayDB,
+    game_id: str,
+    columns: tuple[str, ...],
+) -> list[tuple[int, tuple[Any, ...]]]:
+    """Read non-NULL extra per-move columns (move_probs, search_stats, heuristics, eval)."""
+    if not columns:
+        return []
+    col_sql = ", ".join(columns)
+    non_null_sql = " OR ".join(f"{col} IS NOT NULL" for col in columns)
+    with src_db._get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT move_number, {col_sql} FROM game_moves WHERE game_id = ? AND ({non_null_sql}) ORDER BY move_number",
+            (game_id,),
+        ).fetchall()
+    return [(int(row[0]), tuple(row[idx + 1] for idx in range(len(columns)))) for row in rows]
+
+
+def _copy_move_extras(
+    dest_db: GameReplayDB,
+    game_id: str,
+    columns: tuple[str, ...],
+    rows: list[tuple[int, tuple[Any, ...]]],
+) -> None:
+    """Write preserved per-move columns onto destination game_moves rows in one transaction."""
+    if not columns or not rows:
+        return
+    set_sql = ", ".join(f"{col} = ?" for col in columns)
+    sql = f"UPDATE game_moves SET {set_sql} WHERE game_id = ? AND move_number = ?"
+    params = [(*values, game_id, move_number) for move_number, values in rows]
+    with dest_db._get_conn() as conn:
+        conn.executemany(sql, params)
+
 
 def _reject_empty_db_with_wal(db_path: Path) -> None:
     """Refuse to open a 0-byte database beside a non-empty -wal, which SQLite would delete."""
@@ -212,12 +296,23 @@ def _merge_single_db(
             If provided, games with IDs in this set will be skipped (dedupe).
             New game_ids will be added to this set.
     """
+    src_resolved = Path(src_path).resolve()
+    dest_db_path = getattr(dest_db, "_db_path", None)
+    if dest_db_path is not None and src_resolved == Path(dest_db_path).resolve():
+        raise ValueError(f"Output database {dest_db_path} must not alias source database {src_path}")
+
     _reject_empty_db_with_wal(Path(src_path))
     MoveDataValidator.require_normalized_moves(src_path)
     stats = {"total": 0, "merged": 0, "skipped_conflict": 0, "skipped_dedupe": 0, "errors": 0}
     src_label = os.path.basename(src_path)
+    dest_move_cols = _table_columns(dest_db, "game_moves")
 
     with GameReplayDB(src_path) as src_db:
+        src_move_cols = _table_columns(src_db, "game_moves")
+        shared_extra_cols = tuple(
+            col for col in _MOVE_EXTRA_COLUMNS if col in src_move_cols and col in dest_move_cols
+        )
+        has_choices_table = bool(_table_columns(src_db, "game_choices"))
         if "moves" in (src_db._schema_columns or set()):
             with src_db._get_conn() as conn:
                 omitted = conn.execute("""
@@ -296,15 +391,25 @@ def _merge_single_db(
                     initial_state,
                     moves,
                 )
+                choices = _load_game_choices(src_db, original_game_id, has_choices_table)
+                move_extras = _load_move_extras(src_db, original_game_id, shared_extra_cols)
                 dest_db.store_game(
                     game_id=game_id,
                     initial_state=initial_state,
                     final_state=final_state,
                     moves=moves,
+                    choices=choices or None,
                     metadata=metadata,
                     store_history_entries=bool(store_history_entries),
                     compress_states=bool(compress_states),
                 )
+                if move_extras:
+                    try:
+                        _copy_move_extras(dest_db, game_id, shared_extra_cols, move_extras)
+                    except Exception:
+                        with contextlib.suppress(Exception):
+                            dest_db._delete_game(game_id)
+                        raise
                 if seen_game_ids is not None:
                     seen_game_ids.add(original_game_id)
                     seen_game_ids.add(game_id)
@@ -402,10 +507,23 @@ def main() -> None:
             "which this program doesn't run. Use scripts/consolidate_selfplay.py or the consolidation daemons"
         )
 
+    output_path = Path(args.output)
+    output_resolved = output_path.resolve()
+    for src in args.db:
+        src_path = Path(src)
+        if src_path.resolve() == output_resolved or (
+            src_path.exists() and output_path.exists() and os.path.samefile(src_path, output_path)
+        ):
+            parser.error(
+                f"Output database {args.output} must not alias source database {src}."
+            )
+
     # Check the whole batch before creating an output or copying the first game.
     try:
+        _reject_empty_db_with_wal(output_path)
         for src in args.db:
             if os.path.exists(src):
+                _reject_empty_db_with_wal(Path(src))
                 MoveDataValidator.require_normalized_moves(src)
     except (ValueError, sqlite3.Error) as exc:
         parser.error(str(exc))
