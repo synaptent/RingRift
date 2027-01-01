@@ -39,6 +39,7 @@ from app.training.checked_games import VERSION, file_problem
 from app.training.replay_filter import REPLAY_FILTER_VERSION
 from app.training.training_exclusions import TrainingExclusion
 from app.training.training_rules import games_to_leave_out, other_rules_games
+from app.utils.file_utils import atomic_write
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.sqlite_utils import open_readonly_sqlite
 
@@ -1146,18 +1147,19 @@ class NNUESQLiteDataset(Dataset):
             os.makedirs(parent_dir, exist_ok=True)
         # Read with allow_unchecked_games, the games may have failed the check
         marks = {} if self.config.allow_unchecked_games else {VERSION: REPLAY_FILTER_VERSION}
-        np.savez_compressed(
-            cache_path,
-            features=features,
-            values=values,
-            player_numbers=player_numbers,
-            game_ids=game_ids,
-            move_numbers=move_numbers,
-            board_type=self.config.board_type.value,
-            num_players=self.config.num_players,
-            moves_replayed=True,
-            **marks,
-        )
+        with atomic_write(cache_path, mode="wb") as handle:
+            np.savez_compressed(
+                handle,
+                features=features,
+                values=values,
+                player_numbers=player_numbers,
+                game_ids=game_ids,
+                move_numbers=move_numbers,
+                board_type=self.config.board_type.value,
+                num_players=self.config.num_players,
+                moves_replayed=True,
+                **marks,
+            )
 
         logger.info(f"Saved {len(self.samples)} samples to {cache_path}")
 

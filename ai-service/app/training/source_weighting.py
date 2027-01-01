@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
+from app.utils.file_utils import atomic_write
 from app.utils.numpy_utils import safe_load_npz
 
 if TYPE_CHECKING:
@@ -425,9 +426,8 @@ def add_engine_mode_to_npz(
         output_path: Path to output NPZ file.
         default_mode: Default engine mode to assign to all samples.
     """
-    import numpy as np
-
-    data = dict(safe_load_npz(input_path))
+    with safe_load_npz(input_path) as loaded:
+        data = {key: loaded[key] for key in loaded.files}
     has_checksums = take_checksums(data, input_path)
 
     # Get sample count from first array
@@ -446,5 +446,6 @@ def add_engine_mode_to_npz(
     logger.info(f"Adding engine_mode='{default_mode}' to {n_samples} samples")
     if has_checksums:
         data = embed_checksums_in_save_kwargs(data)
-    np.savez_compressed(output_path, **data)
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez_compressed(handle, **data)
     logger.info(f"Saved to {output_path}")
