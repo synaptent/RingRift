@@ -94,13 +94,13 @@ def test_glob_pattern_does_not_yield_directory_for_literal_db_path(tmp_path: Pat
     assert discovery.find_all_databases(use_cache=False) == []
 
 
-def test_single_placeholder_db_pattern_does_not_mislabel_or_rescan(
+def test_single_placeholder_db_pattern_preserves_main_label_and_scans_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """data/selfplay/canonical_{board_type}.db must be queried once with num_players=None, not 3x as 2p."""
+    """data/selfplay/canonical_{board_type}.db must be queried once while keeping main's (board_type, 2) label."""
     db_path = tmp_path / "data" / "selfplay" / "canonical_hex8.db"
-    _create_minimal_replay_db(db_path, [("hex8", 3, 1), ("hex8", 4, 2)])
+    _create_minimal_replay_db(db_path, [("hex8", 2, 1), ("hex8", 3, 2)])
 
     discovery = GameDiscovery(root_path=tmp_path)
     real_get_counts = discovery._get_config_counts_dict
@@ -117,9 +117,28 @@ def test_single_placeholder_db_pattern_does_not_mislabel_or_rescan(
     info = found[0]
     assert info.path == db_path
     assert info.board_type == "hex8"
-    assert info.num_players is None
+    assert info.num_players == 2
     assert info.game_count == 2
     assert queried_paths == [db_path]
+
+
+def test_short_alias_db_filenames_keep_main_board_type_none(tmp_path: Path) -> None:
+    """Legacy hex_/sq8_/sq19_ database names must keep board_type=None as on main."""
+    alias_dbs = [
+        tmp_path / "data" / "games" / "hex_2p_synced.db",
+        tmp_path / "data" / "games" / "sq8_3p_synced.db",
+        tmp_path / "data" / "games" / "sq19_4p_synced.db",
+    ]
+    for db_path, n_players in zip(alias_dbs, (2, 3, 4), strict=True):
+        _create_minimal_replay_db(db_path, [("hexagonal", n_players, 1)])
+
+    discovery = GameDiscovery(root_path=tmp_path)
+    by_path = {info.path: info for info in discovery.find_all_databases(use_cache=False)}
+
+    for db_path, n_players in zip(alias_dbs, (2, 3, 4), strict=True):
+        assert db_path in by_path
+        assert by_path[db_path].board_type is None
+        assert by_path[db_path].num_players == n_players
 
 
 def test_jsonl_discovery_preserves_board_and_player_labels_for_partial_and_catchall_patterns(

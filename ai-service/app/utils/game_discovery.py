@@ -539,19 +539,22 @@ class GameDiscovery:
         """Find databases matching a pattern."""
         has_board = "{board_type}" in pattern
         has_players = "{num_players}" in pattern
-        board_types: list[str | None] = list(ALL_BOARD_TYPES) if has_board else [None]
-        player_counts: list[int | None] = list(ALL_PLAYER_COUNTS) if has_players else [None]
-
-        for board_type in board_types:
-            for num_players in player_counts:
-                expanded = pattern
-                if board_type is not None:
-                    expanded = expanded.replace("{board_type}", board_type)
-                if num_players is not None:
-                    expanded = expanded.replace("{num_players}", str(num_players))
-                yield from self._glob_pattern(
-                    expanded, is_central, board_type, num_players, pattern
-                )
+        if has_board or has_players:
+            # Expand only placeholders present so single-placeholder patterns
+            # like canonical_{board_type}.db are scanned once, while preserving
+            # the exact legacy (board_type, num_players) labels produced on main.
+            board_types = ALL_BOARD_TYPES if has_board else [ALL_BOARD_TYPES[0]]
+            player_counts = ALL_PLAYER_COUNTS if has_players else [ALL_PLAYER_COUNTS[0]]
+            for board_type in board_types:
+                for num_players in player_counts:
+                    expanded = pattern.format(
+                        board_type=board_type, num_players=num_players
+                    )
+                    yield from self._glob_pattern(
+                        expanded, is_central, board_type, num_players, pattern
+                    )
+        else:
+            yield from self._glob_pattern(pattern, is_central, None, None, pattern)
 
     def _glob_pattern(
         self,
@@ -624,17 +627,23 @@ class GameDiscovery:
             config_counts=config_counts,
         )
 
-    def _infer_config_from_path(self, path: Path) -> tuple[str | None, int | None]:
-        """Try to infer board_type and num_players from the database path."""
+    def _infer_config_from_path(
+        self,
+        path: Path,
+        *,
+        allow_aliases: bool = False,
+    ) -> tuple[str | None, int | None]:
+        """Try to infer board_type and num_players from the database/JSONL path."""
         path_str = str(path).lower()
 
-        # Check for board type (canonical names first, then unambiguous aliases)
+        # Check canonical board types only for databases (preserving existing
+        # data_catalog selection). Short aliases are only inferred for JSONL.
         board_type = None
         for bt in ALL_BOARD_TYPES:
             if bt in path_str:
                 board_type = bt
                 break
-        if board_type is None:
+        if board_type is None and allow_aliases:
             for alias, canonical in (
                 ("/hex_", "hexagonal"),
                 ("_hex_", "hexagonal"),
@@ -938,7 +947,9 @@ class GameDiscovery:
                     inferred_board: str | None = board_type
                     inferred_players: int | None = num_players
                     if inferred_board is None or inferred_players is None:
-                        path_board, path_players = self._infer_config_from_path(match)
+                        path_board, path_players = self._infer_config_from_path(
+                            match, allow_aliases=True
+                        )
                         inferred_board = inferred_board or path_board
                         inferred_players = inferred_players or path_players
                     yield JsonlFileInfo(
