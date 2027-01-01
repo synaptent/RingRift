@@ -199,7 +199,7 @@ def test_the_tournament_limit_ends_a_run_with_waiting_matchups(games, tmp_path):
 
 
 def test_the_report_names_games_that_could_not_be_saved_or_crashed(games, tmp_path, monkeypatch, capsys):
-    """Neither is an error exit, because the SSH script would play the whole matchup again."""
+    """Neither is an error exit, because the SSH script leaves out a matchup that keeps ending with an error."""
     save, saves = tournament.atomic_write, itertools.count(1)
     play = games.play
 
