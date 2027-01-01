@@ -1524,17 +1524,39 @@ class BandwidthCoordinatedRsync:
                 req.add_header("User-Agent", "RingRift-SyncBandwidth/1.0")
 
                 with urllib.request.urlopen(req, timeout=300) as response:
+                    headers = getattr(response, "headers", None)
+                    raw_length = headers.get("Content-Length") if headers is not None else None
+                    expected_length: int | None = None
+                    if raw_length is not None:
+                        try:
+                            expected_length = int(str(raw_length).strip())
+                        except ValueError:
+                            return (False, None, f"Invalid Content-Length header: {raw_length!r}")
+                        if expected_length < 0:
+                            return (
+                                False,
+                                None,
+                                f"Invalid negative Content-Length header: {expected_length}",
+                            )
+
                     # Create parent directory and stream atomically so errors never truncate dest_path
                     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
+                    bytes_received = 0
                     with atomic_write(dest_path, mode="wb", sync=True) as f:
                         while True:
                             chunk = response.read(65536)  # 64KB chunks
                             if not chunk:
                                 break
                             f.write(chunk)
+                            bytes_received += len(chunk)
+                        if expected_length is not None and bytes_received != expected_length:
+                            raise OSError(
+                                f"Incomplete HTTP download for {url}: received {bytes_received} "
+                                f"bytes, expected Content-Length {expected_length}"
+                            )
 
-                return (True, dest_path.stat().st_size, None)
+                return (True, bytes_received, None)
 
             except urllib.error.HTTPError as e:
                 return (False, None, f"HTTP {e.code}: {e.reason} for {url}")
