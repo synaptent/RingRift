@@ -19,6 +19,7 @@ RINGRIFT_PARITY_DUMP_DIR
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -171,8 +172,6 @@ def validate_game_auto(
             "details": {"reason": "validation skipped"},
         }
 
-    db = GameReplayDB(db_path)
-
     if backend == ValidationBackend.TS:
         # Full TypeScript validation
         try:
@@ -192,34 +191,35 @@ def validate_game_auto(
             logger.warning(f"[Parity] TS validation failed, falling back to Python: {e}")
             backend = ValidationBackend.PYTHON_ONLY
 
-    if backend == ValidationBackend.TS_HASHES:
-        # Validate against stored TS hashes
-        result = validate_game_against_ts_hashes(db, game_id, verbose=verbose)
+    with contextlib.closing(GameReplayDB(db_path)) as db:
+        if backend == ValidationBackend.TS_HASHES:
+            # Validate against stored TS hashes
+            result = validate_game_against_ts_hashes(db, game_id, verbose=verbose)
+            return {
+                "passed": result.passed,
+                "backend": "ts_hashes",
+                "error": result.error_message,
+                "details": {
+                    "moves_checked": result.moves_checked,
+                    "total_ts_hashes": result.total_ts_hashes,
+                    "diverged_at": result.diverged_at,
+                    "mismatch_kind": result.mismatch_kind,
+                },
+            }
+
+        # Python-only validation (default fallback)
+        result = validate_game_python_only(db, game_id, verbose=verbose)
         return {
             "passed": result.passed,
-            "backend": "ts_hashes",
+            "backend": "python_only",
             "error": result.error_message,
             "details": {
-                "moves_checked": result.moves_checked,
-                "total_ts_hashes": result.total_ts_hashes,
-                "diverged_at": result.diverged_at,
-                "mismatch_kind": result.mismatch_kind,
+                "moves_replayed": result.moves_replayed,
+                "total_moves": result.total_moves,
+                "error_at_move": result.error_at_move,
+                "replay_time_ms": result.replay_time_ms,
             },
         }
-
-    # Python-only validation (default fallback)
-    result = validate_game_python_only(db, game_id, verbose=verbose)
-    return {
-        "passed": result.passed,
-        "backend": "python_only",
-        "error": result.error_message,
-        "details": {
-            "moves_replayed": result.moves_replayed,
-            "total_moves": result.total_moves,
-            "error_at_move": result.error_at_move,
-            "replay_time_ms": result.replay_time_ms,
-        },
-    }
 
 
 def validate_database_auto(
@@ -920,79 +920,79 @@ def validate_game_parity(
     effective_dump_dir = dump_dir or get_parity_dump_dir()
     db_path_obj = Path(db_path)
 
-    db = GameReplayDB(str(db_path_obj))
-    meta = db.get_game_metadata(game_id)
-    if not meta:
-        logger.warning(f"Game {game_id} not found in {db_path}")
-        return None
+    with contextlib.closing(GameReplayDB(str(db_path_obj))) as db:
+        meta = db.get_game_metadata(game_id)
+        if not meta:
+            logger.warning(f"Game {game_id} not found in {db_path}")
+            return None
 
-    moves = db.get_moves(game_id)
-    total_moves_py = len(moves)
+        moves = db.get_moves(game_id)
+        total_moves_py = len(moves)
 
-    try:
-        total_moves_ts, ts_summaries = _run_ts_replay(db_path_obj, game_id)
-    except Exception as e:  # noqa: BLE001
-        # Treat TS harness failures as structural divergences in strict mode
-        logger.warning(f"TS replay failed for {game_id}: {e}")
-        if effective_mode == ParityMode.STRICT:
-            divergence = ParityDivergence(
-                game_id=game_id,
-                db_path=str(db_path_obj),
-                diverged_at=-1,
-                mismatch_kinds=["structure_error"],
-                mismatch_context=f"ts_replay_error:{type(e).__name__}",
-                total_moves_python=total_moves_py,
-                total_moves_ts=-1,
-                python_summary=None,
-                ts_summary=None,
-                move_at_divergence=None,
-            )
-            raise ParityValidationError(divergence)
-        return None
+        try:
+            total_moves_ts, ts_summaries = _run_ts_replay(db_path_obj, game_id)
+        except Exception as e:  # noqa: BLE001
+            # Treat TS harness failures as structural divergences in strict mode
+            logger.warning(f"TS replay failed for {game_id}: {e}")
+            if effective_mode == ParityMode.STRICT:
+                divergence = ParityDivergence(
+                    game_id=game_id,
+                    db_path=str(db_path_obj),
+                    diverged_at=-1,
+                    mismatch_kinds=["structure_error"],
+                    mismatch_context=f"ts_replay_error:{type(e).__name__}",
+                    total_moves_python=total_moves_py,
+                    total_moves_ts=-1,
+                    python_summary=None,
+                    ts_summary=None,
+                    move_at_divergence=None,
+                )
+                raise ParityValidationError(divergence)
+            return None
 
-    divergence = _find_divergence(db, db_path_obj, game_id, moves, total_moves_ts, ts_summaries)
-    if divergence is None:
-        return None
+        divergence = _find_divergence(db, db_path_obj, game_id, moves, total_moves_ts, ts_summaries)
+        if divergence is None:
+            return None
 
-    end_of_game_only = (
-        divergence.diverged_at == total_moves_py
-        and divergence.diverged_at == total_moves_ts
-        and divergence.python_summary is not None
-        and divergence.ts_summary is not None
-        and divergence.python_summary.state_hash == divergence.ts_summary.state_hash
-    )
-
-    # Handle divergence based on mode
-    bundle_path = dump_divergence_bundle(db, db_path_obj, divergence, effective_dump_dir)
-
-    if effective_mode == ParityMode.WARN:
-        logger.warning(
-            f"Parity divergence detected in game {game_id} at k={divergence.diverged_at}: "
-            f"mismatches={divergence.mismatch_kinds}. "
-            f"State bundle saved to {bundle_path}"
+        end_of_game_only = (
+            divergence.diverged_at == total_moves_py
+            and divergence.diverged_at == total_moves_ts
+            and divergence.python_summary is not None
+            and divergence.ts_summary is not None
+            and divergence.python_summary.state_hash == divergence.ts_summary.state_hash
         )
-        return divergence
 
-    elif effective_mode == ParityMode.STRICT:
-        if end_of_game_only:
+        # Handle divergence based on mode
+        bundle_path = dump_divergence_bundle(db, db_path_obj, divergence, effective_dump_dir)
+
+        if effective_mode == ParityMode.WARN:
             logger.warning(
-                "End-of-game-only parity divergence allowed for %s at k=%s "
-                "(mismatches=%s, state_hash=%s). Bundle saved to %s",
-                game_id,
-                divergence.diverged_at,
-                divergence.mismatch_kinds,
-                divergence.python_summary.state_hash if divergence.python_summary else "n/a",
-                bundle_path,
+                f"Parity divergence detected in game {game_id} at k={divergence.diverged_at}: "
+                f"mismatches={divergence.mismatch_kinds}. "
+                f"State bundle saved to {bundle_path}"
             )
             return divergence
-        raise ParityValidationError(
-            divergence,
-            f"Parity divergence in game {game_id} at k={divergence.diverged_at}. "
-            f"mismatches={divergence.mismatch_kinds}. "
-            f"State bundle saved to {bundle_path}"
-        )
 
-    return divergence
+        elif effective_mode == ParityMode.STRICT:
+            if end_of_game_only:
+                logger.warning(
+                    "End-of-game-only parity divergence allowed for %s at k=%s "
+                    "(mismatches=%s, state_hash=%s). Bundle saved to %s",
+                    game_id,
+                    divergence.diverged_at,
+                    divergence.mismatch_kinds,
+                    divergence.python_summary.state_hash if divergence.python_summary else "n/a",
+                    bundle_path,
+                )
+                return divergence
+            raise ParityValidationError(
+                divergence,
+                f"Parity divergence in game {game_id} at k={divergence.diverged_at}. "
+                f"mismatches={divergence.mismatch_kinds}. "
+                f"State bundle saved to {bundle_path}"
+            )
+
+        return divergence
 
 
 def compare_game_with_typescript(db: GameReplayDB, db_path: Path, game_id: str) -> ParityDivergence | None:
@@ -1218,42 +1218,41 @@ def validate_database_python_only(
     start_time = time.time()
     db_path = Path(db_path)
 
-    db = GameReplayDB(str(db_path))
+    with contextlib.closing(GameReplayDB(str(db_path))) as db:
+        # Get all game IDs via query_games
+        # Use a large limit to get all games, then apply max_games filter
+        limit = max_games if max_games else 100_000
+        games = db.query_games(limit=limit, require_moves=True)
+        game_ids = [g["game_id"] for g in games]
 
-    # Get all game IDs via query_games
-    # Use a large limit to get all games, then apply max_games filter
-    limit = max_games if max_games else 100_000
-    games = db.query_games(limit=limit, require_moves=True)
-    game_ids = [g["game_id"] for g in games]
+        passed = 0
+        failed = 0
+        failed_games: list[tuple[str, str]] = []
 
-    passed = 0
-    failed = 0
-    failed_games: list[tuple[str, str]] = []
+        for i, game_id in enumerate(game_ids):
+            result = validate_game_python_only(db, game_id, verbose=verbose)
 
-    for i, game_id in enumerate(game_ids):
-        result = validate_game_python_only(db, game_id, verbose=verbose)
+            if result.passed:
+                passed += 1
+                if update_status:
+                    _wait_for_comparison(db, game_id)
+            else:
+                failed += 1
+                failed_games.append((game_id, result.error_message or "unknown error"))
+                if update_status:
+                    _update_parity_status(db, game_id, "failed", result.error_at_move)
 
-        if result.passed:
-            passed += 1
-            if update_status:
-                _wait_for_comparison(db, game_id)
-        else:
-            failed += 1
-            failed_games.append((game_id, result.error_message or "unknown error"))
-            if update_status:
-                _update_parity_status(db, game_id, "failed", result.error_at_move)
+            if (i + 1) % 100 == 0 or verbose:
+                logger.info(
+                    f"[PythonParity] {db_path.name}: {i + 1}/{len(game_ids)} games "
+                    f"(passed={passed}, failed={failed})"
+                )
 
-        if (i + 1) % 100 == 0 or verbose:
-            logger.info(
-                f"[PythonParity] {db_path.name}: {i + 1}/{len(game_ids)} games "
-                f"(passed={passed}, failed={failed})"
-            )
+        elapsed = time.time() - start_time
 
-    elapsed = time.time() - start_time
-
-    # A failure settles the database's gate. Without one, it still waits for the comparison.
-    if update_status and failed:
-        _update_database_parity_gate(db, "failed", passed, failed)
+        # A failure settles the database's gate. Without one, it still waits for the comparison.
+        if update_status and failed:
+            _update_database_parity_gate(db, "failed", passed, failed)
 
     result = {
         "database": str(db_path),
@@ -1792,86 +1791,85 @@ def validate_database_with_ts_hashes(
     start_time = time.time()
     db_path = Path(db_path)
 
-    db = GameReplayDB(str(db_path))
-
-    # Check if database has TS hashes
-    games_with_hashes = count_games_with_ts_hashes(db)
-    if games_with_hashes == 0:
-        logger.warning(
-            f"[TSHashParity] {db_path.name}: No TypeScript reference hashes found. "
-            "Run full TS parity validation on coordinator first."
-        )
-        return {
-            "database": str(db_path),
-            "total_games": 0,
-            "games_with_ts_hashes": 0,
-            "passed": 0,
-            "failed": 0,
-            "pass_rate": 0.0,
-            "failed_games": [],
-            "elapsed_seconds": time.time() - start_time,
-            "error": "no_ts_hashes",
-        }
-
-    # Get games that have TS hashes
-    limit = max_games if max_games else 100_000
-    games = db.query_games(limit=limit, require_moves=True)
-    game_ids = [g["game_id"] for g in games]
-
-    # Filter to games with TS hashes
-    games_to_check = [gid for gid in game_ids if has_ts_hashes(db, gid)]
-
-    if not games_to_check:
-        return {
-            "database": str(db_path),
-            "total_games": len(game_ids),
-            "games_with_ts_hashes": 0,
-            "passed": 0,
-            "failed": 0,
-            "pass_rate": 0.0,
-            "failed_games": [],
-            "elapsed_seconds": time.time() - start_time,
-            "error": "no_games_with_ts_hashes",
-        }
-
-    logger.info(
-        f"[TSHashParity] {db_path.name}: Validating {len(games_to_check)} games "
-        f"with TS reference hashes"
-    )
-
-    passed = 0
-    failed = 0
-    failed_games: list[tuple[str, str]] = []
-
-    for i, game_id in enumerate(games_to_check):
-        result = validate_game_against_ts_hashes(db, game_id, verbose=verbose)
-
-        if result.passed:
-            passed += 1
-            if update_status:
-                _update_parity_status(db, game_id, "passed")
-        else:
-            failed += 1
-            error_msg = result.error_message or result.mismatch_kind or "unknown error"
-            failed_games.append((game_id, error_msg))
-            if update_status:
-                _update_parity_status(db, game_id, "failed", result.diverged_at)
-
-        if (i + 1) % 100 == 0 or verbose:
-            logger.info(
-                f"[TSHashParity] {db_path.name}: {i + 1}/{len(games_to_check)} games "
-                f"(passed={passed}, failed={failed})"
+    with contextlib.closing(GameReplayDB(str(db_path))) as db:
+        # Check if database has TS hashes
+        games_with_hashes = count_games_with_ts_hashes(db)
+        if games_with_hashes == 0:
+            logger.warning(
+                f"[TSHashParity] {db_path.name}: No TypeScript reference hashes found. "
+                "Run full TS parity validation on coordinator first."
             )
+            return {
+                "database": str(db_path),
+                "total_games": 0,
+                "games_with_ts_hashes": 0,
+                "passed": 0,
+                "failed": 0,
+                "pass_rate": 0.0,
+                "failed_games": [],
+                "elapsed_seconds": time.time() - start_time,
+                "error": "no_ts_hashes",
+            }
 
-    elapsed = time.time() - start_time
+        # Get games that have TS hashes
+        limit = max_games if max_games else 100_000
+        games = db.query_games(limit=limit, require_moves=True)
+        game_ids = [g["game_id"] for g in games]
 
-    # Update database-level parity gate status
-    if update_status and (passed + failed) > 0:
-        if failed:
-            gate_status = "failed"
-        else:
-            gate_status = "passed" if len(games_to_check) == len(game_ids) else "partial"
-        _update_database_parity_gate(db, gate_status, passed, failed)
+        # Filter to games with TS hashes
+        games_to_check = [gid for gid in game_ids if has_ts_hashes(db, gid)]
+
+        if not games_to_check:
+            return {
+                "database": str(db_path),
+                "total_games": len(game_ids),
+                "games_with_ts_hashes": 0,
+                "passed": 0,
+                "failed": 0,
+                "pass_rate": 0.0,
+                "failed_games": [],
+                "elapsed_seconds": time.time() - start_time,
+                "error": "no_games_with_ts_hashes",
+            }
+
+        logger.info(
+            f"[TSHashParity] {db_path.name}: Validating {len(games_to_check)} games "
+            f"with TS reference hashes"
+        )
+
+        passed = 0
+        failed = 0
+        failed_games: list[tuple[str, str]] = []
+
+        for i, game_id in enumerate(games_to_check):
+            result = validate_game_against_ts_hashes(db, game_id, verbose=verbose)
+
+            if result.passed:
+                passed += 1
+                if update_status:
+                    _update_parity_status(db, game_id, "passed")
+            else:
+                failed += 1
+                error_msg = result.error_message or result.mismatch_kind or "unknown error"
+                failed_games.append((game_id, error_msg))
+                if update_status:
+                    _update_parity_status(db, game_id, "failed", result.diverged_at)
+
+            if (i + 1) % 100 == 0 or verbose:
+                logger.info(
+                    f"[TSHashParity] {db_path.name}: {i + 1}/{len(games_to_check)} games "
+                    f"(passed={passed}, failed={failed})"
+                )
+
+        elapsed = time.time() - start_time
+
+        # Update database-level parity gate status
+        if update_status and (passed + failed) > 0:
+            if failed:
+                gate_status = "failed"
+            else:
+                gate_status = "passed" if len(games_to_check) == len(game_ids) else "partial"
+            _update_database_parity_gate(db, gate_status, passed, failed)
 
     total_checked = passed + failed
     result = {
@@ -1958,66 +1956,65 @@ def populate_ts_hashes_from_validation(
 
     start_time = time.time()
     db_path = Path(db_path)
-    db = GameReplayDB(str(db_path))
+    with contextlib.closing(GameReplayDB(str(db_path))) as db:
+        # Get games to validate
+        limit = max_games if max_games else 100_000
+        games = db.query_games(limit=limit, require_moves=True)
+        game_ids = [g["game_id"] for g in games]
 
-    # Get games to validate
-    limit = max_games if max_games else 100_000
-    games = db.query_games(limit=limit, require_moves=True)
-    game_ids = [g["game_id"] for g in games]
+        if not game_ids:
+            return {
+                "database": str(db_path),
+                "total_games": 0,
+                "games_processed": 0,
+                "hashes_stored": 0,
+                "passed": 0,
+                "failed": 0,
+                "elapsed_seconds": time.time() - start_time,
+            }
 
-    if not game_ids:
-        return {
-            "database": str(db_path),
-            "total_games": 0,
-            "games_processed": 0,
-            "hashes_stored": 0,
-            "passed": 0,
-            "failed": 0,
-            "elapsed_seconds": time.time() - start_time,
-        }
+        logger.info(
+            f"[PopulateTSHashes] {db_path.name}: Processing {len(game_ids)} games"
+        )
 
-    logger.info(
-        f"[PopulateTSHashes] {db_path.name}: Processing {len(game_ids)} games"
-    )
+        games_processed = 0
+        hashes_stored = 0
+        passed = 0
+        failed = 0
 
-    games_processed = 0
-    hashes_stored = 0
-    passed = 0
-    failed = 0
+        for i, game_id in enumerate(game_ids):
+            try:
+                stored, divergence = populate_ts_hashes_for_game(db, db_path, game_id)
+                hashes_stored += stored
+                games_processed += 1
+                if divergence is None:
+                    passed += 1
+                else:
+                    failed += 1
+                    logger.warning(
+                        f"[PopulateTSHashes] Game {game_id} differs from TypeScript at "
+                        f"k={divergence.diverged_at}: {divergence.mismatch_kinds}"
+                    )
 
-    for i, game_id in enumerate(game_ids):
-        try:
-            stored, divergence = populate_ts_hashes_for_game(db, db_path, game_id)
-            hashes_stored += stored
-            games_processed += 1
-            if divergence is None:
-                passed += 1
-            else:
+                if verbose or (i + 1) % 50 == 0:
+                    logger.info(
+                        f"[PopulateTSHashes] {db_path.name}: {i + 1}/{len(game_ids)} games, "
+                        f"{hashes_stored} hashes stored"
+                    )
+
+            except Exception as e:  # noqa: BLE001
                 failed += 1
-                logger.warning(
-                    f"[PopulateTSHashes] Game {game_id} differs from TypeScript at "
-                    f"k={divergence.diverged_at}: {divergence.mismatch_kinds}"
-                )
+                logger.warning(f"[PopulateTSHashes] Game {game_id} failed: {e}")
+                _update_parity_status(db, game_id, "error")
 
-            if verbose or (i + 1) % 50 == 0:
-                logger.info(
-                    f"[PopulateTSHashes] {db_path.name}: {i + 1}/{len(game_ids)} games, "
-                    f"{hashes_stored} hashes stored"
-                )
+        elapsed = time.time() - start_time
 
-        except Exception as e:  # noqa: BLE001
-            failed += 1
-            logger.warning(f"[PopulateTSHashes] Game {game_id} failed: {e}")
-            _update_parity_status(db, game_id, "error")
-
-    elapsed = time.time() - start_time
-
-    # Update database-level status
-    if failed == 0:
-        gate_status = "passed"
-    else:
-        gate_status = "partial" if passed else "failed"
-    _update_database_parity_gate(db, gate_status, passed, failed)
+        # Update database-level status
+        if failed == 0:
+            gate_status = "passed"
+        else:
+            gate_status = "partial" if passed else "failed"
+        _update_database_parity_gate(db, gate_status, passed, failed)
 
     result = {
         "database": str(db_path),
