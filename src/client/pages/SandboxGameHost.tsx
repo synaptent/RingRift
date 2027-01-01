@@ -2137,8 +2137,7 @@ export const SandboxGameHost: React.FC = () => {
     sandboxCurrentPlayer?.type === 'human' &&
     sandboxGameState?.gameStatus === 'active' &&
     !reviewing;
-  // A save restores the line and its legal moves, but no caller is waiting for
-  // an answer. Keep live prompts in charge and offer each legal segment by name.
+  // A save has no waiting caller. Use the legal moves for both the guide and its buttons.
   const lineMoves =
     humanToAct &&
     !activePendingChoice &&
@@ -2408,6 +2407,7 @@ export const SandboxGameHost: React.FC = () => {
       },
       choice: activePendingChoice,
       linePaymentWaived,
+      restoredLineMoves: lineMoves,
       canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
       canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
       ...describePicked(sandboxGameState, nameOf, {
