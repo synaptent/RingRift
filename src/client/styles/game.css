@@ -52,6 +52,19 @@
     container: local-guide / inline-size;
   }
 
+  /* On narrow guides the calculation can be below the screen after a
+     reply. Show the gain beside the clock and keep the full explanation. */
+  @container local-guide (width < 16rem) {
+    .game-table-guide [data-turn-gain] {
+      display: block;
+    }
+
+    .game-table:has([data-turn-clock]) .game-table-guide [data-turn-gain] + h2 {
+      padding-top: 0;
+      margin-inline-end: 0;
+    }
+  }
+
   @container local-guide (width < 10rem) {
     .game-table:has([data-turn-clock]) .game-table-guide h2 {
       margin-inline-end: 0;
@@ -62,6 +75,12 @@
       float: none;
       margin-right: 0;
     }
+  }
+}
+
+@media (width < 22rem) and (height < 33rem) {
+  .game-table-guide [data-turn-gain] {
+    display: block;
   }
 }
 
@@ -643,6 +662,18 @@
 
 body:has(.room-reconnected) .choice-connection {
   visibility: visible;
+}
+
+/* On phones a load confirmation can cover a stack or its price. Keep the
+   status announcement, show the name by the tools and leave room for errors. */
+@media (width < 64rem) {
+  body .scenario-loaded {
+    max-height: 1px;
+    overflow: hidden;
+    padding-block: 0;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
 }
 
 /* A local save can finish before or after review opens. Keep its announcement

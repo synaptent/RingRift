@@ -42,7 +42,10 @@ export function turnGain(before: GameState | null, after: GameState, seat: numbe
   const { rings, stacks, points } = scoreOfTurn({ ...after, turnPoints: before.turnPoints }, seat);
   if (points !== now - was) return null;
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  return `${count(rings, 'ring')} out × ${count(stacks, 'stack')} = ${count(points, 'point')}.`;
+  return {
+    points,
+    text: `${count(rings, 'ring')} out × ${count(stacks, 'stack')} = ${count(points, 'point')}.`,
+  };
 }
 
 /** Explain the human's last gain when play returns, before they start a new turn. */
@@ -78,7 +81,7 @@ export function lastTurnScore(state: GameState, at: (step: number) => GameState 
   )
     return null;
   const gain = turnGain(at(end - 1), after, seat);
-  return gain && `Your last turn: ${gain}`;
+  return gain && { points: gain.points, text: `Your last turn: ${gain.text}` };
 }
 
 type Snapshot = (step: number) => GameState | null;
@@ -138,7 +141,7 @@ export function winningTurnText(
   if (decidedBy === 'territory') return territoryGain(state, at, winner);
   if (decidedBy !== 'points') return null;
   const gain = turnGain(at(state.moveHistory.length - 1), state, winner);
-  return gain && `Winning turn: ${gain}`;
+  return gain && `Winning turn: ${gain.text}`;
 }
 
 export function toSandboxVictoryViewModel(

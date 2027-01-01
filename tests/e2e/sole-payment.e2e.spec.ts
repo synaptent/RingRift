@@ -118,6 +118,29 @@ async function playFiveMarkerLine(page: Page, crossing = false) {
   return { board, cell, landing, menu, buttons };
 }
 
+test('a load announcement leaves the first stack available at double text size', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loadFiveMarkers(page);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  const notice = page.getByRole('status').filter({ hasText: 'Loaded scenario: Five in a row' });
+  await expect(notice).toBeAttached();
+  const board = page.getByTestId('board-view');
+  const stack = board.locator('button[data-x="5"][data-y="1"]');
+  await expect(stack).toHaveAccessibleName(/Stack height 2/);
+  await board.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+  // A locator click would wait out the confirmation and miss the blocked tap.
+  const { x, y } = await stack.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.click(x, y);
+  await expect(board.locator('button[data-x="5"][data-y="3"]')).toHaveClass(/valid-move-cell/);
+  await expect(page.getByText('Scenario: Five in a row', { exact: true })).toBeVisible();
+});
+
 test('choosing a line brings the board back for automatic payment and a free choice after Undo', async ({
   page,
 }) => {
@@ -294,6 +317,31 @@ test('turning upright keeps the whole-line price and both free choices in view',
   await expect(buttons.last()).toHaveAccessibleName('Take 4 spaces for free (c7–f7)');
   await buttons.first().click();
   await expect(board.getByRole('button', { name: /Remove 1 ring from this stack/ })).toHaveCount(2);
+});
+
+test('a phone shows the long line question without hiding the markers', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+  await loadFiveMarkers(page);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const board = page.getByTestId('board-view');
+  const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+  await expect(cell(5, 1)).toHaveAccessibleName(/Stack height 2/);
+  await cell(5, 1).click();
+  await expect(cell(5, 3)).toHaveClass(/valid-move-cell/);
+  await cell(5, 3).click();
+  const guide = page.getByTestId('turn-guide');
+  const menu = page.getByRole('group', { name: 'Ways to take this line' });
+  await expect(menu.getByRole('button')).toHaveCount(3);
+  await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+  await expect(guide.getByRole('heading')).toHaveText('Take all or part?');
+  await expect(board).toBeInViewport({ ratio: 0.99 });
+  await expect(cell(3, 1)).toHaveAccessibleName(/Show line choices/);
+  await cell(3, 1).click();
+  await expect(menu).toBeFocused();
+  await expect(menu).toBeInViewport({ ratio: 0.99 });
 });
 
 test('a shared marker reveals both free ranges together at double text size', async ({ page }) => {

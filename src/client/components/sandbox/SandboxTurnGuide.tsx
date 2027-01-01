@@ -158,6 +158,22 @@ function useLocalGuide(
     }
   }, [engine, helpOpen, history, human, jump, moves, phase, playing, seat, title]);
 
+  // An exact line goes straight to payment, without a menu. Show that
+  // instruction too, keeping the markers or paying stacks on screen.
+  const payingLine = history[moves - 1]?.type === 'process_line';
+  useLayoutEffect(() => {
+    const prompt = panel.current;
+    if (!engine || !human || helpOpen || phase !== 'line_processing' || !prompt) return;
+    const lineChoice = () => payingLine || prompt.querySelector('[data-line-reward]');
+    if (!lineChoice()) return;
+    // Don't move a new cell under a repeat tap or interrupt a player who scrolled.
+    const start = window.scrollY;
+    const timer = window.setTimeout(() => {
+      if (window.scrollY === start && lineChoice()) revealInstruction(prompt, true);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [engine, human, helpOpen, payingLine, phase, title]);
+
   // Turning upright can keep a long reply or hint in view but lose the
   // board beside it, including a marked area or a choice of payment stacks.
   const scoring = phase === 'line_processing' || phase === 'territory_processing';
