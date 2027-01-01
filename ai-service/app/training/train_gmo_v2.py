@@ -33,6 +33,7 @@ from ..ai.gmo_v2 import (
 )
 from ..ai.gmo_ai import GMOValueNetWithUncertainty, nll_loss_with_uncertainty
 from ..models import GameState, Move
+from ..utils.file_utils import atomic_write
 from ..utils.parallel_defaults import get_dataloader_workers
 
 logger = logging.getLogger(__name__)
@@ -134,11 +135,12 @@ class GMOv2Dataset(Dataset):
         state_features = torch.stack([s[0] for s in self.samples])
         move_embeds = torch.stack([s[1] for s in self.samples])
         outcomes = torch.tensor([s[2] for s in self.samples], dtype=torch.float32)
-        torch.save({
-            'state_features': state_features,
-            'move_embeds': move_embeds,
-            'outcomes': outcomes,
-        }, cache_path)
+        with atomic_write(cache_path, mode="wb") as f:
+            torch.save({
+                'state_features': state_features,
+                'move_embeds': move_embeds,
+                'outcomes': outcomes,
+            }, f)
         logger.info(f"Cached {len(self.samples)} samples to {cache_path}")
 
     def _load_data(self, max_samples: int | None) -> None:
@@ -499,14 +501,15 @@ def train_gmo_v2(
             best_val_loss = val_loss
             epochs_without_improvement = 0
             checkpoint_path = output_dir / "gmo_v2_best.pt"
-            torch.save({
-                "state_encoder": state_encoder.state_dict(),
-                "move_encoder": move_encoder.state_dict(),
-                "value_net": value_net.state_dict(),
-                "config": config,
-                "epoch": epoch,
-                "val_loss": val_loss,
-            }, checkpoint_path)
+            with atomic_write(checkpoint_path, mode="wb") as f:
+                torch.save({
+                    "state_encoder": state_encoder.state_dict(),
+                    "move_encoder": move_encoder.state_dict(),
+                    "value_net": value_net.state_dict(),
+                    "config": config,
+                    "epoch": epoch,
+                    "val_loss": val_loss,
+                }, f)
             logger.info(f"Saved best model (val_loss={val_loss:.4f})")
         else:
             epochs_without_improvement += 1
