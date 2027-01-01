@@ -33,6 +33,35 @@ async function loadPosition(page: Page, state: ReturnType<typeof createTestGameS
   await page.getByRole('button', { name: 'Load', exact: true }).click();
 }
 
+for (const [name, height] of [
+  ['Take c7–f7 for free', 2],
+  ['Take b7–f7 for a ring', 1],
+] as const) {
+  test(`returns to the board after a saved line choice: ${name}`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const state = createTestGameState({ currentPlayer: 1, currentPhase: 'line_processing' });
+    for (let x = 1; x <= 5; x++) addMarker(state.board, { x, y: 1 }, 1);
+    addStack(state.board, { x: 5, y: 3 }, 1, 2);
+    addStack(state.board, { x: 0, y: 0 }, 2, 2);
+    for (const player of state.players) player.ringsInHand -= 2;
+    await loadPosition(page, state);
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+
+    const board = page.getByTestId('board-view');
+    const guide = page.getByTestId('turn-guide');
+    const choice = guide.getByRole('button', { name });
+    await choice.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).not.toBeInViewport();
+    await choice.click();
+    await expect(guide.getByRole('heading')).toContainText('Player 2: place a ring');
+    await expect(board.locator('button[data-x="5"][data-y="3"]')).toHaveAccessibleName(
+      new RegExp(`Stack height ${height}, cap ${height}, player 1`)
+    );
+    await expect(board).toBeInViewport({ ratio: 0.99 });
+  });
+}
+
 test('a saved line debt takes one ring, not the entire cap', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -140,6 +169,15 @@ test.describe('Leaving a corner unclaimed on a phone', () => {
         );
         await expect(board).not.toBeInViewport();
         await expect(leave).toBeInViewport({ ratio: 1 });
+        // The guard ignores a repeat within 300 ms. Taking the first tap can last
+        // longer on a busy machine, so let the page see both taps at the same time.
+        await page.evaluate(() => {
+          const now = performance.now();
+          Object.defineProperty(window.Event.prototype, 'timeStamp', {
+            configurable: true,
+            get: () => now,
+          });
+        });
         await page.touchscreen.tap(x, y);
         await page.touchscreen.tap(x, y);
         await expect(guide.getByRole('heading')).toContainText('Player 2: place a ring');

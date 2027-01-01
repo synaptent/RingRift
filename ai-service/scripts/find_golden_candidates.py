@@ -36,6 +36,7 @@ From ``ai-service``::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -106,10 +107,9 @@ def find_candidates_in_db(
     num_players_filter: int | None,
     termination_filter: str | None,
 ) -> list[CandidateGame]:
-    db = GameReplayDB(str(db_path))
     candidates: list[CandidateGame] = []
 
-    with db._get_conn() as conn:
+    with contextlib.closing(GameReplayDB(str(db_path))) as db, db._get_conn() as conn:
         rows = conn.execute(
             """
             SELECT game_id,

@@ -668,8 +668,8 @@ class QueueMonitor:
         cutoff = time.time() - (max_age_days * 24 * 3600)
         conn = self._get_connection()
         try:
-            conn.execute("DELETE FROM queue_metrics WHERE timestamp < ?", (cutoff,))
-            conn.commit()
+            with conn:
+                conn.execute("DELETE FROM queue_metrics WHERE timestamp < ?", (cutoff,))
             logger.debug(f"[QueueMonitor] Cleaned metrics older than {max_age_days} days")
         except sqlite3.Error as e:
             logger.warning(f"[QueueMonitor] Failed to cleanup old metrics: {e}")

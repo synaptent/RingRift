@@ -415,15 +415,15 @@ class TestRecordCircuitFailure:
     def test_no_op_when_no_circuit_breaker(self):
         """Does nothing when circuit breaker is None."""
         orch = MockOrchestrator(circuit_breaker=None)
-        # Should not raise
-        orch._record_circuit_failure("Error")
+        assert orch._record_circuit_failure("Error") is None
+        assert orch._circuit_breaker is None
 
     def test_no_op_when_no_record_failure_method(self):
         """Does nothing when circuit breaker lacks record_failure()."""
         cb = object()  # Empty object
         orch = MockOrchestrator(circuit_breaker=cb)
-        # Should not raise
-        orch._record_circuit_failure("Error")
+        assert orch._record_circuit_failure("Error") is None
+        assert orch._circuit_breaker is cb
 
 
 class TestRecordCircuitSuccess:
@@ -452,8 +452,8 @@ class TestRecordCircuitSuccess:
     def test_no_op_when_no_circuit_breaker(self):
         """Does nothing when circuit breaker is None."""
         orch = MockOrchestrator(circuit_breaker=None)
-        # Should not raise
-        orch._record_circuit_success()
+        assert orch._record_circuit_success() is None
+        assert orch._circuit_breaker is None
 
 
 # =============================================================================

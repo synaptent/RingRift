@@ -157,13 +157,15 @@ function useLocalGuide(
   }, [engine, helpOpen, history, human, jump, moves, phase, playing, seat, title]);
 
   // Turning upright can keep a long reply or hint in view but lose the
-  // board beside it. This includes a jump, even one the player can skip.
+  // board beside it, including a marked area or a choice of payment stacks.
+  const scoring = phase === 'line_processing' || phase === 'territory_processing';
   const choosing =
     !!engine &&
     human &&
     !playing &&
     !helpOpen &&
     (jump ||
+      scoring ||
       phase === 'ring_placement' ||
       (phase === 'movement' && history[moves - 1]?.type === 'place_ring'));
   useLayoutEffect(() => {
@@ -178,9 +180,16 @@ function useLocalGuide(
       const guide = panel.current?.closest('.game-table-guide');
       // Leave the reader at a focused control or further down at the scores.
       if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
+      const table = guide.closest<HTMLElement>('.game-table');
+      // A choice made in the guide itself (such as a line reward) should stay in view.
+      if (
+        scoring &&
+        !table?.querySelector('.decision-pulse-territory, .decision-pulse-elimination')
+      )
+        return;
       const focus = document.activeElement;
       if (focus === document.body || focus?.closest('.game-table-board')) {
-        revealLocalBoard({ current: guide.closest<HTMLElement>('.game-table') });
+        revealLocalBoard({ current: table });
       } else if (
         guide.contains(focus) &&
         focus?.matches('fieldset button[aria-pressed="true"]') &&
@@ -206,7 +215,7 @@ function useLocalGuide(
       layout.removeEventListener('change', rotate);
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [choosing]);
+  }, [choosing, scoring]);
   return panel;
 }
 
