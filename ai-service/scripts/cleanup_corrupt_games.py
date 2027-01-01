@@ -273,11 +273,11 @@ def delete_corrupt_games(db_path: str, dry_run: bool = True) -> int:
                 "games",
             ]
 
-            for table in tables:
-                if table in existing_tables:
-                    conn.execute(f"DELETE FROM {table} WHERE game_id IN ({placeholders})", batch)
+            with conn:
+                for table in tables:
+                    if table in existing_tables:
+                        conn.execute(f"DELETE FROM {table} WHERE game_id IN ({placeholders})", batch)
 
-            conn.commit()
             deleted += len(batch)
 
             if deleted % 1000 == 0:
