@@ -32,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -43,7 +44,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import IO, Any, Optional
 
 
 # ============================================================================
@@ -800,6 +801,46 @@ def _matchup_key(tier_a: str, tier_b: str) -> str:
     return f"{tier_a}_vs_{tier_b}"
 
 
+_checkpoint_locks: dict[Path, IO[str]] = {}  # Stay open, because closing a file ends its lock
+
+
+def _lock_checkpoint(path: Path, wait: float = 0) -> None:
+    """Keep other tournaments away from a checkpoint until this process has ended, even if it is killed."""
+    path = path.resolve()
+    if path in _checkpoint_locks:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Every save replaces the checkpoint, so the lock needs a file of its own
+    lock = open(f"{path}.lock", "a")  # noqa: SIM115
+    started = time.monotonic()
+    waited = False
+    while True:
+        try:
+            # Helper processes of an AI can outlive a killed tournament. They would inherit a flock, but not this
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except (BlockingIOError, PermissionError):
+            remaining = started + wait - time.monotonic()
+            if remaining <= 0:
+                lock.close()
+                if waited:
+                    logger.error(f"Another process is still using {path} after {wait}s. Resume once it has ended")
+                else:
+                    logger.error(
+                        f"Another process is using {path}, and this run would replace it. "
+                        f"Continue that tournament with --resume {path}, or choose another file"
+                    )
+                # Without the path: the SSH script looks for words like "ssh" to recognize network errors
+                raise SystemExit("No game was played: another process is using the checkpoint named in the log") from None
+            if not waited:
+                logger.warning(f"Waiting up to {wait}s for another process that is using {path}")
+                waited = True
+            time.sleep(min(1, remaining))
+    if waited:
+        logger.info(f"{path} is free after {time.monotonic() - started:.0f}s")
+    _checkpoint_locks[path] = lock
+
+
 class DistributedTournament:
     """Orchestrates distributed AI strength evaluation tournament."""
 
@@ -862,6 +903,14 @@ class DistributedTournament:
         self._failed_exports = 0
         self._results_lock = threading.RLock()  # For the state, its checkpoint and the training export
         self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        if resume_file:
+            # Nobody saves into a missing or read-only folder
+            if os.access(Path(resume_file).resolve().parent, os.W_OK):
+                # Before looking for the file: the other process may not have saved it yet
+                _lock_checkpoint(Path(resume_file), wait=self.tournament_timeout)
+            if not os.path.exists(resume_file):
+                logger.warning(f"There is no checkpoint {resume_file}, so this is a new tournament")
 
         if resume_file and os.path.exists(resume_file):
             with open(resume_file) as f:
@@ -963,12 +1012,15 @@ class DistributedTournament:
     def _save_checkpoint(self) -> None:
         logger.info(f"Saved checkpoint: {self._write_checkpoint()}")
 
-    def _write_checkpoint(self) -> Path:
-        path = (
+    def _checkpoint_file(self) -> Path:
+        return (
             self.checkpoint_path
             if self.checkpoint_path is not None
             else self.output_dir / f"tournament_{self.state.tournament_id}.json"
         )
+
+    def _write_checkpoint(self) -> Path:
+        path = self._checkpoint_file()
         # A link to a checkpoint stays a link
         with self._results_lock, atomic_write(path.resolve()) as f:
             json.dump(self.state.to_dict(), f, indent=2)
@@ -1147,6 +1199,8 @@ class DistributedTournament:
         return results
 
     def run(self) -> dict[str, Any]:
+        _lock_checkpoint(self._checkpoint_file())
+
         pending = self._get_pending_matchups()
         total_matchups = len(pending)
 
@@ -1549,14 +1603,19 @@ def parse_args() -> argparse.Namespace:
         "--output-checkpoint",
         type=str,
         default=None,
-        help="Optional explicit path for the checkpoint JSON (default: output-dir/tournament_<id>.json)",
+        help=(
+            "Optional explicit path for the checkpoint JSON (default: output-dir/tournament_<id>.json). "
+            "The run ends at once if another process is using it."
+        ),
     )
     parser.add_argument(
         "--resume",
         type=str,
         help=(
             "Play the games of this checkpoint that have no result yet, including games that crashed. "
-            "Tiers, board and games per matchup come from the checkpoint."
+            "Tiers, board and games per matchup come from the checkpoint. "
+            "While another process is using it, the run waits for up to --tournament-timeout seconds. "
+            "If there is no such file, a new tournament starts."
         ),
     )
     parser.add_argument(
