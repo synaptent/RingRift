@@ -17,6 +17,7 @@ from pathlib import Path
 import torch
 
 from app.ai.feature_versions import refuse_mixed_weights
+from app.utils.file_utils import atomic_write
 from app.utils.torch_utils import safe_load_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -70,9 +71,10 @@ class CheckpointAverager:
     ) -> None:
         """Add a checkpoint to the averaging queue."""
         if self.keep_on_disk and self.checkpoint_dir:
-            # Save to disk
+            # Save to disk atomically
             path = self.checkpoint_dir / f"avg_ckpt_{epoch or len(self._checkpoint_paths)}.pt"
-            torch.save(state_dict, path)
+            with atomic_write(path, mode="wb") as handle:
+                torch.save(state_dict, handle)
 
             # Remove old file if queue is full
             if len(self._checkpoint_paths) == self.num_checkpoints:

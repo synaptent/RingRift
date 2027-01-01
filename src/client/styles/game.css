@@ -66,6 +66,15 @@
 }
 
 @media (width < 35rem) {
+  /* Even a 0.01ms transition can leave the toolbar a row taller when
+     we align the board after turning a phone upright. */
+  .reduce-motion .game-top-bar:has(~ [data-local-game]) {
+    &,
+    & * {
+      transition-property: none;
+    }
+  }
+
   /* At large text sizes let Undo share the board name's row. This
      leaves room for Change setup on one line and keeps 44px buttons. */
   .game-top-bar:has(~ [data-local-game]):not(:has([aria-modal='true'])) {
@@ -182,11 +191,22 @@
     row-gap: var(--guide-y, 10px);
   }
 
+  /* The opponent's score can peek out below a line offer. Anchoring
+     to that score moves the choices under a finger as their labels wrap. */
+  [data-local-game] .game-table:has([data-line-reward]) .game-table-others {
+    overflow-anchor: none;
+  }
+
   /* The clock already sits above the heading when space is tight.
      Use at least body size for each move and follow-up jump. */
   @container local-guide (width < 16rem) {
     .game-table-guide
-      :is([data-phase='ring_placement'], [data-phase='movement'], [data-phase='chain_capture'])
+      :is(
+        [data-phase='ring_placement'],
+        [data-phase='movement'],
+        [data-phase='chain_capture'],
+        [data-phase='line_processing']
+      )
       h2 {
       font-size: clamp(1rem, 10cqi, 1.6rem);
       line-height: 1;
@@ -194,7 +214,9 @@
   }
 
   /* At double text size the clock gets a line of its own. */
-  [data-local-game] .game-table:has([data-phase='capture']) [data-turn-clock],
+  [data-local-game]
+    .game-table:has(:is([data-phase='capture'], [data-phase='line_processing']))
+    [data-turn-clock],
   [data-local-game] .game-table:has(h2 + fieldset[aria-live='off']) [data-turn-clock] {
     line-height: 1;
   }
@@ -203,7 +225,7 @@
      could hide the top rows of legal landings. Keep the label and
      buttons together. The accessible name remains "Rings to place". */
   @container local-guide (width < 16rem) {
-    .game-table-guide [data-phase='capture'] [role='status'],
+    .game-table-guide :is([data-phase='capture'], [data-phase='line_processing']) [role='status'],
     .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
       row-gap: 4px;
     }
@@ -242,13 +264,21 @@
   }
 
   @container local-guide (width < 10rem) {
-    .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2,
+    /* Leave room for “Press a marked stack.” under the payment heading. */
+    .game-table-guide [data-phase='line_processing'] [role='status'] p {
+      line-height: 1.15;
+    }
+
+    .game-table:has([data-turn-clock])
+      .game-table-guide
+      :is([data-phase='capture'], [data-phase='line_processing'])
+      h2,
     .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       padding-top: calc(1rem + 4px);
     }
   }
 
-  /* Let a jump offer and the next player's instruction wrap under
+  /* Let a jump, area offer or the next instruction wrap under
      the clock. Scrolling can put another cell under the same finger. */
   @media (height < 32rem) {
     @container local-table (width <= 11rem) {
@@ -263,14 +293,22 @@
       }
 
       [data-local-game]
-        .game-table:has([data-phase='capture'], [data-phase='ring_placement'])
+        .game-table:has(
+          [data-phase='capture'],
+          [data-phase='ring_placement'],
+          [data-phase='territory_processing']
+        )
         [data-turn-clock] {
         font-size: 0.875rem;
       }
 
       .game-table:has(.player-panel [role='timer'])
         .game-table-guide
-        :is([data-phase='capture'], [data-phase='ring_placement'])
+        :is(
+          [data-phase='capture'],
+          [data-phase='ring_placement'],
+          [data-phase='territory_processing']
+        )
         h2:first-child {
         /* Balancing the lines can strand the player number on the next line. */
         text-wrap: pretty;
@@ -288,13 +326,31 @@
     }
   }
 
-  /* A long hint can push Clear off a short phone or a guide narrowed
-     by large text. Share the heading and hint rows with the parent so
+  [data-local-game] .game-table-others {
+    grid-area: others;
+  }
+
+  [data-local-game] .game-table-guide {
+    container-name: local-guide local-actions;
+  }
+}
+
+@media (35rem <= width < 64rem) and (orientation: landscape) {
+  /* The board is pinned here. A long hint can still separate the marked
+     area from the option to leave it, so share the short phone layout. */
+  [data-local-game] .game-table-guide:has([data-optional-step='territory']) {
+    container-name: local-guide local-actions;
+  }
+}
+
+@media (width < 64rem) {
+  /* A long hint can hide Clear or Leave it for now on a short phone
+     or at large text. Share the heading and hint rows with the parent so
      the same button can sit between them without losing keyboard focus.
      Use the small viewport so hiding the address bar won't move it. */
   @supports (grid-template-rows: subgrid) {
-    @container local-guide (width < 12rem) or (width > calc(100svh - 16rem)) {
-      .game-table-guide [data-phase]:has([data-clear-selection]) {
+    @container local-actions (width < 12rem) or (width > calc(100svh - 16rem)) {
+      .game-table-guide [data-phase]:has([data-clear-selection], [data-optional-step='territory']) {
         grid-template-columns: minmax(0, 1fr);
         row-gap: 4px;
 
@@ -322,11 +378,11 @@
           grid-row: 3;
         }
 
-        & > div:has(> [data-clear-selection]) {
+        & > div:has(> [data-clear-selection], > [data-optional-step='territory']) {
           display: contents;
         }
 
-        & [data-clear-selection] {
+        & :is([data-clear-selection], [data-optional-step='territory']) {
           grid-area: 2 / 1;
           justify-self: stretch;
           padding: 2px 4px;
@@ -334,12 +390,13 @@
           line-height: 1;
           font-size: clamp(0.8rem, 10cqi, 1rem);
         }
+
+        /* Leave one line for the longer label, even in Lattice. */
+        & [data-optional-step='territory'] {
+          font-size: clamp(0.75rem, 9.5cqi, 1rem);
+        }
       }
     }
-  }
-
-  [data-local-game] .game-table-others {
-    grid-area: others;
   }
 }
 

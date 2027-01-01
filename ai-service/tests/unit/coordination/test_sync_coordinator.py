@@ -862,10 +862,14 @@ class TestBackpressure:
             assert scheduler.should_allow_sync(SyncPriority.NORMAL) is True
 
     def test_report_sync_queue_depth_no_monitor(self, scheduler):
-        """Should handle missing queue monitor gracefully."""
-        with patch("app.coordination.deprecated._deprecated_sync_coordinator.HAS_QUEUE_MONITOR", False):
-            # Should not raise
+        """Should handle missing queue monitor gracefully without reporting depth."""
+        with (
+            patch("app.coordination.deprecated._deprecated_sync_coordinator.HAS_QUEUE_MONITOR", False),
+            patch("app.coordination.deprecated._deprecated_sync_coordinator.report_queue_depth") as mock_report,
+        ):
             scheduler.report_sync_queue_depth(100)
+
+        mock_report.assert_not_called()
 
     def test_report_sync_queue_depth_auto_compute(self, scheduler):
         """Should auto-compute depth from host states."""

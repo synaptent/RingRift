@@ -118,9 +118,13 @@ class TestReservationManagerGauntlet:
         assert self.manager.is_reserved_for_gauntlet("node-2")
 
     def test_release_from_gauntlet_nonexistent(self) -> None:
-        """Test releasing a node that wasn't reserved (no-op)."""
+        """Test releasing a node that wasn't reserved leaves other reservations intact."""
+        self.manager.reserve_for_gauntlet(["node-2"])
+
         self.manager.release_from_gauntlet(["node-1"])
-        # Should not raise
+
+        assert not self.manager.is_reserved_for_gauntlet("node-1")
+        assert self.manager.is_reserved_for_gauntlet("node-2")
 
     def test_release_all_gauntlet(self) -> None:
         """Test releasing all gauntlet reservations."""
