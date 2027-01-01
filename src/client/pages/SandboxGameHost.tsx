@@ -2866,8 +2866,8 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       <LastStackDialog {...boardDialogs.lastStack} />
-
       <MoveChoiceDialog
+        {...boardDialogs.moveChoice}
         boardType={boardTypeValue}
         choices={sandboxRecoveryChoices}
         onChoose={resolveSandboxRecoveryChoice}
