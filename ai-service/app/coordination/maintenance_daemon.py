@@ -472,7 +472,7 @@ class MaintenanceDaemon(HandlerBase):
                                     if old_backup.exists():
                                         os.replace(old_backup, new_backup)
                                 os.replace(tmp_path, target_backup)
-                            except BaseException:
+                            except BaseException:  # noqa: BLE001 - clean up staged temp archive before re-raising
                                 tmp_path.unlink(missing_ok=True)
                                 raise
 
