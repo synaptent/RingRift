@@ -665,16 +665,18 @@ class TestEventEmissionHelpers:
             "app.coordination.handler_resilience.safe_emit_event_async",
             new_callable=AsyncMock,
             return_value=False,
-        ):
+        ) as mock_emit:
             from app.coordination.handler_resilience import _emit_failure_event
 
-            # Should not raise
-            await _emit_failure_event(
+            result = await _emit_failure_event(
                 handler_name="test",
                 event_type="TEST",
                 error="error",
                 coordinator="Coord",
             )
+
+        assert result is None
+        mock_emit.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_emit_timeout_event_success(self):

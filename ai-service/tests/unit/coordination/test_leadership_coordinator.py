@@ -567,11 +567,20 @@ class TestLeaderChangeCallbacks:
 
     @pytest.mark.asyncio
     async def test_callback_error_handling(self, coordinator, mock_event):
-        """Test callback errors are caught and logged."""
+        """Test callback errors are caught and remaining callbacks still run."""
+        bad_calls = 0
+        good_changes = []
+
         def bad_callback(d, o, n):
+            nonlocal bad_calls
+            bad_calls += 1
             raise ValueError("Test error")
 
+        def good_callback(d, o, n):
+            good_changes.append((d, o, n))
+
         coordinator.on_leader_change(bad_callback)
+        coordinator.on_leader_change(good_callback)
 
         event = mock_event(payload={
             "domain": "training",
@@ -579,8 +588,10 @@ class TestLeaderChangeCallbacks:
             "term": 1,
         })
 
-        # Should not raise
         await coordinator._on_leader_elected(event)
+
+        assert bad_calls == 1
+        assert good_changes == [("training", "", "leader")]
 
 
 # =============================================================================

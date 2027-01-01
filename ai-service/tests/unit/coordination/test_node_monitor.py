@@ -320,8 +320,10 @@ class TestNodeMonitorRunCycle:
     async def test_handles_empty_nodes(self):
         """Should handle empty node list gracefully."""
         monitor = NodeMonitor()
-        # Should not raise
-        await monitor._run_cycle()
+        result = await monitor._run_cycle()
+
+        assert result is None
+        assert monitor._failure_counts == {}
 
 
 class TestNodeMonitorP2PPort:

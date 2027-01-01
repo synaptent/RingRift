@@ -347,8 +347,14 @@ class TestNodeCircuitBreaker:
         callback = MagicMock(side_effect=Exception("Callback error"))
         breaker = NodeCircuitBreaker(config=config, on_state_change=callback)
 
-        # Should not raise despite callback error
         breaker.record_failure("test-node")
+
+        callback.assert_called_once_with(
+            "test-node",
+            NodeCircuitState.CLOSED,
+            NodeCircuitState.OPEN,
+        )
+        assert breaker.get_state("test-node") == NodeCircuitState.OPEN
 
 
 class TestNodeCircuitBreakerRegistry:

@@ -549,8 +549,14 @@ class TestRegistry:
         assert get_coordinator("TestCoord2") is None
 
     def test_unregister_nonexistent(self):
-        """Test unregistering nonexistent coordinator doesn't raise."""
-        unregister_coordinator("NonExistent")  # Should not raise
+        """Test unregistering nonexistent coordinator leaves registered ones intact."""
+        existing = self.TestCoord("ExistingCoord")
+        register_coordinator(existing)
+
+        unregister_coordinator("NonExistent")
+
+        assert get_coordinator("ExistingCoord") is existing
+        assert get_coordinator("NonExistent") is None
 
     def test_get_registered_coordinators(self):
         """Test getting all registered coordinators."""
