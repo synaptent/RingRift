@@ -86,6 +86,31 @@ describe('TeachingOverlay basic rendering', () => {
     expect(screen.getByRole('dialog')).toHaveTextContent('Only when it jumps');
   });
 
+  it.each(['stack_movement', 'capturing', 'chain_capture'] as const)(
+    'explains marker credit in %s and restores the ordinary lesson with joined corners',
+    (topic) => {
+      const card = { topic, isOpen: true, onClose: jest.fn() };
+      const { rerender } = render(
+        <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either' }} />
+      );
+      const lesson = screen.getByRole('dialog');
+      expect(lesson).toHaveTextContent('top or bottom ring');
+      expect(lesson).toHaveTextContent('counts for you even if it belongs to a rival');
+      expect(lesson).not.toHaveTextContent(/costs your top ring|ring you lose/i);
+      rerender(
+        <TeachingOverlay
+          {...card}
+          rulesOptions={{ leaveRing: 'either', boardEdges: 'joined', territoryJoins: 'corners' }}
+        />
+      );
+      const joined = screen.getByRole('dialog');
+      expect(joined).not.toHaveTextContent('top or bottom ring');
+      expect(joined).toHaveTextContent(
+        topic === 'stack_movement' ? 'You leave a marker behind.' : 'costs your top ring'
+      );
+    }
+  );
+
   it('closes on Escape key', () => {
     const onClose = jest.fn();
 

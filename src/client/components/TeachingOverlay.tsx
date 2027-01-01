@@ -88,16 +88,73 @@ const card = (topic: string) => {
   return { title: heading, description: body };
 };
 
-const jumpLanding = [
-  'Landing on a marker costs your top ring. If a rival’s ring is now on top, they get the stack and your jumps end.',
-  'The ring you lose counts as one out. In a points game, that earns one point for each stack you own at the end of your turn.',
-];
+const choosingRings =
+  'To choose, press your stack again before you press where it goes. A ring you have just left cannot be jumped again in the same turn.';
+
+/** @param canLeave When a stack may leave a ring: at moves and jumps, only at jumps, or never. */
+function movementLessons(canLeave?: 'either' | 'jumps') {
+  const marker =
+    'A ring left behind stays put. On a marker, the ring on top at landing comes off. It counts for you even if it belongs to a rival.';
+  const scoring =
+    'In a points game, each ring out earns one point per stack you own at the end of your turn.';
+  const moveLanding = canLeave
+    ? [marker, 'If a rival’s ring is now on top, they get the stack.', scoring, choosingRings]
+    : [
+        'Landing on any marker costs the stack its top ring. If that uncovers a rival’s ring, they get the stack.',
+        'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
+      ];
+  const jumpLanding = canLeave
+    ? [
+        'On each jump, a stack of two or more rings can leave its top or bottom ring instead of a marker.',
+        marker,
+        'If a rival’s ring is now on top, they get the stack and your jumps end.',
+        scoring,
+      ]
+    : [
+        'Landing on a marker costs your top ring. If a rival’s ring is now on top, they get the stack and your jumps end.',
+        'The ring you lose counts as one out. In a points game, that earns one point for each stack you own at the end of your turn.',
+      ];
+  return {
+    stack_movement: {
+      ...card('stack_movement'),
+      description: describeStackMovement(canLeave),
+      tips: [
+        'Stacks block a normal move. A jump lands beyond one stack and takes its top ring.',
+        ...moveLanding,
+        'Territory blocks both moves. You can pass over markers.',
+        'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
+      ],
+    },
+    capturing: {
+      ...card('capturing'),
+      alsoKnownAs: 'capture capturing overtaking cap height',
+      tips: [
+        ...jumpLanding,
+        'Count the rings of one colour at the top of each stack. You need at least as many as the stack you jump.',
+        'The stack can be next to you or further away, and it can be one of your own. Other stacks and territory block the way, but markers do not.',
+        'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings.',
+      ],
+    },
+    chain_capture: {
+      ...card('chain_capture'),
+      alsoKnownAs: 'chain capture',
+      tips: [
+        'Keep using the stack that just landed. If it can jump more than one stack, you choose which.',
+        'You can change direction, and even jump back the way you came.',
+        ...jumpLanding,
+      ],
+    },
+  };
+}
+
+const lessons = {
+  either: movementLessons('either'),
+  jumps: movementLessons('jumps'),
+  marker: movementLessons(),
+};
 
 const leavingRings =
   'In the standard game for two on the small boards, a stack of two or more rings may leave its top or bottom ring behind instead of a marker. On the small hex board it can only do so when it jumps. That ring is a stack of its own, for the player of its colour.';
-
-const choosingRings =
-  'To choose, press your stack again before you press where it goes. A ring you have just left cannot be jumped again in the same turn.';
 
 const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   ring_placement: {
@@ -108,37 +165,15 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'If one of your stacks can already move, you may skip placing. If none can and you have rings left, you have to place, unless you can come back with a marker.',
     ],
   },
+  ...lessons.marker,
+  // Without a game at hand, the lessons also name the other rule.
   stack_movement: {
-    ...card('stack_movement'),
-    tips: [
-      'Stacks block a normal move. A jump lands beyond one stack and takes its top ring.',
-      'Landing on any marker costs the stack its top ring. If that uncovers a rival’s ring, they get the stack.',
-      'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
-      'Territory blocks both moves. You can pass over markers.',
-      'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
-      leavingRings,
-      choosingRings,
-    ],
+    ...lessons.marker.stack_movement,
+    tips: [...lessons.marker.stack_movement.tips, leavingRings, choosingRings],
   },
   capturing: {
-    ...card('capturing'),
-    alsoKnownAs: 'capture capturing overtaking cap height',
-    tips: [
-      ...jumpLanding,
-      'Count the rings of one colour at the top of each stack. You need at least as many as the stack you jump.',
-      'The stack can be next to you or further away, and it can be one of your own. Other stacks and territory block the way, but markers do not.',
-      'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings.',
-      leavingRings,
-    ],
-  },
-  chain_capture: {
-    ...card('chain_capture'),
-    alsoKnownAs: 'chain capture',
-    tips: [
-      'Keep using the stack that just landed. If it can jump more than one stack, you choose which.',
-      'You can change direction, and even jump back the way you came.',
-      ...jumpLanding,
-    ],
+    ...lessons.marker.capturing,
+    tips: [...lessons.marker.capturing.tips, leavingRings],
   },
   line_bonus: {
     ...card('line_bonus'),
@@ -285,20 +320,14 @@ export function getTeachingContent(
   topic: TeachingTopic,
   ctx?: TeachingRulesContext | null
 ): TeachingContent {
-  const all = TEACHING_CONTENT[topic];
-  // In a game whose stacks leave only markers, the lessons do not mention the other rule.
-  const base =
-    ctx?.rulesOptions && !mayLeaveRings(ctx)
-      ? { ...all, tips: all.tips.filter((tip) => tip !== leavingRings && tip !== choosingRings) }
-      : all;
-  if (topic === 'stack_movement' && ctx && mayLeaveRings(ctx)) {
-    return {
-      ...base,
-      description: describeStackMovement(
-        ctx.rulesOptions?.leaveRing === 'jumps' ? 'jumps' : 'either'
-      ),
-    };
+  if (
+    ctx?.rulesOptions &&
+    (topic === 'stack_movement' || topic === 'capturing' || topic === 'chain_capture')
+  ) {
+    const canLeave = mayLeaveRings(ctx) ? ctx.rulesOptions.leaveRing || 'marker' : 'marker';
+    return lessons[canLeave][topic];
   }
+  const base = TEACHING_CONTENT[topic];
   if (knownLineLength(ctx) === null) return base;
   const genericLine = describeLineLengthRequirement();
   const genericOverlength = describeOverlengthLineOptions();
