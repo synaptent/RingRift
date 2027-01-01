@@ -122,6 +122,19 @@ function generateUUID(...parts: Array<string | number | undefined>): string {
 type DepartureResult =
   { success: false; gameResult?: never } | { success: true; gameResult: GameResult };
 
+/** Takes over the eliminated rings; the count of a player never goes down. */
+function syncEliminatedRings(
+  current: Record<number, number>,
+  incoming: Record<number, number>
+): void {
+  const before = { ...current };
+  for (const key of Object.keys(current)) delete current[Number(key)];
+  Object.assign(current, incoming);
+  for (const [key, count] of Object.entries(before)) {
+    current[Number(key)] = Math.max(count, current[Number(key)] ?? 0);
+  }
+}
+
 /** No gameResult: the game goes on without the player who left. */
 export type PlayOnResult = { success: boolean; gameResult?: GameResult };
 
@@ -534,23 +547,7 @@ export class GameEngine {
         // shared TS core, and soak harness all assume that rings, once
         // eliminated, are never "returned to play" and that
         // board.eliminatedRings[player] is non-decreasing.
-        const previousElims = { ...existingBoard.eliminatedRings };
-
-        for (const key of Object.keys(existingBoard.eliminatedRings)) {
-          delete existingBoard.eliminatedRings[key as unknown as number];
-        }
-        for (const [key, value] of Object.entries(incomingBoard.eliminatedRings)) {
-          existingBoard.eliminatedRings[key as unknown as number] = value;
-        }
-        // Enforce per-player monotonicity: never allow a host/orchestrator
-        // update to reduce the recorded elimination count for any player.
-        for (const [key, prevValue] of Object.entries(previousElims)) {
-          const numKey = key as unknown as number;
-          const current = existingBoard.eliminatedRings[numKey] ?? 0;
-          if (prevValue > current) {
-            existingBoard.eliminatedRings[numKey] = prevValue;
-          }
-        }
+        syncEliminatedRings(existingBoard.eliminatedRings, incomingBoard.eliminatedRings);
 
         // Update scalar board fields
         existingBoard.size = incomingBoard.size;
