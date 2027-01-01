@@ -1536,8 +1536,8 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       />
 
       <LastStackDialog {...boardDialogs.lastStack} />
-
       <RecoveryLineChoiceDialog
+        {...boardDialogs.moveChoice}
         boardType={boardType}
         choices={recoveryChoices}
         onChoose={resolveRecoveryChoice}
