@@ -378,19 +378,19 @@ class EphemeralDataGuard:
 
         try:
             # Record in evacuation history
-            cursor.execute("""
-                INSERT INTO evacuation_history
-                (host, triggered_at, games_at_risk, games_recovered, completed_at, success)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                host,
-                time.time(),
-                files_failed + files_skipped,  # At risk = failed + skipped
-                files_synced,
-                time.time(),
-                1 if files_failed == 0 and files_skipped == 0 else 0,
-            ))
-            conn.commit()
+            with conn:
+                cursor.execute("""
+                    INSERT INTO evacuation_history
+                    (host, triggered_at, games_at_risk, games_recovered, completed_at, success)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    host,
+                    time.time(),
+                    files_failed + files_skipped,  # At risk = failed + skipped
+                    files_synced,
+                    time.time(),
+                    1 if files_failed == 0 and files_skipped == 0 else 0,
+                ))
 
             # Log outcome
             if files_failed == 0 and files_skipped == 0:
