@@ -2246,7 +2246,7 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
-  const canSwapColours =
+  const canSwap =
     humanToAct &&
     sandboxGameState.players.length === 2 &&
     sandboxGameState.rulesOptions?.swapRuleEnabled === true &&
@@ -2424,6 +2424,7 @@ export const SandboxGameHost: React.FC = () => {
       <SandboxTurnGuide
         {...turn}
         placementTargets={placementTargets}
+        swapOffer={canSwap && <SwapOffer onSwap={swapColours} covered={helpOpen || playing} />}
         guide={guide}
         paused={isPaused && !stepping}
         showLastTurn={humanToAct && !selected}
@@ -2469,7 +2470,6 @@ export const SandboxGameHost: React.FC = () => {
             onSelect={answerLineReward}
           />
         )}
-        {canSwapColours && <SwapOffer onSwap={swapColours} covered={helpOpen} />}
         {onlyComputers && (
           <WatchControls
             paused={isPaused}
