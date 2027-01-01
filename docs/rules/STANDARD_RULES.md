@@ -230,6 +230,7 @@ A claim in a recovery turn is not limited: it is paid with a buried ring, by a p
 The project owner decided this on 29 December 2026 (RR-CANON-R174), for every board. Every new game with three or four
 players has it (`rulesOptions.realMoves: 'played'`), and since 1 January 2027 every new game with two. Only the starter rules and
 sudden death on `square8` and `hex8` with two players, joined sides with corners, and "Classic" keep the earlier rules.
+Joined sides without corners have it with the starter rules and sudden death too.
 
 You may place one ring on an empty space and move it onto a marker. The ring is lost, and it still scores. **But that turn is not a real move**,
 unless it also forms a line or claims a region.
