@@ -489,7 +489,8 @@ class UnifiedClusterMonitor:
                 data=payload,
                 headers={"Content-Type": "application/json"},
             )
-            urllib.request.urlopen(req, timeout=10)
+            with urllib.request.urlopen(req, timeout=10):
+                pass
         except Exception as e:
             logger.warning(f"Failed to send webhook alert: {e}")
 
