@@ -12,7 +12,16 @@ interface TurnAction {
 }
 
 /** Declining advances the game. Clearing a pick only returns to the board. */
-export function turnAction({ step, decline, table, clear }: TurnAction) {
+export function turnAction(options: TurnAction) {
+  const button = turnButton(options);
+  // Keep clearing and declining a jump with the landing choices. Recovery and
+  // territory have their own instructions before the option to decline.
+  return !options.step || options.step === 'capture'
+    ? { boardAction: button }
+    : { actions: button };
+}
+
+function turnButton({ step, decline, table, clear }: TurnAction) {
   if (step) {
     return (
       <Button

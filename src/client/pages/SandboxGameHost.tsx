@@ -2448,7 +2448,7 @@ export const SandboxGameHost: React.FC = () => {
             : null
         }
         onHelp={topic ? (event) => showTopic(topic, event) : undefined}
-        actions={turnAction({
+        {...turnAction({
           step: optionalStep,
           decline: declineOptionalStep,
           table: table.ref,
