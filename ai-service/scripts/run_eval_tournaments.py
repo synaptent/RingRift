@@ -53,6 +53,7 @@ from app.training.eval_pools import (
     get_eval_pool_config,
     load_eval_pool,
 )
+from app.utils.file_utils import atomic_write
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -515,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         demo=bool(args.demo),
     )
     out_path = os.path.join(args.run_dir, filename)
-    with open(out_path, "w", encoding="utf-8") as f:
+    with atomic_write(out_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, sort_keys=True)
     print(f"Wrote eval tournament report to {out_path}")
 

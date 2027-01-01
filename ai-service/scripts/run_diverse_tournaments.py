@@ -50,6 +50,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.rules.standard_rules import RULES_CHOICES, RULES_HELP
+from app.utils.file_utils import atomic_write
 
 # Import resilience utilities
 from scripts.lib.resilience import (
@@ -796,7 +797,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
         # Save results
         results_path = os.path.join(args.output_dir, f"round_{round_num}_results.json")
-        with open(results_path, "w") as f:
+        with atomic_write(results_path, "w", encoding="utf-8") as f:
             json.dump([asdict(r) for r in results], f, indent=2, default=str)
         logger.info(f"Results saved to: {results_path}")
 

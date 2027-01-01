@@ -23,6 +23,7 @@ Path("logs").mkdir(exist_ok=True)
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.utils.candidate_names import has_default_version, newest_candidates
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -198,7 +199,8 @@ def _write_status(config_key: str, status: str, **extra):
     try:
         data = {"config": config_key, "status": status, "timestamp": time.time()}
         data.update(extra)
-        STATUS_FILE.write_text(json.dumps(data, indent=2))
+        with atomic_write(STATUS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
     except Exception:
         pass
 
@@ -305,7 +307,7 @@ def run_gauntlet(board_type: str, num_players: int, model_path: Path) -> dict | 
 def push_result(config_key: str, result: dict):
     """Save result locally and push to S3."""
     result_file = RESULTS_DIR / f"gauntlet_{config_key}.json"
-    with open(result_file, "w") as f:
+    with atomic_write(result_file, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
 
     s3_path = f"s3://{S3_BUCKET}/{RESULTS_PREFIX}/gauntlet_{config_key}.json"
