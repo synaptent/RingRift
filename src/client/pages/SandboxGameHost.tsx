@@ -2207,12 +2207,7 @@ export const SandboxGameHost: React.FC = () => {
   const declineTerritory = () => {
     if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') return;
     const currentChoice = sandboxPendingChoice;
-    const options = (currentChoice.options ?? []) as Array<{
-      regionId: string;
-      size: number;
-      representativePosition: Position;
-      moveId: string;
-    }>;
+    const options = currentChoice.options ?? [];
     const skipOption =
       options.find((opt) => opt.regionId === 'skip' || opt.size <= 0) ?? options[0];
     const resolver = sandboxChoiceResolverRef.current;
@@ -2232,8 +2227,14 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const declineOptionalStep = async (event: React.MouseEvent) => {
+    const returnToBoard = () => {
+      // A second tap on the same spot must not play on the newly revealed board.
+      rematch.rememberDismiss(event);
+      revealLocalBoard(table.ref);
+    };
     if (optionalStep === 'territory' && !restoredTerritorySkip) {
       declineTerritory();
+      returnToBoard();
       return;
     }
     const skipMove = skipCapture || skipRecovery || restoredTerritorySkip;
@@ -2243,11 +2244,7 @@ export const SandboxGameHost: React.FC = () => {
     try {
       await sandboxEngine.applyCanonicalMove(skipMove as Move);
       if (declining.current !== sandboxEngine) return;
-      if (optionalStep === 'capture') {
-        // A repeat tap on “Don't jump” must not play on the board we bring back.
-        rematch.rememberDismiss(event);
-        revealLocalBoard(table.ref);
-      }
+      if (optionalStep === 'capture' || optionalStep === 'territory') returnToBoard();
       setSandboxStateVersion((v) => v + 1);
       clearSandboxSelection();
       maybeRunSandboxAiIfNeeded();

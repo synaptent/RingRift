@@ -152,16 +152,20 @@ export const requestLogger = (options: RequestLoggerOptions = {}) => {
 
     // Override res.end to capture response body if needed
     if (opts.logResponseBody) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      res.end = function (chunk?: any, encoding?: any, callback?: any): Response {
+      res.end = function (
+        this: Response,
+        chunk?: unknown,
+        encoding?: unknown,
+        callback?: unknown
+      ): Response {
         if (chunk && typeof chunk !== 'function') {
           try {
-            responseBody = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+            responseBody = typeof chunk === 'string' ? chunk : (chunk as Buffer).toString('utf-8');
           } catch {
             responseBody = '[BINARY_DATA]';
           }
         }
-        return originalEnd.call(this, chunk, encoding, callback);
+        return Reflect.apply(originalEnd, this, [chunk, encoding, callback]);
       };
     }
 

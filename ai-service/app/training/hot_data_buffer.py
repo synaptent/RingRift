@@ -421,19 +421,18 @@ class HotDataBuffer:
                 loop = asyncio.get_running_loop()
                 loop.create_task(bus.publish(event))
             except RuntimeError:
-                # No running loop - create one
-                # Dec 2025: Use new_event_loop() instead of deprecated get_event_loop()
-                if self._event_loop is None:
-                    self._event_loop = asyncio.new_event_loop()
-
-                if self._event_loop and not self._event_loop.is_closed():
-                    if self._event_loop.is_running():
-                        self._event_loop.call_soon_threadsafe(
-                            lambda: asyncio.create_task(bus.publish(event))
-                        )
-                    else:
-                        # Can't emit without a running loop - just log
-                        logger.debug(f"Event loop not running, skipping event: {event_type_str}")
+                # Only schedule onto an existing running loop; never allocate a
+                # new unstarted loop here (it would never run or be closed).
+                if (
+                    self._event_loop
+                    and not self._event_loop.is_closed()
+                    and self._event_loop.is_running()
+                ):
+                    self._event_loop.call_soon_threadsafe(
+                        lambda: asyncio.create_task(bus.publish(event))
+                    )
+                else:
+                    logger.debug(f"Event loop not running, skipping event: {event_type_str}")
         except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to emit event {event_type_str}: {e}")
 

@@ -232,10 +232,9 @@ class ICEGatherer:
 
             # Also try to get the default route IP
             try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                s.connect(("8.8.8.8", 80))
-                default_ip = s.getsockname()[0]
-                s.close()
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.connect(("8.8.8.8", 80))
+                    default_ip = s.getsockname()[0]
 
                 # Check if already added
                 if not any(c.address == default_ip for c in self._candidates):
@@ -383,10 +382,9 @@ class ICEGatherer:
     def _get_local_ip(self) -> str:
         """Get default local IP address."""
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                ip = s.getsockname()[0]
             return ip
         except OSError:
             # Jan 7, 2026: Narrowed to socket-specific exceptions

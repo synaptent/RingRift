@@ -604,6 +604,53 @@ test.describe('First turn on a landscape phone', () => {
 test.describe('Keeping the opening cell under a finger', () => {
   test.use({ hasTouch: true });
 
+  test('keeps the board in sight when clearing a stack pick on a short phone', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    const board = page.getByTestId('board-view');
+    const stack = board.locator('button[data-x="3"][data-y="2"]');
+    const guide = page.getByTestId('turn-guide');
+    const title = guide.getByRole('heading');
+    await board.locator('button[data-x="3"][data-y="4"]').tap();
+    await expect(stack).toHaveClass(/valid-move-cell/);
+    await stack.tap();
+    await expect(title).toContainText('Player 2: place a ring');
+    const start = await stack.boundingBox();
+    await stack.tap();
+    await expect(title).toHaveText('Press it again to add a ring');
+    expect(await stack.boundingBox()).toEqual(start);
+
+    // With room to spare, keep the full instruction above the hint and Clear below it.
+    const clear = guide.getByRole('button', { name: 'Clear selection' });
+    const hint = guide.getByRole('status').locator('p').first();
+    const size = (el: Element) => parseFloat(getComputedStyle(el).fontSize);
+    expect(await title.evaluate(size)).toBeGreaterThan(await clear.evaluate(size));
+    const bottom = await hint.evaluate((el) => el.getBoundingClientRect().bottom);
+    expect(await clear.evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+      bottom
+    );
+
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    // Scroll as far as possible without losing any of the board.
+    await board.evaluate((el) => {
+      window.scrollBy({ top: Math.floor(el.getBoundingClientRect().top), behavior: 'instant' });
+    });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(title).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    await clear.tap();
+    await expect(clear).toHaveCount(0);
+    await expect(title).toHaveText('Player 2: place a ring');
+    await expect(stack).toHaveAccessibleName(/Stack height 1, cap 1, player 1/i);
+    await expect(board).toBeInViewport({ ratio: 1 });
+  });
+
   test('declining a jump leaves both ways to start the next turn in view', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 480 });
     await page.emulateMedia({ reducedMotion: 'reduce' });

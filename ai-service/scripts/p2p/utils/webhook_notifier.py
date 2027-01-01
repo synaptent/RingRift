@@ -73,13 +73,16 @@ class WebhookNotifier:
     def close_sync(self) -> None:
         """Synchronously close the HTTP session (for finally blocks)."""
         if self._session is not None and not self._session.closed:
+            loop = None
             try:
                 loop = asyncio.new_event_loop()
                 loop.run_until_complete(self._session.close())
-                loop.close()
             except (RuntimeError, OSError, asyncio.CancelledError) as e:
                 # Dec 2025: Narrowed from bare Exception; best effort cleanup
                 logger.debug(f"HTTP session close failed (best effort): {e}")
+            finally:
+                if loop is not None:
+                    loop.close()
             self._session = None
 
     def _should_throttle(self, alert_key: str) -> bool:

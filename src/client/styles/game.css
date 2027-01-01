@@ -157,6 +157,56 @@
     }
   }
 
+  /* A long hint can push Clear off a short phone or a guide narrowed
+     by large text. Share the heading and hint rows with the parent so
+     the same button can sit between them without losing keyboard focus.
+     Use the small viewport so hiding the address bar won't move it. */
+  @supports (grid-template-rows: subgrid) {
+    @container local-guide (width < 12rem) or (width > calc(100svh - 16rem)) {
+      .game-table-guide [data-phase]:has([data-clear-selection]) {
+        grid-template-columns: minmax(0, 1fr);
+        row-gap: 4px;
+
+        & > [role='status'] {
+          grid-area: 1 / 1 / 4;
+          grid-template-rows: subgrid;
+          row-gap: inherit;
+        }
+
+        & h2 {
+          font-size: 1rem;
+          line-height: 1;
+        }
+
+        /* On the narrowest guides the clock already has its own row. */
+        @container local-guide (width < 10rem) {
+          row-gap: 0;
+
+          & h2 {
+            padding-top: 1.25rem;
+          }
+        }
+
+        & h2 + div {
+          grid-row: 3;
+        }
+
+        & > div:has(> [data-clear-selection]) {
+          display: contents;
+        }
+
+        & [data-clear-selection] {
+          grid-area: 2 / 1;
+          justify-self: stretch;
+          padding: 2px 4px;
+          min-height: 44px;
+          line-height: 1;
+          font-size: clamp(0.8rem, 10cqi, 1rem);
+        }
+      }
+    }
+  }
+
   [data-local-game] .game-table-others {
     grid-area: others;
   }

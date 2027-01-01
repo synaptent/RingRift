@@ -168,6 +168,7 @@ class BackgroundEvaluator:
 
         # Threading - use ThreadSpawner for supervised execution
         self._running = False
+        self._stop_requested = threading.Event()  # Ends a pause of the loop at once
         self._eval_thread: SpawnedThread | None = None
         self._lock = threading.Lock()
         self._use_thread_spawner = True  # Use supervised threading
@@ -276,6 +277,7 @@ class BackgroundEvaluator:
             return
 
         self._running = True
+        self._stop_requested.clear()
 
         if self._use_thread_spawner:
             try:
@@ -306,6 +308,7 @@ class BackgroundEvaluator:
         For raw threading.Thread, sets _running=False and joins.
         """
         self._running = False
+        self._stop_requested.set()
 
         if self._eval_thread is None:
             return
@@ -459,6 +462,10 @@ class BackgroundEvaluator:
 
         return True
 
+    def _pause(self, seconds: float) -> None:
+        """Wait between two looks at the step; stop() ends the wait."""
+        self._stop_requested.wait(seconds)
+
     def _eval_loop(self):
         """Background evaluation loop.
 
@@ -478,7 +485,7 @@ class BackgroundEvaluator:
             if should_eval:
                 # Check circuit breaker before attempting evaluation
                 if not self._check_circuit_breaker():
-                    time.sleep(10.0)  # Longer sleep when circuit breaker is active
+                    self._pause(10.0)  # Longer sleep when circuit breaker is active
                     continue
 
                 try:
@@ -489,7 +496,7 @@ class BackgroundEvaluator:
                     # Eval errors: CUDA/model, bad inputs, I/O, missing attrs, timeout
                     self._record_failure(e)
 
-            time.sleep(5.0)  # Check interval
+            self._pause(5.0)  # Check interval
 
     def _run_evaluation(self, step: int) -> EvalResult:
         """Run a mini-gauntlet evaluation.

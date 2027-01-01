@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../src/client/sandbox/scenarioTypes';
 import { addMarker, addStack, createTestGameState } from '../utils/fixtures';
 import { goToSandbox, openGameTools } from './helpers/test-utils';
@@ -20,7 +21,8 @@ async function loadPosition(page: Page, state: ReturnType<typeof createTestGameS
     keepSeats: true,
     state: serializeGameState(state),
   };
-  await goToSandbox(page, '/sandbox?preset=sq8-2h');
+  const preset = state.boardType === 'hex8' ? 'hex8-2h' : 'sq8-2h';
+  await goToSandbox(page, '/sandbox?preset=' + preset);
   await page.evaluate(
     ([key, value]) => localStorage.setItem(key, value),
     [CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([saved])]
@@ -170,4 +172,86 @@ test('a shared marker reveals both free ranges together at double text size', as
   await expect(menu).toBeFocused();
   await expect(buttons.last()).toBeInViewport({ ratio: 1 });
   await expect(buttons.first()).toBeInViewport({ ratio: 1 });
+});
+
+test.describe('Leaving a corner unclaimed on a phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 480 } });
+  for (const boardType of ['square8', 'hex8'] as const) {
+    test(
+      boardType + ' returns to the next player without spending their first ring',
+      async ({ page }) => {
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        const square = boardType === 'square8';
+        const point = (x: number, y: number) => (square ? { x, y } : { x, y, z: -x - y });
+        // Moving leaves the marker that seals the corner.
+        const from = square ? point(6, 0) : point(4, -3);
+        const state = createTestGameState({
+          boardType,
+          currentPlayer: 1,
+          currentPhase: 'movement',
+          rulesOptions: rulesForNewGame(boardType, 2),
+          turnPoints: { points: [0, 0], ringsAtTurnStart: 0 },
+          totalRingsInPlay: 48,
+        });
+        for (const pos of square ? [point(7, 1)] : [point(3, -4), point(3, -3)])
+          addMarker(state.board, pos, 1);
+        addStack(state.board, from, 1, 2);
+        addStack(state.board, square ? point(3, 7) : point(-2, 4), 1, 3);
+        addStack(state.board, square ? point(0, 0) : point(-3, 0), 2, 2);
+        state.players[0].ringsInHand = 19;
+        state.players[1].ringsInHand = 22;
+        await loadPosition(page, state);
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '200%';
+        });
+        const board = page.getByTestId('board-view');
+        const cell = (x: number, y: number) =>
+          board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+        await cell(from.x, from.y).tap();
+        const landing = cell(from.x, from.y + 2);
+        await expect(landing).toHaveClass(/valid-move-cell/);
+        await landing.tap();
+        const guide = page.getByTestId('turn-guide');
+        const leave = guide.getByRole('button', { name: 'Leave it for now' });
+        await expect(leave).toBeVisible();
+        const target = square ? cell(3, 3) : cell(0, 0);
+        // Put the button over the spot where the empty cell will appear after scrolling.
+        await expect(page.getByText('Loaded scenario: Five in a row')).toHaveCount(0);
+        const { x, y } = await target.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          const board = el.closest('[role="grid"]') as HTMLElement;
+          return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2 - board.getBoundingClientRect().top,
+          };
+        });
+        await leave.evaluate(
+          (el, top) =>
+            window.scrollBy({
+              top: el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2 - top,
+              behavior: 'instant',
+            }),
+          y
+        );
+        await expect(board).not.toBeInViewport();
+        await expect(leave).toBeInViewport({ ratio: 1 });
+        // The guard ignores a repeat within 300 ms. Taking the first tap can last
+        // longer on a busy machine, so let the page see both taps at the same time.
+        await page.evaluate(() => {
+          const now = performance.now();
+          Object.defineProperty(window.Event.prototype, 'timeStamp', {
+            configurable: true,
+            get: () => now,
+          });
+        });
+        await page.touchscreen.tap(x, y);
+        await page.touchscreen.tap(x, y);
+        await expect(guide.getByRole('heading')).toContainText('Player 2: place a ring');
+        await expect(board).toBeInViewport({ ratio: 1 });
+        await expect(target).toHaveAccessibleName(/Empty cell/);
+        await target.tap();
+        await expect(target).toHaveAccessibleName(/Stack height 1, cap 1, player 2/);
+      }
+    );
+  }
 });
