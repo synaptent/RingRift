@@ -58,12 +58,19 @@ npm run play
 That opens `http://localhost:5173/sandbox?preset=hex8-1h-1ai`, matching the screenshot above. It does not require Docker, Postgres, Redis, or the Python AI service; if backend AI is unavailable, the browser sandbox uses the local AI fallback. To boot the local backend and database too, use:
 
 ```bash
-npm run play:full
+DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev" npm run play:full
 ```
+
+**This command changes a database.** Without `DATABASE_URL`, it applies all migrations to the database `ringrift` on
+`localhost:5432`, even if `.env` names another one.
 
 ## Quick Start: Play The Game
 
 For first contact, prefer `npm run play` above. For the full local development stack:
+
+**Read this before `npm run db:migrate`:** it changes the database that `DATABASE_URL` names in your shell. The example
+settings name `ringrift`, which you may already have. The commands below use a separate database, `ringrift_dev`. See
+[QUICKSTART.md](/QUICKSTART.md#run-the-web-app) for the details.
 
 ```bash
 git clone https://github.com/synaptent/RingRift.git
@@ -71,6 +78,7 @@ cd RingRift
 npm install
 cp .env.example .env
 docker compose up -d postgres redis
+export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
 npm run db:migrate
 npm run db:generate
 npm run dev
@@ -95,10 +103,11 @@ More setup detail is in [QUICKSTART.md](/QUICKSTART.md).
 
 The supported training path is the minimal loop in [ai-service/scripts/minimal_alphazero_loop.py](/ai-service/scripts/minimal_alphazero_loop.py).
 
-Example `square8_2p` run:
+Example `square8_2p` run, after `./setup.sh`:
 
 ```bash
 cd ai-service
+source venv/bin/activate
 export PYTHONPATH=.
 
 python scripts/minimal_alphazero_loop.py \
@@ -118,7 +127,8 @@ python scripts/minimal_alphazero_loop.py \
 
 That is the same supported loop family used for the published results. Local runs are useful for validation, but the headline Elo improvements came from much longer GH200 cluster runs.
 
-If you want the curated wrapper instead of typing the full command, use:
+If you want the curated wrapper instead of typing the full command, use this from the repo root, with the same Python
+environment switched on:
 
 ```bash
 ./scripts/run_proven_experiment.sh square8_2p --print-only

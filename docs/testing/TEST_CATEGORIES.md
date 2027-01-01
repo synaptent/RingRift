@@ -20,7 +20,7 @@ The RingRift test suite is organized into categories based on runtime requiremen
 
 **Purpose:** Core functionality tests that must always pass for merge.
 
-**Run:** `npm run test:core` or `npm run test:ci`
+**Run:** `npm run test:ci`, as GitHub does. `npm run test:core` is a smaller selection for local use.
 
 **Requirements:** Node.js only (no external services)
 

@@ -46,9 +46,11 @@ RingRift uses a comprehensive CI/CD pipeline to ensure code quality, automated t
 - Generates code coverage reports
 - Uploads coverage to Codecov (optional)
 - Archives coverage reports as artifacts
-- Fails if coverage thresholds (80%) are not met
+- Doesn't fail on low coverage: GitHub sets the thresholds to 0
 
 **Command**: `npm run test:ci`
+
+On your own computer, `npm run test:ci` does fail below the thresholds in `jest.config.js`.
 
 **Coverage Artifacts**:
 
@@ -88,23 +90,25 @@ RingRift uses a comprehensive CI/CD pipeline to ensure code quality, automated t
 
 ## Pre-commit Hooks
 
-Git pre-commit hooks run automatically before every commit to catch issues early.
+After `npm install`, the Git hook `.husky/pre-commit` runs before every commit. In a new worktree it doesn't run by itself,
+see [CONTRIBUTING.md](/CONTRIBUTING.md#commit-hook).
 
 ### What runs on pre-commit:
 
-1. **Lint-Staged**
+1. **Protected files**
+   - Warns if the commit changes files that need extra checks
+   - Doesn't stop the commit
+
+2. **Lint-Staged**
    - Runs ESLint with auto-fix on staged `.ts` and `.tsx` files
-   - Runs Prettier formatting on staged files
+   - Runs Prettier on staged TypeScript, JSON, Markdown and YAML files
    - Only processes files being committed
 
-2. **Type Check**
-   - Validates TypeScript types for server and client
-   - Ensures no type errors before commit
+3. **Type Check**
+   - Runs `tsc --noEmit` if the commit contains a TypeScript file
+   - Covers the server and shared code, but not the client
 
-3. **Related Tests**
-   - Runs tests related to changed files
-   - Uses `--bail` to stop on first failure
-   - Fast feedback loop
+The hook runs no tests and doesn't check Python.
 
 ### Skipping Pre-commit Hooks
 
@@ -263,6 +267,8 @@ open coverage/lcov-report/index.html
 - **Functions**: 80%
 - **Lines**: 80%
 - **Statements**: 80%
+
+These apply when you run the tests yourself. GitHub's run sets them to 0.
 
 ### Improving Coverage
 

@@ -42,13 +42,26 @@ AI when backend AI is unavailable. If you want the backend and local database
 running as well, use:
 
 ```bash
-npm run play:full
+DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev" npm run play:full
 ```
+
+**This command changes a database.** Without `DATABASE_URL`, it applies all
+migrations to the database `ringrift` on `localhost:5432`. It does so even if `.env`
+names another database, because it only looks at the shell.
 
 ## Run the web app
 
 Use this path when you want the full local development stack instead of only the
 browser sandbox demo.
+
+**Read this before `npm run db:migrate`:**
+
+- It changes the database that `DATABASE_URL` names in your shell. If that database
+  doesn't match the migrations, Prisma can ask to reset it, which deletes its data.
+- It doesn't read `.env`. Without `DATABASE_URL` in the shell, it stops with an error.
+- The example settings name the database `ringrift` on `localhost:5432`. You may already
+  have one there. Use a name that is still free, such as `ringrift_dev` below. Prisma
+  creates the database if it doesn't exist.
 
 ```bash
 git clone https://github.com/synaptent/RingRift.git
@@ -56,10 +69,14 @@ cd RingRift
 npm install
 cp .env.example .env
 docker compose up -d postgres redis
+export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
 npm run db:migrate
 npm run db:generate
 npm run dev
 ```
+
+Put the same address in `.env` too. The server reads `.env`, so it then finds this
+database from a new terminal as well.
 
 Local endpoints:
 
@@ -80,11 +97,16 @@ Local endpoints:
 - Health: `http://localhost:8001/health`
 - Docs: `http://localhost:8001/docs`
 
-Return to the repo root before the next step:
+`setup.sh` creates the Python environment `ai-service/venv`. `run.sh` switches it on by
+itself. Before you run `python`, `pytest` or one of the scripts below, switch it on
+yourself, once in each terminal. From `ai-service`:
 
 ```bash
+source venv/bin/activate
 cd ..
 ```
+
+The next steps start from the repo root.
 
 ## Reproduce a proven experiment
 
@@ -120,6 +142,9 @@ Expected artifacts:
 - `models/best.pth`: the best model checkpoint inside the work directory
 
 ## Useful validation commands
+
+`check_supported_path.sh` runs Python tests at the end, so it needs the Python environment
+from above.
 
 ```bash
 bash scripts/check_supported_path.sh

@@ -89,17 +89,15 @@ The only temporary exception at this refresh is the unfixable transitive `ecdsa`
 
 ✅ **All dependencies installed successfully** (2025-01-13)
 
-To recreate the validated local environment from a clean checkout:
+To create the local environment from a clean checkout:
 
 ```bash
 cd ai-service
-python3.13 -m venv ../.venv        # or python -m venv ../.venv on systems where 3.13 is default
-source ../.venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements-dev.txt
+./setup.sh
+source venv/bin/activate
 ```
 
-All commands and versions in this document assume this shared repo‑root `.venv` is active.
+Older entries below mention a shared `.venv` in the repo root, with Python 3.13. Use `ai-service/venv` instead.
 
 ## Key Versions
 

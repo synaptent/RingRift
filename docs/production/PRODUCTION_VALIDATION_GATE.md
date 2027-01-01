@@ -39,12 +39,14 @@ Complete these validation steps before any deployment.
 | Check                     | Command                            | Status | Notes                    |
 | ------------------------- | ---------------------------------- | ------ | ------------------------ |
 | Unit tests passing        | `npm test`                         | [ ]    | 2,987+ TS tests expected |
-| Core profile passing      | `npm run test:core`                | [ ]    | Fast PR gate profile     |
+| Core profile passing      | `npm run test:core`                | [ ]    | Smaller local selection  |
 | Contract tests passing    | `npm run test:orchestrator-parity` | [ ]    | 90 contract vectors      |
 | Integration tests passing | `npm run test:integration`         | [ ]    | API and WebSocket tests  |
 | E2E tests passing         | `npm run test:e2e`                 | [ ]    | Playwright suite         |
 
 ### 1.2 Python AI Service Tests
+
+Switch on the environment from `ai-service/setup.sh` first: `source ai-service/venv/bin/activate`.
 
 | Check                | Command                                                  | Status | Notes                 |
 | -------------------- | -------------------------------------------------------- | ------ | --------------------- |

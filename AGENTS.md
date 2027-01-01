@@ -423,21 +423,31 @@ npm run dev:server             # Backend on :3000
 npm run dev:client             # Frontend on :5173
 
 # AI service (Python)
-cd ai-service && ./setup.sh    # One-time: create venv
+cd ai-service && ./setup.sh    # One-time: create ai-service/venv
 cd ai-service && ./run.sh      # Start uvicorn on :8001
+source ai-service/venv/bin/activate  # Once per terminal, before python or pytest
 ```
+
+**Databases:** `npm run db:migrate` changes the database that `DATABASE_URL` names in the shell. It doesn't read `.env`.
+`npm run play:full` applies migrations to `ringrift` on `localhost:5432` if `DATABASE_URL` isn't set in the shell. Set it to
+a separate database first, see [QUICKSTART.md](/QUICKSTART.md#run-the-web-app).
 
 ### Testing
 
 ```bash
 npm test                          # All Jest tests
-npm run test:core                 # Fast core profile (PR gate)
+npm test -- tests/unit/board.test.ts  # One test file
+npm run test:ci                   # Jest profile that GitHub runs on PRs
+npm run test:core                 # Smaller selection for local use
 npm run test:coverage             # Coverage report
 npm run test:p0-robustness        # Pre-PR comprehensive gate
 npm run test:orchestrator-parity  # Canonical orchestrator + contract tests
 npm run test:e2e                  # Playwright E2E tests
-cd ai-service && pytest           # Python tests
+cd ai-service && pytest           # Python tests (switch on ai-service/venv first)
 ```
+
+The commit hook checks no Python and runs no tests. In a new worktree it doesn't run by itself, see
+[CONTRIBUTING.md](/CONTRIBUTING.md#commit-hook).
 
 ### Build
 

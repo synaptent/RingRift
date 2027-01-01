@@ -50,7 +50,11 @@ nano prisma/schema.prisma
 
 **Step 2: Generate Migration**
 
+This also changes your local database. Prisma doesn't read `.env`, so set `DATABASE_URL` in the shell first. Use a database that you can afford to lose:
+
 ```bash
+export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
+
 # Create migration with descriptive name
 npm run db:migrate -- --name add_user_preferred_language
 

@@ -48,6 +48,13 @@ At a high level:
 
 **Applying migrations (schema changes)**
 
+- **Check which database you are about to change.** Prisma doesn't read `.env`. It uses `DATABASE_URL` from your shell and stops with an error if it isn't set. If you already have a database called `ringrift` that you want to keep, use another name. Prisma creates it if it doesn't exist:
+
+  ```bash
+  export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
+  ```
+
+- `npm run play:full` applies all migrations too. If `DATABASE_URL` isn't set in the shell, it uses `ringrift` on `localhost:5432`, even if `.env` names another database.
 - Use **development-only** Prisma commands:
   - Apply and generate migrations via the npm script:
 
@@ -119,10 +126,10 @@ Staging is intended to look like a small production deployment while still livin
   docker-compose -f docker-compose.yml -f docker-compose.staging.yml up --build
   ```
 
-- If you need to re-run migrations manually (for example, from CI or an ops shell), target the staging `DATABASE_URL` from `.env`:
+- If you need to re-run migrations manually (for example, from CI or an ops shell), set `DATABASE_URL` in the shell to the staging database:
 
   ```bash
-  # From the host, with .env pointing at staging DB
+  # From the host. Prisma doesn't read .env
   npx prisma migrate deploy
   ```
 
@@ -392,14 +399,15 @@ When responding to or closing out a DB incident, always confirm that:
 **Local development**
 
 - Start DB: `docker compose up -d postgres redis`
+- Choose the database: set `DATABASE_URL` in the shell (Prisma doesn't read `.env`)
 - Apply migrations: `npm run db:migrate` (Prisma `migrate dev`)
-- Reset DB: `npx prisma migrate reset`
+- Reset DB: `npx prisma migrate reset` (deletes all data in it)
 
 **Staging**
 
 - Start stack + apply migrations:  
   `docker-compose -f docker-compose.yml -f docker-compose.staging.yml up --build`
-- Manual migrate: `npx prisma migrate deploy` (with staging `DATABASE_URL` in `.env`)
+- Manual migrate: `npx prisma migrate deploy` (with the staging `DATABASE_URL` in the shell)
 
 **Production**
 

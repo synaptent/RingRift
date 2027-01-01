@@ -37,34 +37,51 @@ cd RingRift/ai-service
 
 ## Development Setup
 
-### 1. Create Virtual Environment
+### 1. Create the Virtual Environment
+
+```bash
+./setup.sh
+```
+
+This creates the folder `venv` and installs `requirements-dev.txt`. If `python3` is older than 3.11, name a newer one:
+`PYTHON=python3.11 ./setup.sh`. Without Bash, do the same by hand:
 
 ```bash
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
-```
-
-### 2. Install Dependencies
-
-```bash
 pip install -r requirements-dev.txt
 ```
 
-### 3. Install Pre-commit Hooks (Recommended)
+### 2. Switch It On
+
+Do this once in each terminal, before `python`, `pytest` or `ruff`:
 
 ```bash
-pip install pre-commit
-pre-commit install
+source venv/bin/activate  # On Windows: venv\Scripts\activate
+```
+
+### 3. Commit Hook
+
+The repository's Git hook checks TypeScript, JSON, Markdown and YAML, but no Python. See
+[CONTRIBUTING.md](/CONTRIBUTING.md#commit-hook).
+
+Don't use `pre-commit install`. After `npm install` it refuses, because the repository's hook is already set. Its own
+two checks also look for their scripts in the repo root and don't find them. Run those scripts yourself on the files
+you changed:
+
+```bash
+python scripts/hooks/check_file_size.py app/main.py
+python scripts/hooks/check_resource_thresholds.py app/main.py
 ```
 
 ### 4. Verify Setup
 
 ```bash
+# Run a short set of tests
+pytest tests/contracts/test_contract_vectors.py
+
 # Run the service locally
 uvicorn app.main:app --reload --port 8001
-
-# Run tests
-pytest tests/ -v
 ```
 
 ## Making Changes
@@ -142,8 +159,8 @@ def test_heuristic_ai_selects_valid_move():
 ### Before Submitting
 
 1. **Run tests**: `pytest tests/ -v`
-2. **Check linting**: `ruff check .`
-3. **Format code**: `ruff format .`
+2. **Check linting**: `ruff check` with the files you changed, see [Python Style](#python-style)
+3. **Format new files**: `ruff format` with the new files
 4. **Update documentation** if needed
 
 ### PR Template
@@ -185,17 +202,25 @@ Brief description of changes
 
 ### Python Style
 
-We use [Ruff](https://github.com/astral-sh/ruff) for linting and formatting:
+We use [Ruff](https://github.com/astral-sh/ruff) for linting and formatting. `setup.sh` doesn't install it:
 
 ```bash
-# Check for issues
-ruff check .
+pip install ruff
 
-# Auto-fix issues
-ruff check --fix .
+# Check the files you changed
+ruff check app/main.py
 
-# Format code
-ruff format .
+# Format a new file
+ruff format path/to/new_file.py
+```
+
+Name the files. The older code has thousands of findings, so `ruff check --fix .` or `ruff format .` would change
+thousands of files that have nothing to do with your work.
+
+GitHub only checks for unused imports in the P2P code:
+
+```bash
+ruff check app/p2p app/distributed/gossip_sync.py app/distributed/unified_data_sync.py --select F401
 ```
 
 ### Key Conventions
@@ -232,7 +257,7 @@ We use [vulture](https://github.com/jendrikseipp/vulture) to detect dead code:
 vulture app/ scripts/ --min-confidence 100
 ```
 
-This runs automatically in CI. To mark code as intentionally unused:
+GitHub doesn't run this. The command also lists some older findings. To mark code as intentionally unused:
 
 - Prefix unused parameters with `_`
 - Use `_ = variable` for unused locals

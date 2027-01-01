@@ -56,18 +56,20 @@ If you are orienting in the repo rather than changing one known file, start here
 
 ```bash
 # Frontend development
-cd src/client && npm run dev
+npm run dev:client
 
 # Backend server
-cd src/server && npm run dev
+npm run dev:server
 
-# AI service (Python)
+# AI service (Python), after ./setup.sh in ai-service
 cd ai-service
+source venv/bin/activate
 python -m app.training.train --help
 
 # Run tests
 npm test                           # TypeScript tests
-cd ai-service && pytest           # Python tests
+npm test -- tests/unit/board.test.ts  # One TypeScript test file
+cd ai-service && pytest           # Python tests, with the environment switched on
 ```
 
 ## Current Supported Runtime
