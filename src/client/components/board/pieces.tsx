@@ -30,6 +30,7 @@ export function StackArt({
   mode,
   showHeight = true,
   view,
+  roomAbove = Infinity,
 }: {
   x?: number;
   y?: number;
@@ -38,6 +39,8 @@ export function StackArt({
   showHeight?: boolean;
   /** For showing the other view than the chosen one. */
   view?: StackView;
+  /** From the middle of the space up to where the board's picture is cut off. */
+  roomAbove?: number;
 }) {
   const look = useLook();
   const chosen = useStackView();
@@ -54,8 +57,9 @@ export function StackArt({
   }
   const { step: apart, tallest, base: foot } = toy ? TOY_PILE : PILE;
   const base = y + foot;
-  // Tall stacks close up.
-  const step = Math.min(apart, tallest / Math.max(1, rings.length - 1));
+  // Tall stacks close up, and a little more in the top row, where the number would be cut off.
+  const room = Math.min(tallest, roomAbove + foot - 31);
+  const step = Math.min(apart, room / Math.max(1, rings.length - 1));
   const top = base - (rings.length - 1) * step;
   return (
     <g>
