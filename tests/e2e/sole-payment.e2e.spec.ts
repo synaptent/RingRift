@@ -249,6 +249,14 @@ test.describe('Leaving a corner unclaimed on a phone', () => {
         await expect(guide.getByRole('heading')).toContainText('Player 2: place a ring');
         await expect(board).toBeInViewport({ ratio: 1 });
         await expect(target).toHaveAccessibleName(/Empty cell/);
+        // Half a second later the same spot counts as a new tap.
+        await page.evaluate(() => {
+          const later = new Event('').timeStamp + 500;
+          Object.defineProperty(window.Event.prototype, 'timeStamp', {
+            configurable: true,
+            get: () => later,
+          });
+        });
         await target.tap();
         await expect(target).toHaveAccessibleName(/Stack height 1, cap 1, player 2/);
       }
