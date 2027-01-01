@@ -8,7 +8,6 @@ import json
 import random
 import threading
 from collections import Counter
-from concurrent.futures import TimeoutError as FuturesTimeoutError
 
 import pytest
 
@@ -283,15 +282,10 @@ def test_games_that_finish_after_a_timeout_are_not_played_again(games, tmp_path,
             released.wait(timeout=30)
         return games.play(*args, game_index=game_index, **options)
 
-    def time_out(_futures, timeout):
-        assert hangs.wait(timeout=30)
-        raise FuturesTimeoutError
-
     with monkeypatch.context() as patched:
         patched.setattr(tournament, "run_single_game", play)
-        patched.setattr(tournament, "as_completed", time_out)
         try:
-            assert _runner(tmp_path).run()["summary"]["total_games"] == 2
+            assert _runner(tmp_path, tournament_timeout=3).run()["summary"]["total_games"] == 2
         finally:
             released.set()
             workers[0].join(timeout=30)
