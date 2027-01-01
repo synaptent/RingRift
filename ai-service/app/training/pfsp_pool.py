@@ -33,6 +33,8 @@ from typing import Any
 
 import numpy as np
 
+from app.utils.file_utils import atomic_write
+
 logger = logging.getLogger(__name__)
 
 
@@ -337,7 +339,7 @@ class PFSPOpponentPool:
             },
         }
 
-        with open(path, 'w') as f:
+        with atomic_write(path) as f:
             json.dump(data, f, indent=2)
 
     def load_pool(self, path: str | Path) -> None:
