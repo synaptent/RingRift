@@ -49,7 +49,6 @@ import { GameTopBar } from '../components/game/GameTopBar';
 import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
-  DECLINE_LABEL,
   describeJumps,
   describeClaimCost,
   areasOnOffer,
@@ -64,6 +63,7 @@ import { Button } from '../components/ui/Button';
 import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
+import { turnAction } from '../components/sandbox/turnAction';
 import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
 import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
@@ -2448,17 +2448,15 @@ export const SandboxGameHost: React.FC = () => {
             : null
         }
         onHelp={topic ? (event) => showTopic(topic, event) : undefined}
-        actions={
-          optionalStep && (
-            <Button
-              variant="outline"
-              onClick={(event) => void declineOptionalStep(event)}
-              data-testid={`sandbox-skip-${optionalStep}-button`}
-            >
-              {DECLINE_LABEL[optionalStep]}
-            </Button>
-          )
-        }
+        actions={turnAction({
+          step: optionalStep,
+          decline: declineOptionalStep,
+          table: table.ref,
+          clear:
+            humanToAct && canUnpick && !playing && !choosingInDialog
+              ? rematch.guardDismiss(clearSandboxSelection)
+              : undefined,
+        })}
       >
         {lineMoves.map((move) => {
           const cells = move.collapsedMarkers ?? move.formedLines?.[0]?.positions;
