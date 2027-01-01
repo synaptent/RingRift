@@ -32,6 +32,7 @@ from app.ai.heuristic_weights import (
     HeuristicWeights,
     load_trained_profiles_if_available,
 )
+from app.utils.file_utils import atomic_write
 
 
 def weights_to_json(weights: HeuristicWeights) -> dict:
@@ -59,8 +60,7 @@ def export_profile(profile_id: str, output_path: Path) -> None:
         },
     }
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w") as f:
+    with atomic_write(output_path, mode="w", encoding="utf-8") as f:
         json.dump(json_data, f, indent=2)
 
     print(f"Exported '{profile_id}' to {output_path}")
@@ -87,7 +87,7 @@ def export_all_profiles(output_dir: Path) -> None:
         },
     }
 
-    with open(combined_path, "w") as f:
+    with atomic_write(combined_path, mode="w", encoding="utf-8") as f:
         json.dump(combined_data, f, indent=2)
 
     print(f"Exported combined profiles to {combined_path}")
