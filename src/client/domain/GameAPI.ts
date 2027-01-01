@@ -101,7 +101,7 @@ export interface GameConnection {
   sendChatMessage(text: string): boolean;
 
   /** Request a rematch. True on local send only. */
-  requestRematch(): boolean;
+  requestRematch(attemptId?: string): boolean;
 
   /** Answer a rematch request. True on local send only. */
   respondToRematch(requestId: string, accept: boolean): boolean;

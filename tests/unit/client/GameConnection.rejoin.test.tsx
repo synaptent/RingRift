@@ -2183,6 +2183,49 @@ describe('rematches on a retained result', () => {
     expect(answered).toHaveBeenCalledTimes(1);
   });
 
+  it('can recover a rematch accepted before the requester received the invitation', () => {
+    const viewerId = 'returning-player';
+    localStorage.setItem('token', 'test.' + btoa(JSON.stringify({ userId: viewerId })) + '.sig');
+    try {
+      const { socket, join } = transport();
+      const requested = jest.fn();
+      socket.on('rematch_request', requested);
+      const { result } = renderHook(
+        () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+        { wrapper: ({ children }) => <GameProvider viewerId={viewerId}>{children}</GameProvider> }
+      );
+      const reconnect = () =>
+        act(() => {
+          socket.connected = false;
+          socket.emit('disconnect', 'transport close');
+          socket.connected = true;
+          socket.emit('connect');
+        });
+      act(() => {
+        socket.emit('connect');
+        socket.emit('game_state', final);
+      });
+      expect(join).toHaveBeenLastCalledWith({ gameId });
+      act(() => result.current.room.requestRematch());
+      reconnect();
+      const { attemptId } = requested.mock.calls[0][0];
+      expect(attemptId).toEqual(expect.any(String));
+      const requestId = `${viewerId}:${attemptId}`;
+      expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: requestId });
+      const newGameId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      act(() => {
+        socket.emit('game_state', final);
+        socket.emit('rematch_response', { gameId, requestId, status: 'accepted', newGameId });
+      });
+      expect(result.current.room.rematchGameId).toBe(newGameId);
+      reconnect();
+      expect(join).toHaveBeenLastCalledWith({ gameId });
+      expect(requested).toHaveBeenCalledTimes(1);
+    } finally {
+      localStorage.removeItem('token');
+    }
+  });
+
   it('retires an unconfirmed rematch on disconnect without replaying it after return', () => {
     const { socket, result, requested, loseAndReturn } = finishedRoom();
     act(() => result.current.room.requestRematch());

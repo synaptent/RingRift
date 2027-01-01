@@ -8,7 +8,9 @@ import React, {
   useState,
 } from 'react';
 import { toast } from 'react-hot-toast';
+import { v4 as uuid } from 'uuid';
 import { GameIdParamSchema } from '../../shared/validation/schemas';
+import { rematchIdForAttempt } from '../../shared/validation/websocketSchemas';
 import { isValidPosition } from '../../shared/engine/validators/utils';
 import {
   reportClientError,
@@ -1328,7 +1330,14 @@ export function GameProvider({
     setRematchRequestStatus('requesting');
     let sent = false;
     try {
-      sent = connection.requestRematch();
+      // Remember a lookup key only. Never replay the request on reconnect.
+      // A broadcast, including one from an older server, supplies the actual ID.
+      const requester = requestedGame.current.viewerId;
+      const attemptId = requester ? uuid() : undefined;
+      sent = connection.requestRematch(attemptId);
+      if (sent && requester && attemptId && rematchWait.current === timer) {
+        rematchRequestId.current = rematchIdForAttempt(requester, attemptId);
+      }
     } finally {
       if (!sent && rematchWait.current === timer) finishRematchRequest();
     }
