@@ -1828,7 +1828,8 @@ describe('sandbox choice lifetime across game boundaries', () => {
     );
     fireEvent.click(screen.getByTestId('board-controls-close-button'));
     await tap(1);
-    expect(guide).toHaveTextContent('That stack cannot land there');
+    expect(guide).toHaveTextContent('Player 1: move 3 or more spaces');
+    expect(guide).toHaveTextContent('Too close. Try farther along the same line.');
     expect(guide).not.toHaveTextContent('marked space');
     expect(game.engine().getGameState().moveHistory).toHaveLength(1);
     await tap(3);
