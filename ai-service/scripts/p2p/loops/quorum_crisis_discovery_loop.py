@@ -584,10 +584,9 @@ class QuorumCrisisDiscoveryLoop(BaseLoop):
             True if TCP connection succeeds
         """
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(self.config.tcp_probe_timeout)
-            result = sock.connect_ex((host, port))
-            sock.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(self.config.tcp_probe_timeout)
+                result = sock.connect_ex((host, port))
             return result == 0
         except Exception:
             return False
