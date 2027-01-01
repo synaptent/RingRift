@@ -131,7 +131,7 @@ test('guest can reopen an offline save without uploading or exposing the sync qu
     await speed.evaluate(async (button) => {
       // Chrome can still be scrolling to the control. Judge where it comes to rest.
       let box = button.getBoundingClientRect();
-      for (let still = 0; still < 10;) {
+      for (let still = 0; still < 10; ) {
         await new Promise((next) => requestAnimationFrame(next));
         const now = button.getBoundingClientRect();
         still = now.top === box.top ? still + 1 : 0;

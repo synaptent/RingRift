@@ -27,11 +27,31 @@ describe('rematchChoice', () => {
 
   it.each<[number, RulesChoice]>([
     [2, { leaveRing: true, realMoves: true }],
-    [3, { landTarget: true, claimStacks: true }],
+    [3, { claimStacks: true }],
+    [3, { claimStacks: false }],
   ])('retains only explicitly selected trials for %i seats', (seats, choice) => {
     const game = { rulesOptions: rulesForNewGame('square8', seats, choice) };
     expect(rematchChoice(game, choice)).toEqual(choice);
     expect(rematchChoice(game)).toEqual({});
+  });
+
+  it('drops a trial that the game did not have', () => {
+    const game = { rulesOptions: rulesForNewGame('square8', 3) };
+    expect(rematchChoice(game, { claimStacks: false })).toEqual({});
+  });
+
+  it.each([3, 4])('plays an older save of %i players again by the rules of a new game', (seats) => {
+    const older = {
+      rulesOptions: {
+        scoring: 'multiplier',
+        pointsTarget: 24,
+        ringsPerPlayer: 24,
+        territoryClaim: 'keep-a-stack',
+      },
+    } as const;
+    const next = rulesForNewGame('square8', seats, rematchChoice(older));
+    expect(next).toEqual(rulesForNewGame('square8', seats));
+    expect(next).toMatchObject({ landTarget: 'alone', claimStacks: 'one-player' });
   });
 });
 
