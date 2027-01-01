@@ -44,7 +44,9 @@ function usualWait(
 ) {
   if (measuredMs !== undefined) {
     const text = `Level ${level} usually takes about ${seconds(measuredMs)}.`;
-    return { text, ms: measuredMs, lateMs: measuredMs + 2_000 };
+    // The limits below are for the usual ten levels, far above what these players need.
+    const lateText = 'Still looking. This turn takes longer than usual.';
+    return { text, lateText, ms: measuredMs, lateMs: measuredMs + 2_000 };
   }
   const expectedMs = expectedAIThinkMs(level);
   if (level !== 6) {
@@ -118,7 +120,8 @@ export function AIThinkTimeProgress({
       </div>
       <p className="text-base text-soft">
         {elapsed > usual.lateMs
-          ? `Still looking. Level ${aiDifficulty} can take up to ${seconds(maxWaitMs)}.`
+          ? (usual.lateText ??
+            `Still looking. Level ${aiDifficulty} can take up to ${seconds(maxWaitMs)}.`)
           : usual.text}
       </p>
     </div>

@@ -545,6 +545,11 @@ def test_the_level_check_reports_the_new_players_and_what_they_lack(new_ladder, 
     assert levels_reported(difficulty=17)[0] == {17: rows[17]}
     assert [rows[d]["artifacts"]["new_ladder"]["player"] for d in (13, 14)] == ["minimax_or_styles", "styles"]
     assert rows[2]["artifacts"]["new_ladder"]["player"] == "best_of_3"
+    # The picker names a level by its player, or by its method if the level has no more than that.
+    square8, hex8 = [[row["artifacts"].get("new_ladder", row).get("player", row["ai_type"]) for row in board.values()]
+                     for board in (rows, levels_reported(board_type="hex8")[0])]
+    assert hex8[7:9] == ["minimax_brief", "minimax"]
+    assert (len(set(square8)), len(set(hex8))) == (17, 13)
     assert rows[2]["rules"] == {"scoring": "multiplier", "pointsTarget": 48, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
 
     monkeypatch.setattr(bot_program, "_BOTS", tmp_path / "none")
