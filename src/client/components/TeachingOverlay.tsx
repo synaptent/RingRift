@@ -182,7 +182,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'An area is sealed off when the edge of the board, territory and markers of one colour close it in, and at least one player with rings on the board has no stack inside.',
       'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count as rings you took out.',
-      'You pay with one of your stacks outside the area: all the rings of your colour on top of it leave the game too. You need a second stack out there too, so that one is left after paying. In a sudden death or classic game one is enough.',
+      'Normally you pay with one of your stacks outside the area. You lose all the rings of your colour on top of it. You need a second stack outside unless you play sudden death or classic.',
+      'After a recovery slide, each area costs you one of your buried rings outside that area instead.',
       'The markers can be any one player’s. Those that touch the area side-on become your territory too. You may also leave an area unclaimed.',
     ],
   },
