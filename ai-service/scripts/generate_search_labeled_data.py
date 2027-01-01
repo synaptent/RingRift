@@ -37,6 +37,7 @@ from app.ai.neural_net import NeuralNetAI
 from app.game_engine import GameEngine
 from app.models.core import AIConfig, AIType, BoardType
 from app.training.generate_data import create_initial_state
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -368,19 +369,21 @@ def main():
             num_games=args.num_games,
         )
 
-    # Create output directory
+    # Create output directory and preserve NumPy's .npz suffix convention
     output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.suffix != ".npz":
+        output_path = output_path.with_name(output_path.name + ".npz")
 
-    # Save to NPZ
-    np.savez(
-        output_path,
-        boards=boards,
-        globals=globals_arr,
-        actions=actions,
-        is_best=is_best,
-        relative_scores=relative_scores,
-    )
+    # Save to NPZ atomically
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez(
+            handle,
+            boards=boards,
+            globals=globals_arr,
+            actions=actions,
+            is_best=is_best,
+            relative_scores=relative_scores,
+        )
 
     logger.info(f"Saved {len(boards)} samples to {output_path}")
     logger.info(f"  Best moves: {int(is_best.sum())} ({100*is_best.mean():.1f}%)")
