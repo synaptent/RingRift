@@ -19,7 +19,10 @@ Usage:
 
 from __future__ import annotations
 
+import inspect
 import logging
+import math
+import threading
 from typing import Any, Final
 
 from prometheus_client import Counter, Gauge
@@ -223,6 +226,51 @@ def record_coordinator_error(
     ).inc()
 
 
+_SNAPSHOT_LOCK = threading.Lock()
+_LAST_RECOVERY_HOURLY: dict[str, float] = {}
+_LAST_BANDWIDTH_TRANSFERS: dict[str, float] = {}
+
+
+def _reset_snapshot_baselines() -> None:
+    """Clear rolling-window counter baselines (used in tests)."""
+    with _SNAPSHOT_LOCK:
+        _LAST_RECOVERY_HOURLY.clear()
+        _LAST_BANDWIDTH_TRANSFERS.clear()
+
+
+def _finite_number(value: Any) -> float | None:
+    """Return finite float for numeric non-bool values, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if math.isfinite(result) else None
+
+
+def _counter_delta(tracker: dict[str, float], key: str, observed: float) -> float:
+    """Convert a rolling-window snapshot value into a monotonic counter delta."""
+    with _SNAPSHOT_LOCK:
+        previous = tracker.get(key)
+        tracker[key] = observed
+    if previous is None:
+        return observed
+    return observed - previous if observed > previous else 0.0
+
+
+def _collect_sync_facade_stats(sf: Any) -> dict[str, Any]:
+    """Read SyncFacade stats and derive status from health_check() when omitted."""
+    raw = sf.get_stats()
+    stats = dict(raw) if isinstance(raw, dict) else {}
+    if not stats.get("status"):
+        health_check = getattr(sf, "health_check", None)
+        if callable(health_check):
+            hc = health_check()
+            raw_status = getattr(hc, "status", None)
+            status_val = raw_status.value if hasattr(raw_status, "value") else raw_status
+            if isinstance(status_val, str) and status_val:
+                stats["status"] = status_val
+    return stats
+
+
 # =============================================================================
 # Health Manager Updates
 # =============================================================================
@@ -233,19 +281,28 @@ def update_recovery_stats(stats: dict[str, Any]) -> None:
     Args:
         stats: Stats dict from UnifiedHealthManager.get_stats()
     """
-    NODES_TRACKED.set(stats.get("nodes_tracked", 0))
-    JOBS_TRACKED.set(stats.get("jobs_tracked", 0))
+    nodes_tracked = _finite_number(stats.get("nodes_tracked"))
+    if nodes_tracked is not None:
+        NODES_TRACKED.set(nodes_tracked)
+    jobs_tracked = _finite_number(stats.get("jobs_tracked"))
+    if jobs_tracked is not None:
+        JOBS_TRACKED.set(jobs_tracked)
 
-    # Record hourly stats
-    hourly = stats.get("recoveries_last_hour", {})
-    if hourly:
+    # Record hourly rolling-window counts as monotonic deltas so repeated
+    # health scrapes do not double-count the same recovery events.
+    hourly = stats.get("recoveries_last_hour")
+    if isinstance(hourly, dict):
         for result, count in hourly.items():
-            if count > 0:
+            observed = _finite_number(count)
+            if observed is None or observed < 0:
+                continue
+            delta = _counter_delta(_LAST_RECOVERY_HOURLY, str(result), observed)
+            if delta > 0:
                 RECOVERY_ATTEMPTS.labels(
                     target_type="mixed",
                     action="recover",
-                    result=result,
-                ).inc(count)
+                    result=str(result),
+                ).inc(delta)
 
 
 # =============================================================================
@@ -255,21 +312,68 @@ def update_recovery_stats(stats: dict[str, Any]) -> None:
 def update_bandwidth_stats(stats: dict[str, Any]) -> None:
     """Update BandwidthManager metrics from stats dict.
 
+    Supports both legacy per-host dicts and the real BandwidthManager.get_stats_sync()
+    payload where ``active_allocations`` is a list of allocation dicts, per-host
+    counts live under ``per_host``, and ``history_24h`` is a summary dict.
+
     Args:
-        stats: Stats dict from BandwidthManager.get_stats()
+        stats: Stats dict from BandwidthManager.get_stats_sync() / get_stats()
     """
-    active = stats.get("active_allocations", {})
-    for host, count in active.items():
+    per_host_active: dict[str, float] = {}
+    active = stats.get("active_allocations")
+    if isinstance(active, dict):
+        for host, count in active.items():
+            num = _finite_number(count)
+            if num is not None and num >= 0:
+                per_host_active[str(host)] = num
+    else:
+        per_host = stats.get("per_host")
+        if isinstance(per_host, dict):
+            for host, host_info in per_host.items():
+                if not isinstance(host_info, dict):
+                    continue
+                num = _finite_number(
+                    host_info.get("active_transfers", host_info.get("transfers"))
+                )
+                if num is not None and num >= 0:
+                    per_host_active[str(host)] = num
+        if isinstance(active, list):
+            counted: dict[str, float] = {}
+            for item in active:
+                if isinstance(item, dict) and item.get("host"):
+                    host_key = str(item["host"])
+                    counted[host_key] = counted.get(host_key, 0.0) + 1.0
+            for host_key, num in counted.items():
+                per_host_active.setdefault(host_key, num)
+
+    for host, count in per_host_active.items():
         BANDWIDTH_ALLOCATIONS_ACTIVE.labels(host=host).set(count)
 
-    history = stats.get("history_24h", {})
-    for host, data in history.items():
-        transfers = data.get("transfers", 0)
-        if transfers > 0:
-            BANDWIDTH_TRANSFERS_TOTAL.labels(
-                host=host,
-                priority="mixed",
-            ).inc(transfers)
+    history = stats.get("history_24h")
+    if isinstance(history, dict):
+        has_host_dicts = False
+        for host, data in history.items():
+            if not isinstance(data, dict):
+                continue
+            has_host_dicts = True
+            observed = _finite_number(data.get("transfers"))
+            if observed is None or observed < 0:
+                continue
+            delta = _counter_delta(_LAST_BANDWIDTH_TRANSFERS, str(host), observed)
+            if delta > 0:
+                BANDWIDTH_TRANSFERS_TOTAL.labels(
+                    host=str(host),
+                    priority="mixed",
+                ).inc(delta)
+        if not has_host_dicts and "transfers_completed" in history:
+            observed = _finite_number(history.get("transfers_completed"))
+            if observed is not None and observed >= 0:
+                delta = _counter_delta(_LAST_BANDWIDTH_TRANSFERS, "__summary__", observed)
+                if delta > 0:
+                    BANDWIDTH_TRANSFERS_TOTAL.labels(
+                        host="all",
+                        priority="mixed",
+                    ).inc(delta)
 
 
 # =============================================================================
@@ -279,15 +383,25 @@ def update_bandwidth_stats(stats: dict[str, Any]) -> None:
 def update_sync_stats(stats: dict[str, Any]) -> None:
     """Update SyncCoordinator metrics from stats dict.
 
+    Only updates gauges whose fields are present so callers like SyncFacade
+    (which report per-backend totals rather than cluster host health) do not
+    overwrite SyncCoordinator gauges with zeros.
+
     Args:
         stats: Stats dict from SyncCoordinator.get_stats()
     """
-    SYNC_HOSTS_TOTAL.set(stats.get("total_hosts", 0))
-    SYNC_HOSTS_HEALTHY.set(stats.get("healthy_hosts", 0))
-    SYNC_HOSTS_STALE.set(stats.get("stale_hosts", 0))
-    SYNC_HOSTS_CRITICAL.set(stats.get("critical_hosts", 0))
-    SYNC_GAMES_UNSYNCED.set(stats.get("estimated_unsynced_games", 0))
-    SYNC_CLUSTER_HEALTH.set(stats.get("cluster_health_score", 0))
+    for key, gauge in (
+        ("total_hosts", SYNC_HOSTS_TOTAL),
+        ("healthy_hosts", SYNC_HOSTS_HEALTHY),
+        ("stale_hosts", SYNC_HOSTS_STALE),
+        ("critical_hosts", SYNC_HOSTS_CRITICAL),
+        ("estimated_unsynced_games", SYNC_GAMES_UNSYNCED),
+        ("cluster_health_score", SYNC_CLUSTER_HEALTH),
+    ):
+        if key in stats:
+            num = _finite_number(stats[key])
+            if num is not None:
+                gauge.set(num)
 
 
 # =============================================================================
@@ -335,7 +449,12 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
 
         bm = running_bandwidth_manager()
         if bm is not None:
-            stats = await bm.get_stats()
+            get_stats_fn = getattr(bm, "get_stats", None)
+            if callable(get_stats_fn):
+                maybe_stats = get_stats_fn()
+                stats = await maybe_stats if inspect.isawaitable(maybe_stats) else maybe_stats
+            else:
+                stats = bm.get_stats_sync()
             metrics["coordinators"]["BandwidthManager"] = stats
             update_coordinator_status("BandwidthManager", stats.get("status", "unknown"))
             update_coordinator_uptime("BandwidthManager", stats.get("uptime_seconds", 0))
@@ -349,7 +468,7 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
 
         sf = running_sync_facade()
         if sf is not None:
-            stats = sf.get_stats()  # Sync method, safe to call in async context
+            stats = _collect_sync_facade_stats(sf)  # Sync method, safe to call in async context
             metrics["coordinators"]["SyncFacade"] = stats
             update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
             update_coordinator_uptime("SyncFacade", stats.get("uptime_seconds", 0))
@@ -375,6 +494,7 @@ def _collect_sync() -> dict[str, Any]:
         uhm = running_health_manager()
         if uhm is not None:
             stats = uhm.get_status()
+            uptime = round(float(getattr(uhm, "uptime_seconds", 0.0) or 0.0), 2)
             metrics["coordinators"]["UnifiedHealthManager"] = {
                 "status": stats.get("status", "unknown"),
                 "total_errors": stats.get("total_errors", 0),
@@ -383,10 +503,10 @@ def _collect_sync() -> dict[str, Any]:
                 "successful_recoveries": stats.get("successful_recoveries", 0),
                 "failed_recoveries": stats.get("failed_recoveries", 0),
                 "recovery_rate": stats.get("recovery_rate", 0.0),
-                "uptime_seconds": round(uhm.uptime_seconds, 2),
+                "uptime_seconds": uptime,
             }
             update_coordinator_status("UnifiedHealthManager", stats.get("status", "unknown"))
-            update_coordinator_uptime("UnifiedHealthManager", round(uhm.uptime_seconds, 2))
+            update_coordinator_uptime("UnifiedHealthManager", uptime)
             update_recovery_stats(stats)
     except (ImportError, AttributeError, RuntimeError, TypeError) as e:
         logger.debug(f"Could not collect UnifiedHealthManager metrics (sync): {e}")
@@ -408,7 +528,7 @@ def _collect_sync() -> dict[str, Any]:
 
         sf = running_sync_facade()
         if sf is not None:
-            stats = sf.get_stats()
+            stats = _collect_sync_facade_stats(sf)
             metrics["coordinators"]["SyncFacade"] = stats
             update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
             update_sync_stats(stats)
