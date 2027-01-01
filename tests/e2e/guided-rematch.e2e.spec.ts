@@ -46,6 +46,12 @@ for (const [preset, width, cells, goal] of [
       const notice = page.locator('.sandbox-save-success');
       await expect(notice).toHaveText('Game saved on this device');
       await expect(notice).toHaveCSS('clip-path', touch ? 'inset(50%)' : 'none');
+      if (!touch) {
+        // Four players' scores would raise the title to the notice at this height.
+        await page.setViewportSize({ width: 1024, height: 760 });
+        await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
+        await page.setViewportSize({ width, height: 800 });
+      }
       await info.attach(`clock-result-${width}`, {
         body: await page.screenshot({ animations: 'disabled' }),
         contentType: 'image/png',
