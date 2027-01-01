@@ -25,6 +25,7 @@ from app.coordination.tournament_daemon import (
     get_tournament_daemon,
     reset_tournament_daemon,
 )
+from app.tournament import scheduler  # Before a test replaces app.models.BoardType
 
 
 @pytest.fixture

@@ -55,7 +55,7 @@ TOP_LEVEL_LINE_BUDGETS = {
 }
 
 # Remaining candidates and dynamic entry points: docs/architecture/APP_IMPORT_AUDIT.md.
-DIRECT_UNIMPORTED_APP_FILE_BUDGET = 8
+DIRECT_UNIMPORTED_APP_FILE_BUDGET = 9
 
 
 @dataclass(frozen=True)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import importlib
+import inspect
 import subprocess
 import sys
 import warnings
@@ -140,3 +142,14 @@ def test_a_name_whose_module_cannot_be_loaded_is_missing(monkeypatch) -> None:
     assert not hasattr(module, "RegressionDetector")
     with pytest.raises(ImportError):
         from app.training import RegressionDetector
+
+
+def test_type_checkers_see_the_same_names_as_the_running_program() -> None:
+    module = importlib.import_module("app.training")
+    block = next(
+        node
+        for node in ast.parse(inspect.getsource(module)).body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING"
+    )
+    seen = {node.module: {alias.name for alias in node.names} for node in block.body}
+    assert seen == {name: set(names) for name, names in module._MODULES.items()}

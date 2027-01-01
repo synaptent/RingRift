@@ -18,6 +18,7 @@ from app.db import GameReplayDB
 from app.game_engine import GameEngine
 from app.models import BoardType
 from app.training.initial_state import create_initial_state
+from scripts.p2p.managers.sync_planner import SyncPlanner  # Here, since it loads torch from outside tmp_path
 from tests.fixtures.only_inside import only_inside
 from tests.fixtures.replay_check import every_game_passes
 from tests.unit.coordination.test_data_consolidation_keeps_games import _free_used_pages, _hide_last_moves
@@ -884,8 +885,6 @@ def test_maintenance_does_not_register_pulled_copies(tmp_path, ours_among_pulled
 
 
 def test_sync_does_not_offer_pulled_copies_to_other_nodes(tmp_path, ours_among_pulled):
-    from scripts.p2p.managers.sync_planner import SyncPlanner
-
     planner = SyncPlanner(
         node_id="test-node",
         data_directory=tmp_path / "data",

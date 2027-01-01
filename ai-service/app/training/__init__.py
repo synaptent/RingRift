@@ -93,7 +93,39 @@ Quick Start
 
 import importlib
 import warnings
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # The same names as in _MODULES, for editors and type checkers
+    from app.training._deprecated_orchestrated_training import (
+        TrainingOrchestrator,
+        TrainingOrchestratorConfig,
+        TrainingOrchestratorState,
+        get_training_orchestrator,
+    )
+    from app.training.promotion_controller import (
+        PromotionController,
+        PromotionCriteria,
+        PromotionDecision,
+        PromotionType,
+        get_promotion_controller,
+    )
+    from app.training.regression_detector import (
+        RegressionConfig,
+        RegressionDetector,
+        RegressionSeverity,
+        get_regression_detector,
+    )
+    from app.training.unified_model_store import (
+        ModelInfo,
+        ModelStoreStage,
+        ModelStoreType,
+        UnifiedModelStore,
+        get_model_store,
+        get_production_model,
+        promote_model,
+        register_model,
+    )
+    from app.training.unified_orchestrator import OrchestratorConfig, UnifiedTrainingOrchestrator
 
 # Public root-package surface (April 2026)
 # Keep this list intentionally small. Specialized functionality should be
