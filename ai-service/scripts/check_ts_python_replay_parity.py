@@ -99,6 +99,7 @@ from app.models import BoardType, GameState
 from app.rules import global_actions as ga
 from app.rules.history_validation import validate_canonical_history_for_game
 from app.rules.serialization import serialize_game_state
+from app.utils.file_utils import atomic_write
 from scripts.check_canonical_phase_history import replay_database_kind
 
 
@@ -1169,7 +1170,7 @@ def dump_state_bundle(
 
     try:
         state_bundles_dir.mkdir(parents=True, exist_ok=True)
-        with bundle_path.open("w", encoding="utf-8") as f:
+        with atomic_write(bundle_path) as f:
             json.dump(bundle, f, indent=2, sort_keys=True)
     except (OSError, PermissionError):
         return
@@ -2064,7 +2065,7 @@ def _main(cleanup: contextlib.ExitStack) -> None:
                         safe_game_id = game_id.replace("/", "_")
                         diverged_label = "global" if result.diverged_at is None else str(result.diverged_at)
                         fixture_path = fixtures_dir / f"{Path(db_path).stem}__{safe_game_id}__k{diverged_label}.json"
-                        with open(fixture_path, "w", encoding="utf-8") as f:
+                        with atomic_write(fixture_path) as f:
                             json.dump(fixture, f, indent=2, sort_keys=True)
 
     if args.compact:
@@ -2146,7 +2147,7 @@ def _main(cleanup: contextlib.ExitStack) -> None:
         summary_dir = os.path.dirname(args.summary_json)
         if summary_dir:
             os.makedirs(summary_dir, exist_ok=True)
-        with open(args.summary_json, "w", encoding="utf-8") as f:
+        with atomic_write(args.summary_json) as f:
             json.dump(summary, f, indent=2, sort_keys=True)
 
     if emit_sync is not None:
