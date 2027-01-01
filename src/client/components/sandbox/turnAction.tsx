@@ -28,6 +28,7 @@ export function turnAction({ step, decline, table, clear }: TurnAction) {
   return (
     <Button
       variant="outline"
+      data-clear-selection=""
       onKeyDown={preventHeldEnter}
       onClick={(event) => {
         // Focus the picked stack before its pressed state and this button disappear.
