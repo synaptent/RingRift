@@ -183,7 +183,7 @@ describe('BoardView Touch Gestures', () => {
   });
 
   describe.each(['square8', 'hex8'] as const)('%s touch gestures', (boardType) => {
-    function setup() {
+    function setup(onClearSelection?: () => void) {
       const press = jest.fn();
       const doubleClick = jest.fn();
       const menu = jest.fn();
@@ -196,6 +196,7 @@ describe('BoardView Touch Gestures', () => {
             type: boardType,
             size: boardType === 'hex8' ? 9 : 8,
           }}
+          onClearSelection={onClearSelection}
           onCellLongPress={press}
           onCellDoubleClick={doubleClick}
           onCellContextMenu={menu}
@@ -431,6 +432,22 @@ describe('BoardView Touch Gestures', () => {
         expect(click).toHaveBeenCalledTimes(undo ? 2 : 1);
       }
     );
+
+    it('starts a fresh tap after Escape clears a stack without a placement preview', () => {
+      const clear = jest.fn();
+      const { cell, click, doubleClick } = setup(clear);
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      fireEvent.keyDown(cell, { key: 'Escape' });
+      expect(clear).toHaveBeenCalledTimes(1);
+
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      nativeTouch(cell, 'dblclick');
+      expect(doubleClick).not.toHaveBeenCalled();
+      expect(click).toHaveBeenCalledTimes(2);
+    });
 
     it('handles a double tap once even with a late native double click', () => {
       const { cell, click, doubleClick } = setup();
