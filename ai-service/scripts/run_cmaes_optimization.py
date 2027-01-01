@@ -109,6 +109,7 @@ from app.training.env import (  # type: ignore
 from app.training.eval_pools import (  # type: ignore
     load_state_pool,
 )
+from app.utils.file_utils import atomic_write
 from app.utils.progress_reporter import (
     OptimizationProgressReporter,
     ProgressReporter,
@@ -1449,7 +1450,7 @@ def run_axis_aligned_multiplayer_eval(
         },
         "results": results,
     }
-    with open(output_path, "w", encoding="utf-8") as f:
+    with atomic_write(output_path, mode="w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, sort_keys=True)
 
     print("Axis-aligned multi-player evaluation written to " f"{output_path}")
@@ -1507,7 +1508,7 @@ def save_weights_to_file(
     if fitness is not None:
         data["fitness"] = fitness
 
-    with open(path, "w", encoding="utf-8") as f:
+    with atomic_write(path, mode="w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, sort_keys=True)
 
 
@@ -1600,7 +1601,7 @@ def update_trained_profiles_config(
 
     # Write back
     os.makedirs(os.path.dirname(TRAINED_PROFILES_PATH), exist_ok=True)
-    with open(TRAINED_PROFILES_PATH, "w", encoding="utf-8") as f:
+    with atomic_write(TRAINED_PROFILES_PATH, mode="w", encoding="utf-8") as f:
         json.dump(config, f, indent=2, sort_keys=True)
 
     print(f"[Config] Updated {profile_key} in {TRAINED_PROFILES_PATH}")
@@ -1756,7 +1757,7 @@ def run_cmaes_optimization(config: CMAESConfig) -> HeuristicWeights:
         "enable_eval_progress": config.enable_eval_progress,
         "record_games": config.record_games,
     }
-    with open(run_meta_path, "w", encoding="utf-8") as f:
+    with atomic_write(run_meta_path, mode="w", encoding="utf-8") as f:
         json.dump(run_meta, f, indent=2, sort_keys=True)
 
     # Initialize game recording database if enabled
@@ -2341,7 +2342,7 @@ def run_cmaes_optimization(config: CMAESConfig) -> HeuristicWeights:
                 "per_board_fitness": best_per_board_serialized,
             },
         }
-        with open(summary_path, "w", encoding="utf-8") as f:
+        with atomic_write(summary_path, mode="w", encoding="utf-8") as f:
             json.dump(summary_payload, f, indent=2, sort_keys=True)
 
         # Report generation completion with statistics
