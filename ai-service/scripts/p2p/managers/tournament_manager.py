@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.training_autostart import may_autostart_training
 from app.core.async_context import safe_create_task
+from app.utils.file_utils import atomic_output_path
 
 if TYPE_CHECKING:
     from scripts.p2p_orchestrator import P2POrchestrator
@@ -614,12 +615,35 @@ print(json.dumps(result))
             baseline_dir.mkdir(parents=True, exist_ok=True)
 
             baseline_path = baseline_dir / f"{board_type}_{num_players}p_best.pt"
-            if baseline_path.exists():
-                backup_path = baseline_dir / f"{board_type}_{num_players}p_prev_{int(time.time())}.pt"
-                shutil.copy2(baseline_path, backup_path)
-                logger.info(f"Backed up previous baseline to {backup_path}")
+            source_path = Path(model_path)
+            is_same_file = baseline_path.exists() and os.path.samefile(source_path, baseline_path)
 
-            shutil.copy2(model_path, baseline_path)
+            if not is_same_file:
+                if baseline_path.exists():
+                    base_backup = baseline_dir / f"{board_type}_{num_players}p_prev_{int(time.time())}.pt"
+                    backup_path = base_backup
+                    counter = 1
+                    while backup_path.exists():
+                        backup_path = base_backup.with_name(
+                            f"{base_backup.stem}_{counter}{base_backup.suffix}"
+                        )
+                        counter += 1
+                    with atomic_output_path(backup_path) as staged_backup:
+                        shutil.copy2(baseline_path, staged_backup)
+                        try:
+                            with open(staged_backup, "rb") as bf:
+                                os.fsync(bf.fileno())
+                        except OSError:
+                            pass
+                    logger.info(f"Backed up previous baseline to {backup_path}")
+
+                with atomic_output_path(baseline_path) as staged_baseline:
+                    shutil.copy2(source_path, staged_baseline)
+                    try:
+                        with open(staged_baseline, "rb") as sf:
+                            os.fsync(sf.fileno())
+                    except OSError:
+                        pass
             logger.info(f"Promoted {model_path} to baseline at {baseline_path}")
 
             # Emit MODEL_PROMOTED event for coordination layer

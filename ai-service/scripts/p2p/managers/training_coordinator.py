@@ -30,6 +30,7 @@ from app.config.nnue_cluster_training import (
     NNUE_CLUSTER_TRAINING_BLOCKED,
     report_nnue_training_blocked,
 )
+from app.utils.file_utils import atomic_output_path
 from scripts.p2p.db_helpers import p2p_db_connection
 from scripts.p2p.p2p_mixin_base import EventSubscriptionMixin
 
@@ -1522,13 +1523,20 @@ class TrainingCoordinator(EventSubscriptionMixin):
         archive_dir = self.ringrift_path / "ai-service" / "models" / "archived" / config_key
         archive_dir.mkdir(parents=True, exist_ok=True)
 
-        # Move model to archive
+        # Move model to archive without overwriting any prior archive of the same name
         model_name = os.path.basename(model_path)
-        archive_path = archive_dir / model_name
+        base_archive_path = archive_dir / model_name
+        archive_path = base_archive_path
+        counter = 1
+        while archive_path.exists():
+            archive_path = base_archive_path.with_name(
+                f"{base_archive_path.stem}_{counter}{base_archive_path.suffix}"
+            )
+            counter += 1
 
         try:
             shutil.move(model_path, str(archive_path))
-            logger.info(f"Archived {model_name} to {archive_dir} ({reason})")
+            logger.info(f"Archived {model_name} to {archive_path} ({reason})")
         except Exception as e:
             logger.error(f"moving model to archive: {e}")
             return
@@ -1574,12 +1582,35 @@ class TrainingCoordinator(EventSubscriptionMixin):
             baseline_dir.mkdir(parents=True, exist_ok=True)
 
             baseline_path = baseline_dir / f"{board_type}_{num_players}p_best.pt"
-            if baseline_path.exists():
-                backup_path = baseline_dir / f"{board_type}_{num_players}p_prev_{int(time.time())}.pt"
-                shutil.copy2(baseline_path, backup_path)
-                logger.info(f"Backed up previous baseline to {backup_path}")
+            source_path = Path(model_path)
+            is_same_file = baseline_path.exists() and os.path.samefile(source_path, baseline_path)
 
-            shutil.copy2(model_path, baseline_path)
+            if not is_same_file:
+                if baseline_path.exists():
+                    base_backup = baseline_dir / f"{board_type}_{num_players}p_prev_{int(time.time())}.pt"
+                    backup_path = base_backup
+                    counter = 1
+                    while backup_path.exists():
+                        backup_path = base_backup.with_name(
+                            f"{base_backup.stem}_{counter}{base_backup.suffix}"
+                        )
+                        counter += 1
+                    with atomic_output_path(backup_path) as staged_backup:
+                        shutil.copy2(baseline_path, staged_backup)
+                        try:
+                            with open(staged_backup, "rb") as bf:
+                                os.fsync(bf.fileno())
+                        except OSError:
+                            pass
+                    logger.info(f"Backed up previous baseline to {backup_path}")
+
+                with atomic_output_path(baseline_path) as staged_baseline:
+                    shutil.copy2(source_path, staged_baseline)
+                    try:
+                        with open(staged_baseline, "rb") as sf:
+                            os.fsync(sf.fileno())
+                    except OSError:
+                        pass
             logger.info(f"Promoted {model_path} to baseline at {baseline_path}")
 
         except Exception as e:
