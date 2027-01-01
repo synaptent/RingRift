@@ -31,6 +31,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -436,30 +437,50 @@ class MaintenanceDaemon(HandlerBase):
                     logger.info(f"[Maintenance] DRY RUN: Would rotate {log_file.name} ({file_size / 1024 / 1024:.1f} MB)")
                     continue
 
-                # Rotate: compress current log, start fresh
+                # Rotate: stage compressed archive first so failures never corrupt or delete prior backups
                 try:
-                    # Shift existing backups
-                    for i in range(self.config.log_backup_count - 1, 0, -1):
-                        old_backup = log_file.with_suffix(f".log.{i}.gz")
-                        new_backup = log_file.with_suffix(f".log.{i + 1}.gz")
-                        if old_backup.exists():
-                            if i + 1 >= self.config.log_backup_count:
-                                old_backup.unlink()  # Delete oldest
-                            else:
-                                shutil.move(str(old_backup), str(new_backup))
-
-                    # Compress current log to .1.gz (non-blocking for large log files)
-                    # Dec 29, 2025: Use asyncio.to_thread to avoid event loop stalls
+                    backup_count = self.config.log_backup_count
                     backup_path = log_file.with_suffix(".log.1.gz")
 
-                    def _compress_and_truncate():
-                        with open(log_file, "rb") as f_in, gzip.open(backup_path, "wb") as f_out:
-                            shutil.copyfileobj(f_in, f_out)
-                        # Truncate original log
-                        with open(log_file, "w") as f:
+                    def _rotate_single_log(
+                        target_log: Path,
+                        target_backup: Path,
+                        max_backups: int,
+                    ) -> None:
+                        if max_backups > 0:
+                            fd, tmp_name = tempfile.mkstemp(
+                                dir=str(logs_dir),
+                                prefix=f".{target_log.name}.",
+                                suffix=".gz.tmp",
+                            )
+                            tmp_path = Path(tmp_name)
+                            try:
+                                with open(target_log, "rb") as f_in, os.fdopen(fd, "wb") as raw_out:
+                                    with gzip.GzipFile(
+                                        filename=target_log.name,
+                                        mode="wb",
+                                        fileobj=raw_out,
+                                    ) as f_out:
+                                        shutil.copyfileobj(f_in, f_out)
+                                    raw_out.flush()
+                                    os.fsync(raw_out.fileno())
+
+                                # Compression succeeded durably; now shift backups and publish .1.gz
+                                for i in range(max_backups - 1, 0, -1):
+                                    old_backup = target_log.with_suffix(f".log.{i}.gz")
+                                    new_backup = target_log.with_suffix(f".log.{i + 1}.gz")
+                                    if old_backup.exists():
+                                        os.replace(old_backup, new_backup)
+                                os.replace(tmp_path, target_backup)
+                            except BaseException:
+                                tmp_path.unlink(missing_ok=True)
+                                raise
+
+                        # Truncate original log only after archive is safely published
+                        with open(target_log, "w") as f:
                             f.write(f"# Log rotated at {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
 
-                    await asyncio.to_thread(_compress_and_truncate)
+                    await asyncio.to_thread(_rotate_single_log, log_file, backup_path, backup_count)
 
                     rotated += 1
                     bytes_saved += file_size
@@ -508,34 +529,47 @@ class MaintenanceDaemon(HandlerBase):
                         logger.debug(f"[Maintenance] Skipping VACUUM for empty {db_path.name}")
                     continue
 
+                # Include non-empty -wal bytes so large WAL-backed DBs cannot bypass the cap
+                wal_path = Path(f"{db_path}-wal")
+                try:
+                    wal_size_before = wal_path.stat().st_size if wal_path.exists() else 0
+                except OSError:
+                    wal_size_before = 0
+                effective_size_before = size_before + wal_size_before
+
                 # February 2026: Skip VACUUM on large databases to prevent OOM.
                 # VACUUM requires ~2x DB size in memory+disk I/O. An 11 GB VACUUM
                 # caused 34 GB of disk writes and kernel panics on the coordinator.
-                if size_before > self.config.db_vacuum_max_size_bytes:
+                if effective_size_before > self.config.db_vacuum_max_size_bytes:
                     skipped_large += 1
                     logger.info(
                         f"[Maintenance] Skipping VACUUM for {db_path.name} "
-                        f"({size_before / 1024 / 1024:.0f} MB > "
+                        f"({effective_size_before / 1024 / 1024:.0f} MB > "
                         f"{self.config.db_vacuum_max_size_bytes / 1024 / 1024:.0f} MB limit)"
                     )
                     continue
 
                 # December 2025: Run blocking VACUUM in thread pool to avoid blocking event loop
                 def _vacuum_sync(path: str) -> None:
-                    with contextlib.closing(sqlite3.connect(path)) as conn:
+                    with contextlib.closing(sqlite3.connect(path, timeout=SQLITE_CONNECT_TIMEOUT)) as conn:
                         conn.execute("VACUUM")
 
                 await asyncio.to_thread(_vacuum_sync, str(db_path))
 
                 # Get size after
                 size_after = db_path.stat().st_size
-                savings = size_before - size_after
+                try:
+                    wal_size_after = wal_path.stat().st_size if wal_path.exists() else 0
+                except OSError:
+                    wal_size_after = 0
+                effective_size_after = size_after + wal_size_after
+                savings = effective_size_before - effective_size_after
 
                 vacuumed += 1
                 if savings > 1024 * 1024:  # Only log if > 1MB savings
                     logger.info(
                         f"[Maintenance] VACUUM {db_path.name}: "
-                        f"{size_before / 1024 / 1024:.1f} MB → {size_after / 1024 / 1024:.1f} MB"
+                        f"{effective_size_before / 1024 / 1024:.1f} MB → {effective_size_after / 1024 / 1024:.1f} MB"
                     )
 
             except (sqlite3.Error, OSError, RuntimeError) as e:
