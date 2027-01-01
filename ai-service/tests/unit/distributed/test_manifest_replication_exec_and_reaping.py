@@ -72,8 +72,10 @@ async def test_replicate_to_host_uses_exec_with_quoted_paths_and_macos_checksum_
     # 1. mkdir via ssh exec with quoted remote path
     assert exec_calls[0][0] == "ssh"
     assert "'/data/my manifests/cluster_manifest.db'" in exec_calls[0][-1]
-    # 2. rsync via exec (no shell)
+    # 2. rsync via exec (no shell, and no -s/--protect-args for macOS openrsync & ~/ compatibility)
     assert exec_calls[1][0] == "rsync"
+    assert "-s" not in exec_calls[1]
+    assert "--protect-args" not in exec_calls[1]
     # 3. checksum via ssh exec supporting both sha256sum and shasum -a 256
     assert exec_calls[2][0] == "ssh"
     assert "sha256sum" in exec_calls[2][-1]

@@ -323,7 +323,6 @@ class ManifestReplicator:
                 rsync_argv = [
                     "rsync",
                     "-az",
-                    "-s",
                     f"--timeout={self.ssh_timeout}",
                     *([bwlimit_arg] if bwlimit_arg else []),
                     "-e",
@@ -642,7 +641,6 @@ class ManifestReplicator:
                 rsync_argv = [
                     "rsync",
                     "-az",
-                    "-s",
                     f"--timeout={self.ssh_timeout}",
                     *([bwlimit_arg] if bwlimit_arg else []),
                     "-e",
