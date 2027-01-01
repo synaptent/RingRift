@@ -462,11 +462,14 @@ class TestRunCycle:
 
     @pytest.mark.asyncio
     async def test_run_cycle_is_noop(self):
-        """Test _run_cycle is a no-op (event-driven daemon)."""
+        """Test _run_cycle completes cleanly without queuing or completing evaluations."""
         daemon = EvaluationDaemon()
 
-        # Should not raise and should complete immediately
-        await daemon._run_cycle()
+        result = await daemon._run_cycle()
+
+        assert result is None
+        assert daemon._stats.events_processed == 0
+        assert daemon._stats.errors_count == 0
 
 
 class TestEvaluationInfrastructureContracts:

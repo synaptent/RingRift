@@ -254,7 +254,11 @@ class TestSubscription:
     def test_unsubscribe_when_not_subscribed(self, simple_bridge):
         """Test unsubscribe does nothing when not subscribed."""
         simple_bridge._subscribed = False
-        simple_bridge.unsubscribe()  # Should not raise
+        with patch("app.coordination.event_router.unsubscribe") as mock_unsubscribe:
+            simple_bridge.unsubscribe()
+
+        mock_unsubscribe.assert_not_called()
+        assert simple_bridge._subscribed is False
 
 
 # =============================================================================

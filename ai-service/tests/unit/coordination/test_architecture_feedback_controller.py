@@ -280,8 +280,9 @@ class TestOnEvaluationCompleted:
                 "elo": 1150.0,
             }
 
-            # Should not raise or increment counter
             await controller._on_evaluation_completed(event)
+
+        assert controller._state.evaluations_processed == 0
 
 
 class TestOnTrainingCompleted:
