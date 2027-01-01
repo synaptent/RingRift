@@ -1151,7 +1151,7 @@ class DistributedTournament:
                 matchup, hash((tier_a, tier_b, self.state.base_seed, self.board_type.value)) & 0xFFFFFFFF)
 
         for game_idx in games:
-            self._game_started[tier_a, tier_b] = time.time()
+            self._game_started[tier_a, tier_b] = time.monotonic()
             if game_idx % 2 == 0:
                 actual_a, actual_b = tier_a, tier_b
             else:
@@ -1292,10 +1292,11 @@ class DistributedTournament:
                     logger.error(f"Tournament timeout ({self.tournament_timeout}s) exceeded")
                     break
 
+                clock = time.monotonic()  # Stands still while the computer sleeps, as the games do
                 stuck_before = stuck
                 stuck = {
                     futures[f] for f in pending_futures
-                    if not f.done() and now - self._game_started.get(futures[f], now) >= stuck_after
+                    if not f.done() and clock - self._game_started.get(futures[f], clock) >= stuck_after
                 }
                 for tier_a, tier_b in stuck - stuck_before:
                     logger.warning(

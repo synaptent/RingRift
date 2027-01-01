@@ -148,6 +148,24 @@ def test_a_matchup_that_finishes_a_game_after_all_is_no_longer_stuck(games, tmp_
     assert report["summary"]["total_games"] == len(games.rated) == 3 * 30
 
 
+def test_a_run_goes_on_after_the_computer_was_asleep(games, tmp_path, monkeypatch):
+    """During sleep the time of day goes on, but the games don't."""
+    time_of_day = time.time
+    games.seconds = {("D1", "D2", 1): 2}  # Long enough for a check after the jump
+
+    def play(*args, game_index, **options):
+        if game_index == 1:
+            monkeypatch.setattr(time, "time", lambda: time_of_day() + 45 * 60)
+        return games.play(*args, game_index=game_index, **options)
+
+    monkeypatch.setattr(tournament, "run_single_game", play)
+
+    report = _runner(tmp_path, 3, 6).run()
+
+    assert report["duration_sec"] > 45 * 60
+    assert report["summary"]["total_games"] == len(games.rated) == 3 * 6
+
+
 @pytest.mark.parametrize(
     "limits", [{"tournament_timeout": 3}, {"matchup_timeout": 1}], ids=["tournament limit", "matchup seemed stuck"])
 def test_a_matchup_that_goes_on_after_the_report_counts_every_game_once(games, tmp_path, limits):
