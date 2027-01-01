@@ -2143,13 +2143,14 @@ describe('sandbox choice lifetime across game boundaries', () => {
         );
       await choose('3');
       await click(getSquareCell(1, 0));
-      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      const warning = 'Too close. Try farther along the same line.';
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent(warning);
       expect(getSquareCell(1, 0)).toHaveClass('invalid-move-shake');
       await choose('3');
-      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent(warning);
       jest.spyOn(game.engine(), 'changePlacementCount').mockResolvedValueOnce(false);
       await choose('1');
-      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent(warning);
 
       await choose('1');
       expect(game.engine().getGameState().moveHistory).toMatchObject([
