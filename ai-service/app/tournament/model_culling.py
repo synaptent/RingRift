@@ -440,6 +440,33 @@ class ModelCullingController:
             return None
         return candidate
 
+    def _active_protected_symlink_targets(self) -> set[Path]:
+        """Return resolved targets of active canonical/best symlinks in model_dir."""
+        targets: set[Path] = set()
+        if not self.model_dir.exists():
+            return targets
+        for pattern in ("canonical_*.pth", "canonical_*.pt", "ringrift_best_*.pth", "ringrift_best_*.pt"):
+            for link in self.model_dir.glob(pattern):
+                if link.is_symlink():
+                    try:
+                        targets.add(link.resolve())
+                    except OSError:
+                        continue
+        return targets
+
+    @staticmethod
+    def _allocate_unique_archive_path(archive_dir: Path, stem: str, suffix: str) -> Path:
+        """Pick an unused destination path inside archive_dir without overwriting."""
+        candidate = archive_dir / f"{stem}{suffix}"
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+        counter = 1
+        while True:
+            numbered = archive_dir / f"{stem}_{counter}{suffix}"
+            if not numbered.exists() and not numbered.is_symlink():
+                return numbered
+            counter += 1
+
     def _archive_model(self, model: ModelInfo, config_key: str) -> bool:
         """Archive a single model.
 
@@ -474,7 +501,19 @@ class ModelCullingController:
             source_path = alt_src
 
         if source_path is not None:
-            dst = (archive_dir_resolved / source_path.name).resolve()
+            if (
+                not source_path.is_symlink()
+                and source_path.resolve() in self._active_protected_symlink_targets()
+            ):
+                logger.warning(
+                    f"[Culling] Refusing to archive {source_path.name}: "
+                    "targeted by an active canonical/best symlink"
+                )
+                return False
+
+            dst = self._allocate_unique_archive_path(
+                archive_dir_resolved, source_path.stem, source_path.suffix
+            ).resolve()
             if dst.is_relative_to(archive_dir_resolved):
                 try:
                     shutil.move(str(source_path), str(dst))
