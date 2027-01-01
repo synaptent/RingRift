@@ -59,6 +59,7 @@ Typical usage:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -198,26 +199,65 @@ class RegistryDatabase:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._all_connections: set[sqlite3.Connection] = set()
+        self._connections_by_thread: dict[int, sqlite3.Connection] = {}
         self._init_db()
 
     @property
     def conn(self) -> sqlite3.Connection:
-        if not hasattr(self._local, 'conn'):
-            if get_db_connection is not None:
-                self._local.conn = get_db_connection(self.db_path, factory=sqlite3.Connection)
-            else:
-                self._local.conn = sqlite3.connect(
-                    str(self.db_path), timeout=30, factory=sqlite3.Connection
-                )
-                self._local.conn.row_factory = sqlite3.Row
-        return self._local.conn
-
-    def close(self) -> None:
-        """Close the current thread's SQLite connection if open."""
         conn = getattr(self._local, 'conn', None)
         if conn is not None:
-            conn.close()
+            try:
+                conn.execute("SELECT 1")
+            except sqlite3.Error:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.close()
+                with self._connections_lock:
+                    self._all_connections.discard(conn)
+                    if self._connections_by_thread.get(threading.get_ident()) is conn:
+                        self._connections_by_thread.pop(threading.get_ident(), None)
+                conn = None
+                self._local.conn = None
+        if conn is None:
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=30.0,
+                check_same_thread=False,
+                factory=sqlite3.Connection,
+            )
+            try:
+                conn.row_factory = sqlite3.Row
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
+            with self._connections_lock:
+                self._all_connections.add(conn)
+                self._connections_by_thread[threading.get_ident()] = conn
+        return conn
+
+    def close(self) -> None:
+        """Close the current thread's connection and any connections from exited threads."""
+        current_tid = threading.get_ident()
+        current_conn = getattr(self._local, 'conn', None)
+        if current_conn is not None:
             delattr(self._local, 'conn')
+        with self._connections_lock:
+            alive_others = {t.ident for t in threading.enumerate()} - {current_tid}
+            in_use = {
+                tid: conn
+                for tid, conn in self._connections_by_thread.items()
+                if tid in alive_others
+            }
+            to_close = self._all_connections - set(in_use.values())
+            if current_conn is not None:
+                to_close.add(current_conn)
+            self._all_connections = set(in_use.values())
+            self._connections_by_thread = in_use
+        for conn in to_close:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
     def _init_db(self):
         """Initialize database schema."""
