@@ -46,7 +46,6 @@ import logging
 import math
 import os
 import random
-import sqlite3
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -487,8 +486,9 @@ class AdversarialGenerator:
             return self._generate_uncertainty_based(count, board_type, num_players)
 
         try:
-            conn = sqlite3.connect(str(self.game_db_path))
-            try:
+            from app.utils.sqlite_utils import open_readonly_sqlite
+
+            with contextlib.closing(open_readonly_sqlite(self.game_db_path, timeout=5.0)) as conn:
                 cursor = conn.cursor()
 
                 # Find games where AI lost or played suboptimally
@@ -503,8 +503,6 @@ class AdversarialGenerator:
                 """, (board_type, num_players, count * 5))
 
                 games = cursor.fetchall()
-            finally:
-                conn.close()
 
             for game_id, move_history_json, _winner in games:
                 if len(positions) >= count:
