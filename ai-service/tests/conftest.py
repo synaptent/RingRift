@@ -410,6 +410,8 @@ def manual_clock(monkeypatch) -> ManualClock:
     """Let a test pass a time limit at once, however slow the machine is.
 
     time.sleep(), time.monotonic() and other processes keep the real time.
+    So do dataclass fields with default_factory=time.time: pass such a field
+    manual_clock.now instead.
     """
     clock = ManualClock(time.time())
     monkeypatch.setattr(time, "time", lambda: clock.now)
