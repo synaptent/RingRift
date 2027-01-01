@@ -1,0 +1,50 @@
+import { expect, test } from '@playwright/test';
+import { goToSandbox } from './helpers/test-utils';
+
+test.describe.configure({ retries: 0 });
+test.use({ hasTouch: true });
+
+for (const [width, height, size] of [
+  [568, 320, '100%'],
+  [568, 320, '200%'],
+  [320, 568, '200%'],
+] as const) {
+  test(`setup rules to guided game at ${width}×${height}, ${size} text`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height });
+    await goToSandbox(page);
+    await page.evaluate((value) => {
+      document.documentElement.style.fontSize = value;
+    }, size);
+    await page.getByRole('button', { name: 'See the rules first' }).tap();
+    const intro = page.getByRole('dialog', { name: 'RingRift onboarding' });
+    const lesson = intro.getByRole('region');
+    const button = (name: string) => intro.getByRole('button', { name, exact: true });
+
+    for (const [title, action] of [
+      ['Welcome to RingRift!', 'Next'],
+      ['How a turn goes', 'Next'],
+      ['Three ways to win', 'Back'],
+      ['How a turn goes', 'Next'],
+      ['Three ways to win', 'Next'],
+      ['Ready to play', 'Start the guided game'],
+    ] as const) {
+      // A tap can scroll its target into view. Check the layout before any such help.
+      await expect(intro.getByRole('heading', { name: title })).toBeInViewport({ ratio: 1 });
+      await expect(button('Skip introduction')).toBeInViewport({ ratio: 1 });
+      await expect(button(action)).toBeInViewport({ ratio: 1 });
+      expect(await lesson.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      if (action !== 'Next') {
+        await info.attach(`intro-${width}-${size}-${action}`, {
+          body: await page.screenshot({ animations: 'disabled' }),
+          contentType: 'image/png',
+        });
+      }
+      await lesson.evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }));
+      await expect(lesson.getByText(/Use arrow keys to navigate/)).toBeInViewport({ ratio: 1 });
+      await expect(button(action)).toBeInViewport({ ratio: 1 });
+      await button(action).tap();
+    }
+    await expect(intro).toBeHidden();
+    await expect(page.getByTestId('turn-guide')).toContainText('Your turn: place a ring');
+  });
+}
