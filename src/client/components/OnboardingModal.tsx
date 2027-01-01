@@ -311,6 +311,12 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
       if (!isOpen || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
 
       if (e.key === 'Enter') {
+        // Back can transfer focus to Next, which in turn becomes Start.
+        // Stop both native button activation and the lesson shortcut on repeats.
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
         // Do not hijack Enter when focus is on an interactive control (button/link/input);
         // otherwise pressing Enter on Skip/Back/Next double-fires or overrides the button.
         const target = e.target;
