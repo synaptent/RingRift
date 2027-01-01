@@ -128,15 +128,16 @@ class ClusterWatchdog:
         env["RINGRIFT_ADVERTISE_HOST"] = advertise_ip
 
         try:
-            subprocess.Popen(
-                [str(self.venv_python), "scripts/p2p_orchestrator.py",
-                 "--node-id", "mac-studio", "--peers", bootstrap_peers],
-                cwd=self.ai_service,
-                env=env,
-                stdout=open(self.logs_dir / "p2p.log", "a"),
-                stderr=subprocess.STDOUT,
-                start_new_session=True
-            )
+            with open(self.logs_dir / "p2p.log", "a") as log_file:
+                subprocess.Popen(
+                    [str(self.venv_python), "scripts/p2p_orchestrator.py",
+                     "--node-id", "mac-studio", "--peers", bootstrap_peers],
+                    cwd=self.ai_service,
+                    env=env,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
             time.sleep(5)
             return True
         except Exception as e:
@@ -148,13 +149,14 @@ class ClusterWatchdog:
         self.log("Starting master_loop...")
 
         try:
-            subprocess.Popen(
-                [str(self.venv_python), "scripts/master_loop.py", "--skip-daemons"],
-                cwd=self.ai_service,
-                stdout=open(self.logs_dir / "master_loop.log", "a"),
-                stderr=subprocess.STDOUT,
-                start_new_session=True
-            )
+            with open(self.logs_dir / "master_loop.log", "a") as log_file:
+                subprocess.Popen(
+                    [str(self.venv_python), "scripts/master_loop.py", "--skip-daemons"],
+                    cwd=self.ai_service,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
             time.sleep(5)
             return True
         except Exception as e:

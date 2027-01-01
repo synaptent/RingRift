@@ -213,14 +213,14 @@ def start_p2p(node_id: str, port: int, peers: list[str], ringrift_path: str):
 
     try:
         # Start in background
-        log_file = open("/tmp/p2p.log", "a")
-        subprocess.Popen(
-            cmd,
-            stdout=log_file,
-            stderr=log_file,
-            cwd=os.path.join(ringrift_path, "ai-service"),
-            start_new_session=True
-        )
+        with open("/tmp/p2p.log", "a") as log_file:
+            subprocess.Popen(
+                cmd,
+                stdout=log_file,
+                stderr=log_file,
+                cwd=os.path.join(ringrift_path, "ai-service"),
+                start_new_session=True,
+            )
         return True
     except Exception as e:
         log(f"Error starting P2P: {e}")
