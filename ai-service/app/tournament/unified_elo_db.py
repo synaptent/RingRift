@@ -234,6 +234,9 @@ class EloDatabase:
         self.db_path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._all_connections: set[sqlite3.Connection] = set()
+        self._connections_by_thread: dict[int, sqlite3.Connection] = {}
         self._init_db()
         logger.info(f"EloDatabase initialized at {self.db_path}")
 
@@ -247,17 +250,23 @@ class EloDatabase:
         (fixes "Cannot operate on a closed database" on long-running processes).
         """
         if hasattr(self._local, "conn") and self._local.conn is not None:
+            stale = self._local.conn
             try:
-                self._local.conn.execute("SELECT 1")
+                stale.execute("SELECT 1")
             except (sqlite3.ProgrammingError, sqlite3.OperationalError):
                 with contextlib.suppress(sqlite3.Error, OSError):
-                    self._local.conn.close()
+                    stale.close()
+                with self._connections_lock:
+                    self._all_connections.discard(stale)
+                    if self._connections_by_thread.get(threading.get_ident()) is stale:
+                        self._connections_by_thread.pop(threading.get_ident(), None)
                 self._local.conn = None
 
         if not hasattr(self._local, "conn") or self._local.conn is None:
             conn = sqlite3.connect(
                 str(self.db_path),
                 timeout=float(SQLITE_TIMEOUT),
+                check_same_thread=False,
                 factory=sqlite3.Connection,
             )
             try:
@@ -276,6 +285,9 @@ class EloDatabase:
                 conn.close()
                 raise
             self._local.conn = conn
+            with self._connections_lock:
+                self._all_connections.add(conn)
+                self._connections_by_thread[threading.get_ident()] = conn
 
         return self._local.conn
 
@@ -657,10 +669,25 @@ class EloDatabase:
         conn.commit()
 
     def close(self):
-        """Close thread-local connection."""
-        if hasattr(self._local, "conn") and self._local.conn:
-            self._local.conn.close()
-            self._local.conn = None
+        """Close the current thread's connection and any connections from exited threads."""
+        current_tid = threading.get_ident()
+        current_conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        with self._connections_lock:
+            alive_others = {t.ident for t in threading.enumerate()} - {current_tid}
+            in_use = {
+                tid: conn
+                for tid, conn in self._connections_by_thread.items()
+                if tid in alive_others
+            }
+            to_close = self._all_connections - set(in_use.values())
+            if current_conn is not None:
+                to_close.add(current_conn)
+            self._all_connections = set(in_use.values())
+            self._connections_by_thread = in_use
+        for conn in to_close:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
     # =========================================================================
     # Participant Management
