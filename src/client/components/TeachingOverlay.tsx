@@ -303,12 +303,14 @@ function visibleLocalBoard() {
 }
 
 function restoreLocalBoard(sideBoard: HTMLElement | null) {
-  // Reaching Help can hide every stack that could pay for a line or territory.
+  // Reaching Help can hide the areas to claim or the stacks that can pay.
   // Check on close because the markings can appear while the card is open.
   const board =
     sideBoard ??
     document
-      .querySelector('[data-local-game] .decision-pulse-elimination')
+      .querySelector(
+        '[data-local-game] :is(.decision-pulse-elimination, .decision-pulse-territory)'
+      )
       ?.closest<HTMLElement>('.game-table-board');
   if (!board?.isConnected || getComputedStyle(board).position === 'sticky') return;
   if (board.getBoundingClientRect().top >= 0 || isSidebarPlaybackBlocked()) return;

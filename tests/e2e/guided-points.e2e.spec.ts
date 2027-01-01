@@ -32,8 +32,13 @@ async function openPosition(page: Page, state: ReturnType<typeof createTestGameS
   await page.getByRole('button', { name: /My Scenarios/ }).tap();
 }
 
-for (const boardType of ['square8', 'hex8'] as const) {
-  test(`${boardType}: closing line help brings both payment stacks back into view`, async ({
+for (const [boardType, goal] of [
+  ['square8', 'line'],
+  ['hex8', 'line'],
+  ['square8', 'territory'],
+  ['hex8', 'territory'],
+] as const) {
+  test(`${boardType}: closing ${goal} help brings the marked choices back into view`, async ({
     page,
   }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -47,13 +52,23 @@ for (const boardType of ['square8', 'hex8'] as const) {
       turnPoints: { points: [0, 0], ringsAtTurnStart: 0 },
       totalRingsInPlay: 48,
     });
-    // Moving leaves a fourth marker. The player must pay from one of two stacks.
-    const from = square ? point(4, 1) : point(1, -1);
+    // Moving leaves the marker that completes a line or seals a corner.
+    const line = goal === 'line';
+    const lineStart = square ? point(4, 1) : point(1, -1);
+    const cornerStart = square ? point(6, 0) : point(4, -3);
+    const from = line ? lineStart : cornerStart;
     const to = point(from.x, from.y + 2);
-    for (let i = 1; i <= 3; i++) addMarker(state.board, point(from.x - i, from.y), 1);
+    if (line) {
+      for (let i = 1; i <= 3; i++) addMarker(state.board, point(from.x - i, from.y), 1);
+    } else if (square) {
+      addMarker(state.board, point(7, 1), 1);
+    } else {
+      addMarker(state.board, point(3, -4), 1);
+      addMarker(state.board, point(3, -3), 1);
+    }
     addStack(state.board, from, 1, 2);
-    addStack(state.board, square ? point(7, 0) : point(-3, 0), 1, 3);
-    addStack(state.board, square ? point(0, 0) : point(3, -3), 2, 2);
+    addStack(state.board, square ? point(3, 7) : point(-2, 4), 1, 3);
+    addStack(state.board, square ? point(0, 0) : point(-3, 0), 2, 2);
     state.players[0].ringsInHand = 19;
     state.players[1].ringsInHand = 22;
 
@@ -69,8 +84,10 @@ for (const boardType of ['square8', 'hex8'] as const) {
     await cell(from).tap();
     await expect(cell(to)).toHaveClass(/valid-move-cell/);
     await cell(to).tap();
-    const stacks = board.getByRole('button', { name: /Remove 1 ring from this stack/ });
-    await expect(stacks).toHaveCount(2);
+    const choices = board.getByRole('button', {
+      name: line ? /Remove 1 ring from this stack/ : /Territory region option/,
+    });
+    await expect(choices).toHaveCount(line ? 2 : 1);
 
     const help = page.getByTestId('turn-guide-help');
     await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
@@ -81,7 +98,16 @@ for (const boardType of ['square8', 'hex8'] as const) {
     await expect(close).toBeHidden();
     // Inspect the board before a locator tap can scroll it into view.
     await expect(board).toBeInViewport({ ratio: 1 });
-    await expect(stacks).toHaveCount(2);
+    await expect(choices).toHaveCount(line ? 2 : 1);
+    if (!line) {
+      await choices.tap();
+      await expect(
+        board.getByRole('button', { name: /Remove 2 rings from this stack/ })
+      ).toBeVisible();
+      await expect(
+        board.getByRole('button', { name: /Remove 3 rings from this stack/ })
+      ).toBeVisible();
+    }
   });
 }
 
