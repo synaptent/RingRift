@@ -27,6 +27,7 @@ from torch.utils.data import IterableDataset
 
 from app.ai.feature_versions import refuse_if_version_gets_lost, refuse_mixed_files
 from app.training.training_exclusions import TrainingExclusion, check_training_input
+from app.utils.file_utils import atomic_write
 from app.utils.numpy_utils import safe_load_npz
 from app.utils.resource_guard import LIMITS, check_memory, get_memory_usage
 
@@ -2098,16 +2099,17 @@ def merge_data_files(
                 ]
             )
     else:
-        np.savez_compressed(
-            output_path,
-            **({"game_ids": np.asarray(all_ids)} if tagged else {}),
-            **({"values_mp": np.stack(targets), "num_players": np.asarray(seats)} if multiplayer else {}),
-            features=features_arr,
-            globals=globals_arr,
-            values=values_arr,
-            policy_indices=policy_indices_arr,
-            policy_values=policy_values_arr,
-        )
+        with atomic_write(output_path, mode="wb") as handle:
+            np.savez_compressed(
+                handle,
+                **({"game_ids": np.asarray(all_ids)} if tagged else {}),
+                **({"values_mp": np.stack(targets), "num_players": np.asarray(seats)} if multiplayer else {}),
+                features=features_arr,
+                globals=globals_arr,
+                values=values_arr,
+                policy_indices=policy_indices_arr,
+                policy_values=policy_values_arr,
+            )
 
     logger.info(f"Merged {total_count} samples to {output_path}")
     return total_count
