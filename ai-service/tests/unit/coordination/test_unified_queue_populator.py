@@ -1398,34 +1398,51 @@ class TestEventSubscriptions:
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")
     async def test_subscribe_to_data_events(self, mock_scale, mock_load, mock_populator_config):
-        """Test data event subscriptions don't crash on missing deps."""
+        """Test data event subscriptions register expected handlers on the router."""
+        import app.coordination.unified_queue_populator as uqp
+        from app.coordination.event_router import DataEventType
+
         daemon = UnifiedQueuePopulatorDaemon(config=mock_populator_config)
-        # Just verify calling doesn't raise an unexpected error
-        # The implementation may fail if DataEventType is not properly configured
+        mock_router = MagicMock()
+        prev_wired = uqp._events_wired
+        uqp._events_wired = False
         try:
-            await daemon._subscribe_to_data_events()
-            assert True  # If it succeeds, great!
-        except (AttributeError, ImportError, TypeError) as e:
-            # Expected if event_router dependencies aren't fully configured
-            # NoneType errors indicate DataEventType wasn't loaded
-            error_str = str(e).lower()
-            # Should be related to event type or attribute access
-            assert "nonetype" in error_str or "attribute" in error_str or "import" in error_str
+            with patch("app.coordination.event_router.get_router", return_value=mock_router):
+                await daemon._subscribe_to_data_events()
+            assert uqp._events_wired is True
+            assert daemon._wired_data_events is True
+            subscribed_types = {call.args[0] for call in mock_router.subscribe.call_args_list}
+            assert DataEventType.ELO_UPDATED.value in subscribed_types
+            assert DataEventType.TRAINING_COMPLETED.value in subscribed_types
+            assert DataEventType.NEW_GAMES_AVAILABLE.value in subscribed_types
+        finally:
+            uqp._events_wired = prev_wired
 
     @pytest.mark.asyncio
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")
     async def test_subscribe_to_p2p_health_events(self, mock_scale, mock_load, mock_populator_config):
-        """Test P2P health event subscriptions don't crash on missing deps."""
+        """Test P2P health event subscriptions register handlers and update dead nodes."""
+        from app.coordination.event_router import DataEventType
+
         daemon = UnifiedQueuePopulatorDaemon(config=mock_populator_config)
-        # Just verify calling doesn't raise an unexpected error
-        try:
+        handlers = {}
+
+        def _capture_subscribe(event_type, handler):
+            handlers[event_type] = handler
+
+        mock_router = MagicMock()
+        mock_router.subscribe.side_effect = _capture_subscribe
+        with patch("app.coordination.event_router.get_router", return_value=mock_router):
             await daemon._subscribe_to_p2p_health_events()
-            assert True
-        except (AttributeError, ImportError, TypeError) as e:
-            # Expected if event_router dependencies aren't fully configured
-            error_str = str(e).lower()
-            assert "nonetype" in error_str or "attribute" in error_str or "import" in error_str
+
+        assert DataEventType.NODE_RECOVERED.value in handlers
+        assert DataEventType.P2P_CLUSTER_HEALTHY.value in handlers
+        if DataEventType.P2P_NODE_DEAD.value in handlers:
+            handlers[DataEventType.P2P_NODE_DEAD.value]({"node_id": "node-1"})
+            assert "node-1" in daemon._populator._dead_nodes
+            handlers[DataEventType.NODE_RECOVERED.value]({"node_id": "node-1"})
+            assert "node-1" not in daemon._populator._dead_nodes
 
     @pytest.mark.asyncio
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")

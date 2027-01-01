@@ -328,14 +328,10 @@ class TestBoardSizeMapping:
         _ENCODER_CACHE.clear()
 
         for board_type_str, expected_size in expected_sizes.items():
-            try:
-                encoder = _get_neural_net_encoder(board_type_str, feature_version=2)
-                assert encoder.board_size == expected_size, (
-                    f"{board_type_str}: expected {expected_size}, got {encoder.board_size}"
-                )
-            except Exception:
-                # Skip if encoder can't be created (missing dependencies)
-                pass
+            encoder = _get_neural_net_encoder(board_type_str, feature_version=2)
+            assert encoder.board_size == expected_size, (
+                f"{board_type_str}: expected {expected_size}, got {encoder.board_size}"
+            )
 
 
 class TestFeatureVersions:
