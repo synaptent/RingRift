@@ -152,6 +152,15 @@ async function openLandscapeMenu(page: Page, crossing = false) {
   return { board, menu, buttons };
 }
 
+async function rotateToPortrait(page: Page) {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.evaluate(async () => {
+    for (let i = 0; i < 4; i++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  });
+}
+
 async function rotateWithTallMenu(page: Page) {
   const { menu } = await openLandscapeMenu(page);
   // Keep the menu taller than the screen through the rotation frames,
@@ -159,18 +168,36 @@ async function rotateWithTallMenu(page: Page) {
   await menu.evaluate((el) => {
     el.style.minHeight = 'calc(100vh + 44px)';
   });
-  await page.setViewportSize({ width: 320, height: 480 });
-  await page.evaluate(async () => {
-    for (let i = 0; i < 4; i++) {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    }
-  });
+  await rotateToPortrait(page);
   return menu;
 }
 
 test('the line choices fit after a late resize in portrait', async ({ page }) => {
   const menu = await rotateWithTallMenu(page);
   await menu.evaluate((el) => el.style.removeProperty('min-height'));
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+test('the line choices fit when the browser scrolls along with a late label', async ({ page }) => {
+  const { menu } = await openLandscapeMenu(page);
+  // The landing can still scroll to the board. Wait until the menu keeps its place.
+  await expect(async () => {
+    const top = await menu.evaluate(async (el) => {
+      el.scrollIntoView({ block: 'start', behavior: 'instant' });
+      for (let i = 0; i < 2; i++) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      return el.getBoundingClientRect().top;
+    });
+    expect(Math.abs(top)).toBeLessThanOrEqual(1);
+  }).toPass();
+  // Changing min-height turns scroll anchoring off. Tall rows leave it on, as
+  // labels do when they wrap: the browser then holds a label inside the menu.
+  await menu.evaluate((el) => {
+    el.style.gridAutoRows = 'calc((100vh + 12px) / 3)';
+  });
+  await rotateToPortrait(page);
+  await menu.evaluate((el) => el.style.removeProperty('grid-auto-rows'));
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
@@ -195,8 +222,12 @@ for (const shift of [0, 32]) {
 
 test('a late resize leaves the reader where they scrolled after rotation', async ({ page }) => {
   const menu = await rotateWithTallMenu(page);
+  const top = () => menu.evaluate((el) => el.getBoundingClientRect().top);
+  const before = await top();
+  await page.mouse.move(160, 240);
+  await page.mouse.wheel(0, 80);
+  await expect.poll(top).toBeCloseTo(before - 80, 0);
   const movement = await menu.evaluate(async (el) => {
-    window.scrollBy({ top: 80, behavior: 'instant' });
     const y = window.scrollY;
     el.style.removeProperty('min-height');
     // Let the resize observer run before checking for an unwanted scroll.
