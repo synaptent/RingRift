@@ -83,3 +83,63 @@ class TestEvaluationDatabaseTransactionRollback:
                 db.create_task(task)
 
             assert db.conn.in_transaction is False
+
+
+class TestKeptConnectionSurvivesAutoClosingConnectPatch:
+    """Kept connections must stay open across consecutive writes under _AutoClosingConnection."""
+
+    def test_two_writes_in_a_row_survive_auto_closing_connect_patch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_connect = sqlite3.connect
+
+        class _AutoClosingConnection(sqlite3.Connection):
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                try:
+                    return super().__exit__(exc_type, exc_val, exc_tb)
+                finally:
+                    self.close()
+
+        def _patched_connect(*args, **kwargs):
+            kwargs.setdefault("factory", _AutoClosingConnection)
+            return real_connect(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", _patched_connect)
+
+        # 1. error_metrics persistent module connection
+        err_db = tmp_path / "error_metrics_auto_close.db"
+        monkeypatch.setattr(error_metrics, "_DB_PATH", err_db)
+        monkeypatch.setattr(error_metrics, "_conn", None)
+        try:
+            error_metrics.record_error("sync_daemon", RuntimeError("first failure"))
+            error_metrics.record_error("sync_daemon", RuntimeError("second failure"))
+            assert error_metrics._conn is not None
+            row = error_metrics._conn.execute("SELECT COUNT(*) FROM errors").fetchone()
+            assert row == (2,)
+        finally:
+            if error_metrics._conn is not None:
+                error_metrics._conn.close()
+            monkeypatch.setattr(error_metrics, "_conn", None)
+
+        # 2. EvaluationDatabase reused thread-local connection
+        with EvaluationDatabase(db_path=tmp_path / "human_eval_auto_close.db") as db:
+            db.create_evaluator(EvaluatorProfile(evaluator_id="eval-1", name="First"))
+            db.create_evaluator(EvaluatorProfile(evaluator_id="eval-2", name="Second"))
+            db.create_task(
+                EvaluationTask(
+                    task_id="task-1",
+                    eval_type=EvaluationType.MOVE_QUALITY,
+                    model_id="model-1",
+                    position_data={"board": "hex8"},
+                )
+            )
+            db.create_task(
+                EvaluationTask(
+                    task_id="task-2",
+                    eval_type=EvaluationType.MOVE_QUALITY,
+                    model_id="model-1",
+                    position_data={"board": "hex8"},
+                )
+            )
+            assert db.conn.execute("SELECT COUNT(*) FROM evaluators").fetchone()[0] == 2
+            assert db.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 2

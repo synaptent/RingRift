@@ -34,7 +34,12 @@ def _get_conn() -> sqlite3.Connection:
     if _conn is not None:
         return _conn
     _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False, timeout=5.0)
+    conn = sqlite3.connect(
+        str(_DB_PATH),
+        check_same_thread=False,
+        timeout=5.0,
+        factory=sqlite3.Connection,
+    )
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(

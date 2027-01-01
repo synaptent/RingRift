@@ -176,7 +176,9 @@ class EvaluationDatabase:
     def conn(self) -> sqlite3.Connection:
         existing = getattr(self._local, 'conn', None)
         if existing is None:
-            self._local.conn = sqlite3.connect(str(self.db_path))
+            self._local.conn = sqlite3.connect(
+                str(self.db_path), factory=sqlite3.Connection
+            )
             self._local.conn.row_factory = sqlite3.Row
         return self._local.conn
 
