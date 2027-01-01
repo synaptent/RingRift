@@ -66,14 +66,15 @@ import contextlib
 import logging
 import os
 import shlex
-import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from app.config.cluster_auth import cluster_auth_headers
 from app.coordination.transport_manager import is_database_path
+from app.utils.file_utils import write_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -110,23 +111,8 @@ async def _reap_process(proc: Any) -> None:
 
 
 def _write_bytes_atomic(local_path: Path, data: bytes) -> None:
-    """Write bytes atomically via temporary file in destination directory."""
-    local_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{local_path.name}.",
-        suffix=".tmp",
-        dir=str(local_path.parent),
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-        os.replace(tmp_path, local_path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        raise
+    """Write bytes atomically via sibling temp staging, fsync, and mode preservation."""
+    write_atomic(local_path, data, sync=True)
 
 # Import centralized timeout constants (December 2025)
 try:
@@ -776,11 +762,22 @@ class ClusterTransport:
 
             encoded_data = await asyncio.to_thread(_read_and_encode)
 
-            # Ensure remote directory exists and decode file (shlex-quoted against injection)
+            # Stage in a unique sibling temp file, verify exact decoded byte count,
+            # then atomically replace remote_path (removing temp on any failure).
             remote_dir = str(Path(remote_path).parent)
+            remote_name = Path(remote_path).name
+            staged_remote = str(
+                Path(remote_dir) / f".{remote_name}.{uuid.uuid4().hex[:12]}.tmp"
+            )
+            q_dir = shlex.quote(remote_dir)
+            q_target = shlex.quote(remote_path)
+            q_staged = shlex.quote(staged_remote)
             decode_cmd = (
-                f"mkdir -p {shlex.quote(remote_dir)} && "
-                f"base64 -d > {shlex.quote(remote_path)}"
+                f"mkdir -p {q_dir} && "
+                f"(base64 -d > {q_staged} && "
+                f'[ "$(wc -c < {q_staged} | tr -d \' \')" = "{file_size}" ] && '
+                f"mv -f {q_staged} {q_target}) || "
+                f"{{ rm -f {q_staged}; exit 1; }}"
             )
 
             cmd = [
@@ -892,9 +889,9 @@ class ClusterTransport:
             )
 
             if proc.returncode == 0:
-                # Decode and write atomically in thread pool
+                # Decode strictly (rejecting non-base64 noise) and write atomically
                 def _decode_and_write() -> int:
-                    file_data = base64.b64decode(stdout)
+                    file_data = base64.b64decode(b"".join(stdout.split()), validate=True)
                     _write_bytes_atomic(local_path, file_data)
                     return len(file_data)
 
