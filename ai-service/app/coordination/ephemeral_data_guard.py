@@ -164,16 +164,21 @@ class EphemeralDataGuard:
     def _get_connection(self) -> sqlite3.Connection:
         """Get thread-local database connection."""
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 str(self.db_path),
                 timeout=30,  # Dec 2025: Increased from 10s for ephemeral host resilience
                 check_same_thread=False
             )
-            self._local.conn.row_factory = sqlite3.Row
-            # Dec 2025: Enable WAL mode for better crash recovery on ephemeral hosts
-            # WAL mode survives power loss better than DELETE journal mode
-            self._local.conn.execute("PRAGMA journal_mode=WAL")
-            self._local.conn.execute("PRAGMA synchronous=NORMAL")  # Balance durability/speed
+            try:
+                conn.row_factory = sqlite3.Row
+                # Dec 2025: Enable WAL mode for better crash recovery on ephemeral hosts
+                # WAL mode survives power loss better than DELETE journal mode
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")  # Balance durability/speed
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
         return self._local.conn
 
     def _init_db(self) -> None:
