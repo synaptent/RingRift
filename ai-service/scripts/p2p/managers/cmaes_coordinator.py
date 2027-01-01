@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.training_autostart import may_autostart_training
 from app.core.async_context import safe_create_task
+from app.utils.async_utils import communicate_or_kill
 
 if TYPE_CHECKING:
     from aiohttp import ClientTimeout
@@ -410,34 +412,34 @@ class CMAESCoordinator:
         """Evaluate weights locally by running selfplay games."""
         try:
             async with self._eval_semaphore:
-                import tempfile
+                with tempfile.TemporaryDirectory(prefix="cmaes_weights_") as tmp_dir:
+                    weights_file = str(Path(tmp_dir) / "weights.json")
+                    with open(weights_file, "w", encoding="utf-8") as f:
+                        json.dump(weights, f)
 
-                with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-                    json.dump(weights, f)
-                    weights_file = f.name
-
-                ai_service_path = self.config.ai_service_path or str(
-                    Path(__file__).parent.parent.parent.parent
-                )
-                cmd = [
-                    sys.executable,
-                    "-c",
-                    f"""
+                    ai_service_path = self.config.ai_service_path or str(
+                        Path(__file__).parent.parent.parent.parent
+                    )
+                    cmd = [
+                        sys.executable,
+                        "-c",
+                        f"""
 import sys
-sys.path.insert(0, '{ai_service_path}')
+sys.path.insert(0, {ai_service_path!r})
 from app.game_engine import GameEngine
 from app.ai.heuristic_ai import HeuristicAI
 from app.models import AIConfig, BoardType, GameStatus
 from app.training.generate_data import create_initial_state
 import json
 
-weights = json.load(open('{weights_file}'))
-board_type = BoardType('{board_type}')
+with open({weights_file!r}, encoding='utf-8') as _wf:
+    weights = json.load(_wf)
+board_type = BoardType({board_type!r})
 wins = 0
-total = {num_games}
+total = {int(num_games)}
 
 for i in range(total):
-    state = create_initial_state(board_type, num_players={num_players})
+    state = create_initial_state(board_type, num_players={int(num_players)})
     engine = GameEngine()
 
     config_candidate = AIConfig(difficulty=5, randomness=0.1, think_time=500, custom_weights=weights)
@@ -462,26 +464,23 @@ for i in range(total):
 
 print(wins / total)
 """,
-                ]
+                    ]
 
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    env={**os.environ, "PYTHONPATH": ai_service_path},
-                )
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=self.config.evaluation_timeout
-                )
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        env={**os.environ, "PYTHONPATH": ai_service_path},
+                    )
+                    stdout, stderr = await communicate_or_kill(
+                        proc, timeout=self.config.evaluation_timeout
+                    )
 
-                # Clean up temp file
-                os.unlink(weights_file)
-
-                if proc.returncode == 0:
-                    return float(stdout.decode().strip())
-                else:
-                    logger.info(f"Local eval error: {stderr.decode()}")
-                    return 0.5
+                    if proc.returncode == 0:
+                        return float(stdout.decode().strip())
+                    else:
+                        logger.info(f"Local eval error: {stderr.decode()}")
+                        return 0.5
 
         except Exception as e:  # noqa: BLE001
             logger.info(f"Local CMA-ES evaluation error: {e}")
