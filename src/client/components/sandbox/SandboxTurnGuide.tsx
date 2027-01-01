@@ -93,7 +93,8 @@ function useLocalGuide(
   state: GameState,
   engine: Props['engine'],
   title: string,
-  helpOpen: boolean
+  helpOpen: boolean,
+  playing: boolean
 ) {
   const panel = useRef<HTMLElement>(null);
   const previous = useRef<{
@@ -108,9 +109,10 @@ function useLocalGuide(
 
   useLayoutEffect(() => {
     const before = previous.current;
-    // The computer can finish its reply while the player reads Controls.
-    // Compare against the last visible step once help closes.
-    if (helpOpen && human && before?.engine === engine) return;
+    // Wait until the player can see the instruction and choose a landing.
+    // During a jump animation the guide only explains how to skip ahead.
+    const jump = phase === 'capture' || phase === 'chain_capture';
+    if ((helpOpen || (jump && playing)) && human && before?.engine === engine) return;
 
     // Declining a jump can end the computer's turn without another animation.
     // Remember the outgoing seat even when only the next player is human.
@@ -124,8 +126,10 @@ function useLocalGuide(
       before.seat === seat &&
       before.title !== title &&
       (phase === 'ring_placement' || phase === 'movement');
-    if (handoff || newStep) revealInstruction(panel.current);
-  }, [engine, helpOpen, human, moves, phase, seat, title]);
+    // Consecutive jumps can have the same heading but different choices.
+    const nextJump = jump && moves > before.moves;
+    if (handoff || newStep || nextJump) revealInstruction(panel.current);
+  }, [engine, helpOpen, human, moves, phase, playing, seat, title]);
   return panel;
 }
 
@@ -167,7 +171,13 @@ export function SandboxTurnGuide({
 
   // The player may scroll while the landing is still on screen. Reveal
   // the placement instruction when it actually replaces the player's name.
-  const panelRef = useLocalGuide(state, paused ? null : engine, instruction.title, helpOpen);
+  const panelRef = useLocalGuide(
+    state,
+    paused ? null : engine,
+    instruction.title,
+    helpOpen,
+    playing
+  );
 
   let takeover: string | null = null;
   if (move) {
