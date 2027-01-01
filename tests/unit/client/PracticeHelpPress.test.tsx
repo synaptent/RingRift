@@ -130,7 +130,7 @@ it('allows closing the new lesson right away at another spot or by keyboard', ()
 });
 
 it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
-  'keeps a second tap on Resign from activating %s',
+  'keeps rapid taps on Resign from activating %s',
   (target) => {
     const resign = jest.fn();
     render(<ResignButton onResign={resign} />);
@@ -139,8 +139,11 @@ it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
     tap(exposed, 1080);
     expect(resign).not.toHaveBeenCalled();
     expect(exposed.isConnected).toBe(true);
+    tap(exposed, 1220);
+    expect(resign).not.toHaveBeenCalled();
+    expect(exposed.isConnected).toBe(true);
 
-    tap(exposed, 1420);
+    tap(exposed, 1300);
     expect(resign).toHaveBeenCalledTimes(target === 'confirm-button' ? 1 : 0);
     expect(screen.queryByRole('alertdialog')).toBeNull();
   }

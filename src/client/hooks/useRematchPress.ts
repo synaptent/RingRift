@@ -129,8 +129,10 @@ export function usePressGuard(playing = true) {
   function onPointerDownCapture(event: PointerEvent) {
     touched.current = null;
     repeated.current = playing && repeats(last.current, event);
-    last.current = null;
+    // Ignoring a second tap must not let a third undo the other seat's
+    // move or confirm a resignation. Keep the original press time.
     if (repeated.current) event.stopPropagation();
+    else last.current = null;
   }
   function onTouchStartCapture(event: TouchEvent) {
     touched.current = pressTarget(event.target);
