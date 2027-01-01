@@ -304,12 +304,12 @@ function visibleLocalBoard() {
 
 function restoreLocalBoard(sideBoard: HTMLElement | null) {
   // A jump, area or payment can appear while the help card is open.
+  const marked =
+    ':is(.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory)';
   const board =
     sideBoard ??
     document
-      .querySelector(
-        '[data-local-game] :is(.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory)'
-      )
+      .querySelector(`[data-local-game] ${marked}`)
       ?.closest<HTMLElement>('.game-table-board');
   if (!board?.isConnected || isSidebarPlaybackBlocked()) return;
   // Leave the page alone if the player has scrolled on to scores or tools.
@@ -317,12 +317,12 @@ function restoreLocalBoard(sideBoard: HTMLElement | null) {
   if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
 
   if (getComputedStyle(board).position === 'sticky') {
-    // Sideways, the landings stay pinned but the choice to decline a jump
-    // or the instruction to keep jumping can scroll out of sight.
+    // Sideways, the marks stay pinned but their instruction and the
+    // option to decline a jump or leave an area can scroll out of sight.
     if (
       window.matchMedia('(width < 64rem)').matches &&
       guide.getBoundingClientRect().top < 0 &&
-      board.querySelector('.decision-pulse-capture')
+      board.querySelector(marked)
     ) {
       guide.scrollIntoView({ block: 'start', behavior: 'instant' });
     }

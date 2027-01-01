@@ -32,12 +32,31 @@ async function openPosition(page: Page, state: ReturnType<typeof createTestGameS
   await page.getByRole('button', { name: /My Scenarios/ }).tap();
 }
 
-async function rotateFromHint(page: Page) {
+async function rotateFromHint(page: Page, areaOffer = false) {
   const board = page.getByTestId('board-view');
+  const guide = page.getByTestId('turn-guide');
+  const help = page.getByTestId('turn-guide-help');
+  const scrollToHelp = () =>
+    help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+
+  // The stacks stay pinned beside the hint. Tapping Close should bring
+  // back what to do with them, including the choice to leave the area.
+  await page.setViewportSize({ width: 568, height: 320 });
+  await scrollToHelp();
+  await help.tap();
+  const close = page.getByRole('dialog').getByRole('button', { name: 'Close' });
+  await close.tap();
+  await expect(close).toBeHidden();
+  await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+  if (areaOffer) {
+    await expect(guide.getByRole('button', { name: 'Leave it for now' })).toBeInViewport({
+      ratio: 1,
+    });
+  }
+  await expect(board).toBeInViewport({ ratio: 1 });
+
   await page.setViewportSize({ width: 667, height: 375 });
-  await page
-    .getByTestId('turn-guide-help')
-    .evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await scrollToHelp();
   await expect(board).toBeInViewport({ ratio: 1 });
   const width = await board.evaluate((el) => el.getBoundingClientRect().width);
   await page.setViewportSize({ width: 375, height: 667 });
@@ -115,7 +134,7 @@ for (const [boardType, goal] of [
       await expect(board).toBeInViewport({ ratio: 0.99 });
     }
 
-    await rotateFromHint(page);
+    await rotateFromHint(page, !line);
     await expect(choices).toHaveCount(line ? 2 : 1);
     const help = page.getByTestId('turn-guide-help');
     await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));

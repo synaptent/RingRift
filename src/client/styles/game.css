@@ -326,12 +326,30 @@
     }
   }
 
+  [data-local-game] .game-table-others {
+    grid-area: others;
+  }
+
+  [data-local-game] .game-table-guide {
+    container-name: local-guide local-actions;
+  }
+}
+
+@media (35rem <= width < 64rem) and (orientation: landscape) {
+  /* The board is pinned here. A long hint can still separate the marked
+     area from the option to leave it, so share the short phone layout. */
+  [data-local-game] .game-table-guide:has([data-optional-step='territory']) {
+    container-name: local-guide local-actions;
+  }
+}
+
+@media (width < 64rem) {
   /* A long hint can hide Clear or Leave it for now on a short phone
      or at large text. Share the heading and hint rows with the parent so
      the same button can sit between them without losing keyboard focus.
      Use the small viewport so hiding the address bar won't move it. */
   @supports (grid-template-rows: subgrid) {
-    @container local-guide (width < 12rem) or (width > calc(100svh - 16rem)) {
+    @container local-actions (width < 12rem) or (width > calc(100svh - 16rem)) {
       .game-table-guide [data-phase]:has([data-clear-selection], [data-optional-step='territory']) {
         grid-template-columns: minmax(0, 1fr);
         row-gap: 4px;
@@ -379,10 +397,6 @@
         }
       }
     }
-  }
-
-  [data-local-game] .game-table-others {
-    grid-area: others;
   }
 }
 
