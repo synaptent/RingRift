@@ -42,6 +42,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -62,6 +63,7 @@ from app.distributed.aria2_transport import (
     data_server_headers,
     is_safe_relative_path,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("aria2_data_sync")
@@ -300,12 +302,10 @@ def build_local_inventory() -> NodeDataInventory:
 def count_games_in_db(db_path: Path) -> int:
     """Count games in a selfplay database."""
     try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute("SELECT COUNT(*) FROM games")
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
-    except sqlite3.Error:
+        with closing(open_readonly_sqlite(db_path)) as conn:
+            cursor = conn.execute("SELECT COUNT(*) FROM games")
+            return cursor.fetchone()[0]
+    except (sqlite3.Error, OSError):
         return 0
 
 
