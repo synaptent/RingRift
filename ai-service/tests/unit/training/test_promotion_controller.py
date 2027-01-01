@@ -298,13 +298,12 @@ class TestNotificationHooks:
     """Tests for notification hook classes."""
 
     def test_base_hook_methods_exist(self):
-        """Base hook should have all methods."""
+        """Base hook default methods should act as no-ops returning None."""
         hook = NotificationHook()
-        # These should not raise
-        hook.on_regression_detected("test", {})
-        hook.on_at_risk("test", {})
-        hook.on_rollback_triggered(MagicMock())
-        hook.on_rollback_completed(MagicMock(), True)
+        assert hook.on_regression_detected("test", {}) is None
+        assert hook.on_at_risk("test", {}) is None
+        assert hook.on_rollback_triggered(MagicMock()) is None
+        assert hook.on_rollback_completed(MagicMock(), True) is None
 
     def test_logging_hook_initialization(self):
         """Should initialize logging hook."""
@@ -312,8 +311,11 @@ class TestNotificationHooks:
         assert hook.logger is not None
 
     def test_logging_hook_methods(self):
-        """Logging hook methods should not raise."""
+        """Logging hook methods should emit records at the expected severity levels."""
         hook = LoggingNotificationHook()
+        mock_logger = MagicMock()
+        hook.logger = mock_logger
+
         hook.on_regression_detected("model", {"consecutive_regressions": 1})
         hook.on_at_risk("model", {"consecutive_regressions": 2})
 
@@ -326,6 +328,16 @@ class TestNotificationHooks:
         hook.on_rollback_triggered(event)
         hook.on_rollback_completed(event, True)
         hook.on_rollback_completed(event, False)
+
+        assert mock_logger.warning.call_count == 2
+        assert "Regression detected for model" in mock_logger.warning.call_args_list[0].args[0]
+        assert "MODEL AT RISK: model" in mock_logger.warning.call_args_list[1].args[0]
+        mock_logger.critical.assert_called_once()
+        assert "v2 -> v1" in mock_logger.critical.call_args.args[0]
+        mock_logger.info.assert_called_once()
+        assert "Rollback completed: v2 -> v1" in mock_logger.info.call_args.args[0]
+        mock_logger.error.assert_called_once()
+        assert "Rollback FAILED: v2 -> v1" in mock_logger.error.call_args.args[0]
 
 
 class TestABTestConfig:
