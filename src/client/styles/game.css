@@ -82,8 +82,10 @@
       display: contents;
     }
 
+    /* Reset can wrap the board title above Change setup. */
     .game-top-bar h1 {
       font-size: 0.75rem;
+      line-height: 1;
     }
 
     .game-top-bar > div > button {
@@ -106,6 +108,13 @@
 
     .game-table:has(.game-table-guide h2) [data-turn-clock] {
       line-height: 1;
+    }
+  }
+
+  /* Leave both lines of the instruction in view under a wrapped title. */
+  @container local-table (width <= 11rem) {
+    .game-table {
+      --guide-y: 2px;
     }
   }
 
@@ -264,6 +273,18 @@
 
   [data-local-game] .game-table-others {
     grid-area: others;
+  }
+}
+
+/* A loaded position adds Reset. Keep the normal gutters on short
+   landscape phones so Help stays on the same row as the other controls. */
+@media (35rem <= width < 40rem) and (orientation: landscape) {
+  .game-top-bar:has(~ [data-local-game]) {
+    padding-inline: 12px;
+  }
+
+  .game-top-bar:has(~ [data-local-game]) > div:last-child {
+    column-gap: 4px;
   }
 }
 
