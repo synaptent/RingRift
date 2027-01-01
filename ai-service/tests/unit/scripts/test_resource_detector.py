@@ -229,6 +229,7 @@ class TestGetLocalIp:
     def test_get_local_ip_success(self, detector):
         """Test successful local IP detection."""
         mock_socket = MagicMock()
+        mock_socket.__enter__.return_value = mock_socket
         mock_socket.getsockname.return_value = ("192.168.1.100", 12345)
 
         with patch("socket.socket", return_value=mock_socket):
