@@ -134,15 +134,14 @@ class PolicyDataset(Dataset):
 
     def __init__(self, npz_path: str, action_space_size: int = 8192):
         refuse_if_version_gets_lost(npz_path)
-        data = safe_load_npz(npz_path)
+        with safe_load_npz(npz_path) as data:
+            self.features = torch.from_numpy(data["features"]).float()
+            self.globals = torch.from_numpy(data["globals"]).float()
+            self.values = torch.from_numpy(data["values"]).float()
 
-        self.features = torch.from_numpy(data["features"]).float()
-        self.globals = torch.from_numpy(data["globals"]).float()
-        self.values = torch.from_numpy(data["values"]).float()
-
-        # Convert sparse policy to dense
-        policy_indices = data["policy_indices"]
-        policy_values = data["policy_values"]
+            # Convert sparse policy to dense
+            policy_indices = data["policy_indices"]
+            policy_values = data["policy_values"]
 
         self.action_space_size = action_space_size
         self.policy_targets = []
@@ -272,16 +271,16 @@ def main():
     logger.info(f"Loading data from {args.data_path}")
 
     # Get board size and action space from data
-    data = safe_load_npz(args.data_path)
-    board_size = int(data["board_size"])
-    input_channels = data["features"].shape[1]
-    global_features = data["globals"].shape[1]
+    with safe_load_npz(args.data_path) as data:
+        board_size = int(data["board_size"])
+        input_channels = data["features"].shape[1]
+        global_features = data["globals"].shape[1]
 
-    # Infer action space size from policy indices
-    max_idx = 0
-    for idx_arr in data["policy_indices"]:
-        if len(idx_arr) > 0:
-            max_idx = max(max_idx, max(idx_arr))
+        # Infer action space size from policy indices
+        max_idx = 0
+        for idx_arr in data["policy_indices"]:
+            if len(idx_arr) > 0:
+                max_idx = max(max_idx, max(idx_arr))
     action_space_size = max_idx + 1
     logger.info(f"Inferred action space size: {action_space_size}")
 
