@@ -268,9 +268,12 @@ function useLocalGuide(
     // The first frame can still use the landscape board height. Let
     // portrait layout and browser scroll anchoring finish before aligning.
     let frame: number | undefined;
-    const rotate = () => {
+    const cancelRestore = () => {
       resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+    const rotate = () => {
+      cancelRestore();
       if (layout.matches) return;
       frame = requestAnimationFrame(() => {
         frame = requestAnimationFrame(() => {
@@ -283,15 +286,13 @@ function useLocalGuide(
     };
     // The browser also scrolls by itself while labels wrap, so the scroll
     // position cannot tell who moved. Only the reader's own input can.
-    const readerMoved = () => resize?.disconnect();
     layout.addEventListener('change', rotate);
-    READER_INPUT.forEach((type) => window.addEventListener(type, readerMoved, { passive: true }));
+    READER_INPUT.forEach((type) => window.addEventListener(type, cancelRestore, { passive: true }));
     return () => {
       layout.removeEventListener('change', rotate);
-      READER_INPUT.forEach((type) => window.removeEventListener(type, readerMoved));
+      READER_INPUT.forEach((type) => window.removeEventListener(type, cancelRestore));
       visibility?.disconnect();
-      resize?.disconnect();
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      cancelRestore();
     };
   }, [choosing, scoring, linePrompt]);
   return panel;

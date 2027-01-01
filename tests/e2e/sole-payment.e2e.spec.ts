@@ -272,6 +272,32 @@ test('a late resize leaves the reader where they scrolled after rotation', async
   expect(movement).toBe(0);
 });
 
+for (const frames of [0, 1, 2]) {
+  test(`the guide yields to a reader who scrolls ${frames} frames after rotation`, async ({
+    page,
+  }) => {
+    const { menu } = await openLandscapeMenu(page);
+    await menu.evaluate((el, wait) => {
+      // Count only the guide's own scrolling, not layout shifts.
+      document.documentElement.style.overflowAnchor = 'none';
+      const layout = window.matchMedia('(orientation: portrait)');
+      const nextFrame = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      layout.addEventListener('change', async () => {
+        for (let i = 0; i < wait; i++) await nextFrame();
+        // A wheel sent from the test would arrive some frames too late.
+        el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 80 }));
+        window.scrollBy({ top: 80, behavior: 'instant' });
+        const y = window.scrollY;
+        for (let i = 0; i < 6; i++) await nextFrame();
+        document.body.dataset.moved = String(window.scrollY - y);
+      });
+    }, frames);
+    await page.setViewportSize({ width: 320, height: 480 });
+    await expect(page.locator('body')).toHaveAttribute('data-moved', '0');
+  });
+}
+
 test('turning upright keeps the offer that appeared after choosing between lines', async ({
   page,
 }) => {
