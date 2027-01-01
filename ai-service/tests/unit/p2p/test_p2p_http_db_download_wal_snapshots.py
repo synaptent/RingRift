@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sqlite3
+from collections import namedtuple
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from scripts.p2p.handlers.elo_sync import EloSyncHandlersMixin
 from scripts.p2p.handlers.sync import SyncHandlersMixin
+
+_DiskUsage = namedtuple("_DiskUsage", ["total", "used", "free"])
 
 
 class _TestEloHandler(EloSyncHandlersMixin):
@@ -164,3 +169,43 @@ def test_p2p_db_download_endpoints_fail_closed_and_preserve_wal_on_empty_db(tmp_
 
     assert asyncio.run(_fetch_empty()) == 500
     assert sync_wal.exists() and sync_wal.read_bytes() == wal_bytes
+
+
+def test_p2p_db_downloads_return_507_when_temp_space_insufficient(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HTTP DB snapshot endpoints must check temp-dir free space and return 507."""
+    ringrift_root = tmp_path / "repo"
+    elo_db = ringrift_root / "ai-service" / "data" / "unified_elo.db"
+    prog_db = ringrift_root / "ai-service" / "data" / "elo_progress.db"
+    _create_wal_db(elo_db, ["base"], ["wal_only"])
+    _create_wal_db(prog_db, ["base"], ["wal_only"])
+
+    sync_data = tmp_path / "sync_data"
+    sync_db = sync_data / "games" / "live.db"
+    _create_wal_db(sync_db, ["base"], ["wal_only"])
+
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda _path: _DiskUsage(total=1024 * 1024, used=1024 * 1024 - 1024, free=1024),
+    )
+
+    elo_handler = _TestEloHandler(ringrift_root)
+    resp_elo = asyncio.run(elo_handler.handle_elo_sync_download(SimpleNamespace()))
+    assert resp_elo.status == 507
+
+    resp_prog = asyncio.run(elo_handler.handle_elo_progress_download(SimpleNamespace()))
+    assert resp_prog.status == 507
+
+    async def _fetch_sync() -> int:
+        handler = _TestSyncHandler(sync_data)
+        app = web.Application()
+        app.router.add_get("/sync/file", handler.handle_sync_file)
+        async with (
+            TestClient(TestServer(app, host="127.0.0.1")) as client,
+            client.get("/sync/file", params={"path": "games/live.db"}) as resp,
+        ):
+            return resp.status
+
+    assert asyncio.run(_fetch_sync()) == 507

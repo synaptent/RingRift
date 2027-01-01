@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -48,6 +49,36 @@ logger = logging.getLogger(__name__)
 _event_bridge = get_event_bridge()
 
 
+_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+
+
+class _InsufficientSnapshotSpaceError(OSError):
+    """Raised when the system temp directory lacks space for a SQLite snapshot."""
+
+
+def _sidecar_size(db_path: Path, suffix: str) -> int:
+    try:
+        return Path(f"{db_path}{suffix}").stat().st_size
+    except OSError:
+        return 0
+
+
+def _ensure_snapshot_temp_space(db_path: Path) -> None:
+    """Verify the system temp directory has room for a full SQLite snapshot."""
+    required_bytes = (
+        db_path.stat().st_size
+        + _sidecar_size(db_path, "-wal")
+        + _sidecar_size(db_path, "-journal")
+        + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
+    )
+    free_bytes = shutil.disk_usage(tempfile.gettempdir()).free
+    if free_bytes < required_bytes:
+        raise _InsufficientSnapshotSpaceError(
+            f"Insufficient temp space for snapshot of {db_path.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
+
+
 def _needs_sqlite_snapshot(db_path: Path) -> bool:
     """Return True if *db_path* is a SQLite DB or has pending WAL/journal sidecars."""
     for suffix in ("-wal", "-journal"):
@@ -68,8 +99,10 @@ def _needs_sqlite_snapshot(db_path: Path) -> bool:
 
 def _read_sqlite_snapshot_bytes(db_path: Path) -> bytes:
     """Build a standalone, WAL-complete, integrity-checked snapshot and return its bytes."""
+    _ensure_snapshot_temp_space(db_path)
     with tempfile.TemporaryDirectory(prefix=f"ringrift_elo_{db_path.stem}_") as tmp_dir:
         staged = Path(tmp_dir) / db_path.name
+        staged.touch(mode=0o600)
         with (
             closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as src_conn,
             closing(sqlite3.connect(str(staged))) as dst_conn,
@@ -156,6 +189,8 @@ class EloSyncHandlersMixin(BaseP2PHandler):
                     'Content-Length': str(len(data))
                 }
             )
+        except _InsufficientSnapshotSpaceError as e:
+            return self.error_response(str(e), status=507)
         except Exception as e:
             return self.error_response(str(e), status=500)
 
@@ -187,6 +222,8 @@ class EloSyncHandlersMixin(BaseP2PHandler):
                     'Content-Length': str(len(data))
                 }
             )
+        except _InsufficientSnapshotSpaceError as e:
+            return self.error_response(str(e), status=507)
         except Exception as e:
             return self.error_response(str(e), status=500)
 
