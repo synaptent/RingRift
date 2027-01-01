@@ -55,6 +55,8 @@ TOP_LEVEL_LINE_BUDGETS = {
 }
 
 # Remaining candidates and dynamic entry points: docs/architecture/APP_IMPORT_AUDIT.md.
+# Nine, not eight, since January 1, 2027: app.training no longer imports
+# unified_curriculum_service.py only to drop its names. Nothing else uses that file.
 DIRECT_UNIMPORTED_APP_FILE_BUDGET = 9
 
 
