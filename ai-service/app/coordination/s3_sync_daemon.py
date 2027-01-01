@@ -35,8 +35,11 @@ import asyncio
 import logging
 import os
 import socket
+import sqlite3
 import subprocess
+import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,6 +47,12 @@ from typing import Any
 from app.config.s3_switch import s3_enabled
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.utils.paths import AWS_CLI
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    has_sqlite_sidecar,
+    sqlite_effective_mtime,
+    write_sqlite_snapshot_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -526,6 +535,13 @@ class S3SyncDaemon(HandlerBase):
             # Consolidated: s3://bucket/consolidated/{data_type}/{filename}
             return f"consolidated/{data_type}/{local_path.name}"
 
+    @staticmethod
+    def _effective_mtime(local_path: Path) -> float:
+        """Return WAL-inclusive mtime for SQLite databases, else file mtime."""
+        if local_path.suffix == ".db":
+            return sqlite_effective_mtime(local_path)
+        return local_path.stat().st_mtime
+
     async def _push_if_modified(self, local_path: Path, s3_key: str) -> bool:
         """Push file to S3 if modified since last push.
 
@@ -536,8 +552,10 @@ class S3SyncDaemon(HandlerBase):
             return False
 
         try:
-            mtime = local_path.stat().st_mtime
-            last_push = self._last_push_times.get(str(local_path), 0)
+            mtime = self._effective_mtime(local_path)
+            # Keep one timestamp per local path so periodic syncs do not alter
+            # whether files are published to consolidated/ (training/promotion input).
+            last_push = self._last_push_times.get(str(local_path), 0.0)
 
             if mtime <= last_push:
                 logger.debug(f"[S3SyncDaemon] Skipping {local_path.name} (not modified)")
@@ -545,7 +563,7 @@ class S3SyncDaemon(HandlerBase):
 
             return await self._push_file(local_path, s3_key)
 
-        except Exception as e:
+        except OSError as e:
             logger.warning(f"[S3SyncDaemon] Error checking {local_path.name}: {e}")
             return False
 
@@ -565,74 +583,96 @@ class S3SyncDaemon(HandlerBase):
         s3_uri = f"s3://{self.config.s3_bucket}/{s3_key}"
         max_attempts = self.config.retry_count
 
-        for attempt in range(1, max_attempts + 1):
+        with ExitStack() as stack:
             try:
-                file_size_mb = local_path.stat().st_size / (1024 * 1024)
-                # Scale timeout with file size: min 600s, +60s per 100MB
-                timeout = max(
-                    int(self.config.upload_timeout_seconds),
-                    600 + int(file_size_mb / 100) * 60,
-                )
-
-                result = await asyncio.to_thread(
-                    subprocess.run,
-                    [
-                        AWS_CLI,
-                        "s3",
-                        "cp",
-                        str(local_path),
-                        s3_uri,
-                        "--storage-class",
-                        self.config.storage_class,
-                        "--region",
-                        self.config.aws_region,
-                        "--cli-read-timeout",
-                        "300",
-                        "--cli-connect-timeout",
-                        "30",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                )
-
-                if result.returncode == 0:
-                    file_size = local_path.stat().st_size
-                    self._last_push_times[str(local_path)] = local_path.stat().st_mtime
-                    self._stats.total_files_pushed += 1
-                    self._stats.total_bytes_pushed += file_size
-                    logger.info(
-                        f"[S3SyncDaemon] Pushed {local_path.name} to {s3_uri} "
-                        f"({file_size / (1024*1024):.1f} MB)"
+                pre_push_mtime = self._effective_mtime(local_path)
+                upload_path = local_path
+                if local_path.suffix == ".db" and (
+                    has_nonempty_sqlite_journal(local_path)
+                    or (local_path.stat().st_size == 0 and has_sqlite_sidecar(local_path))
+                ):
+                    tmp_dir = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix=".s3_sync_snap.")
                     )
-                    return True
-                else:
-                    stderr = result.stderr or ""
-                    if attempt < max_attempts and "Connection was closed" in stderr:
+                    snapshot_path = Path(tmp_dir) / local_path.name
+                    await asyncio.to_thread(
+                        write_sqlite_snapshot_file, local_path, snapshot_path
+                    )
+                    upload_path = snapshot_path
+                upload_size = upload_path.stat().st_size
+            except (OSError, sqlite3.Error) as e:
+                logger.warning(
+                    f"[S3SyncDaemon] Refusing to upload {local_path.name}: {e}"
+                )
+                return False
+
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    file_size_mb = upload_size / (1024 * 1024)
+                    # Scale timeout with file size: min 600s, +60s per 100MB
+                    timeout = max(
+                        int(self.config.upload_timeout_seconds),
+                        600 + int(file_size_mb / 100) * 60,
+                    )
+
+                    result = await asyncio.to_thread(
+                        subprocess.run,
+                        [
+                            AWS_CLI,
+                            "s3",
+                            "cp",
+                            str(upload_path),
+                            s3_uri,
+                            "--storage-class",
+                            self.config.storage_class,
+                            "--region",
+                            self.config.aws_region,
+                            "--cli-read-timeout",
+                            "300",
+                            "--cli-connect-timeout",
+                            "30",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                    )
+
+                    if result.returncode == 0:
+                        self._last_push_times[str(local_path)] = pre_push_mtime
+                        self._stats.total_files_pushed += 1
+                        self._stats.total_bytes_pushed += upload_size
+                        logger.info(
+                            f"[S3SyncDaemon] Pushed {local_path.name} to {s3_uri} "
+                            f"({upload_size / (1024*1024):.1f} MB)"
+                        )
+                        return True
+                    else:
+                        stderr = result.stderr or ""
+                        if attempt < max_attempts and "Connection was closed" in stderr:
+                            logger.warning(
+                                f"[S3SyncDaemon] Push attempt {attempt}/{max_attempts} "
+                                f"failed for {local_path.name}: connection closed, retrying"
+                            )
+                            await asyncio.sleep(self.config.retry_delay_seconds)
+                            continue
+                        logger.warning(
+                            f"[S3SyncDaemon] Failed to push {local_path.name}: {stderr}"
+                        )
+                        return False
+
+                except subprocess.TimeoutExpired:
+                    if attempt < max_attempts:
                         logger.warning(
                             f"[S3SyncDaemon] Push attempt {attempt}/{max_attempts} "
-                            f"failed for {local_path.name}: connection closed, retrying"
+                            f"timed out for {local_path.name}, retrying"
                         )
                         await asyncio.sleep(self.config.retry_delay_seconds)
                         continue
-                    logger.warning(
-                        f"[S3SyncDaemon] Failed to push {local_path.name}: {stderr}"
-                    )
+                    logger.warning(f"[S3SyncDaemon] Push timed out for {local_path.name}")
                     return False
-
-            except subprocess.TimeoutExpired:
-                if attempt < max_attempts:
-                    logger.warning(
-                        f"[S3SyncDaemon] Push attempt {attempt}/{max_attempts} "
-                        f"timed out for {local_path.name}, retrying"
-                    )
-                    await asyncio.sleep(self.config.retry_delay_seconds)
-                    continue
-                logger.warning(f"[S3SyncDaemon] Push timed out for {local_path.name}")
-                return False
-            except Exception as e:
-                logger.warning(f"[S3SyncDaemon] Push error for {local_path.name}: {e}")
-                return False
+                except (OSError, subprocess.SubprocessError) as e:
+                    logger.warning(f"[S3SyncDaemon] Push error for {local_path.name}: {e}")
+                    return False
 
         return False
 
