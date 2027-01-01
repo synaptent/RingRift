@@ -37,12 +37,15 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+# Paths
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
-# Paths
-AI_SERVICE_ROOT = Path(__file__).parent.parent
 DATA_DIR = AI_SERVICE_ROOT / "data"
 GAMES_DIR = DATA_DIR / "games"
 

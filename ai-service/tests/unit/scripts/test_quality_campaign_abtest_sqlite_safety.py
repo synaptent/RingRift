@@ -12,7 +12,11 @@ Verifies:
 
 from __future__ import annotations
 
+import os
+import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +133,33 @@ def test_selfplay_campaign_get_game_count_closes_on_error_and_preserves_wal(
 
     assert selfplay_campaign_hex8_2p.get_game_count(empty_db) == 0
     assert wal.exists() and wal.read_bytes() == b"pending-campaign-wal"
+
+
+def test_selfplay_campaign_cli_status_runs_without_pythonpath_on_empty_data_dir(
+    tmp_path: Path,
+) -> None:
+    real_ai_root = Path(selfplay_campaign_hex8_2p.__file__).resolve().parent.parent
+    fake_ai_root = tmp_path / "ai-service"
+    (fake_ai_root / "scripts").mkdir(parents=True)
+    (fake_ai_root / "data").mkdir(parents=True)
+    (fake_ai_root / "app").symlink_to(real_ai_root / "app", target_is_directory=True)
+    script_copy = fake_ai_root / "scripts" / "selfplay_campaign_hex8_2p.py"
+    shutil.copy2(Path(selfplay_campaign_hex8_2p.__file__), script_copy)
+
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, str(script_copy), "--status"],
+        cwd=fake_ai_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    combined = proc.stdout + proc.stderr
+    assert proc.returncode == 0, combined
+    assert "Hex8 2P Selfplay Campaign Status" in combined
+    assert "Current: 0 games" in combined
 
 
 def test_hyperparameter_ab_testing_get_db_connection_closes_on_init_failure(
