@@ -19,12 +19,32 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+
+
+def prepare_staged_file(
+    staged: str | Path,
+    target: str | Path,
+    *,
+    sync: bool = True,
+) -> None:
+    """Flush a staged file to disk and match an existing target's permissions."""
+    staged_path = Path(staged)
+    if sync:
+        with contextlib.suppress(OSError), staged_path.open("rb") as f:
+            os.fsync(f.fileno())
+    try:
+        target_mode = stat.S_IMODE(Path(target).stat().st_mode)
+    except OSError:
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(staged_path, target_mode)
 
 
 @contextmanager
@@ -278,6 +298,7 @@ __all__ = [
     "file_exists",
     "get_file_mtime",
     "get_file_size",
+    "prepare_staged_file",
     "read_bytes_safe",
     "read_safe",
     "remove_safe",
