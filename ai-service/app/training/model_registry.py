@@ -408,10 +408,10 @@ class RegistryDatabase:
     def add_tag(self, model_id: str, version: int, tag: str) -> None:
         """Add a tag to a model version."""
         try:
-            self.conn.execute("""
-                INSERT INTO tags (model_id, version, tag) VALUES (?, ?, ?)
-            """, (model_id, version, tag))
-            self.conn.commit()
+            with self.conn:
+                self.conn.execute("""
+                    INSERT INTO tags (model_id, version, tag) VALUES (?, ?, ?)
+                """, (model_id, version, tag))
         except sqlite3.IntegrityError:
             pass  # Tag already exists
 

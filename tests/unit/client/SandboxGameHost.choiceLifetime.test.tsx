@@ -583,6 +583,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(position.board.territories.size).toBe(0);
     await game.restore(false, position);
     expect(game.view().validTargets).toEqual([{ x: 7, y: 0 }]);
+    expect(getSquareCell(7, 0)).toHaveAccessibleName(/Territory region option/);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('You can claim an area');
+    expect(game.state().sandboxPendingChoice).toBeNull();
   });
 
   it('never offers a restored territory decline during mandatory payment', async () => {
@@ -1172,6 +1175,29 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await game.restore(false, position);
     return game;
   }
+
+  it('describes a restored line payment without asking twice or taking the whole cap', async () => {
+    const game = await restoredLine(4);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Take a6–d6 for a ring' }));
+    });
+    fireEvent.keyDown(screen.getByTestId('board-view'), { key: ' ' });
+    const saved = game.engine().getGameState();
+    expect(saved.currentPhase).toBe('line_processing');
+    await game.restore(false, saved);
+    expect(game.state().sandboxPendingChoice).toBeNull();
+    const paying = getSquareCell(stack.x, stack.y);
+    expect(paying).toHaveAccessibleName(/Remove 1 ring from this stack/);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Pay for your line');
+    await act(async () => {
+      fireEvent.click(paying);
+    });
+    const after = game.engine().getGameState();
+    expect(after.board.stacks.get('5,4')?.rings).toEqual([1]);
+    expect(after.moveHistory.filter((m) => m.type === 'eliminate_rings_from_stack')).toHaveLength(
+      1
+    );
+  });
 
   const exposedControls = [
     ['live', 'payment stack'],

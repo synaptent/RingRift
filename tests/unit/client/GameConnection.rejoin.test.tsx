@@ -2238,6 +2238,32 @@ describe('rematches on a retained result', () => {
       expect(requested).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a retry pending when the server rejects the first attempt late', () => {
+      const { socket, result, requested, ask, requestId } = askFromResult();
+      tick(30000);
+      const retry = ask();
+      const reject = (id: string) =>
+        act(() => {
+          socket.emit('error', {
+            type: 'error',
+            event: 'rematch_request',
+            code: 'INVALID_PAYLOAD',
+            message: 'Could not create a rematch',
+            rematchRequestId: id,
+          });
+        });
+
+      reject(requestId);
+      expect(result.current.room.rematchRequestStatus).toBe('requesting');
+      expect(toast.error).not.toHaveBeenCalled();
+      act(() => result.current.room.requestRematch());
+      expect(requested).toHaveBeenCalledTimes(2);
+
+      reject(retry);
+      expect(result.current.room.rematchRequestStatus).toBeNull();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps waiting for a retry if the previous invitation is declined during rejoin', () => {
       const { socket, result, requested, reconnect, ask, requestId } = askFromResult();
       act(() => {
