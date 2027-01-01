@@ -1328,12 +1328,10 @@ class PromotionController:
                 )
                 return
 
-            # Remove existing symlink if present
-            if symlink_path.exists() or symlink_path.is_symlink():
-                symlink_path.unlink()
+            # Atomically swap symlink without removing any live link first
+            from app.utils.file_utils import atomic_symlink
 
-            # Create new symlink (relative path for portability)
-            symlink_path.symlink_to(canonical_name)
+            atomic_symlink(canonical_name, symlink_path)
             logger.info(
                 f"[PromotionController] Created inference symlink: "
                 f"{symlink_name} -> {canonical_name}"
@@ -1351,8 +1349,8 @@ class PromotionController:
         after evaluation confirms the model is an improvement.
         """
         try:
-            import shutil
             from pathlib import Path
+            from app.utils.file_utils import atomic_copy_file
 
             config_key = self._extract_config_key(decision.model_id)
             models_dir = Path(__file__).parent.parent.parent / "models"
@@ -1372,23 +1370,16 @@ class PromotionController:
                 )
                 return False
 
-            # Back up current canonical before overwriting
+            # Back up current canonical atomically before overwriting
             if canonical_path.exists():
                 backup_path = models_dir / f"canonical_{config_key}.backup.pth"
-                shutil.copy2(str(canonical_path), str(backup_path))
+                atomic_copy_file(canonical_path, backup_path)
                 logger.info(
                     f"[PromotionController] Backed up canonical to {backup_path.name}"
                 )
 
-            # Atomic copy: write to unique temp file, then os.replace
-            if candidate_path.resolve() != canonical_path.resolve():
-                tmp_path = canonical_path.with_name(f".{canonical_path.name}.{os.getpid()}.tmp")
-                try:
-                    shutil.copy2(str(candidate_path), str(tmp_path))
-                    os.replace(tmp_path, canonical_path)
-                except BaseException:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
+            # Atomic copy with fsync, mode preservation, and samefile guard
+            atomic_copy_file(candidate_path, canonical_path)
 
             # Write SHA256 checksum sidecar to detect future corruption
             try:
