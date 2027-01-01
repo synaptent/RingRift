@@ -638,6 +638,29 @@ class TestThreadManagement:
             assert thread1 is thread2
             evaluator.stop()
 
+    @pytest.mark.parametrize("supervised", [True, False])
+    def test_stop_ends_the_pause_of_the_loop(self, evaluator, supervised):
+        """stop() used to wait until the loop woke up, up to five seconds, and could leave the thread alive."""
+        evaluator._use_thread_spawner = supervised
+        pausing = threading.Event()
+        pause = evaluator._pause
+        threads = []
+
+        def noted_pause(seconds):
+            threads.append(threading.current_thread())
+            pausing.set()
+            pause(seconds)
+
+        with patch.object(evaluator, "_pause", noted_pause):
+            for _ in range(2):  # Also after a restart
+                pausing.clear()
+                evaluator.start()
+                assert pausing.wait(10.0)
+                started = time.monotonic()
+                evaluator.stop()
+                assert time.monotonic() - started < 2.5
+                assert not threads[-1].is_alive()
+
     def test_stop_clears_running_flag(self, evaluator):
         """Should clear running flag on stop."""
         evaluator._running = True

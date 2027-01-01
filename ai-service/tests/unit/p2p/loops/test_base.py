@@ -8,9 +8,12 @@ Tests cover:
 """
 
 import asyncio
-import pytest
+import logging
+import sys
 import time
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from scripts.p2p.loops.base import (
     LoopStats,
@@ -330,12 +333,15 @@ class TestBaseLoop:
         assert callback not in loop._error_callbacks
 
     def test_remove_error_callback_not_present(self):
-        """Test removing non-existent callback is safe."""
+        """Test removing non-existent callback leaves existing callbacks intact."""
         loop = ConcreteLoop()
+        existing = MagicMock()
         callback = MagicMock()
+        loop.add_error_callback(existing)
 
-        # Should not raise
         loop.remove_error_callback(callback)
+
+        assert loop._error_callbacks == [existing]
 
     @pytest.mark.asyncio
     async def test_run_forever_starts_and_stops(self):
@@ -414,12 +420,14 @@ class TestBaseLoop:
 
     @pytest.mark.asyncio
     async def test_run_forever_already_running(self):
-        """Test run_forever returns immediately if already running."""
+        """Test run_forever returns immediately without restarting if already running."""
         loop = ConcreteLoop(interval=0.1)
         loop._running = True
 
-        # Should return immediately without blocking
-        await asyncio.wait_for(loop.run_forever(), timeout=0.1)
+        await asyncio.wait_for(loop.run_forever(), timeout=10.0)
+
+        assert loop.on_start_called is False
+        assert loop.run_count == 0
 
     def test_stop_when_not_running(self):
         """Test stop() when loop is not running."""
@@ -967,24 +975,30 @@ class TestBaseLoopEventEmission:
             assert call_args[1]["loop_name"] == "test_loop"
             assert call_args[1]["depends_on"] == ["dep1"]
 
-    def test_emit_startup_failure_event_import_error(self):
-        """Test startup failure handles import error gracefully.
-
-        The method catches ImportError internally so we can test by
-        verifying no exception propagates.
-        """
+    def test_emit_startup_failure_event_import_error(self, caplog):
+        """Test startup failure catches ImportError and logs at debug level."""
         loop = ConcreteLoop()
 
-        # Should not raise - ImportError is caught internally
-        loop._emit_startup_failure_event()
-
-    def test_emit_performance_degraded_event_exception(self):
-        """Test performance degraded handles exceptions gracefully."""
-        loop = ConcreteLoop()
-
-        with patch(
-            "app.coordination.event_emission_helpers.safe_emit_event",
-            side_effect=RuntimeError("test"),
+        with (
+            caplog.at_level(logging.DEBUG, logger="scripts.p2p.loops.base"),
+            patch.dict(sys.modules, {"app.coordination.event_emission_helpers": None}),
         ):
-            # Should not raise - exception is caught internally
+            loop._emit_startup_failure_event()
+
+        assert "Event system not available for startup failure" in caplog.text
+
+    def test_emit_performance_degraded_event_exception(self, caplog):
+        """Test performance degraded catches exceptions and logs a warning."""
+        loop = ConcreteLoop()
+
+        with (
+            caplog.at_level(logging.WARNING, logger="scripts.p2p.loops.base"),
+            patch(
+                "app.coordination.event_emission_helpers.safe_emit_event",
+                side_effect=RuntimeError("test"),
+            ) as mock_emit,
+        ):
             loop._emit_performance_degraded_event(5.0, 3.0)
+
+        mock_emit.assert_called_once()
+        assert "Failed to emit perf degradation event: test" in caplog.text

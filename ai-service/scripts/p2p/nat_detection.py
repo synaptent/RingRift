@@ -546,10 +546,9 @@ class NATDetector:
     def _get_local_ip(self) -> str:
         """Get local IP address."""
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                ip = s.getsockname()[0]
             return ip
         except Exception:
             return "127.0.0.1"

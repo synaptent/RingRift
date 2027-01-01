@@ -192,8 +192,7 @@ export function isFSMValidationEnabled(): boolean {
  * @example
  * debugLog(flagEnabled('RINGRIFT_DEBUG'), 'Debug message', data);
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function debugLog(condition: boolean, ...args: any[]): void {
+export function debugLog(condition: boolean, ...args: unknown[]): void {
   if (condition) {
     // eslint-disable-next-line no-console
     console.log(...args);
@@ -206,8 +205,7 @@ export function debugLog(condition: boolean, ...args: any[]): void {
  * Logs are emitted when RINGRIFT_FSM_TRACE_DEBUG=1 (explicit debug mode).
  * In normal operation, FSM logs are suppressed since FSM behavior is canonical.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function fsmTraceLog(tag: string, ...args: any[]): void {
+export function fsmTraceLog(tag: string, ...args: unknown[]): void {
   if (flagEnabled('RINGRIFT_FSM_TRACE_DEBUG')) {
     // eslint-disable-next-line no-console
     console.log(tag, ...args);

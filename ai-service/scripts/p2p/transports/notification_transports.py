@@ -120,6 +120,12 @@ class SlackWebhookTransport(BaseTransport):
         """Check if Slack webhook is configured."""
         return bool(self._webhook_url)
 
+    async def close(self) -> None:
+        """Close the HTTP session."""
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
 
 class DiscordWebhookTransport(BaseTransport):
     """
@@ -207,6 +213,12 @@ class DiscordWebhookTransport(BaseTransport):
         """Check if Discord webhook is configured."""
         return bool(self._webhook_url)
 
+    async def close(self) -> None:
+        """Close the HTTP session."""
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
 
 class TelegramTransport(BaseTransport):
     """
@@ -287,6 +299,12 @@ class TelegramTransport(BaseTransport):
     async def is_available(self, target: str) -> bool:
         """Check if Telegram is configured."""
         return bool(self._bot_token) and bool(self._chat_id)
+
+    async def close(self) -> None:
+        """Close the HTTP session."""
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
 
 
 class EmailTransport(BaseTransport):
@@ -484,6 +502,12 @@ class SMSTransport(BaseTransport):
             and bool(self._to_numbers)
         )
 
+    async def close(self) -> None:
+        """Close the HTTP session."""
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
 
 class PagerDutyTransport(BaseTransport):
     """
@@ -573,3 +597,9 @@ class PagerDutyTransport(BaseTransport):
     async def is_available(self, target: str) -> bool:
         """Check if PagerDuty is configured."""
         return bool(self._routing_key)
+
+    async def close(self) -> None:
+        """Close the HTTP session."""
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None

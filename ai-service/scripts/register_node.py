@@ -90,10 +90,9 @@ def get_tailscale_ip() -> str | None:
 def get_local_ip() -> str | None:
     """Get this machine's local IP address."""
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
         return ip
     except (OSError, ConnectionError, TimeoutError):
         return None

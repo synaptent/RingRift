@@ -37,6 +37,7 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -1030,15 +1031,28 @@ class UnifiedGameRecorder:
 
         db_path = self.config.get_db_path()
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-        self._db = GameReplayDB(db_path)
-
-        self._recorder = GameRecorder(self._db, self.initial_state, self.game_id)
-        self._recorder.__enter__()
+        db = GameReplayDB(db_path)
+        try:
+            recorder = GameRecorder(db, self.initial_state, self.game_id)
+            recorder.__enter__()
+        except BaseException:
+            db.close()
+            raise
+        self._db = db
+        self._recorder = recorder
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._recorder is not None:
-            self._recorder.__exit__(exc_type, exc_val, exc_tb)
+        recorder = self._recorder
+        db = self._db
+        self._recorder = None
+        self._db = None
+        try:
+            if recorder is not None:
+                recorder.__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            if db is not None:
+                db.close()
         return False
 
     def add_move(
@@ -1204,34 +1218,33 @@ def record_game_unified(
 
     db_path = config.get_db_path()
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    db = GameReplayDB(db_path)
-
     metadata = config.build_metadata(extra_metadata)
     gid = game_id or str(uuid.uuid4())
 
-    if with_parity_check:
-        return record_completed_game_with_parity_check(
-            db=db,
-            initial_state=initial_state,
-            final_state=final_state,
-            moves=moves,
-            metadata=metadata,
-            game_id=gid,
-            parity_mode=config.parity_mode,
-            store_history_entries=config.store_history_entries,
-            snapshot_interval=config.snapshot_interval,
-        )
-    else:
-        return record_completed_game(
-            db=db,
-            initial_state=initial_state,
-            final_state=final_state,
-            moves=moves,
-            metadata=metadata,
-            game_id=gid,
-            store_history_entries=config.store_history_entries,
-            snapshot_interval=config.snapshot_interval,
-        )
+    with contextlib.closing(GameReplayDB(db_path)) as db:
+        if with_parity_check:
+            return record_completed_game_with_parity_check(
+                db=db,
+                initial_state=initial_state,
+                final_state=final_state,
+                moves=moves,
+                metadata=metadata,
+                game_id=gid,
+                parity_mode=config.parity_mode,
+                store_history_entries=config.store_history_entries,
+                snapshot_interval=config.snapshot_interval,
+            )
+        else:
+            return record_completed_game(
+                db=db,
+                initial_state=initial_state,
+                final_state=final_state,
+                moves=moves,
+                metadata=metadata,
+                game_id=gid,
+                store_history_entries=config.store_history_entries,
+                snapshot_interval=config.snapshot_interval,
+            )
 
 
 def get_unified_db(
