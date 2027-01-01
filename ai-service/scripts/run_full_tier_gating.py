@@ -40,6 +40,7 @@ from app.training.tier_perf_benchmark import (
     TierPerfResult,
     run_tier_perf_benchmark,
 )
+from app.utils.file_utils import atomic_write
 
 # Filenames within a run directory
 TRAINING_REPORT_NAME = "training_report.json"
@@ -214,7 +215,7 @@ def _run_perf_if_available(
         },
         "evaluation": eval_dict,
     }
-    with open(perf_path, "w", encoding="utf-8") as f:
+    with atomic_write(perf_path, mode="w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, sort_keys=True)
 
     return result, eval_dict, TIER_PERF_FILENAME
@@ -287,7 +288,7 @@ def _update_status_json(
     status["gating"] = gating
 
     status["updated_at"] = datetime.now(timezone.utc).isoformat()
-    with open(status_path, "w", encoding="utf-8") as f:
+    with atomic_write(status_path, mode="w", encoding="utf-8") as f:
         json.dump(status, f, indent=2, sort_keys=True)
 
 
@@ -404,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     gate_path = os.path.join(run_dir, GATE_REPORT_NAME)
-    with open(gate_path, "w", encoding="utf-8") as f:
+    with atomic_write(gate_path, mode="w", encoding="utf-8") as f:
         json.dump(gate_report, f, indent=2, sort_keys=True)
     print(f"Wrote combined gate report to {gate_path}")
 
