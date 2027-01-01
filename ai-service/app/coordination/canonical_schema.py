@@ -71,7 +71,11 @@ class LongerGameLeftError(sqlite3.IntegrityError):
 def _connect_read_only(db_path: Path) -> sqlite3.Connection:
     # Not mode=ro: with macOS's own SQLite it can't open a WAL database that was closed
     conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=rw", uri=True, timeout=SQLITE_TIMEOUT)
-    conn.execute("PRAGMA query_only=ON")
+    try:
+        conn.execute("PRAGMA query_only=ON")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
