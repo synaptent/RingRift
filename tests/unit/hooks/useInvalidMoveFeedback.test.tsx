@@ -9,6 +9,7 @@
  */
 
 import { renderHook, act } from '@testing-library/react';
+import { addStack } from '../../utils/fixtures';
 import { toast } from 'react-hot-toast';
 import {
   useInvalidMoveFeedback,
@@ -220,6 +221,30 @@ describe('useInvalidMoveFeedback', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('analyzeInvalidMove', () => {
+  it.each(['square8', 'hex8'] as const)(
+    'suggests a longer move only along an offered path on %s',
+    (type) => {
+      const board = { ...createMockBoard(), type };
+      const state = createMockGameState({ board, boardType: type });
+      const east = (x: number) => (type === 'hex8' ? { x, y: 0, z: -x } : { x, y: 0 });
+      const from = east(0);
+      addStack(board, from, 1, 3);
+      const move = { type: 'move_stack', player: 1, from, to: east(3) };
+      const options = { selectedPosition: from, validMoves: [move] };
+      const miss = analyzeInvalidMove(state, east(2), options);
+      expect(getReasonExplanation(miss)).toBe('Too close. Try farther along the same line.');
+      expect(analyzeInvalidMove(state, east(3), options)).not.toBe(miss);
+      expect(analyzeInvalidMove(state, { x: 0, y: 1 }, options)).toBe('out_of_range');
+      for (const change of [{ player: 2 }, { from: east(1) }, { type: 'overtaking_capture' }]) {
+        expect(
+          analyzeInvalidMove(state, east(2), { ...options, validMoves: [{ ...move, ...change }] })
+        ).toBe('out_of_range');
+      }
+      board.edges = 'joined';
+      expect(analyzeInvalidMove(state, east(2), options)).toBe('out_of_range');
+    }
+  );
+
   const basePosition = createPosition(1, 1);
 
   it('returns spectator when user is not a player', () => {
