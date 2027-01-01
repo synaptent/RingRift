@@ -59,10 +59,13 @@ warnings.warn(
     stacklevel=2,
 )
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 from app.coordination.event_utils import parse_config_key
 
@@ -246,7 +249,7 @@ def assess_selfplay_quality(
         # Try to use unified quality scorer
         from app.quality.unified_quality import compute_game_quality_from_params
 
-        with sqlite3.connect(str(db)) as conn:
+        with closing(open_readonly_sqlite(db, recover_hot_journal=True)) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
                 """
