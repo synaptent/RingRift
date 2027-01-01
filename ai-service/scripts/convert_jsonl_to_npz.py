@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.ai.ebmo_network import ActionFeatureExtractor
 from app.models import BoardType, Move, Position
+from app.utils.file_utils import atomic_write
 
 
 def dict_to_move(move_dict: dict) -> Move:
@@ -135,8 +136,12 @@ def main():
     samples = extract_samples(all_games, board_type)
     print(f"Extracted {samples['num_samples']} samples")
 
-    np.savez(args.output, **samples)
-    print(f"Saved to {args.output}")
+    output_path = Path(args.output)
+    if output_path.suffix != ".npz":
+        output_path = output_path.with_name(output_path.name + ".npz")
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez(handle, **samples)
+    print(f"Saved to {output_path}")
 
 
 if __name__ == "__main__":
