@@ -10,8 +10,11 @@ Usage:
 """
 
 import argparse
+import contextlib
 import json
+import os
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -19,6 +22,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+
+try:
+    from app.utils.file_utils import atomic_write
+except ImportError:
+    @contextlib.contextmanager
+    def atomic_write(path: str | Path, mode: str = "w", encoding: str = "utf-8"):
+        target = Path(path).absolute()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, mode, encoding=None if "b" in mode else encoding) as handle:
+                yield handle
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, target)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
 
 @dataclass
@@ -450,7 +472,7 @@ def main():
         print(f"  {status}: {model_name} ({result['tests_passed']}/{result['tests_total']} tests)")
 
     if args.output:
-        with open(args.output, "w") as f:
+        with atomic_write(args.output, mode="w", encoding="utf-8") as f:
             json.dump(all_results, f, indent=2)
         print(f"\nResults saved to: {args.output}")
 
