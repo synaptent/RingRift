@@ -22,6 +22,7 @@ Usage (from ai-service/):
 """
 
 import argparse
+import contextlib
 import os
 import random
 import subprocess
@@ -41,32 +42,31 @@ def _log(msg: str) -> None:
 def _python_soak_for_db(db_path: Path, max_games: int) -> bool:
     """Replay up to max_games from db_path and ensure no engine invariant fails."""
     _log(f"Python soak: {db_path}")
-    db = GameReplayDB(str(db_path))
+    with contextlib.closing(GameReplayDB(str(db_path))) as db:
+        with db._get_conn() as conn:  # type: ignore[attr-defined]
+            rows = conn.execute("SELECT game_id FROM games").fetchall()
+            game_ids = [row["game_id"] for row in rows]
 
-    with db._get_conn() as conn:  # type: ignore[attr-defined]
-        rows = conn.execute("SELECT game_id FROM games").fetchall()
-        game_ids = [row["game_id"] for row in rows]
+        if not game_ids:
+            _log("  Skipping (no games found).")
+            return True
 
-    if not game_ids:
-        _log("  Skipping (no games found).")
-        return True
+        random.shuffle(game_ids)
+        sample_ids = game_ids[: max_games or len(game_ids)]
 
-    random.shuffle(game_ids)
-    sample_ids = game_ids[: max_games or len(game_ids)]
+        for gid in sample_ids:
+            _log(f"  Replaying game {gid}")
+            state = db.get_initial_state(gid)
+            if state is None:
+                _log(f"    ERROR: missing initial state for {gid}")
+                return False
 
-    for gid in sample_ids:
-        _log(f"  Replaying game {gid}")
-        state = db.get_initial_state(gid)
-        if state is None:
-            _log(f"    ERROR: missing initial state for {gid}")
-            return False
-
-        try:
-            for mv in db.get_moves(gid):
-                state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
-        except Exception as exc:
-            _log(f"    ERROR: invariant violation while replaying {gid}: {exc}")
-            return False
+            try:
+                for mv in db.get_moves(gid):
+                    state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
+            except Exception as exc:
+                _log(f"    ERROR: invariant violation while replaying {gid}: {exc}")
+                return False
 
     _log("  OK")
     return True
