@@ -233,9 +233,13 @@ it('does not divert Enter to Play again after a repeated tap on See the board', 
     const play = screen.getByText('Play again');
     await user.click(play);
     expect(start).not.toHaveBeenCalled();
+    clock.mockReturnValue(1299);
+    await user.click(play);
+    expect(start).not.toHaveBeenCalled();
+    expect(play).not.toHaveFocus();
     await user.keyboard('{Enter}');
     expect(start).not.toHaveBeenCalled();
-    clock.mockReturnValue(1500);
+    clock.mockReturnValue(1300);
     await user.click(play);
     expect(play).toHaveFocus();
     expect(start).toHaveBeenCalledTimes(1);
