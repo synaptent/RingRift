@@ -559,9 +559,9 @@ export class SandboxOrchestratorAdapter {
       }
 
       // If we did not end in a chain_capture decision, clear any stale options.
-      if (!(
-        result.status === 'awaiting_decision' && result.pendingDecision?.type === 'chain_capture'
-      )) {
+      if (
+        !(result.status === 'awaiting_decision' && result.pendingDecision?.type === 'chain_capture')
+      ) {
         this.chainCaptureOptions = undefined;
       }
 

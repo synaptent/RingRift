@@ -20,11 +20,11 @@ The [Square8 three-player log](../data/training_runs/2026-04-28/sq8_3p_gh200-12.
 contains these examples. Look up the `iteration` field, not the line number:
 the file starts at 5 and has gaps. None of these rows recorded draws.
 
-| Iteration | Candidate wins / games | Recorded result                                    |
-| --------: | ---------------------: | -------------------------------------------------- |
-|         6 |               55 / 100 | Promoted; no per-seat breakdown in this row        |
-|        19 |                10 / 50 | Rejected at the first stage                        |
-|        21 |                15 / 50 | Rejected at the first stage                        |
+| Iteration | Candidate wins / games | Recorded result |
+| --------: | ---------------------: | --------------- |
+|         6 |               55 / 100 | Promoted; no per-seat breakdown in this row |
+|        19 |                10 / 50 | Rejected at the first stage |
+|        21 |                15 / 50 | Rejected at the first stage |
 |        42 |              144 / 400 | Promoted at the final stage; quality checks passed |
 
 The [headline snapshot](../data/results_evidence_manifest.json) reports one
