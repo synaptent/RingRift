@@ -38,6 +38,7 @@ from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
@@ -67,7 +68,7 @@ class JSONLArchiver:
     def _save_manifest(self):
         """Save archive manifest."""
         self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.manifest_path, "w") as f:
+        with atomic_write(self.manifest_path, encoding="utf-8") as f:
             json.dump(self.manifest, f, indent=2)
 
     def _compute_hash(self, file_path: Path) -> str:

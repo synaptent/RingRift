@@ -353,17 +353,24 @@ class TestPeerCleanupLoop:
             },
         }
 
+        attempted: list[str] = []
+
         async def mock_purge(node_id: str) -> bool:
+            attempted.append(node_id)
             raise RuntimeError("Purge failed")
 
+        emit_mock = MagicMock()
         loop = PeerCleanupLoop(
             get_all_peers=lambda: dict(peers),
             purge_peer=mock_purge,
+            emit_event=emit_mock,
             config=config,
         )
 
-        # Should not raise
         await loop._run_once()
+
+        assert attempted == ["stale-1"]
+        emit_mock.assert_not_called()
 
 
 # =============================================================================

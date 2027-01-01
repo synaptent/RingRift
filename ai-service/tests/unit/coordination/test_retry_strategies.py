@@ -14,7 +14,6 @@ Tests all retry strategy implementations and presets:
 """
 
 import pytest
-import time
 from unittest.mock import patch
 
 from app.coordination.retry_strategies import (
@@ -103,14 +102,12 @@ class TestRetryContext:
         
         assert ctx.total_delay == 7.0
 
-    def test_elapsed_time(self):
+    def test_elapsed_time(self, manual_clock):
         """Test elapsed time calculation."""
-        ctx = RetryContext()
-        time.sleep(0.1)
-        
-        elapsed = ctx.elapsed_time
-        assert elapsed >= 0.1
-        assert elapsed < 0.5
+        ctx = RetryContext(start_time=manual_clock.now)
+        manual_clock.advance(0.1)
+
+        assert ctx.elapsed_time == pytest.approx(0.1)
 
     def test_last_error_empty(self):
         """Test last_error with no failures."""
@@ -273,15 +270,16 @@ class TestExponentialBackoffStrategy:
         
         assert not strategy.should_retry(ctx)
 
-    def test_should_retry_time_exceeded(self):
+    def test_should_retry_time_exceeded(self, manual_clock):
         """Test should_retry respects max_total_time."""
         strategy = ExponentialBackoffStrategy(
             max_retries=100,
             max_total_time=0.1,  # Very short
         )
         
-        ctx = RetryContext()
-        time.sleep(0.15)  # Exceed max_total_time
+        ctx = RetryContext(start_time=manual_clock.now)
+        assert strategy.should_retry(ctx)
+        manual_clock.advance(0.15)  # Exceed max_total_time
         
         assert not strategy.should_retry(ctx)
 

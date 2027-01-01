@@ -782,9 +782,11 @@ class TestErrorAggregator:
         assert "and 5 more" in summary
 
     def test_raise_if_any_does_nothing_when_no_errors(self):
-        """raise_if_any doesn't raise when no errors."""
+        """raise_if_any returns None when no errors were recorded."""
         agg = ErrorAggregator("test")
-        agg.raise_if_any()  # Should not raise
+
+        assert agg.raise_if_any() is None
+        assert agg.has_errors is False
 
     def test_raise_if_any_raises_when_errors_exist(self):
         """raise_if_any raises when errors exist."""

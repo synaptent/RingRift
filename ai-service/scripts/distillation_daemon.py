@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 # Unified logging
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
@@ -250,7 +251,7 @@ def run_distillation(
 
             # Save metadata
             meta_path = output_path.with_suffix(".meta.json")
-            with open(meta_path, "w") as f:
+            with atomic_write(meta_path, encoding="utf-8") as f:
                 json.dump({
                     "source_model": str(source_model),
                     "board_type": board_type,
@@ -307,7 +308,7 @@ class DistillationDaemon:
         state_path = self._state_path()
         state_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with open(state_path, "w") as f:
+            with atomic_write(state_path, encoding="utf-8") as f:
                 json.dump({
                     "known_models": self.known_models,
                     "last_updated": datetime.utcnow().isoformat() + "Z",

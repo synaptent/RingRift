@@ -2,9 +2,8 @@
 
 Cluster setup, operations, and cloud infrastructure.
 
-> **Update (Dec 28, 2025):** Lambda Labs account restored. 6 GH200 nodes (96GB each) now available for training.
-> Current active providers: Lambda GH200 (6), Vast.ai (~14 nodes), RunPod (6), Nebius (3), Vultr (2), Hetzner (3), Local (2).
-> Total: ~36 active nodes in `config/distributed_hosts.yaml`.
+> **No training fleet is running now.** The GH200 computers are no longer available. These documents describe earlier
+> setups and are kept for reference. See the [fleet runbook](../../../docs/operations/TRAINING_FLEET_RUNBOOK.md).
 
 ## Contents
 

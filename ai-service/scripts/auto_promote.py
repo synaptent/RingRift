@@ -53,6 +53,8 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.file_utils import atomic_write
+
 from app.config.thresholds import (
     PRODUCTION_ELO_THRESHOLD,
     PRODUCTION_MIN_GAMES,
@@ -202,7 +204,8 @@ def load_promotion_history() -> dict:
 def save_promotion_history(history: dict):
     """Save promotion history."""
     PROMOTION_LOG.parent.mkdir(parents=True, exist_ok=True)
-    PROMOTION_LOG.write_text(json.dumps(history, indent=2, default=str))
+    with atomic_write(PROMOTION_LOG, mode="w", encoding="utf-8") as f:
+        json.dump(history, f, indent=2, default=str)
 
 
 def find_model_files(model_id: str) -> list[Path]:
@@ -676,7 +679,7 @@ def promote_after_gauntlet(
         "source_model": str(model_path.name),
         "gauntlet_results": gauntlet_results,
     }
-    with open(metadata_path, "w") as f:
+    with atomic_write(metadata_path, mode="w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
     print(f"  ✓ Saved metadata to {metadata_path.name}")
 

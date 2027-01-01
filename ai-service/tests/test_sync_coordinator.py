@@ -141,31 +141,31 @@ class TestSyncOperationBudget:
         assert budget.total_seconds == 120.0
         assert budget.per_attempt_seconds == 15.0
 
-    def test_elapsed_time_increases(self):
+    def test_elapsed_time_increases(self, manual_clock):
         """Test elapsed time increases as time passes."""
-        budget = SyncOperationBudget()
+        budget = SyncOperationBudget(start_time=manual_clock.now)
 
         initial_elapsed = budget.elapsed
-        time.sleep(0.01)  # Sleep 10ms
+        manual_clock.advance(0.01)  # Sleep 10ms
         later_elapsed = budget.elapsed
 
         assert later_elapsed > initial_elapsed
 
-    def test_remaining_time_decreases(self):
+    def test_remaining_time_decreases(self, manual_clock):
         """Test remaining time decreases as time passes."""
-        budget = SyncOperationBudget(total_seconds=1.0)
+        budget = SyncOperationBudget(total_seconds=1.0, start_time=manual_clock.now)
 
         initial_remaining = budget.remaining
-        time.sleep(0.1)  # Sleep 100ms
+        manual_clock.advance(0.1)  # Sleep 100ms
         later_remaining = budget.remaining
 
         assert later_remaining < initial_remaining
         assert later_remaining >= 0.0  # Never goes negative
 
-    def test_remaining_time_zero_when_exhausted(self):
+    def test_remaining_time_zero_when_exhausted(self, manual_clock):
         """Test remaining time is zero when budget exhausted."""
-        budget = SyncOperationBudget(total_seconds=0.01)
-        time.sleep(0.02)  # Exceed budget
+        budget = SyncOperationBudget(total_seconds=0.01, start_time=manual_clock.now)
+        manual_clock.advance(0.02)  # Exceed budget
 
         assert budget.remaining == 0.0
 
@@ -175,10 +175,10 @@ class TestSyncOperationBudget:
 
         assert not budget.exhausted
 
-    def test_exhausted_property_true_when_timeout(self):
+    def test_exhausted_property_true_when_timeout(self, manual_clock):
         """Test budget exhausted when time runs out."""
-        budget = SyncOperationBudget(total_seconds=0.01)
-        time.sleep(0.02)
+        budget = SyncOperationBudget(total_seconds=0.01, start_time=manual_clock.now)
+        manual_clock.advance(0.02)
 
         assert budget.exhausted
 
@@ -193,20 +193,21 @@ class TestSyncOperationBudget:
 
         assert timeout == 30.0
 
-    def test_get_attempt_timeout_capped_by_remaining(self):
+    def test_get_attempt_timeout_capped_by_remaining(self, manual_clock):
         """Test attempt timeout capped by remaining budget."""
         budget = SyncOperationBudget(
             total_seconds=0.5,
-            per_attempt_seconds=30.0
+            per_attempt_seconds=30.0,
+            start_time=manual_clock.now,
         )
-        time.sleep(0.4)  # Leave only ~0.1s remaining
+        manual_clock.advance(0.4)  # Leave only ~0.1s remaining
 
         timeout = budget.get_attempt_timeout()
         remaining = budget.remaining
 
         # Timeout should be less than per_attempt and close to remaining
         assert timeout < 30.0
-        assert timeout <= remaining + 0.01  # Allow tiny timing variance
+        assert timeout == remaining == pytest.approx(0.1)
 
     def test_record_attempt_increments_counter(self):
         """Test recording attempts increments counter."""
@@ -226,10 +227,10 @@ class TestSyncOperationBudget:
 
         assert budget.can_attempt()
 
-    def test_can_attempt_false_when_exhausted(self):
+    def test_can_attempt_false_when_exhausted(self, manual_clock):
         """Test can_attempt returns False when exhausted."""
-        budget = SyncOperationBudget(total_seconds=0.01)
-        time.sleep(0.02)
+        budget = SyncOperationBudget(total_seconds=0.01, start_time=manual_clock.now)
+        manual_clock.advance(0.02)
 
         assert not budget.can_attempt()
 

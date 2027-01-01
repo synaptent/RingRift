@@ -46,6 +46,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import yaml
 
+from app.utils.file_utils import atomic_write
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -476,7 +478,7 @@ def update_hosts_config(macs: list[MacNode], dry_run: bool = False) -> bool:
         import shutil
         shutil.copy(CONFIG_PATH, backup_path)
 
-        with open(CONFIG_PATH, "w") as f:
+        with atomic_write(CONFIG_PATH, encoding="utf-8") as f:
             yaml.dump(config, f, default_flow_style=False, sort_keys=False)
 
         logger.info(f"Config updated: {changes}")

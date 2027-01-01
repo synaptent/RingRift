@@ -1,12 +1,64 @@
 # Training Fleet Runbook
 
+## Status: no fleet is running
+
+The seven GH200 computers described here are no longer available, and no other
+fleet has replaced them. Nothing below can be run against them. The steps are
+kept for the case that computers are rented again.
+
+- The loop itself, `ai-service/scripts/minimal_alphazero_loop.py`, needs only one
+  machine with a GPU and a starting network. Start it with
+  `scripts/run_proven_experiment.sh`, see
+  [REPRODUCIBILITY.md](../REPRODUCIBILITY.md). How long it takes on an ordinary
+  GPU has not been measured.
+- Training supports only the classic rules, while new games are decided by
+  points. See [Where the rules work](../rules/STANDARD_RULES.md#where-the-rules-work).
+- The published ratings come from the old fleet. [RESULTS.md](../RESULTS.md)
+  gives their dates.
+
+Before using these steps with new computers, replace the old nodes in the places
+below. They were found on January 1, 2027 by searching the programs this runbook
+uses. The list may be incomplete, and other scripts contain old addresses too, so
+search again before you start.
+
+Deployment and checks:
+
+- `NODES` in `ai-service/scripts/deploy_minimal_loops.sh` and in
+  `ai-service/scripts/restart_dead_loops.sh`, which contain the same old addresses
+- `SUPPORTED_NODES` in `ai-service/scripts/training_status.py`, also with old addresses
+- `ai-service/config/node_roles.yaml` and `docs/data/training_fleet_manifest.json`
+- the private `ai-service/config/distributed_hosts.yaml`
+
+P2P service:
+
+- `BOOTSTRAP_SEEDS` in `ai-service/scripts/p2p/managers/initialization_manager.py`:
+  five fixed addresses that every node adds to the peers you name.
+  `RINGRIFT_P2P_BOOTSTRAP_SEEDS` does not change this list, only the one of the same
+  name in `ai-service/app/p2p/constants.py`, which also contains old addresses.
+- the fallback addresses in `ai-service/scripts/p2p/loops/elo_sync_loop.py` and
+  `ai-service/scripts/p2p/mixins/game_count_mixin.py`
+
+On each new computer, `/etc/ringrift/node.conf`:
+
+- The training, self-play worker and evaluator services cannot start without this
+  file, and `deploy_training_service.sh` does not write it. The installer in the
+  [restart checklist](../../ai-service/docs/runbooks/CLUSTER_RESTART_CHECKLIST.md#8-start-the-rest)
+  writes some settings into it, but neither the two switches below nor `PEER_LIST`,
+  from which the P2P unit in `ai-service/config/systemd` reads its peers.
+- Trainers need both `RINGRIFT_SELFPLAY_AUTOSTART=true` and
+  `RINGRIFT_TRAINING_AUTOSTART=true`. Self-play workers need only the first,
+  evaluators only the second.
+- `ai-service/config/node.conf.example` explains the settings. Its addresses are old.
+
+## About this runbook
+
 This runbook covers the checked-in operational path for RingRift training nodes.
 It is intentionally read-only guidance: do not restart or redeploy live nodes
 unless you are doing an explicit operational task.
 
 Use this with:
 
-- `docs/data/training_fleet_manifest.json` for the current role/config map.
+- `docs/data/training_fleet_manifest.json` for the role/config map of April 16, 2026.
 - `ai-service/config/node_roles.yaml` for checked-in workload roles.
 - `ai-service/config/distributed_hosts.yaml` for the private runtime host
   inventory used by role-aware deployment.
@@ -45,8 +97,8 @@ the risk is understood and documented.
 
 ## Minimal-Loop Canary Deployment
 
-`deploy_minimal_loops.sh` is the current supported canary path for selected
-minimal AlphaZero loops. It copies the minimal loop script, watchdog, and
+`deploy_minimal_loops.sh` is the canary path for selected minimal AlphaZero
+loops. It copies the minimal loop script, watchdog, and
 supervisor to selected nodes, stops matching old processes for the same work
 directory, then starts `minimal_loop_supervisor.sh` under `nohup`.
 
@@ -93,12 +145,11 @@ bash scripts/deploy_training_service.sh --only square8_2p --restart
 Systemd units include `Restart=always` and `[Install] WantedBy=multi-user.target`.
 They are boot-persistent when installed and enabled by the deployment flow.
 
-## Current Deployment Path Map
+## Deployment Path Map (April 16, 2026)
 
-Use `docs/data/training_fleet_manifest.json` as the checked-in orientation map.
-As of April 16, 2026:
+State recorded on April 16, 2026, in `docs/data/training_fleet_manifest.json`:
 
-| Node              | Config / Role   | Current path        | Notes                                |
+| Node              | Config / Role   | Deployment path     | Notes                                |
 | ----------------- | --------------- | ------------------- | ------------------------------------ |
 | `gh200-8`         | `hex8_2p`       | minimal-loop canary | v4 plateau-break experiment target   |
 | `gh200-9`         | `square8_2p`    | minimal-loop canary | current strongest square8_2p trainer |

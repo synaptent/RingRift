@@ -128,3 +128,32 @@ test('a direct AI preset asks exactly once and starts only after consent', async
   await expect(choose).toHaveCount(0);
   expect(checks).toBe(1);
 });
+
+test('accepting a weaker rematch from the final board keeps keyboard control', async ({ page }) => {
+  const start = new Date('2026-01-01T12:00:00Z');
+  await page.clock.setFixedTime(start);
+  await page.addInitScript(() =>
+    localStorage.setItem('ringrift_onboarding', JSON.stringify({ hasSeenWelcome: true }))
+  );
+  await page.route('**/sandbox/ai/ladder/health*', (route) =>
+    route.fulfill({ status: 503, json: { error: 'Unavailable' } })
+  );
+  await page.goto('/sandbox?preset=sq8-1h-1ai');
+  const choose = page.getByRole('dialog', { name: 'Choose your opponent' });
+  const weaker = choose.getByRole('button', { name: 'Play a weaker opponent' });
+  await weaker.click();
+  const board = page.getByTestId('board-view');
+  await board.locator('button[data-x="0"][data-y="0"]').click();
+  await expect(page.getByTestId('turn-guide')).toContainText('move 1 or more spaces');
+  await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+  const result = page.getByTestId('victory-modal');
+  await result.getByRole('button', { name: 'See the board' }).click();
+  await expect(result).toBeHidden();
+  await page.getByRole('button', { name: 'Play again' }).press('Enter');
+  await weaker.press('Enter');
+  await expect(choose).toBeHidden();
+  await expect(page.getByTestId('player-clock-1')).toHaveText('15:00');
+  await expect(board).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(board.locator('button:focus')).toHaveCount(1);
+});

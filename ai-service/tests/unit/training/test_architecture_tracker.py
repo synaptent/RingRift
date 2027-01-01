@@ -877,8 +877,10 @@ class TestOnEvaluationCompleted:
             # No board_type, no config
         }
 
-        # Should not raise, just log debug message
-        await _on_evaluation_completed(event)
+        result = await _on_evaluation_completed(event)
+
+        assert result is None
+        assert self.tracker.get_stats("v5", "hex8", 2) is None
 
 
 class TestWireArchitectureTrackerToEvents:

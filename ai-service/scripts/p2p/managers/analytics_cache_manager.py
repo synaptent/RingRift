@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.rollback_switch import may_roll_back_automatically
 from app.core.async_context import safe_create_task
+from app.utils.file_utils import atomic_write
 from scripts.p2p.db_helpers import p2p_db_connection
 
 if TYPE_CHECKING:
@@ -1279,7 +1280,8 @@ class AnalyticsCacheManager:
                 existing = []
 
             existing.append(rollback_entry)
-            rollback_log.write_text(json.dumps(existing[-100:], indent=2))
+            with atomic_write(rollback_log, encoding="utf-8") as f:
+                json.dump(existing[-100:], f, indent=2)
 
             result.success = True
             result.message = f"Successfully rolled back {config} from {current_best.name} to {rollback_source['name']}"

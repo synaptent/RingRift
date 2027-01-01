@@ -35,6 +35,7 @@ from ..ai.gmo_ai import (
 from ..ai.gmo_shared import nll_loss_with_uncertainty
 from ..game_engine import GameEngine
 from ..models import AIConfig, BoardType, GameState, Move
+from ..utils.file_utils import atomic_write
 from .data_augmentation import DataAugmentor
 
 logger = logging.getLogger(__name__)
@@ -566,14 +567,15 @@ def train_gmo(
             best_val_loss = val_loss
             epochs_without_improvement = 0
             checkpoint_path = output_dir / "gmo_best.pt"
-            torch.save({
-                "state_encoder": state_encoder.state_dict(),
-                "move_encoder": move_encoder.state_dict(),
-                "value_net": value_net.state_dict(),
-                "gmo_config": config,
-                "epoch": epoch,
-                "val_loss": val_loss,
-            }, checkpoint_path)
+            with atomic_write(checkpoint_path, mode="wb") as f:
+                torch.save({
+                    "state_encoder": state_encoder.state_dict(),
+                    "move_encoder": move_encoder.state_dict(),
+                    "value_net": value_net.state_dict(),
+                    "gmo_config": config,
+                    "epoch": epoch,
+                    "val_loss": val_loss,
+                }, f)
             logger.info(f"Saved best model (val_loss={val_loss:.4f})")
         else:
             epochs_without_improvement += 1
@@ -605,13 +607,14 @@ def train_gmo(
 
     # Save final model
     final_path = output_dir / "gmo_final.pt"
-    torch.save({
-        "state_encoder": state_encoder.state_dict(),
-        "move_encoder": move_encoder.state_dict(),
-        "value_net": value_net.state_dict(),
-        "gmo_config": config,
-        "epoch": num_epochs,
-    }, final_path)
+    with atomic_write(final_path, mode="wb") as f:
+        torch.save({
+            "state_encoder": state_encoder.state_dict(),
+            "move_encoder": move_encoder.state_dict(),
+            "value_net": value_net.state_dict(),
+            "gmo_config": config,
+            "epoch": num_epochs,
+        }, f)
 
     logger.info(f"Training complete. Final model saved to {final_path}")
 

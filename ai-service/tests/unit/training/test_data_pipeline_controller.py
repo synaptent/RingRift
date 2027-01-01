@@ -647,8 +647,10 @@ class TestDataPipelineControllerLifecycle:
             warnings.filterwarnings("ignore", category=DeprecationWarning)
             controller = DataPipelineController()
 
-        # Should not raise even without batch loader
-        controller.set_epoch(5)
+        result = controller.set_epoch(5)
+
+        assert result is None
+        assert controller._batch_loader is None
 
 
 class TestDataPipelineControllerAria2:

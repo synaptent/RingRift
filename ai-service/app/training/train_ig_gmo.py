@@ -33,6 +33,7 @@ from ..ai.ig_gmo import (
 )
 from ..ai.gmo_ai import GMOValueNetWithUncertainty, MoveEncoder, nll_loss_with_uncertainty
 from ..models import GameState, Move
+from ..utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -478,7 +479,8 @@ def train_ig_gmo(
             }
             if legality_net:
                 checkpoint["legality_net"] = legality_net.state_dict()
-            torch.save(checkpoint, checkpoint_path)
+            with atomic_write(checkpoint_path, mode="wb") as f:
+                torch.save(checkpoint, f)
             logger.info(f"Saved best model (val_loss={val_loss:.4f})")
         else:
             epochs_without_improvement += 1

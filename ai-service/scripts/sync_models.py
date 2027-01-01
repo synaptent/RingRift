@@ -63,6 +63,8 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from app.utils.file_utils import atomic_write
+
 # Use canonical host configuration module
 try:
     from app.distributed.hosts import (
@@ -402,8 +404,7 @@ class ClusterModelState:
         return state
 
     def save(self, path: Path = SYNC_STATE_PATH):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
+        with atomic_write(path, encoding="utf-8") as f:
             json.dump(self.to_dict(), f, indent=2)
 
     @classmethod
@@ -437,8 +438,7 @@ def load_model_hashes() -> dict[str, str]:
 
 def save_model_hashes(hashes: dict[str, str]):
     """Save model hashes to cache."""
-    MODEL_HASHES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(MODEL_HASHES_PATH, "w") as f:
+    with atomic_write(MODEL_HASHES_PATH, encoding="utf-8") as f:
         json.dump(hashes, f, indent=2)
 
 

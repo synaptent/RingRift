@@ -50,6 +50,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import torch
 import torch.nn as nn
 
+from app.utils.file_utils import atomic_write
+
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
 # Unified logging setup
@@ -430,7 +432,8 @@ def run_transfer_learning(
     )
 
     # Save the adapted model
-    torch.save(checkpoint, output_path)
+    with atomic_write(output_path, mode="wb") as f:
+        torch.save(checkpoint, f)
     logger.info(f"Saved transferred model to {output_path}")
 
     # Log transfer statistics
@@ -459,7 +462,7 @@ def run_transfer_learning(
 
     # Save report
     report_path = output_path.with_suffix(".transfer_report.json")
-    with open(report_path, "w") as f:
+    with atomic_write(report_path, mode="w", encoding="utf-8") as f:
         json.dump(asdict(result), f, indent=2)
     logger.info(f"Transfer report: {report_path}")
 
