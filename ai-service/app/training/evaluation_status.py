@@ -253,7 +253,9 @@ class EvaluationStatusTracker:
                 conn = None
                 self._local.conn = None
         if conn is None:
-            new_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+            new_conn = sqlite3.connect(
+                str(self.db_path), timeout=30.0, factory=sqlite3.Connection
+            )
             try:
                 new_conn.row_factory = sqlite3.Row
                 new_conn.execute("PRAGMA journal_mode=WAL")

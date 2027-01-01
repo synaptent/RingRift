@@ -119,7 +119,9 @@ class GauntletResultsDB:
     def _get_conn(self):
         """Get a thread-local database connection."""
         if not hasattr(self._local, "conn"):
-            self._local.conn = sqlite3.connect(str(self.db_path))
+            self._local.conn = sqlite3.connect(
+                str(self.db_path), factory=sqlite3.Connection
+            )
             self._local.conn.row_factory = sqlite3.Row
         yield self._local.conn
 
