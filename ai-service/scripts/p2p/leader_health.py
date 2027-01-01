@@ -355,7 +355,7 @@ class LeaderHealthProbe:
         try:
             import aiohttp
 
-            if self._http_session is None:
+            if self._http_session is None or self._http_session.closed:
                 self._http_session = aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=self._config.probe_timeout)
                 )
@@ -402,7 +402,7 @@ class LeaderHealthProbe:
         try:
             import aiohttp
 
-            if self._http_session is None:
+            if self._http_session is None or self._http_session.closed:
                 self._http_session = aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=self._config.probe_timeout)
                 )
@@ -540,7 +540,7 @@ class LeaderHealthProbe:
         try:
             import aiohttp
 
-            if self._http_session is None:
+            if self._http_session is None or self._http_session.closed:
                 self._http_session = aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=self._config.probe_timeout)
                 )
