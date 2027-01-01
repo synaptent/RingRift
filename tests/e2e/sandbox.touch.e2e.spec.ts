@@ -761,6 +761,46 @@ test.describe('Keeping the opening cell under a finger', () => {
     await expect(board).toBeInViewport({ ratio: 1 });
   });
 
+  test('the next player sees the count before tapping and after Undo on a short phone', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    await page.evaluate(async () => {
+      document.documentElement.style.fontSize = '200%';
+      await document.fonts.ready;
+    });
+    await cell(3, 3).tap();
+    await expect(cell(3, 0)).toHaveClass(/valid-move-cell/);
+    await cell(3, 0).tap();
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await expect(heading).toContainText('Player 2: place a ring');
+    await expect(cell(4, 3)).toHaveClass(/valid-move-cell/);
+    const before = await board.boundingBox();
+    await cell(4, 3).tap();
+
+    const counts = page.getByRole('group', { name: 'Rings to place' });
+    const expectChoice = async () => {
+      // A tap on the count would scroll a clipped choice into view.
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(page.locator('[data-turn-clock]')).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
+    };
+    await expectChoice();
+    await counts.getByRole('button', { name: '2', exact: true }).tap();
+    await expect(heading).toHaveAccessibleName('Player 2: move 2 or more spaces');
+    await expectChoice();
+    await board.locator('button.valid-move-cell').last().tap();
+    await expect(heading).toContainText('Player 1');
+    await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(heading).toHaveAccessibleName('Player 2: move 2 or more spaces');
+    await expectChoice();
+  });
+
   test('shows both opening instructions without scrolling at double text size', async ({
     page,
   }) => {
