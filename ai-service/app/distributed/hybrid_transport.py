@@ -64,6 +64,18 @@ logger = logging.getLogger(__name__)
 class _Aria2StageAbort(Exception):
     """Internal sentinel to abort atomic aria2 staging without replacing the target."""
 
+
+def _get_header(headers: Mapping[str, Any], name: str) -> Any:
+    """Case-insensitive header lookup supporting both multidicts and plain dicts."""
+    value = headers.get(name)
+    if value is not None:
+        return value
+    target = name.lower()
+    for key, val in headers.items():
+        if str(key).lower() == target:
+            return val
+    return None
+
 # Thresholds for transport switching
 HTTP_FAILURES_BEFORE_SSH = 3  # Switch to SSH after 3 HTTP failures
 SSH_SUCCESS_BEFORE_HTTP_RETRY = 5  # Retry HTTP after 5 SSH successes
@@ -723,12 +735,20 @@ class HybridTransport:
             try:
                 from aiohttp import ClientSession, ClientTimeout
                 timeout = ClientTimeout(total=300, connect=10)
-                async with ClientSession(timeout=timeout) as session, session.get(urls[0]) as resp:
+                async with (
+                    ClientSession(timeout=timeout) as session,
+                    session.get(urls[0], headers={"Accept-Encoding": "identity"}) as resp,
+                ):
                     if resp.status == 200:
                         expected_length: int | None = None
                         headers = getattr(resp, "headers", None)
                         if isinstance(headers, Mapping):
-                            raw_length = headers.get("Content-Length")
+                            content_encoding = _get_header(headers, "Content-Encoding")
+                            has_encoding = (
+                                content_encoding is not None
+                                and str(content_encoding).strip().lower() not in ("", "identity")
+                            )
+                            raw_length = None if has_encoding else _get_header(headers, "Content-Length")
                             if raw_length is not None:
                                 try:
                                     expected_length = int(str(raw_length).strip())

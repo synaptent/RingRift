@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import os
 import stat
 import tempfile
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 
 from app.distributed.aria2_transport import DOWNLOADS_SWITCH
 from app.distributed.hybrid_transport import HybridTransport
@@ -300,3 +302,45 @@ async def test_download_file_http_fallback_verifies_content_length_and_preserves
         )
     assert (success, path) == (True, str(target))
     assert target.read_bytes() == b"streamed-ok"
+
+
+@pytest.mark.asyncio
+async def test_download_file_http_fallback_requests_identity_and_accepts_gzip_reply(
+    tmp_path: Path,
+) -> None:
+    payload = b"A" * 100_000
+    compressed = gzip.compress(payload)
+    assert len(compressed) < 1000
+
+    seen_accept_encoding: list[str | None] = []
+
+    async def handle_gzip(request: web.Request) -> web.Response:
+        seen_accept_encoding.append(request.headers.get("Accept-Encoding"))
+        return web.Response(
+            body=compressed,
+            headers={
+                "Content-Encoding": "gzip",
+                "Content-Length": str(len(compressed)),
+            },
+        )
+
+    app = web.Application()
+    app.router.add_get("/model.pth", handle_gzip)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        port = site._server.sockets[0].getsockname()[1]
+        target = tmp_path / "model.pth"
+        transport = HybridTransport()
+        success, path = await transport.download_file(
+            "node-1", [f"http://127.0.0.1:{port}/model.pth"], str(target)
+        )
+    finally:
+        await runner.cleanup()
+
+    assert seen_accept_encoding == ["identity"]
+    assert (success, path) == (True, str(target))
+    assert target.read_bytes() == payload
+    assert [p.name for p in tmp_path.iterdir()] == ["model.pth"]
