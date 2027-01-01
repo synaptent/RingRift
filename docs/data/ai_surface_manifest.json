@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "as_of": "2026-12-15",
+  "as_of": "2027-01-01",
   "purpose": "Machine-readable boundary between the supported RingRift AI/training surface and historical, diagnostic, or experimental tooling. This keeps outside review focused on code paths that are current and defended by tests.",
   "supported_ai_surfaces": [
     {
@@ -13,7 +13,7 @@
     },
     {
       "path": "ai-service/app/training",
-      "role": "Supported encoding, checkpoint-contract, model-versioning, and training modules."
+      "role": "Encoding, checkpoint-contract, model-versioning, and training modules used by the minimal loop. The folder also keeps older orchestrators that the loop does not use."
     },
     {
       "path": "ai-service/scripts/minimal_alphazero_loop.py",
@@ -42,14 +42,6 @@
     {
       "path": "ai-service/scripts/jsonl_to_npz.py",
       "role": "Policy self-play JSONL to NPZ converter used by the minimal loop."
-    },
-    {
-      "path": "ai-service/scripts/fleet_health_check.py",
-      "role": "Read-only fleet health diagnostics."
-    },
-    {
-      "path": "ai-service/scripts/deploy_minimal_loops.sh",
-      "role": "Supported minimal-loop canary deployment entrypoint."
     }
   ],
   "experimental_or_diagnostic_surfaces": [
@@ -67,7 +59,7 @@
     },
     {
       "path": "ai-service/scripts/experiments",
-      "role": "Active experiments and prototypes. Not public proof-path code unless promoted into the supported surface."
+      "role": "Experiments and prototypes. Not public proof-path code unless promoted into the supported surface."
     },
     {
       "path": "docs/planning",
@@ -83,7 +75,7 @@
     },
     {
       "path": "ai-service/scripts/cluster_*",
-      "role": "Cluster operations and migration tooling."
+      "role": "Cluster operations and migration tooling. No training fleet is running."
     }
   ],
   "historical_surfaces": [
@@ -94,6 +86,14 @@
     {
       "path": "ai-service/archive",
       "role": "Deprecated AI implementations and compatibility references."
+    },
+    {
+      "path": "ai-service/scripts/deploy_minimal_loops.sh",
+      "role": "Canary deployment for a minimal-loop fleet. No fleet is running, and the script contains the addresses of the old computers."
+    },
+    {
+      "path": "ai-service/scripts/fleet_health_check.py",
+      "role": "Read-only health report for the former fleet. It reads heartbeats from a cloud archive that is no longer available."
     }
   ],
   "promotion_rule": "A script or AI module becomes supported only after it is listed here, linked from a current runbook or reviewer doc, covered by a focused test or gate, and clear about canonical-vs-legacy data assumptions.",

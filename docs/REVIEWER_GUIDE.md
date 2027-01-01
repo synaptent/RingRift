@@ -131,7 +131,7 @@ cluster automation, diagnostics, and archived plans.
 
 Treat these as secondary until needed:
 
-- `archive/`
+- `ai-service/archive/`
 - `docs/archive/`
 - broad cluster orchestration under `ai-service/scripts`
 - large compatibility shims under `ai-service/app/ai` and `ai-service/app/game_engine`

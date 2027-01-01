@@ -118,18 +118,16 @@ As of April 26, 2026, the public result claims should still be read from
 Live operator context is useful for debugging, but it is not automatically a
 published result.
 
-Current operational picture:
+Operational picture at that time:
 
-- `square8_2p`, `square8_3p`, and `hex8_2p` remain the most useful supported
+- `square8_2p`, `square8_3p`, and `hex8_2p` were the most useful supported
   improvement lanes.
-- `hex8_2p` v4 has evidence of useful 2-player learning and a second-seed
+- `hex8_2p` v4 had evidence of useful 2-player learning and a second-seed
   replication lane.
-- v5-heavy/fv3 is an active architecture experiment. Recent work fixed a FiLM
-  initialization failure and improved probe diagnostics, but it should not be
-  presented as a settled headline lane.
-- v4 multiplayer on `hex8_3p` and `hex8_4p` is under active investigation.
-  Final-state rank-aware targets are now firing, but training dynamics are
-  still being validated with lower LR and richer probe diagnostics.
+- v5-heavy/fv3 was an architecture experiment. It later produced the published
+  `hex8_2p` result, see [RESULTS.md](/docs/RESULTS.md).
+- v4 multiplayer on `hex8_3p` and `hex8_4p` was under investigation. The
+  `hex8_3p` retry was stopped on April 30, 2026 with a weak evaluation.
 
 Older checked-in snapshot context:
 
@@ -163,7 +161,7 @@ There are three main trust boundaries in the codebase:
 
 These areas are real, but they are not the best entry point:
 
-- `archive/`
+- `ai-service/archive/`
 - `docs/archive/`
 - most cluster-wide orchestration scripts under `ai-service/scripts`
 - internal planning and assistant-facing notes such as `CLAUDE.md`
