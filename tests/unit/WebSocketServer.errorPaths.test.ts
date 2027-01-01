@@ -1247,7 +1247,7 @@ describe('WebSocket Server - Error Paths', () => {
     it('keeps the land target of a hex8 game from before its own number of spaces', async () => {
       const { landSpaces: _, ...now } = rulesForNewGame('hex8', 3);
       const rulesOptions = { ...now, ringsPerPlayer: 18, pointsTarget: 36 };
-      const create = await acceptFrom({ rulesOptions }, 3, false, null, 'hex8');
+      const create = await acceptFrom({ rulesOptions }, 3, false, null, people(3), 'hex8');
       expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
     });
 
