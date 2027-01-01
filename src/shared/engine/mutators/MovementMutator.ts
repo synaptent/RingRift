@@ -6,6 +6,6 @@ import { mutateMovement as applyAction } from '../aggregates/MovementAggregate';
  * Both hosts must resolve intermediate markers before charging the landing.
  */
 export function mutateMovement(state: GameState, action: MoveStackAction): GameState {
-  const next = applyAction(state as unknown as SharedGameState, action);
-  return next as unknown as GameState;
+  const next = applyAction(state as SharedGameState, action);
+  return next;
 }

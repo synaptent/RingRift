@@ -566,7 +566,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
               gameId: finalState.id,
               initialState,
               finalState,
-              moves: finalState.moveHistory as unknown as Record<string, unknown>[],
+              moves: finalState.moveHistory,
               metadata,
             });
           } catch {
