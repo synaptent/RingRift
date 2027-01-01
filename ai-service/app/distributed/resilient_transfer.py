@@ -39,6 +39,8 @@ Transport Selection:
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import logging
 import sqlite3
 import tempfile
@@ -46,6 +48,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from app.utils.file_utils import atomic_write
 from app.utils.remote_database import (
     DatabaseReplacementRefusedError,
     quote_remote_path,
@@ -56,6 +59,24 @@ if TYPE_CHECKING:
     from app.distributed.hosts import HostConfig
 
 logger = logging.getLogger(__name__)
+
+
+class _StagingValidationError(Exception):
+    """Raised before atomic_write exits when staged bytes fail size or checksum checks."""
+
+
+def _decode_base64_strict(raw: bytes) -> bytes:
+    """Decode standard base64 ignoring line wrapping while rejecting corrupt non-base64 bytes."""
+    return base64.b64decode(b"".join(raw.split()), validate=True)
+
+
+def _checksums_match(actual: str | None, expected: str | None) -> bool:
+    """Compare two hex checksums case-insensitively after normalization."""
+    from app.distributed.sync_utils import _normalize_checksum
+
+    norm_actual = _normalize_checksum(actual)
+    norm_expected = _normalize_checksum(expected)
+    return bool(norm_actual and norm_expected and norm_actual == norm_expected)
 
 # Transport thresholds
 LARGE_FILE_THRESHOLD = 50_000_000  # 50MB - use BitTorrent above this
@@ -220,14 +241,17 @@ class ResilientTransfer:
 
         result = await self._transfer_with_retry(request, transports, given)
 
-        # 3. Post-transfer type-specific validation
-        if result.success and result.verification_passed:
+        # 3. Post-transfer type-specific validation (also when remote checksum was unavailable)
+        if result.success:
+            had_checksum = result.verification_passed
             type_valid, type_error = await self._validate_file_type(request)
             if not type_valid:
                 result.success = False
                 result.verification_passed = False
-                result.not_checked = type_valid is None
-                result.error = f"Type validation {'not finished' if result.not_checked else 'failed'}: {type_error}"
+                result.not_checked = (type_valid is None) and had_checksum
+                result.error = (
+                    f"Type validation {'not finished' if type_valid is None else 'failed'}: {type_error}"
+                )
 
         return result
 
@@ -408,7 +432,7 @@ class ResilientTransfer:
                     from app.distributed.sync_utils import _compute_checksum
 
                     actual = _compute_checksum(request.target_path)
-                    if actual != request.expected_checksum:
+                    if not _checksums_match(actual, request.expected_checksum):
                         result.success = False
                         result.verification_passed = False
                         result.error = "Checksum mismatch after BitTorrent transfer"
@@ -459,7 +483,7 @@ class ResilientTransfer:
                     from app.distributed.sync_utils import _compute_checksum
 
                     actual = _compute_checksum(request.target_path)
-                    if actual == request.expected_checksum:
+                    if _checksums_match(actual, request.expected_checksum):
                         result.verification_passed = True
                         result.checksum = actual
                     else:
@@ -552,7 +576,6 @@ class ResilientTransfer:
 
             import os
             import subprocess
-            import base64
             import tempfile
 
             # Build SSH command options
@@ -586,37 +609,33 @@ class ResilientTransfer:
                 result.error = f"SSH base64 read failed: {proc_result.stderr.decode('utf-8', errors='replace')[:200]}"
                 return result
 
-            # Decode base64 data
+            # Decode base64 data strictly so non-base64 banner/proxy garbage fails fast
             try:
-                file_data = base64.b64decode(proc_result.stdout)
+                file_data = _decode_base64_strict(proc_result.stdout)
             except Exception as e:
                 result.error = f"Base64 decode failed: {e}"
                 return result
 
-            # Create parent directory
-            request.target_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Write to target file
-            with open(request.target_path, "wb") as f:
-                f.write(file_data)
-
-            # Verify size
-            actual_size = request.target_path.stat().st_size
+            # Verify size and checksum before touching target_path
+            actual_size = len(file_data)
             if request.expected_size and actual_size != request.expected_size:
                 result.error = f"Size mismatch: expected {request.expected_size}, got {actual_size}"
                 return result
 
-            # Verify checksum if provided
             if request.expected_checksum:
-                from app.distributed.sync_utils import _compute_checksum
-                actual_checksum = _compute_checksum(request.target_path)
-                if actual_checksum != request.expected_checksum:
-                    result.error = f"Checksum mismatch after base64 transfer"
+                actual_checksum = hashlib.sha256(file_data).hexdigest()
+                if not _checksums_match(actual_checksum, request.expected_checksum):
+                    result.error = "Checksum mismatch after base64 transfer"
                     return result
                 result.checksum = actual_checksum
                 result.verification_passed = True
             else:
                 result.verification_passed = False  # Unverified
+
+            # Write atomically with fsync and mode preservation
+            request.target_path.parent.mkdir(parents=True, exist_ok=True)
+            with atomic_write(request.target_path, mode="wb", sync=True) as f:
+                f.write(file_data)
 
             result.success = True
             result.bytes_transferred = actual_size
@@ -662,7 +681,6 @@ class ResilientTransfer:
             import os
             import subprocess
             import tempfile
-            import hashlib
             import json
 
             chunk_size = 5 * 1024 * 1024  # 5MB chunks
@@ -720,9 +738,8 @@ class ResilientTransfer:
                         result.error = f"Chunk {i} download failed: {chunk_result.stderr.decode('utf-8', errors='replace')[:100]}"
                         return result
 
-                    import base64
                     try:
-                        chunk_data = base64.b64decode(chunk_result.stdout)
+                        chunk_data = _decode_base64_strict(chunk_result.stdout)
                     except Exception as e:
                         result.error = f"Chunk {i} decode failed: {e}"
                         return result
@@ -741,30 +758,35 @@ class ResilientTransfer:
 
                     logger.debug(f"chunked transfer: Downloaded chunk {i + 1}/{num_chunks}")
 
-                # Reassemble chunks
+                # Reassemble chunks atomically, validating size & checksum before replacing target_path
                 request.target_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(request.target_path, "wb") as out:
-                    for chunk_path in chunk_files:
-                        with open(chunk_path, "rb") as cf:
-                            out.write(cf.read())
+                actual_size = 0
+                hasher = hashlib.sha256()
+                try:
+                    with atomic_write(request.target_path, mode="wb", sync=True) as out:
+                        for chunk_path in chunk_files:
+                            with open(chunk_path, "rb") as cf:
+                                data = cf.read()
+                            out.write(data)
+                            actual_size += len(data)
+                            if request.expected_checksum:
+                                hasher.update(data)
 
-            # Verify final file
-            actual_size = request.target_path.stat().st_size
-            if actual_size != file_size:
-                result.error = f"Reassembled size mismatch: expected {file_size}, got {actual_size}"
-                return result
-
-            # Verify checksum if provided
-            if request.expected_checksum:
-                from app.distributed.sync_utils import _compute_checksum
-                actual_checksum = _compute_checksum(request.target_path)
-                if actual_checksum != request.expected_checksum:
-                    result.error = "Checksum mismatch after chunked transfer"
+                        if actual_size != file_size:
+                            raise _StagingValidationError(
+                                f"Reassembled size mismatch: expected {file_size}, got {actual_size}"
+                            )
+                        if request.expected_checksum:
+                            actual_checksum = hasher.hexdigest()
+                            if not _checksums_match(actual_checksum, request.expected_checksum):
+                                raise _StagingValidationError("Checksum mismatch after chunked transfer")
+                            result.checksum = actual_checksum
+                            result.verification_passed = True
+                        else:
+                            result.verification_passed = False
+                except _StagingValidationError as e:
+                    result.error = str(e)
                     return result
-                result.checksum = actual_checksum
-                result.verification_passed = True
-            else:
-                result.verification_passed = False
 
             result.success = True
             result.bytes_transferred = actual_size
