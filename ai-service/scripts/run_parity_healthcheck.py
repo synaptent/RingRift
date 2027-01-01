@@ -394,9 +394,11 @@ def main(argv: Sequence[str] | None = None) -> None:  # pragma: no cover
     print(json.dumps(summary, indent=2, sort_keys=True))
 
     if args.summary_json:
+        from app.utils.file_utils import atomic_write
+
         directory = os.path.dirname(args.summary_json) or "."
         os.makedirs(directory, exist_ok=True)
-        with open(args.summary_json, "w", encoding="utf-8") as f:
+        with atomic_write(args.summary_json, encoding="utf-8") as f:
             json.dump(summary, f, indent=2, sort_keys=True)
 
     # Emit Prometheus metrics if requested (resolves TODO P17.B7)
