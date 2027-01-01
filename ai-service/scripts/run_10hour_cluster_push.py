@@ -241,8 +241,10 @@ def main():
     print("\n📊 Current Elo Status:")
     try:
         loop = asyncio.new_event_loop()
-        elo_status = loop.run_until_complete(check_elo_status())
-        loop.close()
+        try:
+            elo_status = loop.run_until_complete(check_elo_status())
+        finally:
+            loop.close()
 
         for config in sorted(CONFIGS.keys()):
             if config in elo_status:

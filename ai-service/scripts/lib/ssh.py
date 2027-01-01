@@ -42,6 +42,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from app.utils.async_utils import communicate_or_kill
+
 logger = logging.getLogger(__name__)
 
 
@@ -287,7 +289,7 @@ async def run_ssh_command_async(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        stdout, _ = await communicate_or_kill(proc, timeout=timeout)
         output = stdout.decode("utf-8", errors="replace").rstrip()
         return proc.returncode == 0, output
 

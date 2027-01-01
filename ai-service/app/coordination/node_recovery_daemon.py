@@ -367,6 +367,7 @@ class NodeRecoveryDaemon(HandlerBase):
         # Close HTTP session
         if self._http_session:
             await self._http_session.close()
+            self._http_session = None
 
         # Log stats
         logger.info(
@@ -864,7 +865,7 @@ class NodeRecoveryDaemon(HandlerBase):
         try:
             import aiohttp
 
-            if self._http_session is None:
+            if self._http_session is None or self._http_session.closed:
                 # Use 60s default timeout for Lambda API operations
                 timeout = aiohttp.ClientTimeout(total=60)
                 self._http_session = aiohttp.ClientSession(timeout=timeout)

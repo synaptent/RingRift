@@ -4,8 +4,11 @@ December 29, 2025: Test coverage for declarative event subscription registry.
 """
 
 import importlib
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
 
 from app.coordination.event_subscription_registry import (
     InitCallSpec,
@@ -301,7 +304,7 @@ class TestCreateDelegationHandler:
 
     @pytest.mark.asyncio
     async def test_handler_extracts_payload(self):
-        """Test handler extracts payload correctly."""
+        """Test handler extracts identifier from payload and delegates to orchestrator method."""
         spec = DelegationSpec(
             name="test_handler",
             event_type="TEST_EVENT",
@@ -312,17 +315,22 @@ class TestCreateDelegationHandler:
         )
 
         handler = _create_delegation_handler(spec)
+        mock_orch = MagicMock()
+        mock_orch.handle_event = AsyncMock()
+        fake_mod = SimpleNamespace(get_orchestrator=MagicMock(return_value=mock_orch))
 
-        # Create mock event with payload
         mock_event = MagicMock()
         mock_event.payload = {"node_id": "test-node-1"}
 
-        # Handler should not raise even if orchestrator not available
-        await handler(mock_event)
+        with patch.dict(sys.modules, {"app.test.orchestrator": fake_mod}):
+            await handler(mock_event)
+
+        fake_mod.get_orchestrator.assert_called_once()
+        mock_orch.handle_event.assert_awaited_once_with("test-node-1")
 
     @pytest.mark.asyncio
     async def test_handler_skips_no_identifier(self):
-        """Test handler skips when no identifier in payload."""
+        """Test handler returns early without importing or calling orchestrator when identifier missing."""
         spec = DelegationSpec(
             name="test_handler",
             event_type="TEST_EVENT",
@@ -333,17 +341,19 @@ class TestCreateDelegationHandler:
         )
 
         handler = _create_delegation_handler(spec)
+        fake_mod = SimpleNamespace(get_orchestrator=MagicMock())
 
-        # Create mock event with empty payload
         mock_event = MagicMock()
         mock_event.payload = {}
 
-        # Should complete without error (just return early)
-        await handler(mock_event)
+        with patch.dict(sys.modules, {"app.test.orchestrator": fake_mod}):
+            await handler(mock_event)
+
+        fake_mod.get_orchestrator.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handler_with_class_getter(self):
-        """Test handler with Class.get_instance pattern."""
+        """Test handler resolves Class.get_instance getter and delegates to primary_method."""
         spec = DelegationSpec(
             name="test_handler",
             event_type="TEST_EVENT",
@@ -354,13 +364,19 @@ class TestCreateDelegationHandler:
         )
 
         handler = _create_delegation_handler(spec)
+        mock_orch = MagicMock()
+        mock_orch.handle_event = AsyncMock()
+        fake_cls = SimpleNamespace(get_instance=MagicMock(return_value=mock_orch))
+        fake_mod = SimpleNamespace(MyClass=fake_cls)
 
-        # Should parse the getter correctly
         mock_event = MagicMock()
         mock_event.payload = {"node_id": "test-node"}
 
-        # Handler should handle import errors gracefully
-        await handler(mock_event)
+        with patch.dict(sys.modules, {"app.test.orchestrator": fake_mod}):
+            await handler(mock_event)
+
+        fake_cls.get_instance.assert_called_once()
+        mock_orch.handle_event.assert_awaited_once_with("test-node")
 
 
 class TestGetRegistryStats:

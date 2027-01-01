@@ -97,7 +97,7 @@ def test_the_loop_waits_for_the_copy(check):
     def stop(_):
         check._running = False
 
-    with patch.object(check, "_run_evaluation") as rate, patch.object(background_eval.time, "sleep", stop):
+    with patch.object(check, "_run_evaluation") as rate, patch.object(check, "_pause", stop):
         check._eval_loop()
     rate.assert_not_called()
 

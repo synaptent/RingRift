@@ -80,7 +80,7 @@ def test_the_training_loop_only_notes_the_failure(check, caplog):
     def stop(_):
         check._running = False
 
-    with patch(GAUNTLET, fails), patch.object(background_eval.time, "sleep", stop):
+    with patch(GAUNTLET, fails), patch.object(check, "_pause", stop):
         check._eval_loop()
     assert check.get_health_status()["total_failures"] == 1
     assert "No rating at step 1000" in caplog.text

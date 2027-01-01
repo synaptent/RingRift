@@ -87,6 +87,14 @@ export default [
     },
   },
 
+  // Product code: a new explicit any fails the lint job
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+
   // Debug utility override - allow console statements in debug tools
   {
     files: ['src/client/utils/freezeDebugger.ts'],

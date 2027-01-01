@@ -16,6 +16,7 @@ from enum import Enum
 from typing import Any
 
 from app.config.ports import P2P_DEFAULT_PORT
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -192,10 +193,7 @@ class ProviderManager(ABC):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=timeout,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=timeout)
             return proc.returncode or 0, stdout.decode(), stderr.decode()
         except asyncio.TimeoutError:
             return -1, "", f"SSH timeout after {timeout}s"

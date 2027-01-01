@@ -252,14 +252,17 @@ class TestContinuousTrainingLoopStop:
 
     @pytest.mark.asyncio
     async def test_stop_not_running(self):
-        """Should do nothing if not running."""
-        from app.coordination.continuous_loop import ContinuousTrainingLoop
+        """Should leave state unchanged when stopping a loop that is not running."""
+        from app.coordination.continuous_loop import ContinuousTrainingLoop, LoopState
 
         loop = ContinuousTrainingLoop()
         loop._running = False
+        initial_state = loop.stats.current_state
 
         await loop.stop()
-        # Should complete without error
+        assert loop._running is False
+        assert loop.stats.current_state == initial_state
+        assert loop.stats.current_state != LoopState.STOPPED
 
     @pytest.mark.asyncio
     async def test_stop_sets_stopped_state(self):
@@ -402,13 +405,13 @@ class TestGlobalInstanceManagement:
 
     @pytest.mark.asyncio
     async def test_stop_continuous_loop_no_instance(self):
-        """Should do nothing if no instance."""
+        """Should leave _loop_instance as None if no instance exists."""
         from app.coordination import continuous_loop as module
 
         module._loop_instance = None
 
-        # Should not raise
         await module.stop_continuous_loop()
+        assert module._loop_instance is None
 
 
 class TestParseConfigArg:
@@ -540,41 +543,40 @@ class TestSetupPipeline:
     """Tests for _setup_pipeline method."""
 
     def test_setup_pipeline_import_error(self, caplog):
-        """Should log warning on import error."""
-        from app.coordination.continuous_loop import ContinuousTrainingLoop
+        """Should log warning and leave _orchestrator unset on module import error."""
         import logging
+
+        from app.coordination.continuous_loop import ContinuousTrainingLoop
 
         loop = ContinuousTrainingLoop()
 
-        # Mock the module import to raise ImportError
-        with patch.dict('sys.modules', {'app.coordination.data_pipeline_orchestrator': None}):
-            with caplog.at_level(logging.WARNING):
-                loop._setup_pipeline()
-
-        # Should have logged warning about import failure
-        # (or succeeded if module is available)
-
-    def test_setup_pipeline_handles_missing_function(self, caplog):
-        """Should handle case where get_orchestrator doesn't exist.
-
-        Note: The continuous_loop.py imports 'get_orchestrator' but the actual
-        function in data_pipeline_orchestrator is 'get_pipeline_orchestrator'.
-        This test verifies the import error is handled gracefully.
-        """
-        from app.coordination.continuous_loop import ContinuousTrainingLoop
-        import logging
-
-        loop = ContinuousTrainingLoop()
-
-        # Since get_orchestrator doesn't exist, _setup_pipeline should
-        # catch the ImportError and log a warning
-        with caplog.at_level(logging.WARNING):
+        with (
+            patch.dict("sys.modules", {"app.coordination.data_pipeline_orchestrator": None}),
+            caplog.at_level(logging.WARNING, logger="app.coordination.continuous_loop"),
+        ):
             loop._setup_pipeline()
 
-        # Either it handles the error gracefully, or the module was
-        # patched elsewhere. The key is it doesn't crash.
-        # Note: If this test fails, it means get_orchestrator was added
-        # to data_pipeline_orchestrator, in which case update this test.
+        assert loop._orchestrator is None
+        assert "Could not import pipeline orchestrator" in caplog.text
+
+    def test_setup_pipeline_handles_missing_function(self, caplog):
+        """Should log warning when expected orchestrator getter is missing from module."""
+        import logging
+        from types import SimpleNamespace
+
+        from app.coordination.continuous_loop import ContinuousTrainingLoop
+
+        loop = ContinuousTrainingLoop()
+        incomplete_module = SimpleNamespace(wire_pipeline_events=MagicMock())
+
+        with (
+            patch.dict("sys.modules", {"app.coordination.data_pipeline_orchestrator": incomplete_module}),
+            caplog.at_level(logging.WARNING, logger="app.coordination.continuous_loop"),
+        ):
+            loop._setup_pipeline()
+
+        assert loop._orchestrator is None
+        assert "Could not import pipeline orchestrator" in caplog.text
 
 
 class TestRunSingleConfig:
