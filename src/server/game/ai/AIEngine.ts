@@ -11,6 +11,7 @@ import {
   AIProfile,
   AITacticType,
   AIControlMode,
+  PlayerChoice,
   LineOrderChoice,
   LineRewardChoice,
   RingEliminationChoice,
@@ -939,6 +940,49 @@ export class AIEngine {
   }
 
   /**
+   * What the five choices below share: look up the computer player, ask the
+   * service with its level and type, and log the answer or the failure.
+   */
+  private async askServiceToChoose<Option>(
+    choiceType: PlayerChoice['type'],
+    playerNumber: number,
+    options: readonly Option[],
+    gameId: string | undefined,
+    ask: (
+      difficulty: number,
+      aiType: ServiceAIType | undefined
+    ) => Promise<{ selectedOption: Option; aiType: string; difficulty: number }>
+  ): Promise<Option> {
+    if (!Array.isArray(options) || options.length === 0) {
+      throw new Error(`${choiceType} choice options cannot be empty`);
+    }
+    const config = this.lookupConfig(playerNumber, gameId);
+
+    if (!config) {
+      throw new Error(`No AI configuration found for player number ${playerNumber}`);
+    }
+
+    try {
+      const response = await ask(config.difficulty, this.serviceAITypeFor(config));
+
+      logger.info(`AI ${choiceType} choice generated`, {
+        playerNumber,
+        difficulty: response.difficulty,
+        aiType: response.aiType,
+        selectedOption: response.selectedOption,
+      });
+
+      return response.selectedOption;
+    } catch (error) {
+      logger.error(`Failed to get ${choiceType} choice from service`, {
+        playerNumber,
+        error: error instanceof Error ? error.message : 'Unknown error',
+      });
+      throw error;
+    }
+  }
+
+  /**
    * Ask the AI service to choose a line_reward_option for an AI-controlled
    * player. This is the service-backed analogue of the local heuristic in
    * AIInteractionHandler and keeps all remote AI behaviour behind this
@@ -948,42 +992,24 @@ export class AIEngine {
     playerNumber: number,
     gameState: GameState | null,
     options: LineRewardChoice['options'],
+    requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<LineRewardChoice['options'][number]> {
-    if (!Array.isArray(options) || options.length === 0) {
-      throw new Error('line_reward_option choice options cannot be empty');
-    }
-    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
-
-    if (!config) {
-      throw new Error(`No AI configuration found for player number ${playerNumber}`);
-    }
-
-    try {
-      const serviceAIType = this.serviceAITypeFor(config);
-      const response = await getAIServiceClient().getLineRewardChoice(
-        gameState,
-        playerNumber,
-        config.difficulty,
-        serviceAIType,
-        options
-      );
-
-      logger.info('AI line_reward_option choice generated', {
-        playerNumber,
-        difficulty: response.difficulty,
-        aiType: response.aiType,
-        selectedOption: response.selectedOption,
-      });
-
-      return response.selectedOption;
-    } catch (error) {
-      logger.error('Failed to get line_reward_option choice from service', {
-        playerNumber,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      throw error;
-    }
+    return this.askServiceToChoose(
+      'line_reward_option',
+      playerNumber,
+      options,
+      gameId ?? gameState?.id,
+      (difficulty, aiType) =>
+        getAIServiceClient().getLineRewardChoice(
+          gameState,
+          playerNumber,
+          difficulty,
+          aiType,
+          options,
+          requestOptions
+        )
+    );
   }
 
   /**
@@ -1001,41 +1027,21 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<RingEliminationChoice['options'][number]> {
-    if (!Array.isArray(options) || options.length === 0) {
-      throw new Error('ring_elimination choice options cannot be empty');
-    }
-    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
-
-    if (!config) {
-      throw new Error(`No AI configuration found for player number ${playerNumber}`);
-    }
-
-    try {
-      const serviceAIType = this.serviceAITypeFor(config);
-      const response = await getAIServiceClient().getRingEliminationChoice(
-        gameState,
-        playerNumber,
-        config.difficulty,
-        serviceAIType,
-        options,
-        requestOptions
-      );
-
-      logger.info('AI ring_elimination choice generated', {
-        playerNumber,
-        difficulty: response.difficulty,
-        aiType: response.aiType,
-        selectedOption: response.selectedOption,
-      });
-
-      return response.selectedOption;
-    } catch (error) {
-      logger.error('Failed to get ring_elimination choice from service', {
-        playerNumber,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      throw error;
-    }
+    return this.askServiceToChoose(
+      'ring_elimination',
+      playerNumber,
+      options,
+      gameId ?? gameState?.id,
+      (difficulty, aiType) =>
+        getAIServiceClient().getRingEliminationChoice(
+          gameState,
+          playerNumber,
+          difficulty,
+          aiType,
+          options,
+          requestOptions
+        )
+    );
   }
 
   /**
@@ -1053,41 +1059,21 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<RegionOrderChoice['options'][number]> {
-    if (!Array.isArray(options) || options.length === 0) {
-      throw new Error('region_order choice options cannot be empty');
-    }
-    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
-
-    if (!config) {
-      throw new Error(`No AI configuration found for player number ${playerNumber}`);
-    }
-
-    try {
-      const serviceAIType = this.serviceAITypeFor(config);
-      const response = await getAIServiceClient().getRegionOrderChoice(
-        gameState,
-        playerNumber,
-        config.difficulty,
-        serviceAIType,
-        options,
-        requestOptions
-      );
-
-      logger.info('AI region_order choice generated', {
-        playerNumber,
-        difficulty: response.difficulty,
-        aiType: response.aiType,
-        selectedOption: response.selectedOption,
-      });
-
-      return response.selectedOption;
-    } catch (error) {
-      logger.error('Failed to get region_order choice from service', {
-        playerNumber,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      throw error;
-    }
+    return this.askServiceToChoose(
+      'region_order',
+      playerNumber,
+      options,
+      gameId ?? gameState?.id,
+      (difficulty, aiType) =>
+        getAIServiceClient().getRegionOrderChoice(
+          gameState,
+          playerNumber,
+          difficulty,
+          aiType,
+          options,
+          requestOptions
+        )
+    );
   }
 
   /**
@@ -1104,41 +1090,21 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<LineOrderChoice['options'][number]> {
-    if (!Array.isArray(options) || options.length === 0) {
-      throw new Error('line_order choice options cannot be empty');
-    }
-    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
-
-    if (!config) {
-      throw new Error(`No AI configuration found for player number ${playerNumber}`);
-    }
-
-    try {
-      const serviceAIType = this.serviceAITypeFor(config);
-      const response = await getAIServiceClient().getLineOrderChoice(
-        gameState,
-        playerNumber,
-        config.difficulty,
-        serviceAIType,
-        options,
-        requestOptions
-      );
-
-      logger.info('AI line_order choice generated', {
-        playerNumber,
-        difficulty: response.difficulty,
-        aiType: response.aiType,
-        selectedOption: response.selectedOption,
-      });
-
-      return response.selectedOption;
-    } catch (error) {
-      logger.error('Failed to get line_order choice from service', {
-        playerNumber,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      throw error;
-    }
+    return this.askServiceToChoose(
+      'line_order',
+      playerNumber,
+      options,
+      gameId ?? gameState?.id,
+      (difficulty, aiType) =>
+        getAIServiceClient().getLineOrderChoice(
+          gameState,
+          playerNumber,
+          difficulty,
+          aiType,
+          options,
+          requestOptions
+        )
+    );
   }
 
   /**
@@ -1155,41 +1121,21 @@ export class AIEngine {
     requestOptions?: { token?: CancellationToken },
     gameId?: string
   ): Promise<CaptureDirectionChoice['options'][number]> {
-    if (!Array.isArray(options) || options.length === 0) {
-      throw new Error('capture_direction choice options cannot be empty');
-    }
-    const config = this.lookupConfig(playerNumber, gameId ?? gameState?.id);
-
-    if (!config) {
-      throw new Error(`No AI configuration found for player number ${playerNumber}`);
-    }
-
-    try {
-      const serviceAIType = this.serviceAITypeFor(config);
-      const response = await getAIServiceClient().getCaptureDirectionChoice(
-        gameState,
-        playerNumber,
-        config.difficulty,
-        serviceAIType,
-        options,
-        requestOptions
-      );
-
-      logger.info('AI capture_direction choice generated', {
-        playerNumber,
-        difficulty: response.difficulty,
-        aiType: response.aiType,
-        selectedOption: response.selectedOption,
-      });
-
-      return response.selectedOption;
-    } catch (error) {
-      logger.error('Failed to get capture_direction choice from service', {
-        playerNumber,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      });
-      throw error;
-    }
+    return this.askServiceToChoose(
+      'capture_direction',
+      playerNumber,
+      options,
+      gameId ?? gameState?.id,
+      (difficulty, aiType) =>
+        getAIServiceClient().getCaptureDirectionChoice(
+          gameState,
+          playerNumber,
+          difficulty,
+          aiType,
+          options,
+          requestOptions
+        )
+    );
   }
 
   /**

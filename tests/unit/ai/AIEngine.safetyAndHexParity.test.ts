@@ -182,9 +182,9 @@ describe('AIEngine safety, isolation, and hex coordinate parity regressions', ()
       getCaptureDirectionChoice,
     });
 
-    await expect(engine.getLineRewardChoice(1, null, [], 'game-empty-opt')).rejects.toThrow(
-      /empty/i
-    );
+    await expect(
+      engine.getLineRewardChoice(1, null, [], undefined, 'game-empty-opt')
+    ).rejects.toThrow(/empty/i);
     await expect(
       engine.getRingEliminationChoice(1, null, [], undefined, 'game-empty-opt')
     ).rejects.toThrow(/empty/i);
