@@ -99,16 +99,30 @@ class ExportCacheEntry:
 
 
 def _get_db_stats(db_path: str) -> dict[str, Any]:
-    """Get stats for a database file (mtime, size, game count)."""
+    """Get stats for a database file (mtime, size, WAL state, game count)."""
     path = Path(db_path)
     if not path.exists():
         return {"exists": False}
 
-    stats = {
+    stat = path.stat()
+    stats: dict[str, Any] = {
         "exists": True,
-        "mtime": path.stat().st_mtime,
-        "size": path.stat().st_size,
+        "mtime": stat.st_mtime,
+        "mtime_ns": stat.st_mtime_ns,
+        "size": stat.st_size,
+        "wal_size": 0,
+        "wal_mtime_ns": 0,
     }
+    wal_path = Path(f"{db_path}-wal")
+    if wal_path.exists():
+        try:
+            wal_stat = wal_path.stat()
+            if wal_stat.st_size > 0:
+                stats["wal_size"] = wal_stat.st_size
+                stats["wal_mtime_ns"] = wal_stat.st_mtime_ns
+        except OSError:
+            stats["wal_size"] = -1
+            stats["wal_mtime_ns"] = -1
 
     # Try to get game count from database
     try:
@@ -120,6 +134,66 @@ def _get_db_stats(db_path: str) -> dict[str, Any]:
         stats["game_count"] = -1
 
     return stats
+
+
+def _query_game_ids_from_db(
+    db_path: str,
+    board_type: str | None = None,
+    num_players: int | None = None,
+    require_completed: bool = False,
+) -> tuple[list[str], int] | None:
+    """Query game IDs from a database, returning None if the DB cannot be read."""
+    path = Path(db_path)
+    if not path.exists():
+        return None
+
+    try:
+        with closing(open_readonly_sqlite(path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+
+            # Build query with filters
+            query = "SELECT game_id FROM games WHERE 1=1"
+            params: list[Any] = []
+
+            if board_type:
+                query += " AND board_type = ?"
+                params.append(board_type)
+
+            if num_players:
+                query += " AND num_players = ?"
+                params.append(num_players)
+
+            if require_completed:
+                cursor.execute("PRAGMA table_info(games)")
+                columns = {str(row[1]) for row in cursor.fetchall()}
+                if "game_status" in columns:
+                    query += " AND game_status = 'completed'"
+                elif "completed" in columns:
+                    query += " AND completed = 1"
+                else:
+                    logging.getLogger(__name__).warning(
+                        f"Cannot filter completed games in {db_path}: missing game_status/completed column"
+                    )
+                    return None
+
+            cursor.execute(query, params)
+            game_ids = [str(row[0]) for row in cursor.fetchall()]
+
+            # Get max numeric ID for faster delta queries
+            max_id = 0
+            for gid in game_ids:
+                try:
+                    # Extract numeric part from game_id (handles prefixed IDs)
+                    numeric_part = int("".join(c for c in gid if c.isdigit()) or "0")
+                    max_id = max(max_id, numeric_part)
+                except (ValueError, TypeError):
+                    pass
+
+        return game_ids, max_id
+
+    except (sqlite3.Error, OSError, TypeError) as e:
+        logging.getLogger(__name__).warning(f"Failed to get game IDs from {db_path}: {e}")
+        return None
 
 
 def _get_game_ids_from_db(
@@ -141,48 +215,15 @@ def _get_game_ids_from_db(
     Returns:
         Tuple of (list of game IDs, max numeric game ID or 0)
     """
-    path = Path(db_path)
-    if not path.exists():
+    result = _query_game_ids_from_db(
+        db_path,
+        board_type=board_type,
+        num_players=num_players,
+        require_completed=require_completed,
+    )
+    if result is None:
         return [], 0
-
-    try:
-        with closing(open_readonly_sqlite(path, recover_hot_journal=True)) as conn:
-            cursor = conn.cursor()
-
-            # Build query with filters
-            query = "SELECT game_id FROM games WHERE 1=1"
-            params: list[Any] = []
-
-            if board_type:
-                query += " AND board_type = ?"
-                params.append(board_type)
-
-            if num_players:
-                query += " AND num_players = ?"
-                params.append(num_players)
-
-            if require_completed:
-                query += " AND completed = 1"
-
-            cursor.execute(query, params)
-            game_ids = [str(row[0]) for row in cursor.fetchall()]
-
-            # Get max numeric ID for faster delta queries
-            max_id = 0
-            for gid in game_ids:
-                try:
-                    # Extract numeric part from game_id (handles prefixed IDs)
-                    numeric_part = int("".join(c for c in gid if c.isdigit()) or "0")
-                    max_id = max(max_id, numeric_part)
-                except (ValueError, TypeError):
-                    pass
-
-        return game_ids, max_id
-
-    except (sqlite3.Error, OSError, TypeError) as e:
-        import logging
-        logging.getLogger(__name__).warning(f"Failed to get game IDs from {db_path}: {e}")
-        return [], 0
+    return result
 
 
 def _get_new_game_ids(
@@ -413,28 +454,36 @@ class ExportCache:
             current_stats = _get_db_stats(db_path)
 
             if not current_stats.get("exists", False):
-                # Source DB was removed - could skip, but safer to re-export
-                continue
-
-            # Check mtime (primary indicator of changes)
-            if current_stats["mtime"] > cached_stats.get("mtime", 0):
+                # Source DB was removed - must re-export
                 return True
 
-            # Check game count (secondary check for content changes)
+            # Check mtime/size (catches newer writes, older restored backups, and same-second edits)
+            if "mtime_ns" in cached_stats:
+                if current_stats["mtime_ns"] != cached_stats["mtime_ns"]:
+                    return True
+            elif current_stats["mtime"] != cached_stats.get("mtime", 0):
+                return True
+
+            if "size" in cached_stats and current_stats["size"] != cached_stats["size"]:
+                return True
+
+            # Check WAL sidecar changes (uncheckpointed writes that leave main .db mtime unchanged)
+            if (
+                current_stats.get("wal_size", 0) != cached_stats.get("wal_size", 0)
+                or current_stats.get("wal_mtime_ns", 0) != cached_stats.get("wal_mtime_ns", 0)
+            ):
+                return True
+
+            # Check game count (fail closed if DB could not be read)
             cached_count = cached_stats.get("game_count", -1)
             current_count = current_stats.get("game_count", -1)
-            if cached_count >= 0 and current_count >= 0 and current_count != cached_count:
+            if cached_count < 0 or current_count < 0 or current_count != cached_count:
                 return True
 
-        # Check if there are new DBs not in the cache
+        # Check if source DB membership changed (added or removed)
         cached_db_paths = set(entry.db_sources.keys())
         current_db_paths = {os.path.normpath(os.path.abspath(p)) for p in db_paths if Path(p).exists()}
-        if current_db_paths - cached_db_paths:
-            # New databases added
-            return True
-
-        # Cache is valid
-        return False
+        return current_db_paths != cached_db_paths
 
     def record_export(
         self,
@@ -512,12 +561,17 @@ class ExportCache:
             for db_path in db_paths:
                 if Path(db_path).exists():
                     db_path_norm = os.path.normpath(os.path.abspath(db_path))
-                    game_ids, max_id = _get_game_ids_from_db(
+                    queried = _query_game_ids_from_db(
                         db_path,
                         board_type=board_type,
                         num_players=num_players,
                         require_completed=require_completed or False,
                     )
+                    if queried is None:
+                        exported_game_ids = None
+                        max_game_ids = None
+                        break
+                    game_ids, max_id = queried
                     exported_game_ids[db_path_norm] = game_ids
                     max_game_ids[db_path_norm] = max_id
 
@@ -712,10 +766,16 @@ class ExportCache:
         # Collect new game IDs per database
         new_game_ids: dict[str, list[str]] = {}
         total_new = 0
+        current_db_paths = {os.path.normpath(os.path.abspath(p)) for p in db_paths}
+        cached_tracked_paths = set(entry.exported_game_ids.keys())
+        if cached_tracked_paths - current_db_paths:
+            result["reason"] = "Source database removed from export inputs"
+            return result
 
         for db_path in db_paths:
             if not Path(db_path).exists():
-                continue
+                result["reason"] = f"Source database missing: {db_path}"
+                return result
 
             db_path_norm = os.path.normpath(os.path.abspath(db_path))
 
@@ -723,14 +783,23 @@ class ExportCache:
             exported_ids_list = entry.exported_game_ids.get(db_path_norm, [])
             exported_ids = set(exported_ids_list)
 
-            # Get new game IDs
-            new_ids = _get_new_game_ids(
+            # Query current game IDs (fail closed on DB read/schema errors)
+            queried = _query_game_ids_from_db(
                 db_path,
-                exported_ids,
                 board_type=board_type,
                 num_players=num_players,
                 require_completed=require_completed,
             )
+            if queried is None:
+                result["reason"] = f"Failed to inspect source database: {db_path}"
+                return result
+            all_ids, _ = queried
+
+            if exported_ids - set(all_ids):
+                result["reason"] = f"Previously exported games removed from {db_path}"
+                return result
+
+            new_ids = [gid for gid in all_ids if gid not in exported_ids]
 
             if new_ids:
                 new_game_ids[db_path_norm] = new_ids
@@ -901,6 +970,31 @@ def merge_npz_files(
         with np.load(new_samples_path, allow_pickle=True) as new:
             if any({"data_checksums", "metadata"}.intersection(shard.files) for shard in (existing, new)):
                 raise ValueError("Use the serial replay append path to rebuild checksums and metadata")
+
+            def _normalize_meta(arr: Any) -> Any:
+                val = arr.item() if getattr(arr, "ndim", None) == 0 else arr.tolist()
+                if isinstance(val, bytes):
+                    return val.decode("utf-8", errors="replace")
+                return val
+
+            for meta_key in (
+                "board_type",
+                "board_size",
+                "history_length",
+                "policy_encoding",
+                "encoder_version",
+                "encoding_version",
+                "in_channels",
+            ):
+                if meta_key in existing.files and meta_key in new.files:
+                    existing_meta = _normalize_meta(existing[meta_key])
+                    new_meta = _normalize_meta(new[meta_key])
+                    if existing_meta != new_meta:
+                        raise ValueError(
+                            f"Incompatible metadata for '{meta_key}': "
+                            f"{existing_meta!r} vs {new_meta!r}"
+                        )
+
             merged = {}
             new_sample_count = 0
 
