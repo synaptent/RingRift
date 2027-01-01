@@ -406,6 +406,38 @@ def test_a_bot_program_answers_with_what_it_has_when_its_time_on_the_clock_is_go
     assert used[1] < used[0] / 2
 
 
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("board, target, options", [
+    (BoardType.SQUARE8, 36, {}), (BoardType.HEX8, 84, {"leaveRing": "either", "leftRings": "safe"}),
+    (BoardType.SQUARE8, 54, {"leaveRing": "jumps", "leftRings": "safe"}),
+])
+def test_a_bot_program_plays_the_rules_of_the_game(core, monkeypatch, programs, bot, board, target, options):
+    """Target and rings left come from the game, in any mix, not from the board."""
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    state = with_points(start(board), target)
+    state.rules_options |= options
+    for _ in range(4):
+        ai = bot_program.bot_player(bot, state.current_player, AIConfig(difficulty=5, think_time=60_000, rng_seed=3), state)
+        me = state.current_player
+        while state.current_player == me and state.game_status == GameStatus.ACTIVE:
+            moves = _moves_for(state)
+            move = moves[0] if moves[0].type.value.startswith("no_") else ai.covered_move(state)
+            assert move is not None, bot_program.position_line(state)
+            state = GameEngine.apply_move(state, move)
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("options", [
+    {"territoryClaim": None}, {"landTarget": "alone"}, {"landSpaces": 23}, {"claimStacks": "one-player"}, {"leftRings": None},
+    {"leaveRing": "a later choice"}, {"aLaterSwitch": True}, {"ringsPerPlayer": 30}, {"pointsTarget": None},
+], ids=lambda options: next(iter(options)))
+def test_a_rule_the_bot_programs_do_not_know_is_left_to_the_level(core, monkeypatch, bot, options):
+    monkeypatch.setattr(bot_program.subprocess, "Popen", lambda *_, **__: pytest.fail("started"))
+    state = create_initial_state(BoardType.SQUARE8, 2, rules="standard")
+    state.rules_options |= options
+    assert bot_program.bot_player(bot, 1, AIConfig(difficulty=5), state).covered_move(state) is None
+
+
 @pytest.mark.parametrize("target", [None, 36, 48])
 def test_without_its_program_or_settings_a_bot_level_plays_as_before(service, core, monkeypatch, tmp_path, target):
     monkeypatch.setattr(bot_program, "_BOTS", tmp_path)  # nothing is built there
@@ -639,6 +671,9 @@ def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(mo
     assert others == [[*game, *game[-1:] * 7] for game in before[1:-1]]  # above 10: level 10
     assert [new[0], new[5]] == before[0][:2] and [hex8[0], hex8[4]] == before[-1][:2]
     assert hex8[12:] == hex8[12:13] * 5  # 13 levels
+    rings = with_points(start(BoardType.SQUARE8))
+    rings.rules_options |= {"leaveRing": "either", "leftRings": "safe"}
+    assert not any(t.whole_turn_ms for t in tiers(rings, 17))
     for ladder in (new, hex8[:13]):
         assert len({((t.ai_type, t.think_time_ms) if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style), t.whole_turn_share)
                     for t in ladder}) == len(ladder)

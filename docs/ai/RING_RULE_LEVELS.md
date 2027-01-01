@@ -14,8 +14,13 @@ State: 1 January 2027. For two players with the standard rules: `square8` to 72 
 | Networks                                                  | no       | no, levels 4 to 10 use minimax in points games   |
 | Joined sides                                              | no       | The site lets only its simple opponent play them |
 
-The tree program judges positions with weights fitted to starter games (`weights/*_72_3.txt` and `*_96_3.txt` are copies). They count
+The tree program judges positions with weights fitted to starter games (the same file serves every target). They count
 points and land as shares of the target, so they fit the new targets roughly, but nobody has tested them here.
+
+**Rules come from the game, not from the board.** The points target, `leaveRing` and `leftRings` are read from `rulesOptions`, in any mix.
+With an option or value they do not know (a land target, other claim rules, a later switch), the compiled search and the programs stand
+back, and the level's own slower method answers. Both know only two players on `square8` and `hex8`; the programs also need 24 rings
+each and the claim rule "keep a stack".
 
 ## Answer times
 

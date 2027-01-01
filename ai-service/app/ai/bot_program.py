@@ -44,9 +44,7 @@ from .turn_tactics import _moves_for
 
 _SHIFT = {BoardType.SQUARE8: 0, BoardType.HEX8: 4}
 _BOTS = Path(__file__).resolve().parent / "native" / "bots"  # built by native/build_bots.py
-# Name in the programs, and the points to win for each ``rulesOptions.leaveRing`` they play there. The judgement of
-# the tree program was fitted to the games without it; its weights file for the others is a copy (native/bots/weights).
-_BOARD = {BoardType.SQUARE8: ("s8", {None: 48, "either": 72}), BoardType.HEX8: ("h4", {None: 60, "jumps": 96})}
+_BOARD = {BoardType.SQUARE8: "s8", BoardType.HEX8: "h4"}  # name in the programs
 # Numbers of the styles in styles.cpp: balanced, low risk, builder, breaker, camper, lander.
 STYLES = (0, 1, 5, 6, 12, 14)
 BOTS, BOARDS = ("tree", "tree_8", "tree_4", "greedy", "styles"), frozenset(_BOARD)
@@ -129,15 +127,13 @@ def program_of(name: str) -> Path:
 
 
 def bot_player(name: str, player_number: int, config: AIConfig, state: GameState) -> BotProgramAI:
-    """The bot ``name`` (one of ``BOTS``) for this game, at the settings it was measured with. A board it does not know: KeyError.
+    """The bot ``name`` (one of ``BOTS``) for this game. A board it does not know: KeyError.
 
-    Its strength is measured only in games where stacks leave just markers.
+    The points to win and the rings a stack may leave are the game's own. Its strength is measured only to 48 points
+    on square8 and 60 on hex8, where stacks leave just markers. Games with rules it does not know it leaves to the caller.
     """
-    board, targets = _BOARD[state.board.type]
-    ring = (state.rules_options or {}).get("leaveRing")
-    if ring not in targets:
-        ring = None  # other rules than its own, which it does not play
-    target = targets[ring]
+    board, options = _BOARD[state.board.type], state.rules_options or {}
+    target, ring = options.get("pointsTarget") or 0, options.get("leaveRing")
     seconds = (config.think_time or DEFAULT_THINK_MS) / 1000
     clock = str(0.6 * seconds)  # then it answers with the best turn it has; the rest is for a slow start and its last step
     if name in _TREE_SETTINGS:
@@ -151,8 +147,9 @@ def bot_player(name: str, player_number: int, config: AIConfig, state: GameState
             return [str(program_of(name)), board, str(target), str(style), "5", str(seed), busy, clock]
     else:
         raise ValueError(f"no bot program {name!r}")
+    # What the programs know. All other options are checked when the position is encoded (fast_turn_search.encode).
     rules = {"scoring": "multiplier", "pointsTarget": target, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack",
-             "leaveRing": ring, "leftRings": "safe" if ring else None}
+             "leaveRing": ring if ring in ("jumps", "either") else None, "leftRings": "safe" if ring else None}
     return BotProgramAI(player_number, config, command=command, rules=rules, cwd=str(_BOTS))
 
 
