@@ -36,6 +36,7 @@ from app.training.tier_promotion_registry import (
     record_promotion_plan,
     save_square8_two_player_registry,
 )
+from app.utils.file_utils import atomic_write
 
 PROMOTION_SUMMARY_FILENAME = "promotion_summary.json"
 PROMOTION_PATCH_GUIDE_FILENAME = "promotion_patch_guide.txt"
@@ -248,7 +249,7 @@ def _write_promotion_summary(
         "status_after_registry_update": status_after_update,
     }
     out_path = os.path.join(out_dir, PROMOTION_SUMMARY_FILENAME)
-    with open(out_path, "w", encoding="utf-8") as f:
+    with atomic_write(out_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, sort_keys=True)
     return out_path
 
@@ -302,7 +303,7 @@ def _write_patch_guide(
         lines.append("  - NOTE: --dry-run was used; registry file was not written.")
 
     out_path = os.path.join(out_dir, PROMOTION_PATCH_GUIDE_FILENAME)
-    with open(out_path, "w", encoding="utf-8") as f:
+    with atomic_write(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return out_path
 
