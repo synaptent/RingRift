@@ -13,12 +13,13 @@
  */
 
 import { useEffect, useRef, MutableRefObject } from 'react';
-import type { Position, Move } from '../../shared/types/game';
-import { positionsEqual } from '../../shared/types/game';
+import type { BoardType, Position, Move } from '../../shared/types/game';
+import { onlineCellMatch } from '../utils/onlineChoice';
 import type { PartialMove } from './useGameActions';
 
 interface MovementOwner {
   gameId: string;
+  boardType: BoardType;
   playerNumber: number;
   /** Number of recorded actions immediately after the placement or skip. */
   movementIndex: number;
@@ -78,7 +79,7 @@ function matchesPlacement(pending: PendingMovement, recorded: Move | undefined):
   }
   return (
     !!recorded.to &&
-    positionsEqual(recorded.to, placement.to) &&
+    onlineCellMatch(owner.boardType)(recorded.to, placement.to) &&
     (recorded.placementCount ?? 1) === (placement.placementCount ?? 1)
   );
 }
@@ -129,6 +130,7 @@ export function usePendingMovement(
       if (
         !owner ||
         queued.gameId !== owner.gameId ||
+        queued.boardType !== owner.boardType ||
         queued.playerNumber !== owner.playerNumber ||
         queued.movementIndex !== owner.movementIndex ||
         (currentPhase === 'movement' && !matchesPlacement(pendingMovementRef.current, lastMove))
@@ -165,16 +167,16 @@ export function usePendingMovement(
       return;
     }
 
-    // Find the matching move_stack or overtaking_capture move
-    // (capture targets use overtaking_capture type, not move_stack)
+    // Match axial offers to cube clicks, but send the server's original coordinates.
+    const sameCell = onlineCellMatch(pending.owner.boardType);
     const pendingMove = validMoves.find(
       (m) =>
         m.player === pending.owner.playerNumber &&
         (m.type === 'move_stack' || m.type === 'overtaking_capture') &&
         m.from &&
-        positionsEqual(m.from, pending.from) &&
+        sameCell(m.from, pending.from) &&
         m.to &&
-        positionsEqual(m.to, pending.to)
+        sameCell(m.to, pending.to)
     );
 
     if (pendingMove) {

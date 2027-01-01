@@ -1,4 +1,6 @@
 import type { GameState } from '../types/game';
+import { recordedDeparture } from '../engine/recordedDeparture';
+import { startsNextTurn, trackTurnStartLps } from '../engine/turnStartLps';
 import { evaluateVictory, hasAnyRealAction, playerHasMaterial } from '../engine';
 import {
   evaluateLpsVictory,
@@ -26,7 +28,7 @@ export const buildActionDelegates = (state: GameState) => {
   };
 };
 
-/** Match the parity harness, including a victory reached before the next turn.
+/** Call after appending the action to moveHistory, as in the canonical reader.
  * A last-player win counts only after the last recorded action: see isLastPlayerWithRings. */
 export function checkReplayVictory(
   state: GameState,
@@ -36,12 +38,15 @@ export function checkReplayVictory(
 ): GameState {
   // R170–173 require finishing a chain, processing lines and territory, and
   // recording any forced elimination before a victory is decided.
-  if (
-    state.gameStatus !== 'active' ||
-    state.currentPhase !== 'ring_placement' ||
-    before.currentPhase === 'ring_placement'
-  )
+  if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return state;
+  const last = state.moveHistory?.[state.moveHistory.length - 1];
+  if (last && recordedDeparture(state, last.type)) {
+    // R185. processTurn settles departure wins and play-on stalemates.
+    // Play-on starts fresh rounds even when the same seat is still to move.
+    if (startsNextTurn(state, last)) trackTurnStartLps(state, lps);
     return state;
+  }
+  if (before.currentPhase === 'ring_placement') return state;
   const verdict = evaluateVictory(state);
   let winner = verdict.isGameOver ? verdict.winner : undefined;
   if (!verdict.isGameOver) {

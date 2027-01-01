@@ -5,10 +5,12 @@ import {
   loadCuratedScenarios,
 } from '../../../src/client/sandbox/scenarioLoader';
 import { CLASSIC_POSITION_NOTE } from '../../../src/client/sandbox/scenarioRules';
+import { logSandboxScenarioLoaded } from '../../../src/client/sandbox/sandboxRulesUxTelemetry';
 import React from 'react';
 import { toast } from 'react-hot-toast';
 import { getSquareCell } from './SandboxGameHost.testUtils';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
 import { gameApi } from '../../../src/client/services/api';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { MemoryRouter, useNavigate, Route, Routes } from 'react-router-dom';
@@ -20,6 +22,7 @@ import * as lifecycle from '../../../src/client/hooks/useSandboxGameLifecycle';
 import * as interactions from '../../../src/client/hooks/useSandboxInteractions';
 import * as clock from '../../../src/client/hooks/useSandboxClock';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
+import * as sidebar from '../../../src/client/components/sandbox/SandboxGameTools';
 import { addMarker, addStack, createTestMove } from '../../utils/fixtures';
 import type { GameState, Move, PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
@@ -142,7 +145,12 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
     return answered;
   }
 
-  async function restore(withPayment = true, saved?: GameState, opening?: GameState) {
+  async function restore(
+    withPayment = true,
+    saved?: GameState,
+    opening?: GameState,
+    source: 'custom' | 'curated' | 'vector' = 'custom'
+  ) {
     const position = saved ?? engine().getGameState();
     if (withPayment) {
       position.currentPhase = 'territory_processing';
@@ -182,14 +190,27 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
         boardType: 'square8',
         playerCount: numPlayers,
         createdAt: '2026-01-01T00:00:00Z',
-        source: 'custom',
-        ...(saved && { keepSeats: true }),
+        source,
+        ...(saved && source === 'custom' && { keepSeats: true }),
         ...(opening && { opening: serializeGameState(opening) }),
         state: serializeGameState(position),
       });
     });
     if (withPayment) expect(state.sandboxPendingChoice?.type).toBe('ring_elimination');
     else expect(state.sandboxPendingChoice).toBeNull();
+  }
+  async function finishOnTime(first: ReturnType<typeof engine>) {
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
+        state.setSandboxStateVersion((v) => v + 1);
+      });
+      // Finish any board animation before using the result dialog.
+      return within(await screen.findByTestId('victory-modal', {}, { timeout: 6000 }));
+    } finally {
+      jest.useRealTimers();
+    }
   }
   function flag() {
     flagged = true;
@@ -215,6 +236,7 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
     start,
     request,
     restore,
+    finishOnTime,
     flag,
   };
 }
@@ -282,6 +304,145 @@ describe('sandbox choice lifetime across game boundaries', () => {
     mockSignedIn = false;
   });
 
+  const tapSameSpot = (button: Element, time: number) =>
+    act(async () => {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+          clientX: 329,
+          clientY: 362,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(button, event);
+      }
+    });
+
+  it('keeps help through a clock tick but retires it when a move changes the instruction', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const open = (name: string) => {
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      return screen.getByRole('dialog', { name });
+    };
+    const play = (x: number) =>
+      act(async () => {
+        fireEvent.click(getSquareCell(x, 0));
+      });
+    const placement = open('Placing rings');
+    await act(() => jest.advanceTimersByTimeAsync(1200));
+    expect(placement).toBeVisible();
+    await play(0);
+    expect(game.engine().getGameState().currentPhase).toBe('movement');
+    expect(placement).not.toBeInTheDocument();
+
+    const moving = open('Moving a stack');
+    await play(1);
+    expect(game.engine().getGameState().currentPlayer).toBe(2);
+    expect(moving).not.toBeInTheDocument();
+
+    const reply = open('Placing rings');
+    await act(() => jest.advanceTimersByTimeAsync(2400));
+    expect(reply).toBeVisible();
+    await play(3);
+    expect(game.engine().getGameState().currentPhase).toBe('movement');
+    expect(reply).not.toBeInTheDocument();
+  });
+
+  it('keeps board controls open when Close overlaps the help button', async () => {
+    setup(2, true);
+    await tapSameSpot(screen.getByTestId('board-controls-button'), 1000);
+    const close = screen.getByTestId('board-controls-close-button');
+    await tapSameSpot(close, 1080);
+    expect(close.isConnected).toBe(true);
+    await tapSameSpot(close, 1420);
+    expect(close.isConnected).toBe(false);
+  });
+
+  it.each(['Cancel', 'Place', 'backdrop'])(
+    'keeps a second tap on %s in the ring chooser off the board',
+    async (action) => {
+      const game = setup(2, true);
+      const history = () => game.engine().getGameState().moveHistory;
+      const space = (x: number, y: number) => {
+        const cell = screen
+          .getByTestId('board-view')
+          .querySelector(`button[data-x="${x}"][data-y="${y}"]`);
+        if (!cell) throw new Error('Missing board space');
+        return cell;
+      };
+      fireEvent.contextMenu(space(3, 3));
+      const overlay = screen.getByTestId('ring-placement-count-overlay');
+      await tapSameSpot(
+        action === 'backdrop' ? overlay : screen.getByRole('button', { name: action }),
+        1000
+      );
+      expect(overlay.isConnected).toBe(false);
+      const placed = action === 'Place';
+      expect(history()).toHaveLength(placed ? 1 : 0);
+      if (placed)
+        expect(history()[0]).toMatchObject({
+          type: 'place_ring',
+          placementCount: 2,
+          to: { x: 3, y: 3 },
+        });
+      // On a short phone the Place button uncovers a legal diagonal landing.
+      const exposed = () => space(placed ? 7 : 5, 7);
+      await tapSameSpot(exposed(), 1080);
+      expect(history()).toHaveLength(placed ? 1 : 0);
+      await tapSameSpot(exposed(), 1420);
+      expect(history()[placed ? 1 : 0]).toMatchObject({
+        type: placed ? 'move_stack' : 'place_ring',
+        to: { x: placed ? 7 : 5, y: 7 },
+      });
+    }
+  );
+
+  it('does not let a finger held across a move place the next player’s ring', async () => {
+    jest.useFakeTimers();
+    const game = setup(2, true);
+    const state = () => game.engine().getGameState();
+    const space = (x: number, y = 0) => {
+      const button = screen
+        .getByTestId('board-view')
+        .querySelector(`button[data-x="${x}"][data-y="${y}"]`);
+      if (!button) throw new Error('Missing board space');
+      return button;
+    };
+    const play = (x: number, y = 0) =>
+      act(async () => {
+        fireEvent.click(space(x, y));
+      });
+    const wait = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
+    await play(0);
+    await play(1);
+    await wait(2400);
+    await play(0, 2);
+    await play(1, 2);
+    await wait(2400);
+    // A finger rests on the destination while another input completes the move.
+    await play(1);
+    const hold = () => fireEvent.touchStart(space(2), { touches: [{ clientX: 20, clientY: 20 }] });
+    hold();
+    await play(2);
+    expect(state()).toMatchObject({ currentPlayer: 2, currentPhase: 'ring_placement' });
+    const count = state().moveHistory.length;
+    await wait(750);
+    fireEvent.touchEnd(space(2));
+    expect(state().moveHistory).toHaveLength(count);
+    await wait(1800);
+    hold();
+    await wait(750);
+    fireEvent.touchEnd(space(2));
+    expect(state().moveHistory).toHaveLength(count + 1);
+    expect(state().moveHistory.at(-1)).toMatchObject({
+      type: 'place_ring',
+      player: 2,
+      placementCount: 1,
+    });
+  });
+
   it('says which practice positions use the classic rules', async () => {
     const game = setup(2, true, 'Close the square along the top edge.');
     await game.restore(false);
@@ -291,6 +452,34 @@ describe('sandbox choice lifetime across game boundaries', () => {
     const { rulesOptions: _, ...classic } = game.engine().getGameState();
     await game.restore(false, classic);
     expect(screen.getByText(CLASSIC_POSITION_NOTE)).toBeVisible();
+  });
+
+  it('keeps the exercise and Reset on return without reloading the board or repeating the lesson event', async () => {
+    const lesson = 'Close the square along the top edge.';
+    const game = setup(2, true, lesson);
+    jest.mocked(logSandboxScenarioLoaded).mockClear();
+    await game.restore(false, undefined, undefined, 'curated');
+    const exercise = game.engine();
+    expect(screen.getByText(lesson)).toBeVisible();
+    await game.visit('/help');
+    await game.visit('/sandbox');
+    expect(game.engine()).toBe(exercise);
+    expect(screen.getByText(lesson)).toBeVisible();
+    expect(logSandboxScenarioLoaded).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+    expect(game.engine()).not.toBe(exercise);
+    expect(screen.getByText(lesson)).toBeVisible();
+    expect(logSandboxScenarioLoaded).toHaveBeenCalledTimes(2);
+    const result = await game.finishOnTime(game.engine());
+    await act(async () => {
+      fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+    });
+    await game.visit('/help');
+    await game.visit('/sandbox');
+    expect(screen.queryByText(lesson)).toBeNull();
+    expect(game.fromScenario()).toBe(false);
   });
 
   it('keeps the practice lesson with its original board across replay', async () => {
@@ -334,18 +523,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
       expect(signal?.aborted).toBe(false);
     }
 
-    if (action === 'Play again') {
-      jest.useFakeTimers();
-      try {
-        act(() => {
-          expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
-          game.state().setSandboxStateVersion((v) => v + 1);
-        });
-        await screen.findByTestId('victory-modal', {}, { timeout: 6000 });
-      } finally {
-        jest.useRealTimers();
-      }
-    }
+    if (action === 'Play again') await game.finishOnTime(first);
     // A live timeout retires the download before the rematch check.
     // A rejected Reset on a still-active board leaves it pending.
     if (when === 'pending') expect(signal?.aborted).toBe(action === 'Play again');
@@ -696,6 +874,29 @@ describe('sandbox choice lifetime across game boundaries', () => {
     ]);
   });
 
+  it('keeps the running clock by the turn for each person sharing the board', async () => {
+    const game = setup(2, true);
+    const check = (seat: number) => {
+      const timer = screen.getByTestId('player-clock-' + seat);
+      expect(screen.getAllByRole('timer')).toHaveLength(2);
+      expect(screen.getByTestId('player-panel-' + seat)).toContainElement(timer);
+      expect(timer).toHaveAttribute('data-turn-clock');
+      expect(screen.getByTestId('player-clock-' + (3 - seat))).not.toHaveAttribute(
+        'data-turn-clock'
+      );
+    };
+    check(1);
+    for (const x of [0, 1]) {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, 0));
+      });
+    }
+    expect(game.engine().getGameState().currentPlayer).toBe(2);
+    check(2);
+    act(() => jest.mocked(clock.useSandboxClock).mock.results.at(-1)?.value.setClockEnabled(false));
+    expect(screen.queryByRole('timer')).toBeNull();
+  });
+
   it('resumes the timed local game at departure time on return from Help', async () => {
     jest.useFakeTimers();
     try {
@@ -972,6 +1173,61 @@ describe('sandbox choice lifetime across game boundaries', () => {
     return game;
   }
 
+  const exposedControls = [
+    ['live', 'payment stack'],
+    ['restored', 'payment stack'],
+    ['live', 'Undo'],
+    ['restored', 'Reset'],
+  ];
+  it.each(exposedControls)(
+    'keeps a second tap on a %s line off the newly exposed %s',
+    async (kind, target) => {
+      const game = setup(2, true);
+      const opening = game.engine().getGameState();
+      const current = () => game.engine().getGameState();
+      for (const x of [0, 1, 3, 4]) addMarker(opening.board, { x, y: 2 }, 1);
+      opening.players[0].ringsInHand--;
+      addStack(opening.board, stack, 1);
+      if (kind === 'restored') {
+        opening.currentPhase = 'line_processing';
+        addMarker(opening.board, { x: 2, y: 2 }, 1);
+        opening.players[0].ringsInHand--;
+        addStack(opening.board, { x: 2, y: 3 }, 1);
+      }
+      await game.restore(false, opening);
+      if (kind === 'live') {
+        for (const y of [2, 3]) {
+          await act(async () => {
+            fireEvent.click(getSquareCell(2, y));
+          });
+        }
+      }
+      const name = kind === 'live' ? 'Take all 5 spaces for a ring' : 'Take a6–e6 for a ring';
+      await tapSameSpot(screen.getByRole('button', { name }), 1000);
+      // Finish the animation so the next press reaches the actual payment.
+      fireEvent.keyDown(screen.getByTestId('board-view'), { key: ' ' });
+      expect(current().board.collapsedSpaces.size).toBe(5);
+      expect(game.state().sandboxPendingChoice?.options).toHaveLength(2);
+      if (target !== 'payment stack') {
+        // Scrolling back to the board can put the toolbar under the same finger.
+        const action = screen.getByRole('button', { name: target });
+        expect(action).toBeEnabled();
+        await tapSameSpot(action, 1080);
+        expect(current().board.collapsedSpaces.size).toBe(5);
+        expect(game.state().sandboxPendingChoice?.type).toBe('ring_elimination');
+        await tapSameSpot(action, 1430);
+        expect(current().board.collapsedSpaces.size).toBe(0);
+        expect(current().currentPhase).toBe(kind === 'live' ? 'movement' : 'line_processing');
+        return;
+      }
+      await tapSameSpot(getSquareCell(stack.x, stack.y), 1080);
+      expect(current().totalRingsEliminated).toBe(0);
+      await tapSameSpot(getSquareCell(2, 3), 1430);
+      expect(current().totalRingsEliminated).toBe(1);
+      expect(current().board.stacks.has('2,3')).toBe(false);
+    }
+  );
+
   it('lets the player take the second free segment of a restored line', async () => {
     const game = await restoredLine(5);
     await game.visit('/help');
@@ -1186,7 +1442,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
             reply = resolve;
           })
         );
-        await game.visit('/sandbox?preset=learn-basics');
+        await game.visit('/sandbox?preset=sq8-1h-1ai');
         expect(check).toHaveBeenCalledTimes(1);
         expect(check.mock.calls[0].slice(0, 2)).toEqual(['square8', 2]);
         const whileChecking = game.state().config;
@@ -1216,6 +1472,74 @@ describe('sandbox choice lifetime across game boundaries', () => {
           .getGameState()
           .players.map((p) => p.type)
       ).toEqual(['human', 'human', 'human']);
+    }
+  );
+
+  it.each([
+    { boardType: 'square8', setupRules: { classic: true }, original: {} },
+    { boardType: 'square8', setupRules: { edges: 'sides' }, original: { classic: true } },
+    { boardType: 'hex8', setupRules: {}, original: { claim: 'last-stack' } },
+  ] as const)(
+    'repeats the rules of a $boardType replay fork after setup $setupRules',
+    async ({ boardType, setupRules, original }) => {
+      const panel = jest.spyOn(sidebar, 'SandboxGameTools').mockReturnValue(null);
+      const game = setup();
+      act(() => game.state().setConfig((prev) => ({ ...prev, boardType, rules: original })));
+      game.start();
+      const position = game.engine().getGameState();
+      act(() => game.state().setConfig((prev) => ({ ...prev, rules: setupRules })));
+      const tools = panel.mock.calls.at(-1)?.[0];
+      if (!tools) throw new Error('Missing game tools');
+      await act(async () => {
+        await tools.onForkFromReplay(position);
+      });
+      const fork = game.engine();
+      expect(fork.getGameState().id).not.toBe(position.id);
+      expect(fork.getGameState().boardType).toBe(boardType);
+      expect(fork.getGameState().rulesOptions).toEqual(position.rulesOptions);
+      expect(game.fromScenario()).toBe(false);
+      const result = await game.finishOnTime(fork);
+      jest.mocked(checkOpponents).mockClear();
+      await act(async () => {
+        fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+      });
+      expect(game.engine()).not.toBe(fork);
+      expect(game.engine().getGameState().rulesOptions).toEqual(position.rulesOptions);
+      expect(jest.mocked(checkOpponents).mock.calls.map((call) => call[5])).toEqual(['rematch']);
+      expect(game.state().config.rules).toEqual(setupRules);
+    }
+  );
+
+  it.each([
+    { source: 'curated', returnToBoard: false },
+    { source: 'curated', returnToBoard: true },
+    { source: 'vector', returnToBoard: false },
+  ] as const)(
+    'starts with setup rules after a $source exercise (return: $returnToBoard)',
+    async ({ source, returnToBoard }) => {
+      const game = setup();
+      const state = game.state();
+      if (returnToBoard) {
+        act(() => state.setConfig({ ...state.config, rules: { claim: 'last-stack' } }));
+      }
+      const { rulesOptions: _, ...classic } = game.engine().getGameState();
+      await game.restore(false, classic, undefined, source);
+      const practice = game.engine();
+      expect(practice.getGameState().rulesOptions?.scoring).toBeUndefined();
+      if (returnToBoard) {
+        await game.visit('/help');
+        await game.visit('/sandbox');
+        expect(game.engine()).toBe(practice);
+      }
+      const result = await game.finishOnTime(practice);
+      await act(async () => {
+        fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+      });
+      const fresh = game.engine().getGameState();
+      expect(fresh.rulesOptions?.pointsTarget).toBe(48);
+      expect(fresh.rulesOptions?.territoryClaim).toBe(returnToBoard ? undefined : 'keep-a-stack');
+      expect(fresh.players.map((player) => player.ringsInHand)).toEqual([24, 24]);
+      expect(fresh.moveHistory).toHaveLength(0);
     }
   );
 
@@ -1379,7 +1703,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.fromScenario()).toBe(true);
     const waiting = game.resolver();
     jest.mocked(checkOpponents).mockResolvedValueOnce(null);
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     expect(game.fromScenario()).toBe(true);
     expect(game.resolver()).toBe(waiting);
     await act(async () => {
@@ -1401,7 +1725,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         reply = () => resolve('service');
       })
     );
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     await game.visit('/sandbox?preset=hex8-2h');
     expect(check).toHaveBeenCalledTimes(1);
     expect(game.engine()).toBe(old);
@@ -1419,7 +1743,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
         .players.map((p) => p.type)
     ).toEqual(['human', 'ai']);
     expect(game.state().config.playerTypes.slice(0, 2)).toEqual(['human', 'ai']);
-    expect(game.state().sandboxMode).toBe('beginner');
+    expect(game.state().sandboxMode).toBe('debug');
     expect(game.fromScenario()).toBe(false);
     expect(game.state().sandboxPendingChoice).toBeNull();
     expect(game.state().sandboxCaptureChoice).toBeNull();
@@ -1435,13 +1759,56 @@ describe('sandbox choice lifetime across game boundaries', () => {
         reply = () => resolve('service');
       })
     );
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     game.changeSetup();
     await act(async () => {
       reply();
     });
     expect(game.state().sandboxEngine).toBeNull();
     expect(game.state().config).toEqual(prior);
+  });
+
+  it('guides a second landing attempt with the move marks off', async () => {
+    const game = setup(2, true);
+    const panel = screen.getByTestId('sandbox-advanced-sidebar-panels');
+    if (!panel.hasAttribute('open')) {
+      fireEvent.click(within(panel).getByText('More'));
+      fireEvent(panel, new Event('toggle'));
+    }
+    const marks = within(panel).getByLabelText('Mark the spaces I can use');
+    fireEvent.click(marks);
+    const guide = screen.getByTestId('turn-guide');
+    expect(guide).toHaveTextContent('Choose where to place your ring');
+    const tap = async (x: number) => {
+      const button = screen
+        .getByTestId('board-view')
+        .querySelector(`button[data-x="${x}"][data-y="0"]`);
+      if (!button) throw new Error('Missing board cell');
+      await act(async () => {
+        fireEvent.click(button);
+      });
+    };
+    await tap(0);
+    await act(async () => {
+      fireEvent.click(within(guide).getByRole('button', { name: '3' }));
+    });
+    expect(guide).toHaveTextContent('Player 1: move 3 or more spaces');
+    expect(guide).toHaveTextContent('straight line');
+    fireEvent.click(screen.getByTestId('board-controls-button'));
+    expect(screen.getByTestId('board-controls-basic-section')).toHaveTextContent(
+      'Move marks are off. Press where you want to land'
+    );
+    fireEvent.click(screen.getByTestId('board-controls-close-button'));
+    await tap(1);
+    expect(guide).toHaveTextContent('That stack cannot land there');
+    expect(guide).not.toHaveTextContent('marked space');
+    expect(game.engine().getGameState().moveHistory).toHaveLength(1);
+    await tap(3);
+    expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+      type: 'move_stack',
+      to: { x: 3, y: 0 },
+    });
+    expect(marks).not.toBeChecked();
   });
 
   it('records the same forced first jump as a manual jump after Undo', async () => {
@@ -1469,6 +1836,34 @@ describe('sandbox choice lifetime across game boundaries', () => {
       serializeGameNotation({ boardType: 'square8', numPlayers: 2, moves });
     expect(notation(automatic.moveHistory)).toBe(notation(manual.moveHistory));
     expect(fingerprintGameState(automatic)).toBe(fingerprintGameState(manual));
+  });
+
+  it('keeps the marker cost visible when a move becomes an optional jump and after Undo', async () => {
+    const game = setup(2, true);
+    jest.useFakeTimers();
+    const tap = async (x: number) => {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, 0));
+      });
+    };
+    await tap(4);
+    await tap(3);
+    await tap(0);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '2', pressed: false }));
+    });
+    const warning = 'Landing on a marker costs your top ring.';
+    const guide = () => screen.getByTestId('turn-guide');
+    expect(guide()).toHaveTextContent(warning);
+    await tap(2);
+    await screen.findByRole('heading', { name: 'You can jump a stack' }, { timeout: 3000 });
+    expect(guide()).toHaveTextContent(warning);
+    await tap(4);
+    expect(game.engine().getGameState().currentPlayer).toBe(1);
+    expect(guide()).not.toHaveTextContent(warning);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await screen.findByRole('heading', { name: 'You can jump a stack' }, { timeout: 3000 });
+    expect(guide()).toHaveTextContent(warning);
   });
 
   it('starts a forced jump after placing on an occupied stack', async () => {
@@ -1501,7 +1896,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
     state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
     jest.useFakeTimers();
     await game.restore(false, state);
-    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.leaves)
+    ).toEqual([undefined, 'top']);
     await waitForLanding();
     expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
@@ -1582,7 +1982,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
     state.rulesOptions = { ...state.rulesOptions, leaveRing: 'either' };
     jest.useFakeTimers();
     await game.restore(false, state);
-    expect(game.engine().getValidMoves(1).map((m) => m.leaves)).toEqual([undefined, 'top']);
+    expect(
+      game
+        .engine()
+        .getValidMoves(1)
+        .map((m) => m.leaves)
+    ).toEqual([undefined, 'top']);
     await waitForLanding();
     expect(game.engine().getGameState().moveHistory).toHaveLength(0);
   });
@@ -1634,11 +2039,12 @@ describe('sandbox choice lifetime across game boundaries', () => {
       await game.restore(false, oneLanding(game));
       expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
       await waitForLanding();
-      expect(game.engine().getGameState().moveHistory.map((m) => m.type)).toEqual([
-        'move_stack',
-        'no_line_action',
-        'no_territory_action',
-      ]);
+      expect(
+        game
+          .engine()
+          .getGameState()
+          .moveHistory.map((m) => m.type)
+      ).toEqual(['move_stack', 'no_line_action', 'no_territory_action']);
       const automatic = record();
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
       await waitForLanding();
@@ -1654,6 +2060,156 @@ describe('sandbox choice lifetime across game boundaries', () => {
       jest.useRealTimers();
     }
   });
+
+  it('drops the placement warning after picking a stack on the next practice turn', async () => {
+    const game = setup(2, true);
+    const tap = async (x: number, y: number) => {
+      await act(async () => {
+        fireEvent.click(getSquareCell(x, y));
+      });
+    };
+    await tap(1, 0);
+    await tap(1, 2);
+    await tap(6, 7);
+    await tap(6, 5);
+    const history = () => game.engine().getGameState().moveHistory;
+    const steps = history().length;
+    expect(game.engine().getGameState().currentPlayer).toBe(1);
+
+    // A marker cannot take a new placement but is a legal landing.
+    await tap(1, 0);
+    expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot place');
+    await tap(1, 2);
+    expect(screen.getByTestId('turn-guide')).toHaveTextContent('Now move 1 or more spaces');
+    expect(game.engine().getValidLandingPositionsForCurrentPlayer({ x: 1, y: 2 })).toContainEqual({
+      x: 1,
+      y: 0,
+    });
+    expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+    expect(getSquareCell(1, 0)).not.toHaveClass('invalid-move-shake');
+    expect(history()).toHaveLength(steps);
+
+    await tap(1, 3);
+    expect(history().slice(steps, steps + 2)).toMatchObject([
+      { type: 'skip_placement' },
+      { type: 'move_stack', from: { x: 1, y: 2 }, to: { x: 1, y: 3 } },
+    ]);
+  });
+
+  it('clears a missed landing only when the placed count actually changes', async () => {
+    const game = setup(2, true);
+    jest.useFakeTimers();
+    try {
+      const click = async (target: HTMLElement) => {
+        await act(async () => {
+          fireEvent.click(target);
+        });
+      };
+      await click(getSquareCell(0, 0));
+      const choose = (name: string) =>
+        click(
+          within(screen.getByRole('group', { name: 'Rings to place' })).getByRole('button', {
+            name,
+          })
+        );
+      await choose('3');
+      await click(getSquareCell(1, 0));
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      expect(getSquareCell(1, 0)).toHaveClass('invalid-move-shake');
+      await choose('3');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      jest.spyOn(game.engine(), 'changePlacementCount').mockResolvedValueOnce(false);
+      await choose('1');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+
+      await choose('1');
+      expect(game.engine().getGameState().moveHistory).toMatchObject([
+        { type: 'place_ring', placementCount: 1 },
+      ]);
+      expect(screen.queryByTestId('invalid-move-reason')).toBeNull();
+      expect(getSquareCell(1, 0)).not.toHaveClass('invalid-move-shake');
+      expect(getSquareCell(1, 0)).toHaveClass('valid-move-cell');
+      await click(getSquareCell(1, 0));
+      expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+        type: 'move_stack',
+        to: { x: 1, y: 0 },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([
+    { existing: false, blocked: true, title: 'Player 1: jump over h8 ←' },
+    { existing: false, blocked: false, title: 'Player 1: move 1 or more spaces' },
+    { existing: true, blocked: true, title: 'Jump over h8 ←' },
+    { existing: true, blocked: false, title: 'Now move 1 or more spaces' },
+  ])(
+    'explains a jump across joined sides (existing stack $existing, other way blocked $blocked)',
+    async ({ existing, blocked, title }) => {
+      const game = setup(2, true);
+      const state = game.engine().getGameState();
+      state.rulesOptions = { ...state.rulesOptions, boardEdges: 'joined' };
+      state.board.edges = 'joined';
+      addStack(state.board, { x: 7, y: 0 }, 2);
+      state.players[1].ringsInHand--;
+      if (existing) {
+        addStack(state.board, { x: 0, y: 0 }, 1);
+        state.players[0].ringsInHand--;
+      }
+      // From a8, left over h8 is a jump. Right reaches the same squares unless b8 is closed.
+      const walls = ['7,7', '0,7', '1,7', '7,1', '0,1', '1,1'];
+      if (blocked) walls.push('1,0');
+      for (const key of walls) state.board.collapsedSpaces.set(key, 2);
+      state.players[1].territorySpaces = walls.length;
+      await game.restore(false, state);
+      await act(async () => {
+        fireEvent.click(getSquareCell(0, 0));
+      });
+      const moves = game.engine().getValidMoves(1);
+      if (existing) {
+        expect(game.engine().getGameState().currentPhase).toBe('ring_placement');
+        expect(moves.some((move) => move.type === 'skip_placement')).toBe(true);
+      } else {
+        const toG8 = moves.filter(({ to }) => to.x === 6 && to.y === 0);
+        expect(toG8).toContainEqual(
+          expect.objectContaining({
+            type: 'overtaking_capture',
+            captureTarget: { x: 7, y: 0 },
+            direction: { x: -1, y: 0 },
+          })
+        );
+        expect(toG8.some((move) => move.type === 'move_stack')).toBe(!blocked);
+      }
+      const guide = screen.getByTestId('turn-guide');
+      expect(within(guide).getByRole('heading')).toHaveAccessibleName(title);
+      if (existing)
+        expect(guide).toHaveTextContent('To add a ring instead, press the stack again.');
+      if (!blocked) expect(guide).toHaveTextContent('Jumping over a stack takes its top ring.');
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      const lesson = screen.getByRole('dialog', {
+        name: blocked ? 'Jumping a stack' : 'Moving a stack',
+      });
+      fireEvent.click(within(lesson).getByRole('button', { name: 'Close' }));
+      await act(async () => {
+        fireEvent.click(getSquareCell(6, 0));
+      });
+      if (!blocked) {
+        const choice = screen.getByRole('dialog', { name: 'Which way?' });
+        await act(async () => {
+          fireEvent.click(within(choice).getByRole('button', { name: /^Go left, over the edge/ }));
+        });
+      }
+      expect(game.engine().getGameState().moveHistory[0].type).toBe(
+        existing ? 'skip_placement' : 'place_ring'
+      );
+      expect(game.engine().getGameState().moveHistory[1]).toMatchObject({
+        type: 'overtaking_capture',
+        to: { x: 6, y: 0 },
+        direction: { x: -1, y: 0 },
+      });
+    }
+  );
 
   it('waits for the ring choice even when all three moves land on the same square', async () => {
     const game = setup(2, true);
@@ -1681,8 +2237,15 @@ describe('sandbox choice lifetime across game boundaries', () => {
     await waitForLanding();
     expect(engine.getGameState().moveHistory).toHaveLength(0);
     fireEvent.click(getSquareCell(0, 0));
-    fireEvent.contextMenu(getSquareCell(0, 0));
-    fireEvent.contextMenu(getSquareCell(0, 0));
+    for (const end of ['top', 'bottom']) {
+      fireEvent.contextMenu(getSquareCell(0, 0));
+      expect(screen.getByTestId('turn-guide')).toHaveTextContent(`leaves its ${end} ring`);
+      fireEvent.click(screen.getByTestId('turn-guide-help'));
+      const lesson = screen.getByRole('dialog', { name: 'Moving a stack' });
+      expect(lesson).toHaveTextContent('top or bottom ring instead of a marker');
+      expect(lesson).not.toHaveTextContent('You leave a marker behind.');
+      fireEvent.click(within(lesson).getByRole('button', { name: 'Close' }));
+    }
     await waitForLanding();
     expect(engine.getGameState().moveHistory).toHaveLength(0);
     await act(async () => {
@@ -1694,27 +2257,58 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(after.board.stacks.get('2,0')?.rings).toEqual([1]);
   });
 
-  it('keeps the landing manual while a different ring count is possible', async () => {
-    const game = setup(2, true);
-    const position = game.engine().getGameState();
-    for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
-    position.players[1].territorySpaces = 3;
-    await game.restore(false, position);
-    jest.useFakeTimers();
-    try {
-      for (let count = 1; count <= 2; count++) {
+  it.each(['two clicks', 'double click', 'count dialog'])(
+    'keeps the landing manual while a different ring count is possible after %s',
+    async (method) => {
+      const game = setup(2, true);
+      const position = game.engine().getGameState();
+      for (const key of ['0,1', '1,1', '3,0']) position.board.collapsedSpaces.set(key, 2);
+      position.players[1].territorySpaces = 3;
+      await game.restore(false, position);
+      jest.useFakeTimers();
+      try {
+        if (method === 'double click') {
+          await act(async () => {
+            fireEvent.doubleClick(getSquareCell(0, 0));
+          });
+        } else if (method === 'count dialog') {
+          fireEvent.contextMenu(getSquareCell(0, 0));
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Place' }));
+          });
+        } else {
+          for (let count = 1; count <= 2; count++) {
+            await act(async () => {
+              fireEvent.click(getSquareCell(0, 0));
+            });
+          }
+        }
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 2 },
+        ]);
+        expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
+        await waitForLanding();
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 2 },
+        ]);
+        expect(game.engine().getPlacementChoice()?.counts).toEqual([1, 2]);
+        const group = screen.getByRole('group', { name: 'Rings to place' });
+        expect(within(group).getByRole('button', { name: '2' })).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
         await act(async () => {
-          fireEvent.click(getSquareCell(0, 0));
+          fireEvent.click(within(group).getByRole('button', { name: '1' }));
         });
+        expect(game.engine().getGameState().moveHistory).toMatchObject([
+          { type: 'place_ring', placementCount: 1 },
+        ]);
+        expect(game.engine().getGameState().board.stacks.get('0,0')?.rings).toEqual([1]);
+      } finally {
+        jest.useRealTimers();
       }
-      expect(game.engine().getPlacementChoice()?.counts).toEqual([1, 2]);
-      expect(game.engine().getValidMoves(1)).toMatchObject([{ type: 'move_stack' }]);
-      await waitForLanding();
-      expect(game.engine().getGameState().moveHistory).toMatchObject([{ type: 'place_ring' }]);
-    } finally {
-      jest.useRealTimers();
     }
-  });
+  );
 
   it('finishes a saved blocked turn with the requested cap and an explicit history', async () => {
     const game = setup(2, true);
@@ -1799,10 +2393,10 @@ describe('sandbox choice lifetime across game boundaries', () => {
     const game = setup();
     act(() => game.actions().resetToSetup());
     jest.mocked(checkOpponents).mockResolvedValueOnce(null);
-    await game.visit('/sandbox?preset=learn-basics');
+    await game.visit('/sandbox?preset=sq8-1h-1ai');
     expect(game.state().sandboxEngine).toBeNull();
     expect(game.state().config.playerTypes.slice(0, 2)).toEqual(['human', 'ai']);
-    expect(game.state().sandboxMode).toBe('beginner');
+    expect(game.state().sandboxMode).toBe('debug');
   });
 
   it.each([false, true])(
@@ -1888,20 +2482,8 @@ describe('sandbox choice lifetime across game boundaries', () => {
         game.changeSetup();
         fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
       } else {
-        jest.useFakeTimers();
-        try {
-          act(() => {
-            expect(first.forfeitOnTime(first.getGameState().currentPlayer)).toBe(true);
-            game.state().setSandboxStateVersion((v) => v + 1);
-          });
-          // Finish any board animation before using the result dialog.
-          await screen.findByTestId('victory-modal', {}, { timeout: 6000 });
-        } finally {
-          jest.useRealTimers();
-        }
-        const again = within(screen.getByTestId('victory-modal')).getByRole('button', {
-          name: 'Play again',
-        });
+        const result = await game.finishOnTime(first);
+        const again = result.getByRole('button', { name: 'Play again' });
         await act(async () => {
           fireEvent.click(again);
         });

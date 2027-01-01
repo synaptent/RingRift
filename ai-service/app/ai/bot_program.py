@@ -45,9 +45,9 @@ _BOTS = Path(__file__).resolve().parent / "native" / "bots"  # built by native/b
 _BOARD = {BoardType.SQUARE8: ("s8", 48), BoardType.HEX8: ("h4", 60)}  # name in the programs, points to win
 # Numbers of the styles in styles.cpp: balanced, low risk, builder, breaker, camper, lander.
 STYLES = (0, 1, 5, 6, 12, 14)
-BOTS, BOARDS = ("tree", "greedy", "styles"), frozenset(_BOARD)
-# The tree program: 30,000 trial games a turn, or the best whole turn by its judgement alone.
-_TREE_SETTINGS = {"tree": "w30000,0.3,2,8,4", "greedy": "h100"}
+BOTS, BOARDS = ("tree", "tree_8", "tree_4", "greedy", "styles"), frozenset(_BOARD)
+# The tree program: 30,000, 8 or 4 trial games a turn, or the best whole turn by its judgement alone.
+_TREE_SETTINGS = {"tree": "w30000,0.3,2,8,4", "tree_8": "w8,0.3,2,8,4", "tree_4": "w4,0.3,2,8,4", "greedy": "h100"}
 _MOST_TRIES = 5000  # positions looked at while the steps of one turn are looked up
 
 
@@ -144,6 +144,15 @@ def bot_player(name: str, player_number: int, config: AIConfig, state: GameState
     return BotProgramAI(player_number, config, command=command, rules=rules, cwd=str(_BOTS))
 
 
+def takes_turn(tier: LadderTierConfig, state: GameState) -> bool:
+    """Whether the whole-turn player of a level plays this turn. All steps of a turn, and a repeated request, get the same answer."""
+    if tier.whole_turn_share >= 1:
+        return True
+    others = (m for m in reversed(state.move_history) if m.player != state.current_player)
+    last = next(others, None)  # the step before this turn
+    return zlib.crc32(f"{state.id}|{last and last.move_number}|{last and last.id}".encode()) % 1000 < 1000 * tier.whole_turn_share
+
+
 def level_player(tier: LadderTierConfig, player_number: int, state: GameState) -> TurnRaceAI | None:
     """The whole-turn player of a level: its bot program or its search. None where the program knows no such board."""
     config = AIConfig(difficulty=tier.difficulty, think_time=tier.whole_turn_ms, randomness=0.0, num_players=2)
@@ -205,6 +214,9 @@ class _Turn:
         self.board = _sorted_cells(board)
         self.steps = [step.split() for step in steps.split(" ; ")]
         self.tries = 0
+        self.stacks = [part.split(":") for part in self.board[0].split(",") if ":" in part]
+        self.land = [set(cells.split(",")) for cells in self.board[3:5]]
+        self.dead: set[tuple] = set()  # positions, with the steps still to come, that lead nowhere
 
     def plan(self) -> list[tuple[tuple, tuple]] | None:
         placed = self.state.current_phase != GamePhase.RING_PLACEMENT and self.steps[0] == ["skip"]
@@ -226,6 +238,9 @@ class _Turn:
             return plan if self._ends_here(state) else None
         check_search_cancelled()
         here = (state.id, state.board.type, position(_encode(state)))
+        # Claims can be made in many orders that meet in the same positions, and land taken is never given back.
+        if (i, here) in self.dead or (self.winner is None and not self._can_still_fit(state)):
+            return None
         for move in _moves_for(state):
             used = self._uses(move, self.steps[i] if i < len(self.steps) else [])
             if used is None:
@@ -234,7 +249,23 @@ class _Turn:
             found = self._from(GameEngine.apply_move(state, move), i + used, [*plan, step])
             if found is not None:
                 return found
+        self.dead.add((i, here))
         return None
+
+    def _can_still_fit(self, state: GameState) -> bool:
+        """Land taken so far must be land in the answer; after the movement, stacks only lose rings (a recovery takes a buried one)."""
+        kind, stacks = state.board.type, state.board.stacks
+
+        def name(key: str) -> str:
+            return _cell(kind, *map(int, key.split(",")[:2]))
+
+        if any(name(key) not in self.land[owner - 1] for key, owner in state.board.collapsed_spaces.items()):
+            return False
+        if state.current_phase not in (GamePhase.LINE_PROCESSING, GamePhase.TERRITORY_PROCESSING):
+            return True
+        now = {name(key): iter("".join(map(str, stack.rings))) for key, stack in stacks.items()}
+        # ``in`` moves the iterator on: the answer's rings must be there in the same order.
+        return all(cell in now and all(ring in now[cell] for ring in rings) for cell, rings in self.stacks)
 
     def _uses(self, move: Move, step: list[str]) -> int | None:
         """How many steps of the answer this move plays (0 for choices it does not name), or None if it does not fit."""

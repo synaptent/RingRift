@@ -43,6 +43,7 @@ from typing import Any
 import numpy as np
 
 from app.utils.checksum_utils import compute_string_checksum
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +187,7 @@ class DatabasePoller:
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get database connection."""
-        conn = sqlite3.connect(str(self.db_path))
+        conn = open_readonly_sqlite(self.db_path, recover_hot_journal=True)
         conn.row_factory = sqlite3.Row
         return conn
 

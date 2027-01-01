@@ -39,6 +39,7 @@ from typing import Dict, List, Optional, Set, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.coordination.pulled_databases import PulledDatabaseError, fold_wal_in, has_unsaved_games
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -366,7 +367,7 @@ def aggregate_database(
         return stats
 
     try:
-        input_conn = sqlite3.connect(str(input_path))
+        input_conn = open_readonly_sqlite(input_path, recover_hot_journal=True)
         input_conn.row_factory = sqlite3.Row
     except sqlite3.Error as e:
         logger.warning(f"Could not open {input_path}: {e}")
@@ -611,7 +612,7 @@ def main():
                 logger.warning(f"{db} is empty")
                 continue
             try:
-                with contextlib.closing(sqlite3.connect(str(db))) as conn:
+                with contextlib.closing(open_readonly_sqlite(db, recover_hot_journal=True)) as conn:
                     games = get_game_count(conn)
                     moves = get_move_count(conn)
                 logger.info(f"  {db.name}: {games} games, {moves} moves")

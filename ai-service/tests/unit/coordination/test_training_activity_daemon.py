@@ -378,29 +378,19 @@ class TestEventEmission:
         assert mock_emit.call_count == 2
 
     @pytest.mark.asyncio
-    async def test_emit_training_started_import_error(self):
-        """Test handling when emit function not available."""
+    async def test_emit_training_started_import_error(self, caplog):
+        """When data_events cannot be imported, _emit_training_started logs debug without raising."""
+        import logging
+
         daemon = TrainingActivityDaemon()
 
-        # Mock the entire import to fail
-        with patch.object(
-            daemon, "_emit_training_started",
-            side_effect=Exception("Import failed")
+        with (
+            caplog.at_level(logging.DEBUG, logger="app.coordination.training_activity_daemon"),
+            patch.dict("sys.modules", {"app.distributed.data_events": None}),
         ):
-            # When _emit_training_started fails, it should be caught
-            pass  # The actual error would be caught inside the method
+            await daemon._emit_training_started({"node-1"})
 
-        # Alternative: verify error handling by calling with mock that raises
-        original_emit = daemon._emit_training_started
-        async def failing_emit(nodes):
-            # Simulate the inner try/except
-            try:
-                raise ImportError("Module not found")
-            except Exception:
-                pass  # Should be caught internally
-
-        # Call directly - should not raise
-        await daemon._emit_training_started({"node-1"})
+        assert any("Failed to emit training started" in rec.message for rec in caplog.records)
 
 
 # =============================================================================

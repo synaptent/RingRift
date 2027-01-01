@@ -28,7 +28,11 @@ import json
 import socket
 import urllib.request
 import warnings
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import (
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeoutError,
+    as_completed,
+)
 from pathlib import Path
 from typing import Any
 
@@ -82,9 +86,9 @@ def load_hosts_config() -> dict[str, Any]:
         return {}
 
     try:
-        with open(config_path) as f:
+        with open(config_path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
-    except (OSError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
 
     return data if isinstance(data, dict) else {}
@@ -176,7 +180,8 @@ def check_http_endpoint(ip: str, port: int, path: str = "/status", timeout: int 
         for name, value in data_server_headers(url).items():
             request.add_unredirected_header(name, value)
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode())
+            data = json.loads(response.read().decode("utf-8"))
+            return data if isinstance(data, dict) else None
     except (OSError, ValueError, TimeoutError):
         return None
 
@@ -203,15 +208,22 @@ def discover_reachable_nodes(port: int = ELO_SYNC_PORT, timeout: int = 5) -> lis
             return (node, status)
         return None
 
-    with ThreadPoolExecutor(max_workers=20) as executor:
+    executor = ThreadPoolExecutor(max_workers=20)
+    timed_out = False
+    try:
         futures = {executor.submit(check_node, n): n for n in nodes}
-        for future in as_completed(futures, timeout=timeout + 10):
-            try:
-                result = future.result()
-                if result:
-                    reachable.append(result)
-            except (OSError, TimeoutError, ValueError):
-                pass
+        try:
+            for future in as_completed(futures, timeout=timeout + 10):
+                try:
+                    result = future.result()
+                    if result:
+                        reachable.append(result)
+                except (OSError, TimeoutError, FuturesTimeoutError, ValueError):
+                    pass
+        except (TimeoutError, FuturesTimeoutError):
+            timed_out = True
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     return reachable
 

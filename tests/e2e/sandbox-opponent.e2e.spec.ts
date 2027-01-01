@@ -91,14 +91,37 @@ test('a direct AI preset asks exactly once and starts only after consent', async
   await page.addInitScript(() =>
     localStorage.setItem('ringrift_onboarding', JSON.stringify({ hasSeenWelcome: true }))
   );
+  await page.setViewportSize({ width: 568, height: 320 });
   let checks = 0;
-  await page.route('**/sandbox/ai/ladder/health*', (route) => {
-    if (isCheck(route)) checks++;
+  await page.route('**/sandbox/ai/ladder/health*', async (route) => {
+    if (isCheck(route)) {
+      checks++;
+      // Enlarge text before the failed check opens the prompt.
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+    }
     return route.fulfill({ status: 503, json: { error: 'Unavailable' } });
   });
   await page.goto('/sandbox?preset=sq8-1h-1ai');
   const choose = page.getByRole('dialog', { name: 'Choose your opponent' });
   await expect(choose).toBeVisible();
+  await expect(choose.getByRole('heading')).toBeInViewport({ ratio: 1 });
+  for (const button of await choose.getByRole('button').all()) {
+    expect(await button.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  // Returning to normal text keeps the original title and one row of choices.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '100%';
+  });
+  await expect(choose.getByRole('heading')).toHaveCSS('font-size', '24px');
+  const tops = await choose
+    .getByRole('button')
+    .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
+  expect(new Set(tops).size).toBe(1);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
   await expect(page.getByTestId('board-view')).toHaveCount(0);
   await choose.getByRole('button', { name: 'Play a weaker opponent' }).click();
   await expect(page.getByTestId('board-view')).toBeVisible();

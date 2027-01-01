@@ -245,10 +245,13 @@ def list_heartbeat_keys(s3_prefix: str) -> list[str]:
                 print(f"ERROR: aws s3 ls failed: {detail}", file=sys.stderr)
                 return []
             payload = json.loads(fallback.stdout or "{}")
+            contents = payload.get("Contents") if isinstance(payload, dict) else None
+            if not isinstance(contents, list):
+                return []
             return [
                 PurePosixPath(item["Key"]).name
-                for item in payload.get("Contents", [])
-                if item.get("Key", "").endswith(".json")
+                for item in contents
+                if isinstance(item, dict) and str(item.get("Key", "")).endswith(".json")
             ]
         keys = []
         for line in result.stdout.strip().splitlines():
@@ -257,8 +260,11 @@ def list_heartbeat_keys(s3_prefix: str) -> list[str]:
             if parts and parts[-1].endswith(".json"):
                 keys.append(parts[-1])
         return keys
-    except (subprocess.TimeoutExpired, ValueError):
+    except subprocess.TimeoutExpired:
         print("ERROR: aws s3 ls timed out.", file=sys.stderr)
+        return []
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: aws s3 ls failed: {exc}", file=sys.stderr)
         return []
 
 
@@ -276,8 +282,9 @@ def fetch_heartbeat(s3_prefix: str, key: str) -> dict[str, Any] | None:
         )
         if result.returncode != 0:
             return None
-        return json.loads(result.stdout)
-    except (subprocess.TimeoutExpired, json.JSONDecodeError):
+        payload = json.loads(result.stdout)
+        return payload if isinstance(payload, dict) else None
+    except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError):
         return None
 
 

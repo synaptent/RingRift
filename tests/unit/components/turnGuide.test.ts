@@ -1,6 +1,7 @@
 import {
   areasOnOffer,
   describeChain,
+  describeJumps,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
@@ -14,6 +15,7 @@ import type {
   Position,
   RingStack,
 } from '../../../src/shared/types/game';
+import { addMarker, createTestGameState, createTestMove } from '../../utils/fixtures';
 
 const base: TurnGuideInput = {
   phase: 'ring_placement',
@@ -31,6 +33,29 @@ const picked = {
 };
 
 describe('getTurnGuide', () => {
+  it('keeps the costs, distance and jump instructions with move marks off', () => {
+    const hidden = { ...base, showValidTargets: false };
+    const step = getTurnGuide({
+      ...hidden,
+      phase: 'movement',
+      picked: { ...picked, canJump: true, canLandOnMarker: true },
+    });
+    expect(step.title).toContain('2 or more');
+    expect(step.text).toContain('Landing on a marker costs your top ring.');
+    expect(step.text).toContain('Jumping over a stack takes its top ring.');
+    for (const guide of [
+      step,
+      getTurnGuide(hidden),
+      getTurnGuide({ ...hidden, canMoveNow: true }),
+      getTurnGuide({ ...hidden, phase: 'capture' }),
+      getTurnGuide({ ...hidden, phase: 'chain_capture', chain: { from: 'b3', over: ['b4'] } }),
+      getTurnGuide({ ...hidden, mustSlide: true, picked }),
+    ]) {
+      expect(guide.text).not.toMatch(/marked space/);
+    }
+    expect(getTurnGuide({ ...base, picked }).text).toBe('Press a marked space.');
+  });
+
   it('asks for a ring when there is nothing to move yet', () => {
     expect(getTurnGuide(base).title).toBe('Your turn: place a ring');
   });
@@ -49,6 +74,16 @@ describe('getTurnGuide', () => {
   it('names the player when several people share the screen', () => {
     const guide = getTurnGuide({ ...base, actor: { name: 'Player 2', kind: 'local' } });
     expect(guide.title).toBe('Player 2: place a ring');
+  });
+
+  it('names the player moving a stack when Undo can hand the screen back', () => {
+    const guide = getTurnGuide({
+      ...base,
+      actor: { name: 'Player 2', kind: 'local' },
+      phase: 'movement',
+      picked,
+    });
+    expect(guide.title).toBe('Player 2: move 2 or more spaces');
   });
 
   it('says how far the picked stack must move, and only the costs that apply', () => {
@@ -102,6 +137,40 @@ describe('getTurnGuide', () => {
     const choice = { type: 'capture_direction', options: [] } as unknown as PlayerChoice;
     expect(getTurnGuide({ ...base, phase: 'capture', choice }).topic).toBe('capturing');
     expect(getTurnGuide({ ...base, phase: 'chain_capture', choice }).topic).toBe('chain_capture');
+  });
+
+  it('warns only for the offered hex jump landings, including with move marks off', () => {
+    const state = createTestGameState({
+      boardType: 'hex8',
+      currentPhase: 'capture',
+      currentPlayer: 1,
+    });
+    const to = { x: 1, y: 0, z: -1 };
+    addMarker(state.board, { x: 1, y: 0 }, 1);
+    const move = createTestMove(1, { type: 'overtaking_capture', to }) as Move;
+    expect(describeJumps(state, [move]).jumpOnMarker).toBe(true);
+    expect(describeJumps(state, [{ ...move, player: 2 }]).jumpOnMarker).toBe(false);
+    expect(describeJumps(state, [{ ...move, type: 'skip_capture' }]).jumpOnMarker).toBe(false);
+    const offer = (landingPosition: Position) => {
+      const choice: PlayerChoice = {
+        id: 'jump',
+        gameId: state.id,
+        type: 'capture_direction',
+        playerNumber: 1,
+        prompt: 'Where?',
+        options: [{ targetPosition: { x: 0, y: 0, z: 0 }, landingPosition, capturedCapHeight: 1 }],
+      };
+      return getTurnGuide({
+        ...base,
+        phase: 'capture',
+        choice,
+        showValidTargets: false,
+        ...describeJumps(state, [move], choice),
+      }).text;
+    };
+    expect(offer(to)).toContain('Landing on a marker costs your top ring.');
+    expect(offer(to)).not.toContain('marked space');
+    expect(offer({ x: 2, y: 0, z: -2 })).not.toContain('costs');
   });
 
   it('names the stack that has to jump again and what it can jump', () => {
@@ -158,6 +227,81 @@ describe('describeLandings', () => {
       stacks: new Map(stacks.map((key) => [key, {}])),
       markers: new Map(markers.map((key) => [key, {}])),
     }) as unknown as Parameters<typeof describeLandings>[0];
+
+  it.each([
+    ['square8', { x: 0, y: 0 }, '1,0', { x: 2, y: 0 }, { x: 4, y: 0 }, 'b8 →'],
+    ['hex8', { x: -4, y: 0, z: 4 }, '-3,0,3', { x: -2, y: 0, z: 2 }, { x: -1, y: 0, z: 1 }, 'e8 ↘'],
+  ] as const)(
+    'teaches the jump when every landing crosses the same stack on %s',
+    (type, from, over, near, far, label) => {
+      const state = { ...board([over], [type === 'square8' ? '4,0' : '-1,0,1']), type };
+      const input = {
+        ...base,
+        phase: 'movement' as const,
+        picked: { height: 1, ...describeLandings(state, from, [near, far]) },
+      };
+      const guide = getTurnGuide(input);
+      expect(guide.title).toBe(`Jump over ${label}`);
+      expect(guide.topic).toBe('capturing');
+      expect(guide.text).toContain('Press a marked space beyond it');
+      const hidden = getTurnGuide({ ...input, showValidTargets: false });
+      expect(hidden.text).not.toContain('marked space');
+      expect(hidden.text).toContain('beyond it');
+      expect(hidden.text).toContain('Landing on a marker costs your top ring.');
+    }
+  );
+
+  it('keeps both directions, distance and placement choices for a stack that can only jump', () => {
+    const state = { ...board(['0,2', '2,0'], []), type: 'square8' as const };
+    const guide = getTurnGuide({
+      ...base,
+      picked: {
+        height: 3,
+        ...describeLandings(state, { x: 0, y: 0 }, [
+          { x: 0, y: 4 },
+          { x: 4, y: 0 },
+        ]),
+      },
+      canAddRing: true,
+      leaving: 'It leaves a marker.',
+      showValidTargets: false,
+    });
+    expect(guide.topic).toBe('capturing');
+    expect(guide.text).toContain('a6 ↓ or c8 →');
+    expect(guide.text).toContain('at least 3 spaces');
+    expect(guide.text).toContain('It leaves a marker.');
+    expect(guide.text).toContain('To add a ring instead');
+  });
+
+  it('points along the six visible hex rays when the pieces hide their labels', () => {
+    const from = { x: 0, y: 0, z: 0 };
+    const state = {
+      ...board(['0,1,-1', '1,0,-1', '1,-1,0', '0,-1,1', '-1,0,1', '-1,1,0'], []),
+      type: 'hex8' as const,
+    };
+    const options = describeLandings(state, from, [
+      { x: 0, y: 2, z: -2 },
+      { x: 2, y: 0, z: -2 },
+      { x: 2, y: -2, z: 0 },
+      { x: 0, y: -2, z: 2 },
+      { x: -2, y: 0, z: 2 },
+      { x: -2, y: 2, z: 0 },
+    ]);
+    expect(options.jumpOnlyOver).toEqual(['f5 →', 'e4 ↘', 'd4 ↙', 'd5 ←', 'e6 ↖', 'f6 ↗']);
+  });
+
+  it('does not infer a compulsory jump across joined edges or with no landings', () => {
+    const from = { x: 0, y: 0 };
+    const state = { ...board(['1,0'], []), type: 'square8' as const, edges: 'joined' as const };
+    for (const landings of [[], [{ x: 7, y: 0 }]]) {
+      const guide = getTurnGuide({
+        ...base,
+        phase: 'movement',
+        picked: { height: 1, ...describeLandings(state, from, landings) },
+      });
+      expect(guide.topic).toBe('stack_movement');
+    }
+  });
 
   it('notices a jump and a marker on a square board', () => {
     const from = { x: 0, y: 0 };

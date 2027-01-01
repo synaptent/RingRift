@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import suppress
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -403,19 +402,26 @@ class TestCheckDaemonHealth:
 
     @pytest.mark.asyncio
     async def test_unknown_daemon_type_returns_early(self, mock_manager):
-        """Test that unknown daemon types are skipped."""
+        """Test that unknown daemon types return early without querying manager or emitting alerts."""
         watchdog = DaemonWatchdog(manager=mock_manager)
-        # Should not raise, just return early
-        await watchdog._check_daemon_health("unknown_daemon_xyz")
+        with patch.object(watchdog, "_emit_alert", new_callable=AsyncMock) as mock_emit:
+            await watchdog._check_daemon_health("unknown_daemon_xyz")
+
+        mock_manager.get_daemon_info.assert_not_called()
+        mock_emit.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_unregistered_daemon_returns_early(self, mock_manager):
-        """Test that unregistered daemons are skipped."""
+        """Test that unregistered daemons skip restarts and alert emission."""
         mock_manager.get_daemon_info.return_value = None
         watchdog = DaemonWatchdog(manager=mock_manager)
 
-        await watchdog._check_daemon_health("auto_sync")
-        # Should not emit any alerts for unregistered daemon
+        with patch.object(watchdog, "_emit_alert", new_callable=AsyncMock) as mock_emit:
+            await watchdog._check_daemon_health("auto_sync")
+
+        mock_manager.get_daemon_info.assert_called_once()
+        mock_manager.restart_failed_daemon.assert_not_awaited()
+        mock_emit.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_detects_stuck_daemon(
@@ -551,18 +557,32 @@ class TestHealthCheckLoop:
 
     @pytest.mark.asyncio
     async def test_loop_handles_cancelled_error(self, mock_manager, fast_config):
-        """Test loop handles CancelledError gracefully by stopping."""
+        """Test loop catches CancelledError during sleep, emits stopped alert, and exits cleanly."""
+        in_sleep = asyncio.Event()
+        never = asyncio.Event()
+
+        async def _blocking_sleep(_seconds: float) -> None:
+            in_sleep.set()
+            await never.wait()
+
         mock_manager.get_status.return_value = {"daemons": {"auto_sync": {}}}
+        mock_manager.get_daemon_info.return_value = None
         watchdog = DaemonWatchdog(manager=mock_manager, config=fast_config)
-        watchdog._running = True  # Simulate started state
+        watchdog._running = True
 
-        task = asyncio.create_task(watchdog._health_check_loop())
-        await asyncio.sleep(0.05)  # Let it start
-        task.cancel()
+        with (
+            patch.object(watchdog, "_emit_alert", new_callable=AsyncMock) as mock_emit,
+            patch("app.coordination.daemon_watchdog.asyncio.sleep", side_effect=_blocking_sleep),
+        ):
+            task = asyncio.create_task(watchdog._health_check_loop())
+            await asyncio.wait_for(in_sleep.wait(), timeout=10.0)
+            task.cancel()
+            await asyncio.wait_for(task, timeout=10.0)
 
-        # The loop catches CancelledError, emits alert, and returns
-        with suppress(asyncio.CancelledError):
-            await task
+        assert task.done()
+        assert not task.cancelled()
+        emitted = [call.args[0] for call in mock_emit.call_args_list]
+        assert emitted == [WatchdogAlert.WATCHDOG_STARTED, WatchdogAlert.WATCHDOG_STOPPED]
 
 
 # =============================================================================
@@ -626,12 +646,17 @@ class TestStartStop:
 
     @pytest.mark.asyncio
     async def test_stop_not_running_returns_early(self, mock_manager, fast_config):
-        """Test stop returns early if not running."""
+        """Test stop returns early without cancelling task when not running."""
         watchdog = DaemonWatchdog(manager=mock_manager, config=fast_config)
+        mock_task = MagicMock()
+        watchdog._task = mock_task
         watchdog._running = False
 
-        # Should not raise
         await watchdog.stop()
+
+        mock_task.cancel.assert_not_called()
+        assert watchdog._task is mock_task
+        assert watchdog._running is False
 
 
 # =============================================================================

@@ -50,6 +50,7 @@ from app.db.replay_serialization import _unwrap_move_json
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameState, Move, MoveType, Position
 from app.training.generate_data import create_initial_state
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -267,108 +268,107 @@ def extract_games_from_db(
 
     Returns list of game dicts compatible with distill_game().
     """
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    with contextlib.closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
 
-    # Detect schema - different databases use different column names
-    cursor.execute("PRAGMA table_info(games)")
-    columns = {row['name'] for row in cursor.fetchall()}
-    moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
+        # Detect schema - different databases use different column names
+        cursor.execute("PRAGMA table_info(games)")
+        columns = {row['name'] for row in cursor.fetchall()}
+        moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
 
-    # Get completed games
-    board_type_str = board_type.value.lower()
-    query = f"""
-        SELECT game_id, winner, {moves_col} as move_count
-        FROM games
-        WHERE game_status = 'completed'
-          AND winner IS NOT NULL
-          AND board_type = ?
-          AND num_players = ?
-          AND {moves_col} >= ?
-        ORDER BY game_id
-    """
-    if max_games:
-        query += f" LIMIT {max_games}"
+        # Get completed games
+        board_type_str = board_type.value.lower()
+        query = f"""
+            SELECT game_id, winner, {moves_col} as move_count
+            FROM games
+            WHERE game_status = 'completed'
+              AND winner IS NOT NULL
+              AND board_type = ?
+              AND num_players = ?
+              AND {moves_col} >= ?
+            ORDER BY game_id
+        """
+        if max_games:
+            query += f" LIMIT {max_games}"
 
-    cursor.execute(query, (board_type_str, num_players, min_game_length))
-    game_rows = cursor.fetchall()
-    logger.info(f"Found {len(game_rows)} games in {db_path}")
+        cursor.execute(query, (board_type_str, num_players, min_game_length))
+        game_rows = cursor.fetchall()
+        logger.info(f"Found {len(game_rows)} games in {db_path}")
 
-    games = []
-    unreadable = []
-    for row in game_rows:
-        game_id = row['game_id']
-        winner = row['winner']
-        move_count = row['move_count'] or 0
+        games = []
+        unreadable = []
+        for row in game_rows:
+            game_id = row['game_id']
+            winner = row['winner']
+            move_count = row['move_count'] or 0
 
-        # Get initial state
-        cursor.execute(
-            "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
-            (game_id,)
-        )
-        initial_row = cursor.fetchone()
+            # Get initial state
+            cursor.execute(
+                "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
+                (game_id,)
+            )
+            initial_row = cursor.fetchone()
 
-        initial_state = None
-        if initial_row:
-            initial_json = initial_row['initial_state_json']
-            if initial_row['compressed']:
+            initial_state = None
+            if initial_row:
+                initial_json = initial_row['initial_state_json']
+                if initial_row['compressed']:
+                    try:
+                        if isinstance(initial_json, (bytes, bytearray)):
+                            initial_json = gzip.decompress(bytes(initial_json)).decode("utf-8")
+                        else:
+                            initial_json = gzip.decompress(str(initial_json).encode("utf-8")).decode("utf-8")
+                    except (OSError, ValueError):
+                        initial_json = None
+
+                if initial_json:
+                    with contextlib.suppress(json.JSONDecodeError):
+                        initial_state = json.loads(initial_json)
+
+            # Get moves - schema stores moves as JSON in move_json column
+            cursor.execute(
+                """SELECT move_number, move_type, player, move_json
+                   FROM game_moves
+                   WHERE game_id = ?
+                   ORDER BY move_number""",
+                (game_id,)
+            )
+            move_rows = cursor.fetchall()
+
+            moves = []
+            for mv in move_rows:
                 try:
-                    if isinstance(initial_json, (bytes, bytearray)):
-                        initial_json = gzip.decompress(bytes(initial_json)).decode("utf-8")
-                    else:
-                        initial_json = gzip.decompress(str(initial_json).encode("utf-8")).decode("utf-8")
-                except (OSError, ValueError):
-                    initial_json = None
+                    move_dict = json.loads(_unwrap_move_json(mv['move_json']))
+                except (ValueError, TypeError):
+                    move_dict = None
+                if not isinstance(move_dict, dict) or "type" not in move_dict:
+                    break
+                # Normalize keys for compatibility
+                if move_dict.get('captureTarget'):
+                    move_dict['capture_target'] = move_dict.pop('captureTarget')
+                moves.append(move_dict)
+            if len(moves) < len(move_rows) or not moves:
+                # Type and player alone don't say where a move was played, so leave the game out
+                unreadable.append(game_id)
+                continue
 
-            if initial_json:
-                with contextlib.suppress(json.JSONDecodeError):
-                    initial_state = json.loads(initial_json)
-
-        # Get moves - schema stores moves as JSON in move_json column
-        cursor.execute(
-            """SELECT move_number, move_type, player, move_json
-               FROM game_moves
-               WHERE game_id = ?
-               ORDER BY move_number""",
-            (game_id,)
-        )
-        move_rows = cursor.fetchall()
-
-        moves = []
-        for mv in move_rows:
-            try:
-                move_dict = json.loads(_unwrap_move_json(mv['move_json']))
-            except (ValueError, TypeError):
-                move_dict = None
-            if not isinstance(move_dict, dict) or "type" not in move_dict:
-                break
-            # Normalize keys for compatibility
-            if move_dict.get('captureTarget'):
-                move_dict['capture_target'] = move_dict.pop('captureTarget')
-            moves.append(move_dict)
-        if len(moves) < len(move_rows) or not moves:
-            # Type and player alone don't say where a move was played, so leave the game out
-            unreadable.append(game_id)
-            continue
-
-        game = {
-            "game_id": game_id,
-            "board_type": board_type_str,
-            "num_players": num_players,
-            "winner": winner,
-            "move_count": move_count,
-            "game_status": "completed",  # We only extract completed games
-            "moves": moves,
-            "initial_state": initial_state,
-        }
-        games.append(game)
+            game = {
+                "game_id": game_id,
+                "board_type": board_type_str,
+                "num_players": num_players,
+                "winner": winner,
+                "move_count": move_count,
+                "game_status": "completed",  # We only extract completed games
+                "moves": moves,
+                "initial_state": initial_state,
+            }
+            games.append(game)
 
     if unreadable:
         logger.warning(
             f"Left out {len(unreadable)} games from {db_path} whose moves can't be read, such as {unreadable[0]}"
         )
-    conn.close()
     return games
 
 

@@ -2,6 +2,17 @@ import { useCallback, useRef } from 'react';
 import { positionsEqual, type Position } from '../../shared/types/game';
 import type { SubmitMove } from './useGameActions';
 
+// The placement controls disappear on withdrawal. Return keyboard users to
+// the source cell while it is still marked as selected.
+export function returnPlacementFocus(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement) || target !== document.activeElement) return;
+  target
+    .closest('[data-placement-controls]')
+    ?.closest('main')
+    ?.querySelector<HTMLButtonElement>('button[data-x][data-y][aria-pressed="true"]')
+    ?.focus();
+}
+
 /** A browser double click fires click, click, dblclick before the server may reply. */
 export function usePlacementGesture(submitMove: SubmitMove) {
   const placementActions = useRef(0);

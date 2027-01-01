@@ -255,7 +255,7 @@ class TrainingTriggerDaemon(TrainingExecutorActionsMixin, HandlerBase):
         """
         try:
             self._state_db_path.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(self._state_db_path) as conn:
+            with contextlib.closing(sqlite3.connect(self._state_db_path)) as conn, conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS config_state (
                         config_key TEXT PRIMARY KEY,
@@ -304,7 +304,7 @@ class TrainingTriggerDaemon(TrainingExecutorActionsMixin, HandlerBase):
             return
 
         try:
-            with sqlite3.connect(self._state_db_path) as conn:
+            with contextlib.closing(sqlite3.connect(self._state_db_path)) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.execute("SELECT * FROM config_state")
                 for row in cursor.fetchall():
@@ -364,7 +364,7 @@ class TrainingTriggerDaemon(TrainingExecutorActionsMixin, HandlerBase):
 
         now = time.time()
         try:
-            with sqlite3.connect(self._state_db_path) as conn:
+            with contextlib.closing(sqlite3.connect(self._state_db_path)) as conn, conn:
                 for config_key, state in self._training_states.items():
                     # December 29, 2025: Include velocity fields in state persistence
                     conn.execute(

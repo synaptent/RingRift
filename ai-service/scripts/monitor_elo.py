@@ -12,10 +12,12 @@ import argparse
 import sqlite3
 import time
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 from app.config.thresholds import PRODUCTION_ELO_THRESHOLD
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Target Elo ratings from improvement plan
 TARGETS = {
@@ -41,27 +43,26 @@ def get_elo_data(db_path: Path) -> dict:
     if not db_path.exists():
         return {}
 
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    # Get best rating per config (canonical models only)
-    cursor.execute("""
-        SELECT
-            board_type || '_' || num_players || 'p' as config,
-            MAX(rating) as best_rating,
-            SUM(games_played) as total_games
-        FROM elo_ratings
-        WHERE participant_id LIKE 'canonical%' OR participant_id LIKE 'ringrift_best%'
-        GROUP BY board_type, num_players
-        ORDER BY best_rating DESC
-    """)
+        # Get best rating per config (canonical models only)
+        cursor.execute("""
+            SELECT
+                board_type || '_' || num_players || 'p' as config,
+                MAX(rating) as best_rating,
+                SUM(games_played) as total_games
+            FROM elo_ratings
+            WHERE participant_id LIKE 'canonical%' OR participant_id LIKE 'ringrift_best%'
+            GROUP BY board_type, num_players
+            ORDER BY best_rating DESC
+        """)
 
-    results = {}
-    for row in cursor.fetchall():
-        config, rating, games = row
-        results[config] = {"rating": rating or BASELINE, "games": games or 0}
+        results = {}
+        for row in cursor.fetchall():
+            config, rating, games = row
+            results[config] = {"rating": rating or BASELINE, "games": games or 0}
 
-    conn.close()
     return results
 
 
@@ -76,10 +77,10 @@ def get_game_counts(db_path: Path) -> dict:
     # Search for game databases
     for db_file in data_dir.rglob("*.db"):
         try:
-            conn = sqlite3.connect(db_file)
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM games WHERE outcome IS NOT NULL")
-            count = cursor.fetchone()[0]
+            with closing(open_readonly_sqlite(db_file, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM games WHERE outcome IS NOT NULL")
+                count = cursor.fetchone()[0]
 
             # Extract config from path
             parts = db_file.parts
@@ -89,7 +90,6 @@ def get_game_counts(db_path: Path) -> dict:
                         counts[part] = 0
                     counts[part] += count
                     break
-            conn.close()
         except (OSError, sqlite3.Error):
             continue
 

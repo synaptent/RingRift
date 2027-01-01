@@ -14,14 +14,15 @@ Usage:
 import argparse
 import asyncio
 import json
-import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from app.config.thresholds import PRODUCTION_ELO_THRESHOLD
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Targets from improvement plan
 ELO_TARGETS = {
@@ -60,25 +61,24 @@ def get_elo_data(db_path: Path) -> dict:
     if not db_path.exists():
         return {}
 
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    cursor.execute("""
-        SELECT
-            board_type || '_' || num_players || 'p' as config,
-            MAX(rating) as best_rating,
-            SUM(games_played) as total_games
-        FROM elo_ratings
-        WHERE participant_id LIKE 'canonical%' OR participant_id LIKE 'ringrift_best%'
-        GROUP BY board_type, num_players
-    """)
+        cursor.execute("""
+            SELECT
+                board_type || '_' || num_players || 'p' as config,
+                MAX(rating) as best_rating,
+                SUM(games_played) as total_games
+            FROM elo_ratings
+            WHERE participant_id LIKE 'canonical%' OR participant_id LIKE 'ringrift_best%'
+            GROUP BY board_type, num_players
+        """)
 
-    results = {}
-    for row in cursor.fetchall():
-        config, rating, games = row
-        results[config] = {"rating": rating or 1500, "games": games or 0}
+        results = {}
+        for row in cursor.fetchall():
+            config, rating, games = row
+            results[config] = {"rating": rating or 1500, "games": games or 0}
 
-    conn.close()
     return results
 
 
@@ -87,31 +87,30 @@ def get_elo_history(db_path: Path, days: int = 7) -> dict:
     if not db_path.exists():
         return {}
 
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-
     cutoff = (datetime.now() - timedelta(days=days)).timestamp()
 
-    cursor.execute("""
-        SELECT
-            board_type || '_' || num_players || 'p' as config,
-            rating,
-            games_played,
-            last_update
-        FROM elo_ratings
-        WHERE (participant_id LIKE 'canonical%' OR participant_id LIKE 'ringrift_best%')
-          AND last_update < ?
-        ORDER BY last_update DESC
-    """, (cutoff,))
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    # Get earliest rating per config within window
-    results = {}
-    for row in cursor.fetchall():
-        config, rating, games, updated = row
-        if config not in results:
-            results[config] = {"rating": rating or 1500, "games": games or 0}
+        cursor.execute("""
+            SELECT
+                board_type || '_' || num_players || 'p' as config,
+                rating,
+                games_played,
+                last_update
+            FROM elo_ratings
+            WHERE (participant_id LIKE 'canonical%' OR participant_id LIKE 'ringrift_best%')
+              AND last_update < ?
+            ORDER BY last_update DESC
+        """, (cutoff,))
 
-    conn.close()
+        # Get earliest rating per config within window
+        results = {}
+        for row in cursor.fetchall():
+            config, rating, games, _updated = row
+            if config not in results:
+                results[config] = {"rating": rating or 1500, "games": games or 0}
+
     return results
 
 

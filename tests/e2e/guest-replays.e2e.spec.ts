@@ -112,7 +112,54 @@ test('guest can reopen an offline save without uploading or exposing the sync qu
   await expect(page.getByText('The board before the first move.')).toBeVisible();
   await page.getByRole('button', { name: 'Step forward' }).click();
   await expect(page.getByText('Move 1 of 1')).toBeVisible();
-  await page.getByRole('button', { name: 'Back to saves' }).click();
+
+  // The collapsed score chart is the last tab stop. Moving back from it
+  // must leave the focused playback control visible below the review title.
+  await page.setViewportSize({ width: 640, height: 320 });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
+  const review = page.getByRole('dialog', { name: 'Game review' });
+  const notation = review.getByRole('button', { name: 'Export notation' });
+  await notation.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(review.locator('summary').filter({ hasText: 'over time' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  const speed = review.getByRole('button', { name: '5x', exact: true });
+  await expect(speed).toBeFocused();
+  expect(
+    await speed.evaluate(async (button) => {
+      // Chrome can still be scrolling to the control. Judge where it comes to rest.
+      let box = button.getBoundingClientRect();
+      for (let still = 0; still < 10;) {
+        await new Promise((next) => requestAnimationFrame(next));
+        const now = button.getBoundingClientRect();
+        still = now.top === box.top ? still + 1 : 0;
+        box = now;
+      }
+      return button.contains(
+        document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      );
+    })
+  ).toBe(true);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(notation).toBeFocused();
+
+  // Enlarging text used to put Back to saves beyond the right edge of the dialog.
+  await page.setViewportSize({ width: 320, height: 568 });
+  const back = review.getByRole('button', { name: 'Back to saves' });
+  await expect(back).toBeInViewport({ ratio: 1 });
+  expect(await review.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await notation.click();
+  await expect(review.getByRole('button', { name: 'Download .rgn' })).toBeVisible();
+  expect(await review.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await back.click();
+  await expect(saved.first()).toBeFocused();
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('font-size');
+  });
+  await page.setViewportSize({ width: 375, height: 812 });
   await saved.last().click();
   await expect(page.getByRole('alert').filter({ hasText: /recorded|incomplete/i })).toBeVisible();
   await page.keyboard.press('Escape');

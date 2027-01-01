@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.db.game_replay import GameReplayDB
 from app.db.parity_validator import compare_game_with_typescript
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def validate_database(
@@ -61,7 +62,7 @@ def validate_database(
     try:
         if not db_path.exists():  # connect() would create it
             raise FileNotFoundError("no such file")
-        with closing(sqlite3.connect(str(db_path))) as conn:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='games'").fetchone():
                 # Other databases are in the same folder, such as those of the job queue
                 print(f"  No games table in {db_path.name}")
@@ -82,32 +83,33 @@ def validate_database(
     # Validate each game
     start_time = time.time()
 
-    for i, game_id in enumerate(game_ids):
-        results["total_games_checked"] += 1
-        try:
-            divergence = compare_game_with_typescript(replay_db, db_path, game_id)
-        except Exception as e:  # noqa: BLE001 - reported, and fails the check
-            results["games_with_replay_errors"] += 1
-            results["games_not_compared"].append({"game_id": game_id, "reason": _describe(e)})
-        else:
-            if divergence:
-                results["games_with_semantic_divergence"] += 1
-                results["divergence_details"].append({
-                    "game_id": game_id,
-                    "diverged_at": divergence.diverged_at,
-                    "mismatch_kinds": divergence.mismatch_kinds,
-                })
+    with replay_db:
+        for i, game_id in enumerate(game_ids):
+            results["total_games_checked"] += 1
+            try:
+                divergence = compare_game_with_typescript(replay_db, db_path, game_id)
+            except Exception as e:  # noqa: BLE001 - reported, and fails the check
+                results["games_with_replay_errors"] += 1
+                results["games_not_compared"].append({"game_id": game_id, "reason": _describe(e)})
             else:
-                results["games_passed"] += 1
+                if divergence:
+                    results["games_with_semantic_divergence"] += 1
+                    results["divergence_details"].append({
+                        "game_id": game_id,
+                        "diverged_at": divergence.diverged_at,
+                        "mismatch_kinds": divergence.mismatch_kinds,
+                    })
+                else:
+                    results["games_passed"] += 1
 
-        # Progress update
-        if progress_every > 0 and (i + 1) % progress_every == 0:
-            elapsed = time.time() - start_time
-            rate = (i + 1) / elapsed if elapsed > 0 else 0
-            print(f"  Progress: {i + 1}/{len(game_ids)} games "
-                  f"({rate:.1f}/s, passed={results['games_passed']}, "
-                  f"failed={results['games_with_semantic_divergence']}, "
-                  f"not compared={results['games_with_replay_errors']})")
+            # Progress update
+            if progress_every > 0 and (i + 1) % progress_every == 0:
+                elapsed = time.time() - start_time
+                rate = (i + 1) / elapsed if elapsed > 0 else 0
+                print(f"  Progress: {i + 1}/{len(game_ids)} games "
+                      f"({rate:.1f}/s, passed={results['games_passed']}, "
+                      f"failed={results['games_with_semantic_divergence']}, "
+                      f"not compared={results['games_with_replay_errors']})")
 
     return results
 

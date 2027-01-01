@@ -20,6 +20,7 @@ import logging
 import math
 import re
 from collections.abc import Callable
+from contextlib import closing
 from typing import TYPE_CHECKING, Optional
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.swa_utils import SWALR, AveragedModel
 
 from ..models import BoardType, Position
+from ..utils.sqlite_utils import open_readonly_sqlite
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from .nnue_move_indices import (
     policy_move_indices,
@@ -1386,127 +1388,126 @@ def _process_game_batch(
     unreadable_games: dict[str, str] = {}
     engine = DefaultRulesEngine()
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
 
-    # Detect schema for move count column
-    cursor.execute("PRAGMA table_info(games)")
-    columns = {row['name'] for row in cursor.fetchall()}
-    moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
+        # Detect schema for move count column
+        cursor.execute("PRAGMA table_info(games)")
+        columns = {row['name'] for row in cursor.fetchall()}
+        moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
 
-    from ..training.training_rules import games_to_leave_out
+        from ..training.training_rules import games_to_leave_out
 
-    failing = games_to_leave_out(conn, game_ids, config_dict['allow_unchecked_games'])
-    unreadable_games.update(failing)
+        failing = games_to_leave_out(conn, game_ids, config_dict['allow_unchecked_games'])
+        unreadable_games.update(failing)
 
-    for game_id in game_ids:
-        if game_id in failing:
-            continue
-        try:
-            # Get game info including move count for length weighting
-            cursor.execute(
-                f"SELECT winner, {moves_col} as game_length FROM games WHERE game_id = ?",
-                (game_id,)
-            )
-            game_row = cursor.fetchone()
-            if not game_row:
+        for game_id in game_ids:
+            if game_id in failing:
                 continue
-            winner = game_row['winner']
-            game_length = game_row['game_length'] or 0
+            try:
+                # Get game info including move count for length weighting
+                cursor.execute(
+                    f"SELECT winner, {moves_col} as game_length FROM games WHERE game_id = ?",
+                    (game_id,)
+                )
+                game_row = cursor.fetchone()
+                if not game_row:
+                    continue
+                winner = game_row['winner']
+                game_length = game_row['game_length'] or 0
 
-            # Get initial state - try database first, fall back to creating from board_type
-            cursor.execute(
-                "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
-                (game_id,)
-            )
-            initial_row = cursor.fetchone()
+                # Get initial state - try database first, fall back to creating from board_type
+                cursor.execute(
+                    "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
+                    (game_id,)
+                )
+                initial_row = cursor.fetchone()
 
-            state = None
-            if initial_row:
-                initial_json = initial_row['initial_state_json']
-                if initial_row['compressed']:
+                state = None
+                if initial_row:
+                    initial_json = initial_row['initial_state_json']
+                    if initial_row['compressed']:
+                        try:
+                            if isinstance(initial_json, (bytes, bytearray)):
+                                initial_json = gzip.decompress(bytes(initial_json)).decode("utf-8")
+                            else:
+                                initial_json = gzip.decompress(str(initial_json).encode("utf-8")).decode("utf-8")
+                        except (OSError, UnicodeDecodeError, TypeError):
+                            # OSError: gzip decompression failed
+                            # UnicodeDecodeError: invalid UTF-8 data
+                            # TypeError: invalid data type for decompression
+                            initial_json = None
+
+                    if initial_json:
+                        try:
+                            state_dict = json.loads(initial_json)
+                            state = GameState(**state_dict)
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            # json.JSONDecodeError: invalid JSON
+                            # TypeError: invalid GameState construction
+                            # ValueError: invalid field values
+                            state = None
+
+                # Fall back to creating initial state from board_type
+                if state is None:
                     try:
-                        if isinstance(initial_json, (bytes, bytearray)):
-                            initial_json = gzip.decompress(bytes(initial_json)).decode("utf-8")
-                        else:
-                            initial_json = gzip.decompress(str(initial_json).encode("utf-8")).decode("utf-8")
-                    except (OSError, UnicodeDecodeError, TypeError):
-                        # OSError: gzip decompression failed
-                        # UnicodeDecodeError: invalid UTF-8 data
-                        # TypeError: invalid data type for decompression
-                        initial_json = None
+                        from ..training.initial_state import create_initial_state
+                        state = create_initial_state(board_type, config_dict.get('num_players', 2))
+                    except (ImportError, TypeError, ValueError):
+                        # ImportError: module not available
+                        # TypeError: invalid arguments
+                        # ValueError: invalid board type or num_players
+                        continue
 
-                if initial_json:
-                    try:
-                        state_dict = json.loads(initial_json)
-                        state = GameState(**state_dict)
-                    except (json.JSONDecodeError, TypeError, ValueError):
-                        # json.JSONDecodeError: invalid JSON
-                        # TypeError: invalid GameState construction
-                        # ValueError: invalid field values
-                        state = None
-
-            # Fall back to creating initial state from board_type
-            if state is None:
                 try:
-                    from ..training.initial_state import create_initial_state
-                    state = create_initial_state(board_type, config_dict.get('num_players', 2))
-                except (ImportError, TypeError, ValueError):
-                    # ImportError: module not available
-                    # TypeError: invalid arguments
-                    # ValueError: invalid board type or num_players
+                    move_rows, moves = read_numbered_moves(
+                        conn, game_id, game_length, allow_one_based=True
+                    )
+                except UnreadableMovesError as e:
+                    unreadable_games[game_id] = e.reason
                     continue
 
-            try:
-                move_rows, moves = read_numbered_moves(
-                    conn, game_id, game_length, allow_one_based=True
-                )
-            except UnreadableMovesError as e:
-                unreadable_games[game_id] = e.reason
+                # A rejected late action invalidates even the first sample.
+                game_samples = []
+                for move_row, played_move in zip(move_rows, moves, strict=True):
+                    move_number = move_row['move_number']
+
+                    sample = _database_sample(
+                        engine, state, played_move, move_row, config, board_size,
+                        game_id=game_id, winner=winner, game_length=game_length,
+                    )
+                    if sample is not None:
+                        visits = sample.mcts_visit_distribution
+                        game_samples.append({
+                            'features': sample.features.tolist(),
+                            'value': sample.value,
+                            'from_indices': sample.from_indices.tolist(),
+                            'to_indices': sample.to_indices.tolist(),
+                            'move_mask': sample.move_mask.tolist(),
+                            'target_move_idx': sample.target_move_idx,
+                            'player_number': sample.player_number,
+                            'game_id': game_id,
+                            'move_number': move_number,
+                            'sample_weight': sample.sample_weight,
+                            'mcts_visit_distribution': visits.tolist() if visits is not None else None,
+                        })
+
+                    # Advance state
+                    try:
+                        state = engine.apply_move(state, played_move)
+                    except _REPLAY_ERRORS as exc:
+                        unreadable_games[game_id] = f"move {move_number} can't be played: {exc}"
+                        break
+                else:
+                    samples.extend(game_samples)
+
+            except (TypeError, ValueError, AttributeError):
+                # TypeError: invalid database row types
+                # ValueError: invalid field values
+                # AttributeError: missing database fields
                 continue
 
-            # A rejected late action invalidates even the first sample.
-            game_samples = []
-            for move_row, played_move in zip(move_rows, moves, strict=True):
-                move_number = move_row['move_number']
-
-                sample = _database_sample(
-                    engine, state, played_move, move_row, config, board_size,
-                    game_id=game_id, winner=winner, game_length=game_length,
-                )
-                if sample is not None:
-                    visits = sample.mcts_visit_distribution
-                    game_samples.append({
-                        'features': sample.features.tolist(),
-                        'value': sample.value,
-                        'from_indices': sample.from_indices.tolist(),
-                        'to_indices': sample.to_indices.tolist(),
-                        'move_mask': sample.move_mask.tolist(),
-                        'target_move_idx': sample.target_move_idx,
-                        'player_number': sample.player_number,
-                        'game_id': game_id,
-                        'move_number': move_number,
-                        'sample_weight': sample.sample_weight,
-                        'mcts_visit_distribution': visits.tolist() if visits is not None else None,
-                    })
-
-                # Advance state
-                try:
-                    state = engine.apply_move(state, played_move)
-                except _REPLAY_ERRORS as exc:
-                    unreadable_games[game_id] = f"move {move_number} can't be played: {exc}"
-                    break
-            else:
-                samples.extend(game_samples)
-
-        except (TypeError, ValueError, AttributeError):
-            # TypeError: invalid database row types
-            # ValueError: invalid field values
-            # AttributeError: missing database fields
-            continue
-
-    conn.close()
     return samples, unreadable_games
 
 
@@ -2282,32 +2283,31 @@ class NNUEPolicyDataset(Dataset):
         import numpy as np
 
         # Get list of game IDs to process
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
 
-        # Detect schema
-        cursor.execute("PRAGMA table_info(games)")
-        columns = {row['name'] for row in cursor.fetchall()}
-        moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
+            # Detect schema
+            cursor.execute("PRAGMA table_info(games)")
+            columns = {row['name'] for row in cursor.fetchall()}
+            moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
 
-        board_type_str = self.config.board_type.value.lower()
-        query = f"""
-            SELECT game_id
-            FROM games
-            WHERE game_status = 'completed'
-              AND winner IS NOT NULL
-              AND board_type = ?
-              AND num_players = ?
-              AND {moves_col} >= ?
-        """
-        cursor.execute(query, (
-            board_type_str,
-            self.config.num_players,
-            self.config.min_game_length,
-        ))
-        game_ids = [row['game_id'] for row in cursor.fetchall()]
-        conn.close()
+            board_type_str = self.config.board_type.value.lower()
+            query = f"""
+                SELECT game_id
+                FROM games
+                WHERE game_status = 'completed'
+                  AND winner IS NOT NULL
+                  AND board_type = ?
+                  AND num_players = ?
+                  AND {moves_col} >= ?
+            """
+            cursor.execute(query, (
+                board_type_str,
+                self.config.num_players,
+                self.config.min_game_length,
+            ))
+            game_ids = [row['game_id'] for row in cursor.fetchall()]
 
         if not game_ids:
             return []
@@ -2449,132 +2449,130 @@ class NNUEPolicyDataset(Dataset):
             return state
 
         samples: list[NNUEPolicySample] = []
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
 
-        # Detect schema - different databases use different column names
-        cursor.execute("PRAGMA table_info(games)")
-        columns = {row['name'] for row in cursor.fetchall()}
-        moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
+            # Detect schema - different databases use different column names
+            cursor.execute("PRAGMA table_info(games)")
+            columns = {row['name'] for row in cursor.fetchall()}
+            moves_col = 'total_moves' if 'total_moves' in columns else 'move_count'
 
-        # Get completed games
-        board_type_str = self.config.board_type.value.lower()
-        query = f"""
-            SELECT game_id, winner, {moves_col} as moves
-            FROM games
-            WHERE game_status = 'completed'
-              AND winner IS NOT NULL
-              AND board_type = ?
-              AND num_players = ?
-              AND {moves_col} >= ?
-        """
-        cursor.execute(query, (
-            board_type_str,
-            self.config.num_players,
-            self.config.min_game_length,
-        ))
-        games = cursor.fetchall()
-        total_games = len(games)
+            # Get completed games
+            board_type_str = self.config.board_type.value.lower()
+            query = f"""
+                SELECT game_id, winner, {moves_col} as moves
+                FROM games
+                WHERE game_status = 'completed'
+                  AND winner IS NOT NULL
+                  AND board_type = ?
+                  AND num_players = ?
+                  AND {moves_col} >= ?
+            """
+            cursor.execute(query, (
+                board_type_str,
+                self.config.num_players,
+                self.config.min_game_length,
+            ))
+            games = cursor.fetchall()
+            total_games = len(games)
 
-        engine = DefaultRulesEngine()
-        marked = marked_games(conn)
+            engine = DefaultRulesEngine()
+            marked = marked_games(conn)
 
-        # Progress tracking
-        import time as _time
-        extraction_start = _time.time()
+            # Progress tracking
+            import time as _time
+            extraction_start = _time.time()
 
-        for game_idx, game_row in enumerate(games):
-            # Progress logging every 100 games
-            if game_idx > 0 and game_idx % 100 == 0:
-                elapsed = _time.time() - extraction_start
-                rate = game_idx / elapsed if elapsed > 0 else 0
-                eta = (total_games - game_idx) / rate if rate > 0 else 0
-                logger.info(f"  Extraction progress: {game_idx}/{total_games} games ({rate:.1f}/s, ETA: {eta:.0f}s, {len(samples)} samples)")
-            game_id = game_row['game_id']
-            if problem := training_problem(conn, game_id, marked, self.config.allow_unchecked_games):
-                self.unreadable_games[game_id] = problem
-                continue
-            winner = game_row['winner']
-            game_length = game_row['moves'] or 0
+            for game_idx, game_row in enumerate(games):
+                # Progress logging every 100 games
+                if game_idx > 0 and game_idx % 100 == 0:
+                    elapsed = _time.time() - extraction_start
+                    rate = game_idx / elapsed if elapsed > 0 else 0
+                    eta = (total_games - game_idx) / rate if rate > 0 else 0
+                    logger.info(f"  Extraction progress: {game_idx}/{total_games} games ({rate:.1f}/s, ETA: {eta:.0f}s, {len(samples)} samples)")
+                game_id = game_row['game_id']
+                if problem := training_problem(conn, game_id, marked, self.config.allow_unchecked_games):
+                    self.unreadable_games[game_id] = problem
+                    continue
+                winner = game_row['winner']
+                game_length = game_row['moves'] or 0
 
-            # Get initial state
-            cursor.execute(
-                "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
-                (game_id,)
-            )
-            initial_row = cursor.fetchone()
-            if not initial_row:
-                continue
-
-            initial_json = initial_row['initial_state_json']
-            if initial_row['compressed']:
-                try:
-                    if isinstance(initial_json, (bytes, bytearray)):
-                        initial_json = gzip.decompress(bytes(initial_json)).decode("utf-8")
-                    else:
-                        initial_json = gzip.decompress(str(initial_json).encode("utf-8")).decode("utf-8")
-                except (OSError, UnicodeDecodeError, TypeError):
-                    # OSError: gzip decompression failed
-                    # UnicodeDecodeError: invalid UTF-8 data
-                    # TypeError: invalid data type for decompression
+                # Get initial state
+                cursor.execute(
+                    "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
+                    (game_id,)
+                )
+                initial_row = cursor.fetchone()
+                if not initial_row:
                     continue
 
-            try:
-                state_dict = json.loads(initial_json)
-                state = GameState(**state_dict)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                # json.JSONDecodeError: invalid JSON
-                # TypeError: invalid GameState construction
-                # ValueError: invalid field values
-                continue
+                initial_json = initial_row['initial_state_json']
+                if initial_row['compressed']:
+                    try:
+                        if isinstance(initial_json, (bytes, bytearray)):
+                            initial_json = gzip.decompress(bytes(initial_json)).decode("utf-8")
+                        else:
+                            initial_json = gzip.decompress(str(initial_json).encode("utf-8")).decode("utf-8")
+                    except (OSError, UnicodeDecodeError, TypeError):
+                        # OSError: gzip decompression failed
+                        # UnicodeDecodeError: invalid UTF-8 data
+                        # TypeError: invalid data type for decompression
+                        continue
 
-            try:
-                move_rows, moves = read_numbered_moves(
-                    conn, game_id, game_length, with_phase=True, allow_one_based=True
-                )
-            except UnreadableMovesError as e:
-                self.unreadable_games[game_id] = e.reason
-                continue
-
-            # A rejected late action invalidates even the first sample.
-            game_samples = []
-            for move_row, played_move in zip(move_rows, moves, strict=True):
-                move_number = move_row['move_number']
-                recorded_phase = move_row['phase']
-                move_type = move_row['move_type']
-
-                # Advance state to match the recorded phase
-                # GPU selfplay records phases in a different order than CPU expects
                 try:
-                    state = _advance_to_phase(state, recorded_phase)
-                except _REPLAY_ERRORS as exc:
-                    self.unreadable_games[game_id] = f"can't advance to move {move_number}: {exc}"
-                    break
+                    state_dict = json.loads(initial_json)
+                    state = GameState(**state_dict)
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    # json.JSONDecodeError: invalid JSON
+                    # TypeError: invalid GameState construction
+                    # ValueError: invalid field values
+                    continue
 
-                # Once full, check the rest of the game without building more features.
-                full = self.max_samples and len(samples) + len(game_samples) >= self.max_samples
-                if not full and not (move_type and move_type.startswith('no_')):
-                    sample = _database_sample(
-                        engine, state, played_move, move_row, self.config, self.board_size,
-                        game_id=game_id, winner=winner, game_length=game_length,
+                try:
+                    move_rows, moves = read_numbered_moves(
+                        conn, game_id, game_length, with_phase=True, allow_one_based=True
                     )
-                    if sample is not None:
-                        game_samples.append(sample)
+                except UnreadableMovesError as e:
+                    self.unreadable_games[game_id] = e.reason
+                    continue
 
-                # Apply move to advance state
-                try:
-                    state = engine.apply_move(state, played_move)
-                except _REPLAY_ERRORS as exc:
-                    self.unreadable_games[game_id] = f"move {move_number} can't be played: {exc}"
-                    break
-            else:
-                samples.extend(game_samples)
-                if self.max_samples and len(samples) >= self.max_samples:
-                    conn.close()
-                    return samples[:self.max_samples]
+                # A rejected late action invalidates even the first sample.
+                game_samples = []
+                for move_row, played_move in zip(move_rows, moves, strict=True):
+                    move_number = move_row['move_number']
+                    recorded_phase = move_row['phase']
+                    move_type = move_row['move_type']
 
-        conn.close()
+                    # Advance state to match the recorded phase
+                    # GPU selfplay records phases in a different order than CPU expects
+                    try:
+                        state = _advance_to_phase(state, recorded_phase)
+                    except _REPLAY_ERRORS as exc:
+                        self.unreadable_games[game_id] = f"can't advance to move {move_number}: {exc}"
+                        break
+
+                    # Once full, check the rest of the game without building more features.
+                    full = self.max_samples and len(samples) + len(game_samples) >= self.max_samples
+                    if not full and not (move_type and move_type.startswith('no_')):
+                        sample = _database_sample(
+                            engine, state, played_move, move_row, self.config, self.board_size,
+                            game_id=game_id, winner=winner, game_length=game_length,
+                        )
+                        if sample is not None:
+                            game_samples.append(sample)
+
+                    # Apply move to advance state
+                    try:
+                        state = engine.apply_move(state, played_move)
+                    except _REPLAY_ERRORS as exc:
+                        self.unreadable_games[game_id] = f"move {move_number} can't be played: {exc}"
+                        break
+                else:
+                    samples.extend(game_samples)
+                    if self.max_samples and len(samples) >= self.max_samples:
+                        return samples[:self.max_samples]
+
         # Final extraction summary
         total_time = _time.time() - extraction_start
         logger.info(f"  Extraction complete: {total_games} games in {total_time:.1f}s ({total_games/total_time:.1f}/s), {len(samples)} samples")

@@ -188,45 +188,49 @@ def get_db_connection(
 ) -> sqlite3.Connection:
     """Get SQLite connection with proper schema."""
     conn = sqlite3.connect(str(db_path), timeout=30.0)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
 
-    if create_if_missing:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS games (
-                game_id TEXT PRIMARY KEY,
-                board_type TEXT,
-                num_players INTEGER,
-                winner INTEGER,
-                move_count INTEGER,
-                total_moves INTEGER,
-                game_status TEXT,
-                victory_type TEXT,
-                created_at TEXT,
-                source TEXT,
-                engine_mode TEXT,
-                metadata_json TEXT
-            )
-        """)
-        # Create index for engine_mode filtering
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_games_engine_mode ON games(engine_mode)")
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS game_moves (
-                game_id TEXT NOT NULL,
-                move_number INTEGER NOT NULL,
-                turn_number INTEGER,
-                player INTEGER,
-                phase TEXT,
-                move_type TEXT,
-                move_json TEXT,
-                PRIMARY KEY (game_id, move_number),
-                FOREIGN KEY (game_id) REFERENCES games(game_id)
-            )
-        """)
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_games_board_type ON games(board_type)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_games_status ON games(game_status)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_game_id ON game_moves(game_id)")
-        conn.commit()
+        if create_if_missing:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS games (
+                    game_id TEXT PRIMARY KEY,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    winner INTEGER,
+                    move_count INTEGER,
+                    total_moves INTEGER,
+                    game_status TEXT,
+                    victory_type TEXT,
+                    created_at TEXT,
+                    source TEXT,
+                    engine_mode TEXT,
+                    metadata_json TEXT
+                )
+            """)
+            # Create index for engine_mode filtering
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_games_engine_mode ON games(engine_mode)")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS game_moves (
+                    game_id TEXT NOT NULL,
+                    move_number INTEGER NOT NULL,
+                    turn_number INTEGER,
+                    player INTEGER,
+                    phase TEXT,
+                    move_type TEXT,
+                    move_json TEXT,
+                    PRIMARY KEY (game_id, move_number),
+                    FOREIGN KEY (game_id) REFERENCES games(game_id)
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_games_board_type ON games(board_type)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_games_status ON games(game_status)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_game_id ON game_moves(game_id)")
+            conn.commit()
+    except BaseException:
+        conn.close()
+        raise
 
     return conn
 

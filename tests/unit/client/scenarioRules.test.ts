@@ -1,8 +1,39 @@
 import curatedBundle from '../../../src/client/public/scenarios/curated.json';
-import { usesClassicRules } from '../../../src/client/sandbox/scenarioRules';
+import { rematchChoice, usesClassicRules } from '../../../src/client/sandbox/scenarioRules';
+import { rulesForNewGame, type RulesChoice } from '../../../src/shared/engine/standardRules';
 import type { CuratedScenarioBundle } from '../../../src/client/sandbox/scenarioTypes';
 
 const { scenarios } = curatedBundle as unknown as CuratedScenarioBundle;
+
+describe('rematchChoice', () => {
+  it.each<[string, RulesChoice]>([
+    ['standard', {}],
+    ['sudden death', { claim: 'last-stack' }],
+    ['classic', { classic: true }],
+    ['joined sides', { edges: 'sides' }],
+    ['joined corners with sudden death', { edges: 'corners', claim: 'last-stack' }],
+  ])('repeats %s even with unrelated setup choices', (_, choice) => {
+    const rulesOptions = rulesForNewGame('square8', 2, choice);
+    const next = rematchChoice(
+      { rulesOptions },
+      { edges: 'sides', leaveRing: true, realMoves: true }
+    );
+    expect(rulesForNewGame('square8', 2, next)).toEqual(rulesOptions);
+  });
+
+  it('keeps a save without rules classic', () => {
+    expect(rematchChoice({}, { claim: 'last-stack' })).toEqual({ classic: true });
+  });
+
+  it.each<[number, RulesChoice]>([
+    [2, { leaveRing: true, realMoves: true }],
+    [3, { landTarget: true, claimStacks: true }],
+  ])('retains only explicitly selected trials for %i seats', (seats, choice) => {
+    const game = { rulesOptions: rulesForNewGame('square8', seats, choice) };
+    expect(rematchChoice(game, choice)).toEqual(choice);
+    expect(rematchChoice(game)).toEqual({});
+  });
+});
 
 describe('usesClassicRules', () => {
   it('knows a position with points from one without', () => {

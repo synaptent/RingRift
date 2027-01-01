@@ -18,7 +18,10 @@ export function MorePanel({ open, onToggle, children, testId }: MorePanelProps) 
       }}
       data-testid={testId}
     >
-      <summary className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-1 font-display font-bold select-none marker:content-none hover:underline [&::-webkit-details-marker]:hidden">
+      <summary
+        data-game-more=""
+        className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl px-1 font-display font-bold select-none marker:content-none hover:underline [&::-webkit-details-marker]:hidden"
+      >
         <svg
           viewBox="0 0 20 20"
           className="h-5 w-5 transition-transform group-open:rotate-90"

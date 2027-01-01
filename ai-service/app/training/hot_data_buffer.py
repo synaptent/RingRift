@@ -1231,14 +1231,17 @@ class HotDataBuffer:
         Returns:
             Number of games loaded
         """
+        import contextlib
         import sqlite3
+
+        from app.utils.sqlite_utils import open_readonly_sqlite
 
         if not db_path.exists():
             logger.warning(f"Database not found: {db_path}")
             return 0
 
         try:
-            with sqlite3.connect(db_path) as conn:
+            with contextlib.closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
 

@@ -687,12 +687,10 @@ class TestEdgeCases:
         assert result is False
 
     def test_quarantine_nonexistent_file(self, verifier: TransferVerifier, tmp_path: Path):
-        """Test quarantine of non-existent file."""
-        try:
-            verifier.quarantine(tmp_path / "nonexistent.txt", reason="test")
-            # Should either raise or return empty
-        except Exception:
-            pass  # Expected
+        """Test quarantine of non-existent file returns empty string and writes nothing."""
+        result = verifier.quarantine(tmp_path / "nonexistent.txt", reason="test")
+        assert result == ""
+        assert list(verifier.quarantine_dir.iterdir()) == []
 
     def test_compute_checksum_empty_file(self, verifier: TransferVerifier, tmp_path: Path):
         """Test checksum of empty file."""

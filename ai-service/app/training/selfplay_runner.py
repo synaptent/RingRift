@@ -548,10 +548,17 @@ class SelfplayRunner(ABC):
             import asyncio
             import concurrent.futures
             try:
-                loop = asyncio.get_running_loop()
+                asyncio.get_running_loop()
+                has_running_loop = True
+            except RuntimeError:
+                has_running_loop = False
+
+            if has_running_loop:
                 # We're in an async context - use thread to avoid nested loop
                 # This runs the coroutine in a separate thread's event loop
-                with concurrent.futures.ThreadPoolExecutor() as executor:
+                executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                timed_out = False
+                try:
                     future = executor.submit(
                         asyncio.run,
                         wait_for_model_distribution(
@@ -561,7 +568,12 @@ class SelfplayRunner(ABC):
                         )
                     )
                     available = future.result(timeout=310.0)
-            except RuntimeError:
+                except (TimeoutError, concurrent.futures.TimeoutError):
+                    timed_out = True
+                    raise
+                finally:
+                    executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+            else:
                 # No running loop - create new one
                 available = asyncio.run(
                     wait_for_model_distribution(
@@ -580,7 +592,13 @@ class SelfplayRunner(ABC):
         except ImportError:
             # Model distribution daemon not available - skip wait
             logger.debug("[ModelDistribution] Distribution daemon not available, skipping wait")
-        except (asyncio.TimeoutError, RuntimeError, OSError) as e:
+        except (
+            TimeoutError,
+            concurrent.futures.TimeoutError,
+            asyncio.TimeoutError,
+            RuntimeError,
+            OSError,
+        ) as e:
             logger.warning(f"[ModelDistribution] Error waiting for model: {e}")
 
     def _open_database(self) -> None:

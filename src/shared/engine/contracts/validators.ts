@@ -13,6 +13,7 @@
  */
 
 import { z } from 'zod';
+import { checkTurnEvidence } from './turnEvidence';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Position Schema & Validators
@@ -334,6 +335,9 @@ export type ZodGameStatus = z.infer<typeof ZodGameStatusSchema>;
 // Serialized Game State Schema & Validators
 // ═══════════════════════════════════════════════════════════════════════════
 
+const integer = z.number().int();
+const evidenceRow = z.tuple([integer, integer, integer, integer, integer, integer]);
+
 export const ZodSerializedGameStateSchema = z
   .object({
     gameId: z.string().optional(),
@@ -372,6 +376,11 @@ export const ZodSerializedGameStateSchema = z
     gameStatus: ZodGameStatusSchema,
     winner: z.number().int().positive().optional(),
     pendingLineRewardElimination: z.boolean().optional(),
+    // Python may encode the absence of observations as null.
+    turnEvidence: z
+      .array(evidenceRow)
+      .nullish()
+      .transform((rows) => rows ?? undefined),
     turnPoints: z
       .object({
         points: z.array(z.number().int().nonnegative()),
@@ -389,6 +398,17 @@ export const ZodSerializedGameStateSchema = z
     victoryThreshold: z.number().int().min(1).optional(),
     territoryVictoryThreshold: z.number().int().min(1).optional(),
     totalRingsEliminated: z.number().int().min(0).optional(),
+  })
+  .superRefine((state, ctx) => {
+    try {
+      checkTurnEvidence(state);
+    } catch (error) {
+      ctx.addIssue({
+        code: 'custom',
+        message: error instanceof Error ? error.message : 'Invalid turn evidence',
+        path: ['turnEvidence'],
+      });
+    }
   })
   .refine(
     (state) =>

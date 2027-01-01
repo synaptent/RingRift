@@ -282,14 +282,15 @@ def test_export(r: TestResult, jsonl_path: Path, npz_path: Path):
 
     # Assert: has 'features' array with >50 samples
     import numpy as np
-    data = np.load(npz_path, allow_pickle=True)
-    if "features" not in data:
-        r.fail(
-            f"NPZ missing 'features' key. Keys found: {list(data.keys())}",
-            "NPZ key must be 'features' not 'boards'/'states' -- check export script",
-        )
-        return
-    features = data["features"]
+    with np.load(npz_path, allow_pickle=True) as data:
+        keys = list(data.keys())
+        if "features" not in data:
+            r.fail(
+                f"NPZ missing 'features' key. Keys found: {keys}",
+                "NPZ key must be 'features' not 'boards'/'states' -- check export script",
+            )
+            return
+        features = data["features"]
     if len(features) < 50:
         r.fail(f"Only {len(features)} samples (expected >50 from {SELFPLAY_GAMES} games)",
                "Export may be dropping most positions")
@@ -320,7 +321,7 @@ def test_export(r: TestResult, jsonl_path: Path, npz_path: Path):
         file_size=fsize,
         num_samples=len(features),
         feature_shape=list(features.shape),
-        keys=list(data.keys()),
+        keys=keys,
     )
 
 
@@ -606,10 +607,15 @@ def test_npz_quality(r: TestResult, npz_path: Path):
 
     import numpy as np
 
-    data = np.load(npz_path, allow_pickle=True)
+    with np.load(npz_path, allow_pickle=True) as data:
+        features = data["features"]
+        values = data["values"] if "values" in data else None
+        values_mp = data["values_mp"] if "values_mp" in data else None
+        has_policy = "policy_indices" in data and "policy_values" in data
+        policy_indices = data["policy_indices"] if has_policy else None
+        policy_values = data["policy_values"] if has_policy else None
 
     # --- Features: no NaN, no Inf, not all zeros ---
-    features = data["features"]
     if np.any(np.isnan(features)):
         nan_count = int(np.sum(np.isnan(features)))
         r.fail(f"Features contain {nan_count} NaN values",
@@ -633,8 +639,7 @@ def test_npz_quality(r: TestResult, npz_path: Path):
         return
 
     # --- Values: in [-1, 1], no NaN ---
-    if "values" in data:
-        values = data["values"]
+    if values is not None:
         if np.any(np.isnan(values)):
             r.fail("Values contain NaN")
             return
@@ -644,16 +649,13 @@ def test_npz_quality(r: TestResult, npz_path: Path):
             return
 
     # --- Multi-player values ---
-    if "values_mp" in data:
-        values_mp = data["values_mp"]
+    if values_mp is not None:
         if np.any(np.isnan(values_mp)):
             r.fail("Multi-player values contain NaN")
             return
 
     # --- Policy targets: sparse format, probabilities sum to ~1.0 ---
-    if "policy_indices" in data and "policy_values" in data:
-        policy_indices = data["policy_indices"]
-        policy_values = data["policy_values"]
+    if policy_indices is not None and policy_values is not None:
         n_checked = min(20, len(policy_indices))
         bad_sums = 0
         empty_policies = 0
@@ -683,8 +685,8 @@ def test_npz_quality(r: TestResult, npz_path: Path):
         feature_range=(float(features.min()), float(features.max())),
         all_zero_samples=all_zero_samples,
         value_range=(
-            (float(data["values"].min()), float(data["values"].max()))
-            if "values" in data else None
+            (float(values.min()), float(values.max()))
+            if values is not None else None
         ),
     )
 

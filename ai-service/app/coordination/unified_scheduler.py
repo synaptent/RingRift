@@ -58,6 +58,7 @@ import os
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatch
@@ -242,7 +243,7 @@ class UnifiedScheduler:
         """Initialize SQLite database for job tracking."""
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS jobs (
                     unified_id TEXT PRIMARY KEY,
@@ -514,7 +515,7 @@ class UnifiedScheduler:
 
     def _record_job(self, job: UnifiedJob, backend: Backend) -> None:
         """Record job in database."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("""
                 INSERT INTO jobs (
                     unified_id, backend, name, job_type, state,
@@ -561,7 +562,7 @@ class UnifiedScheduler:
 
         params.append(unified_id)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute(
                 f"UPDATE jobs SET {', '.join(updates)} WHERE unified_id = ?",
                 params
@@ -571,7 +572,7 @@ class UnifiedScheduler:
     async def get_status(self, unified_id: str) -> JobStatus | None:
         """Get status of a job."""
         def _fetch_status() -> JobStatus | None:
-            with sqlite3.connect(self.db_path) as conn:
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 row = conn.execute(
                     "SELECT * FROM jobs WHERE unified_id = ?",
@@ -617,7 +618,7 @@ class UnifiedScheduler:
         params.append(limit)
 
         def _fetch_jobs() -> list[JobStatus]:
-            with sqlite3.connect(self.db_path) as conn:
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(query, params).fetchall()
 
@@ -817,7 +818,7 @@ class UnifiedScheduler:
             JobState.CANCELLED,
         }
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
@@ -920,7 +921,7 @@ class UnifiedScheduler:
         }
         missing_instance_ids = 0
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
@@ -1052,7 +1053,7 @@ class UnifiedScheduler:
             if job_id:
                 job_state_map[str(job_id)] = self._map_p2p_job_state(status)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """
@@ -1277,7 +1278,7 @@ class UnifiedScheduler:
 
         # Job counts from database
         def _fetch_job_counts() -> tuple[int, int, int]:
-            with sqlite3.connect(self.db_path) as conn:
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
                 row = conn.execute("""
                     SELECT
                         COUNT(*) as total,
@@ -1307,7 +1308,7 @@ class UnifiedScheduler:
 
         try:
             # Count jobs by state
-            with sqlite3.connect(self.db_path) as conn:
+            with closing(sqlite3.connect(self.db_path)) as conn, conn:
                 row = conn.execute("""
                     SELECT
                         COUNT(*) as total,

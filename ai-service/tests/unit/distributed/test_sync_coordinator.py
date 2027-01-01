@@ -534,8 +534,9 @@ class TestSyncCoordinatorDataServer:
             config=mock_transport_config,
         )
         
-        # Should not raise
+        assert coordinator._data_server_process is None
         await coordinator.stop_data_server()
+        assert coordinator._data_server_process is None
 
 
 class TestSyncCoordinatorDiscovery:

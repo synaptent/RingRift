@@ -1,21 +1,11 @@
 /** @jest-environment-options {"customExportConditions":["node","node-addons"]} */
-import express from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
 import request from 'supertest';
 import { useLoopbackApp } from '../helpers/loopbackApp';
 
-// Simple error handler
-function testErrorHandler(err: any, _req: any, res: any, _next: any) {
-  const statusCode = err.statusCode || 500;
-  const code = err.code || 'SERVER_ERROR';
-  res.status(statusCode).json({
-    success: false,
-    error: { code, message: err.message || 'Internal server error' },
-  });
-}
-
 // --- Mock state ---
-let mockAuthUser: any = null;
-let mockAuthError: any = null;
+let mockAuthUser: NonNullable<AuthenticatedRequest['user']>;
+let mockAuthError: Error | null = null;
 
 // Mock database responses
 const mockFindUnique = jest.fn();
@@ -24,11 +14,13 @@ const mockBoardQuery = jest.fn();
 const mockFindMany = jest.fn();
 const mockUpdate = jest.fn();
 const mockCount = jest.fn();
+const mockTransaction = jest.fn((queries: Promise<unknown>[]) => Promise.all(queries));
 const mockGetPlayerRating = jest.fn();
 
 jest.mock('../../src/server/database/connection', () => ({
   getDatabaseClient: jest.fn(() => ({
     $queryRaw: mockBoardQuery,
+    $transaction: mockTransaction,
     user: {
       findUnique: mockFindUnique,
       findFirst: mockFindFirst,
@@ -39,7 +31,7 @@ jest.mock('../../src/server/database/connection', () => ({
     game: { findMany: mockFindMany },
     ratingHistory: { findMany: mockFindMany, count: mockCount },
   })),
-  withQueryTimeoutStrict: jest.fn(async (promise: Promise<any>) => ({
+  withQueryTimeoutStrict: jest.fn(async (promise: Promise<unknown>) => ({
     success: true,
     data: await promise,
   })),
@@ -47,26 +39,25 @@ jest.mock('../../src/server/database/connection', () => ({
 }));
 
 jest.mock('../../src/server/middleware/auth', () => ({
-  authenticate: (req: any, _res: any, next: any) => {
+  authenticate: (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
     if (mockAuthError) return next(mockAuthError);
     req.user = mockAuthUser;
     next();
   },
-  getAuthUserId: (req: any) => req.user?.id,
+  getAuthUserId: (req: AuthenticatedRequest) => req.user?.id,
   AuthenticatedRequest: {},
 }));
 
-jest.mock('../../src/server/middleware/rateLimiter', () => ({
-  dataExportRateLimiter: (_req: any, _res: any, next: any) => next(),
-  userRatingRateLimiter: (_req: any, _res: any, next: any) => next(),
-  userSearchRateLimiter: (_req: any, _res: any, next: any) => next(),
-}));
+jest.mock('../../src/server/middleware/rateLimiter', () => {
+  const pass = (_req: Request, _res: Response, next: NextFunction) => next();
+  return { dataExportRateLimiter: pass, userRatingRateLimiter: pass, userSearchRateLimiter: pass };
+});
 
 jest.mock('../../src/server/utils/logger', () => ({
   logger: { info: jest.fn(), error: jest.fn(), warn: jest.fn(), debug: jest.fn() },
   httpLogger: { info: jest.fn(), error: jest.fn(), warn: jest.fn() },
   getRequestContext: jest.fn(() => ({})),
-  withRequestContext: jest.fn((_req: any, meta: any) => meta),
+  withRequestContext: jest.fn((_req: unknown, meta: unknown) => meta),
 }));
 
 jest.mock('../../src/server/config', () => ({
@@ -81,14 +72,15 @@ jest.mock('../../src/server/config', () => ({
 jest.mock('../../src/server/services/RatingService', () => ({
   RatingService: {
     getRatingHistory: jest.fn().mockResolvedValue({ history: [], total: 0 }),
-    getPlayerRating: (...args: any[]) => mockGetPlayerRating(...args),
+    getPlayerRating: (...args: unknown[]) => mockGetPlayerRating(...args),
   },
 }));
 
 // Import after mocks
 import userRoutes from '../../src/server/routes/user';
 import { httpLogger } from '../../src/server/utils/logger';
-import { authenticate } from '../../src/server/middleware/auth';
+import { authenticate, type AuthenticatedRequest } from '../../src/server/middleware/auth';
+import { errorHandler } from '../../src/server/middleware/errorHandler';
 import { withQueryTimeoutStrict } from '../../src/server/database/connection';
 
 const createTestApp = useLoopbackApp(() => {
@@ -97,8 +89,8 @@ const createTestApp = useLoopbackApp(() => {
   const { setWebSocketServer } = require('../../src/server/routes/user');
   setWebSocketServer(null);
   // Add authenticate middleware like index.ts does at the mount level
-  app.use('/api/users', authenticate as any, userRoutes);
-  app.use(testErrorHandler);
+  app.use('/api/users', authenticate, userRoutes);
+  app.use(errorHandler);
   return app;
 });
 
@@ -588,6 +580,52 @@ describe('User HTTP routes', () => {
     });
   });
 
+  describe('win rate across account and leaderboard views', () => {
+    it.each([
+      { gamesWon: 57, gamesPlayed: 800, expected: 7.13 },
+      { gamesWon: 1, gamesPlayed: 3, expected: 33.33 },
+      { gamesWon: 5, gamesPlayed: 3, expected: 100 },
+      { gamesWon: -1, gamesPlayed: 3, expected: 0 },
+    ])(
+      'reports $gamesWon of $gamesPlayed consistently',
+      async ({ gamesWon, gamesPlayed, expected }) => {
+        const id = '11111111-1111-4111-8111-111111111111';
+        const player = { id, username: 'Alice', rating: 1500, gamesWon, gamesPlayed };
+        const app = createTestApp();
+        mockFindUnique.mockResolvedValue({ ...mockUser, ...player });
+        mockFindMany.mockResolvedValue([]);
+        mockGetPlayerRating.mockResolvedValueOnce({ ...player, userId: id, rank: 1 });
+
+        const rating = await request(app).get(`/api/users/${id}/rating`).expect(200);
+        const profile = await request(app).get(`/api/users/${id}/public-profile`).expect(200);
+        const stats = await request(app).get('/api/users/stats').expect(200);
+        const exported = await request(app).get('/api/users/me/export').expect(200);
+
+        mockFindMany.mockResolvedValueOnce([player]);
+        mockCount.mockResolvedValueOnce(1);
+        mockBoardQuery.mockResolvedValueOnce([{ ...player, total: 1 }]);
+        const all = await request(app).get('/api/users/leaderboard').expect(200);
+        const board = await request(app).get('/api/users/leaderboard?boardType=hex8').expect(200);
+        const row = { ...player, rank: 1, winRate: expected };
+        expect({
+          rating: rating.body.data.winRate,
+          profile: profile.body.data.user.winRate,
+          stats: stats.body.data.stats.winRate,
+          export: exported.body.statistics.winRate,
+          global: all.body.data.users,
+          filtered: board.body.data.users,
+        }).toEqual({
+          rating: expected,
+          profile: expected,
+          stats: expected,
+          export: expected,
+          global: [row],
+          filtered: [row],
+        });
+      }
+    );
+  });
+
   describe('GET /api/users/leaderboard filters', () => {
     const NOW = new Date('2026-03-15T12:00:00.000Z');
     const query = () => mockBoardQuery.mock.calls[0][0];
@@ -743,6 +781,45 @@ describe('User HTTP routes', () => {
           { ...tied, id, username: id, rank: offset + 1, winRate: 50 },
         ]);
       }
+    });
+
+    it('counts and selects the unfiltered page on one snapshot, even beyond the last row', async () => {
+      mockFindMany.mockResolvedValueOnce([]);
+      mockCount.mockResolvedValueOnce(3);
+      const res = await request(createTestApp())
+        .get('/api/users/leaderboard?limit=2&offset=4')
+        .expect(200);
+      expect(mockTransaction).toHaveBeenCalledWith(expect.any(Array), {
+        isolationLevel: 'RepeatableRead',
+      });
+      const [page, count] = mockTransaction.mock.calls[0][0];
+      expect(page).toBe(mockFindMany.mock.results[0].value);
+      expect(count).toBe(mockCount.mock.results[0].value);
+      expect(mockCount).toHaveBeenCalledWith({ where: mockFindMany.mock.calls[0][0].where });
+      expect(res.body.data).toEqual({
+        users: [],
+        filters: { boardType: 'all', timePeriod: 'all' },
+        pagination: { total: 3, limit: 2, offset: 4, hasMore: false },
+      });
+    });
+
+    it('does not return partial results if the count fails', async () => {
+      mockFindMany.mockResolvedValueOnce([]);
+      mockCount.mockRejectedValueOnce(new Error('count unavailable'));
+      const res = await request(createTestApp()).get('/api/users/leaderboard').expect(500);
+      expect(res.body.success).toBe(false);
+      expect(res.body.data).toBeUndefined();
+    });
+
+    it('returns 504 for a timeout on the whole unfiltered page', async () => {
+      mockFindMany.mockResolvedValueOnce([]);
+      mockCount.mockResolvedValueOnce(0);
+      jest
+        .mocked(withQueryTimeoutStrict)
+        .mockResolvedValueOnce({ success: false, reason: 'timeout' });
+      const res = await request(createTestApp()).get('/api/users/leaderboard').expect(504);
+      expect(res.body.error.code).toBe('SERVER_GATEWAY_TIMEOUT');
+      expect(res.body.data).toBeUndefined();
     });
 
     it('returns 504 when the game query times out', async () => {

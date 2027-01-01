@@ -9,11 +9,14 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("RINGRIFT_FORCE_CPU", "1")
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def test_database_parity(db_path: str, sample_size: int = 5) -> dict:
@@ -35,46 +38,43 @@ def test_database_parity(db_path: str, sample_size: int = 5) -> dict:
         result["size_mb"] = db_stat.st_size / (1024 * 1024)
         result["mtime"] = datetime.fromtimestamp(db_stat.st_mtime).isoformat()
 
-        # Get game count
-        conn = sqlite3.connect(db_path)
-        game_count = conn.execute(
-            "SELECT COUNT(*) FROM games WHERE winner IS NOT NULL"
-        ).fetchone()[0]
-        result["game_count"] = game_count
+        # Get game count and sample games read-only
+        with closing(open_readonly_sqlite(Path(db_path), recover_hot_journal=True)) as conn:
+            game_count = conn.execute(
+                "SELECT COUNT(*) FROM games WHERE winner IS NOT NULL"
+            ).fetchone()[0]
+            result["game_count"] = game_count
 
-        if game_count == 0:
-            result["compliant"] = True
-            result["error_msg"] = "empty"
-            conn.close()
-            return result
+            if game_count == 0:
+                result["compliant"] = True
+                result["error_msg"] = "empty"
+                return result
 
-        # Get sample games
-        games = conn.execute(
-            "SELECT game_id, total_moves FROM games WHERE winner IS NOT NULL AND total_moves > 5 ORDER BY RANDOM() LIMIT ?",
-            (sample_size,),
-        ).fetchall()
-        conn.close()
+            # Get sample games
+            games = conn.execute(
+                "SELECT game_id, total_moves FROM games WHERE winner IS NOT NULL AND total_moves > 5 ORDER BY RANDOM() LIMIT ?",
+                (sample_size,),
+            ).fetchall()
 
         # Import replay after connection is closed to avoid issues
         from app.db.game_replay import GameReplayDB
 
-        replay = GameReplayDB(db_path)
-
         result["sample_tested"] = len(games)
 
-        for game_id, total_moves in games:
-            try:
-                # Try to replay to near end of game
-                state = replay.get_state_at_move(game_id, min(total_moves - 1, 50))
-                if state is not None:
-                    result["passed"] += 1
-                else:
+        with GameReplayDB(db_path) as replay:
+            for game_id, total_moves in games:
+                try:
+                    # Try to replay to near end of game
+                    state = replay.get_state_at_move(game_id, min(total_moves - 1, 50))
+                    if state is not None:
+                        result["passed"] += 1
+                    else:
+                        result["failed"] += 1
+                        result["errors"].append(f"{game_id}: null_state")
+                except Exception as e:
                     result["failed"] += 1
-                    result["errors"].append(f"{game_id}: null_state")
-            except Exception as e:
-                result["failed"] += 1
-                error_str = str(e)[:100]
-                result["errors"].append(f"{game_id}: {error_str}")
+                    error_str = str(e)[:100]
+                    result["errors"].append(f"{game_id}: {error_str}")
 
         # Consider compliant if >80% pass
         pass_rate = result["passed"] / max(result["sample_tested"], 1)

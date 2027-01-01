@@ -432,158 +432,159 @@ def generate_game(
     # Feb 2026: Use ThreadPoolExecutor for per-move timeout to prevent indefinite
     # GPU MCTS hangs caused by CUDA contention or memory pressure.
     move_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-
-    while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
-        # Per-game timeout check
-        elapsed = time.monotonic() - game_start_mono
-        if elapsed > GAME_TIMEOUT_SECONDS:
-            logger.warning(
-                f"Game timeout after {elapsed:.0f}s, {move_count} moves"
-            )
-            stopped = "time_limit"
-            break
-
-        current_player = state.current_player
-        ai = ai_players.get(current_player)
-
-        if ai is None:
-            logger.error(f"No AI for player {current_player}")
-            stopped = "no_move"
-            break
-
-        # Update AI's player number for current player (critical for correct move generation)
-        ai.player_number = current_player
-
-        # Get legal moves
-        legal_moves = env.legal_moves()
-        if not legal_moves:
-            logger.warning(f"No legal moves at move {move_count}")
-            stopped = "no_move"
-            break
-
-        # Exploration noise: occasionally pick random move to prevent ultra-defensive play
-        use_random = rng.random() < EXPLORATION_NOISE_PROB
-        if use_random and len(legal_moves) > 1:
-            selected_move = rng.choice(legal_moves)
-            origin = "random"
-            mcts_policy = {}  # No MCTS policy for random moves
-            value = None
-            search_stats = None  # No search stats for random moves
-        else:
-            # AI selects move (Gumbel MCTS search) with per-move timeout
-            try:
-                move_start = time.monotonic()
-                future = move_executor.submit(_search_move, ai, state)
-                selected_move, evidence = future.result(timeout=MOVE_TIMEOUT_SECONDS)
-                move_elapsed = time.monotonic() - move_start
-                if move_count % 5 == 0 or move_elapsed > 30:
-                    logger.info(f"Move {move_count}: {move_elapsed:.1f}s (player {current_player})")
-            except concurrent.futures.TimeoutError:
-                logger.error(
-                    f"Move timeout after {MOVE_TIMEOUT_SECONDS}s at move {move_count}"
+    try:
+        while state.game_status == GameStatus.ACTIVE and move_count < max_moves:
+            # Per-game timeout check
+            elapsed = time.monotonic() - game_start_mono
+            if elapsed > GAME_TIMEOUT_SECONDS:
+                logger.warning(
+                    f"Game timeout after {elapsed:.0f}s, {move_count} moves"
                 )
-                stopped = "search_time_limit"
+                stopped = "time_limit"
                 break
 
-            if selected_move is None:
-                logger.warning(f"AI returned None move at move {move_count}")
+            current_player = state.current_player
+            ai = ai_players.get(current_player)
+
+            if ai is None:
+                logger.error(f"No AI for player {current_player}")
                 stopped = "no_move"
                 break
 
-            # A search that breaks the rules is a fault. Don't hide it behind a random move.
-            if selected_move not in legal_moves:
-                logger.error(f"AI selected invalid move at move {move_count}, game stopped: {selected_move}")
-                stopped = "illegal_choice"
+            # Update AI's player number for current player (critical for correct move generation)
+            ai.player_number = current_player
+
+            # Get legal moves
+            legal_moves = env.legal_moves()
+            if not legal_moves:
+                logger.warning(f"No legal moves at move {move_count}")
+                stopped = "no_move"
                 break
 
-            mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
-            value = getattr(ai, "_last_root_value", None)
-            search_stats = ai.get_search_stats() if hasattr(ai, "get_search_stats") else None
-            if len(legal_moves) == 1:
-                origin = "forced"
-            elif evidence.failure or evidence.no_search or not mcts_policy:
-                # The search or its network failed, or another rule chose (a swap)
-                origin = "fallback"
+            # Exploration noise: occasionally pick random move to prevent ultra-defensive play
+            use_random = rng.random() < EXPLORATION_NOISE_PROB
+            if use_random and len(legal_moves) > 1:
+                selected_move = rng.choice(legal_moves)
+                origin = "random"
+                mcts_policy = {}  # No MCTS policy for random moves
+                value = None
+                search_stats = None  # No search stats for random moves
             else:
-                origin = "search"
+                # AI selects move (Gumbel MCTS search) with per-move timeout
+                try:
+                    move_start = time.monotonic()
+                    future = move_executor.submit(_search_move, ai, state)
+                    selected_move, evidence = future.result(timeout=MOVE_TIMEOUT_SECONDS)
+                    move_elapsed = time.monotonic() - move_start
+                    if move_count % 5 == 0 or move_elapsed > 30:
+                        logger.info(f"Move {move_count}: {move_elapsed:.1f}s (player {current_player})")
+                except (TimeoutError, concurrent.futures.TimeoutError):
+                    logger.error(
+                        f"Move timeout after {MOVE_TIMEOUT_SECONDS}s at move {move_count}"
+                    )
+                    stopped = "search_time_limit"
+                    break
 
-        # Serialize move with MCTS info
-        phase = (
-            state.current_phase.value
-            if hasattr(state.current_phase, "value")
-            else str(state.current_phase)
-        )
-        # moveNumber starts at 1 and counts every recorded move, automatic ones included
-        move_data = serialize_move(
-            selected_move,
-            mcts_policy,
-            value,
-            phase=phase,
-            move_number=len(moves_data) + 1,
-            search_stats=search_stats,
-            policy_target=origin == "search" and len(mcts_policy) > 1,
-        )
-        moves_data.append(move_data)
-        move_origins.append(origin)
+                if selected_move is None:
+                    logger.warning(f"AI returned None move at move {move_count}")
+                    stopped = "no_move"
+                    break
 
-        # Apply move
-        state, _, done, info = env.step(selected_move)
-        move_count += 1
+                # A search that breaks the rules is a fault. Don't hide it behind a random move.
+                if selected_move not in legal_moves:
+                    logger.error(f"AI selected invalid move at move {move_count}, game stopped: {selected_move}")
+                    stopped = "illegal_choice"
+                    break
 
-        # The environment also plays the steps without a choice, such as no_line_action.
-        # They are moves of the game (RR-CANON-R075): without them it doesn't replay.
-        # Nobody searched them, so they are no policy target.
-        for auto_move in info["auto_generated_moves"]:
-            moves_data.append(
-                serialize_move(auto_move, move_number=len(moves_data) + 1, policy_target=False)
+                mcts_policy = extract_policy_from_gumbel(ai, legal_moves)
+                value = getattr(ai, "_last_root_value", None)
+                search_stats = ai.get_search_stats() if hasattr(ai, "get_search_stats") else None
+                if len(legal_moves) == 1:
+                    origin = "forced"
+                elif evidence.failure or evidence.no_search or not mcts_policy:
+                    # The search or its network failed, or another rule chose (a swap)
+                    origin = "fallback"
+                else:
+                    origin = "search"
+
+            # Serialize move with MCTS info
+            phase = (
+                state.current_phase.value
+                if hasattr(state.current_phase, "value")
+                else str(state.current_phase)
             )
-            move_origins.append("forced")
-
-        # Track S-invariant progression and detect violations
-        snapshot = compute_progress_snapshot(state)
-        current_s = snapshot['S']
-        s_history.append(current_s)
-
-        # S-invariant violation detection: S should never decrease
-        if current_s < prev_s:
-            violation_info = {
-                'move': move_count,
-                'prev_s': prev_s,
-                'current_s': current_s,
-                'delta': current_s - prev_s,
-                'phase': state.current_phase.value,
-                'move_type': selected_move.type.value if hasattr(selected_move.type, 'value') else str(selected_move.type),
-            }
-            s_violations.append(violation_info)
-            logger.error(
-                f"S-INVARIANT VIOLATION at move {move_count}: S decreased from {prev_s} to {current_s} "
-                f"(delta={current_s - prev_s}), phase={state.current_phase.value}, "
-                f"move_type={violation_info['move_type']}"
+            # moveNumber starts at 1 and counts every recorded move, automatic ones included
+            move_data = serialize_move(
+                selected_move,
+                mcts_policy,
+                value,
+                phase=phase,
+                move_number=len(moves_data) + 1,
+                search_stats=search_stats,
+                policy_target=origin == "search" and len(mcts_policy) > 1,
             )
+            moves_data.append(move_data)
+            move_origins.append(origin)
 
-        # Stalemate detection: if S hasn't increased for STALEMATE_THRESHOLD moves
-        if current_s == prev_s:
-            moves_without_s_progress += 1
-            if moves_without_s_progress >= STALEMATE_THRESHOLD:
-                stalemate_detected = True
-                stopped = "no_progress"
-                logger.warning(
-                    f"STALEMATE_DETECTED at move {move_count}: S={current_s} unchanged for "
-                    f"{moves_without_s_progress} consecutive moves. Forcing game end."
+            # Apply move
+            state, _, done, info = env.step(selected_move)
+            move_count += 1
+
+            # The environment also plays the steps without a choice, such as no_line_action.
+            # They are moves of the game (RR-CANON-R075): without them it doesn't replay.
+            # Nobody searched them, so they are no policy target.
+            for auto_move in info["auto_generated_moves"]:
+                moves_data.append(
+                    serialize_move(auto_move, move_number=len(moves_data) + 1, policy_target=False)
                 )
+                move_origins.append("forced")
+
+            # Track S-invariant progression and detect violations
+            snapshot = compute_progress_snapshot(state)
+            current_s = snapshot['S']
+            s_history.append(current_s)
+
+            # S-invariant violation detection: S should never decrease
+            if current_s < prev_s:
+                violation_info = {
+                    'move': move_count,
+                    'prev_s': prev_s,
+                    'current_s': current_s,
+                    'delta': current_s - prev_s,
+                    'phase': state.current_phase.value,
+                    'move_type': selected_move.type.value if hasattr(selected_move.type, 'value') else str(selected_move.type),
+                }
+                s_violations.append(violation_info)
+                logger.error(
+                    f"S-INVARIANT VIOLATION at move {move_count}: S decreased from {prev_s} to {current_s} "
+                    f"(delta={current_s - prev_s}), phase={state.current_phase.value}, "
+                    f"move_type={violation_info['move_type']}"
+                )
+
+            # Stalemate detection: if S hasn't increased for STALEMATE_THRESHOLD moves
+            if current_s == prev_s:
+                moves_without_s_progress += 1
+                if moves_without_s_progress >= STALEMATE_THRESHOLD:
+                    stalemate_detected = True
+                    stopped = "no_progress"
+                    logger.warning(
+                        f"STALEMATE_DETECTED at move {move_count}: S={current_s} unchanged for "
+                        f"{moves_without_s_progress} consecutive moves. Forcing game end."
+                    )
+                    break
+            else:
+                moves_without_s_progress = 0
+
+            prev_s = current_s
+
+            if done:
                 break
-        else:
-            moves_without_s_progress = 0
 
-        prev_s = current_s
+            if config.verbose and move_count % 50 == 0:
+                logger.info(f"Game {game_idx}: move {move_count}")
 
-        if done:
-            break
-
-        if config.verbose and move_count % 50 == 0:
-            logger.info(f"Game {game_idx}: move {move_count}")
-
-    move_executor.shutdown(wait=False)
+    finally:
+        move_executor.shutdown(wait=False, cancel_futures=True)
 
     # Determine winner
     winner = None

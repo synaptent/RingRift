@@ -135,6 +135,35 @@ describe('BoardView Touch Gestures', () => {
       expect(onCellLongPress).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [LONG_PRESS_DELAY_MS, true],
+      [LONG_PRESS_DELAY_MS - 100, false],
+    ])('after %i ms, letting go presses nothing under the finger: %s', (elapsed, prevented) => {
+      const board = createEmptyBoardState('square8');
+      render(<BoardView boardType="square8" board={board} onCellLongPress={jest.fn()} />);
+      const cell = screen.getAllByRole('button')[0];
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      act(() => {
+        jest.advanceTimersByTime(elapsed);
+      });
+      // Without this the browser sends a click to a dialog the hold has opened.
+      const release = createTouchEvent('touchend', cell);
+      fireEvent(cell, release);
+      expect(release.defaultPrevented).toBe(prevented);
+    });
+
+    it('leaves a slow tap to the browser when holding does nothing', () => {
+      render(<BoardView boardType="square8" board={createEmptyBoardState('square8')} />);
+      const cell = screen.getAllByRole('button')[0];
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      act(() => {
+        jest.advanceTimersByTime(LONG_PRESS_DELAY_MS);
+      });
+      const release = createTouchEvent('touchend', cell);
+      fireEvent(cell, release);
+      expect(release.defaultPrevented).toBe(false);
+    });
+
     it('should fall back to onCellContextMenu if onCellLongPress not provided', () => {
       const onCellContextMenu = jest.fn();
       const board = createEmptyBoardState('square8');
@@ -211,10 +240,42 @@ describe('BoardView Touch Gestures', () => {
         },
       ],
       [
+        'a second finger held outside the board',
+        (cell) => {
+          const outside = document.body;
+          const second = createTouch(outside, { identifier: 1 });
+          const fingers = [createTouch(cell), second];
+          expect(
+            fireEvent.touchStart(outside, { touches: fingers, changedTouches: [second] })
+          ).toBe(true);
+          act(() => {
+            jest.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
+          });
+          fireEvent.touchEnd(outside, { touches: [fingers[0]], changedTouches: [second] });
+          fireEvent.touchEnd(cell);
+        },
+      ],
+      [
         'an off-board contact',
         (cell) => {
           // A second finger can start outside the board and only show up at release.
           fireEvent.touchEnd(cell, { touches: [createTouch(document.body, { identifier: 1 })] });
+        },
+      ],
+      [
+        'switching apps without a blur or touchcancel',
+        (cell) => {
+          const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+          try {
+            fireEvent(document, new Event('visibilitychange'));
+            act(() => {
+              jest.advanceTimersByTime(LONG_PRESS_DELAY_MS + 100);
+            });
+          } finally {
+            hidden.mockRestore();
+          }
+          fireEvent(document, new Event('visibilitychange'));
+          fireEvent.touchEnd(cell);
         },
       ],
       [
@@ -275,6 +336,101 @@ describe('BoardView Touch Gestures', () => {
       }
       expect(click).toHaveBeenCalledTimes(2);
     });
+
+    it.each(['same cell', 'different cell', 'changed offer', 'blur', 'no first click'])(
+      'handles a shortcut redraw during the second tap on %s',
+      (change) => {
+        const click = jest.fn();
+        const shortcut = jest.fn();
+        const board = {
+          ...createEmptyBoardState(),
+          type: boardType,
+          size: boardType === 'hex8' ? 9 : 8,
+        };
+        const view = (editing: boolean) => (
+          <BoardView
+            boardType={boardType}
+            board={board}
+            onCellClick={click}
+            onCellDoubleClick={editing ? undefined : shortcut}
+            touchKey={() => (editing && change === 'changed offer' ? 'other' : 'same')}
+          />
+        );
+        const { container, rerender } = render(view(false));
+        const [first, other] = Array.from(container.querySelectorAll('button[data-x]'));
+        const second = change === 'different cell' ? other : first;
+        fireEvent(first, createTouchEvent('touchstart', first));
+        fireEvent.touchEnd(first);
+        fireEvent(second, createTouchEvent('touchstart', second));
+        if (change !== 'no first click') nativeTouch(first, 'click');
+        click.mockClear();
+        rerender(view(true));
+        if (change === 'blur') fireEvent.blur(window);
+        fireEvent.touchEnd(second);
+        nativeTouch(second, 'click');
+        nativeTouch(second, 'dblclick');
+        expect(click).toHaveBeenCalledTimes(change === 'same cell' ? 1 : 0);
+        expect(shortcut).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['tap', 'click'])('starts a fresh tap after a %s on another control', (action) => {
+      const { cell, click, doubleClick } = setup();
+      const undo = render(<button>Take it back</button>).getByText('Take it back');
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      if (action === 'tap') {
+        fireEvent(undo, createTouchEvent('touchstart', undo));
+        fireEvent.touchEnd(undo);
+      } else {
+        fireEvent.click(undo);
+      }
+
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      expect(doubleClick).not.toHaveBeenCalled();
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([true, false])(
+      'keeps taps together only while the preview survives (undo %s)',
+      (undo) => {
+        const click = jest.fn();
+        const doubleClick = jest.fn();
+        const board = {
+          ...createEmptyBoardState(),
+          type: boardType,
+          size: boardType === 'hex8' ? 9 : 8,
+        };
+        const view = (show: boolean) => (
+          <BoardView
+            boardType={boardType}
+            board={board}
+            onCellClick={click}
+            onCellDoubleClick={doubleClick}
+            pendingRingPlacement={show ? { positionKey: '0,0', playerNumber: 1, count: 1 } : null}
+          />
+        );
+        const { container, rerender } = render(view(false));
+        const cell = container.querySelector('button[data-x="0"][data-y="0"]');
+        if (!cell) throw new Error('Missing center cell');
+        const tap = () => {
+          fireEvent(cell, createTouchEvent('touchstart', cell));
+          fireEvent.touchEnd(cell);
+          nativeTouch(cell, 'click');
+        };
+        tap();
+        rerender(view(true));
+        // Escape clears the preview without an intervening touch.
+        rerender(view(!undo));
+        tap();
+        // The browser can still join the taps across a keyboard undo.
+        nativeTouch(cell, 'dblclick');
+        expect(doubleClick).toHaveBeenCalledTimes(undo ? 0 : 1);
+        expect(click).toHaveBeenCalledTimes(undo ? 2 : 1);
+      }
+    );
 
     it('handles a double tap once even with a late native double click', () => {
       const { cell, click, doubleClick } = setup();

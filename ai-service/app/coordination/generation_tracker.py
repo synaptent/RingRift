@@ -43,6 +43,7 @@ import logging
 import re
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -124,7 +125,7 @@ class GenerationTracker(SingletonMixin):
         """Ensure all required tables exist."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
 
             # model_generations table
@@ -252,7 +253,7 @@ class GenerationTracker(SingletonMixin):
         """
         model_path_str = str(model_path)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO model_generations
@@ -303,7 +304,7 @@ class GenerationTracker(SingletonMixin):
         """
         total_games = gen_a_wins + gen_b_wins + draws
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO generation_tournaments
@@ -338,7 +339,7 @@ class GenerationTracker(SingletonMixin):
         Returns:
             The snapshot record ID.
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO elo_progression (generation_id, elo, games_played)
@@ -353,7 +354,7 @@ class GenerationTracker(SingletonMixin):
 
     def get_generation(self, generation_id: int) -> GenerationInfo | None:
         """Get information about a specific generation."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT generation_id, model_path, board_type, num_players,
@@ -369,7 +370,7 @@ class GenerationTracker(SingletonMixin):
 
     def get_latest_generation(self, board_type: str, num_players: int) -> GenerationInfo | None:
         """Get the latest generation for a board configuration."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT generation_id, model_path, board_type, num_players,
@@ -387,7 +388,7 @@ class GenerationTracker(SingletonMixin):
 
     def get_all_generations(self, board_type: str | None = None, num_players: int | None = None) -> list[GenerationInfo]:
         """Get all generations, optionally filtered by board type and players."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
 
             query = """
@@ -430,7 +431,7 @@ class GenerationTracker(SingletonMixin):
 
     def get_tournaments_for_generation(self, generation_id: int) -> list[TournamentResult]:
         """Get all tournaments involving a specific generation."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT gen_a, gen_b, gen_a_wins, gen_b_wins, draws,
@@ -447,7 +448,7 @@ class GenerationTracker(SingletonMixin):
 
     def get_elo_history(self, generation_id: int) -> list[EloSnapshot]:
         """Get Elo rating history for a generation."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT generation_id, elo, games_played, timestamp
@@ -539,7 +540,7 @@ class GenerationTracker(SingletonMixin):
 
     def get_stats(self) -> dict[str, Any]:
         """Get summary statistics."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
 
             cursor.execute("SELECT COUNT(*) FROM model_generations")

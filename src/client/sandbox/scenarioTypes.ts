@@ -154,6 +154,8 @@ export interface LoadableScenario extends ScenarioMetadata {
   suggestedMove?: Move;
   /** Keep the people and computers chosen on the setup page, as for an imported game. */
   keepSeats?: boolean;
+  /** The practice opponent this position was saved with. It is no level of the ladder. */
+  practice?: 'best_of_2';
   /** Continue a validated notation import on load and reset, not during review. */
   resumeFromNotation?: boolean;
   /**

@@ -133,6 +133,25 @@ def test_stored_positions_are_used_if_the_moves_cannot_be(make_db, caplog, damag
     assert caplog.text.count("Used only the few stored positions of 1 games") == 2
 
 
+@pytest.mark.parametrize("blob", ["1f8b08", "1f8b080000000000000007"])
+def test_damaged_compressed_snapshot_does_not_hide_good_positions(make_db, blob):
+    path = make_db(["a", "b"])
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DELETE FROM game_moves WHERE game_id = 'b'")
+        conn.execute(
+            "UPDATE game_state_snapshots SET state_json = ?, compressed = 1 "
+            "WHERE game_id = 'b' AND move_number = 39",
+            (bytes.fromhex(blob),),
+        )
+    dataset = NNUESQLiteDataset([path], config())
+    assert numbers(dataset) == list(range(MOVES))
+    assert numbers(dataset, "b") == [19, 44]
+    assert dataset.stored_positions_only.keys() == {"b"}
+    streamed = NNUEStreamingDataset([path], config())
+    assert len(list(streamed)) == len(dataset) == 2 * (MOVES + 2)
+    assert streamed.stored_positions_only == dataset.stored_positions_only
+
+
 def test_streaming_names_a_game_that_is_left_out(make_db, caplog):
     path = make_db(["a", "b"])
     run_sql(path, "DELETE FROM game_moves WHERE game_id = 'b'", "DELETE FROM game_state_snapshots")

@@ -43,6 +43,8 @@ from enum import Enum
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Callable, Awaitable
 
+from app.core.async_context import safe_create_task
+
 if TYPE_CHECKING:
     pass
 
@@ -270,6 +272,7 @@ class VoterHealthMonitor:
                 await self._task
             except asyncio.CancelledError:
                 pass
+            self._task = None
         logger.info("[VoterHealth] Stopped health monitoring")
 
     async def _monitor_loop(self) -> None:

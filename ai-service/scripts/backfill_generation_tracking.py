@@ -36,9 +36,16 @@ Usage (from ai-service/):
 import argparse
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Average samples per game, estimated from typical game lengths.
 # Used to back-calculate training_games from training_samples.
@@ -132,98 +139,100 @@ def main() -> None:
         print(f"ERROR: Training directory not found: {args.training_dir}", file=sys.stderr)
         sys.exit(1)
 
-    conn = sqlite3.connect(args.db_path)
-    conn.row_factory = sqlite3.Row
-
-    # Find generations with missing sample/game counts
-    cursor = conn.execute(
-        """
-        SELECT generation_id, model_path, board_type, num_players,
-               training_games, training_samples, created_at
-        FROM model_generations
-        WHERE training_samples IS NULL
-           OR training_samples = 0
-           OR training_games = 0
-        ORDER BY generation_id
-        """
+    conn_ctx = closing(
+        open_readonly_sqlite(args.db_path, recover_hot_journal=True)
+        if args.dry_run
+        else sqlite3.connect(args.db_path)
     )
-    rows = cursor.fetchall()
+    with conn_ctx as conn:
+        conn.row_factory = sqlite3.Row
 
-    if not rows:
-        print("No generations with missing training_samples/training_games found.")
-        conn.close()
-        return
+        # Find generations with missing sample/game counts
+        cursor = conn.execute(
+            """
+            SELECT generation_id, model_path, board_type, num_players,
+                   training_games, training_samples, created_at
+            FROM model_generations
+            WHERE training_samples IS NULL
+               OR training_samples = 0
+               OR training_games = 0
+            ORDER BY generation_id
+            """
+        )
+        rows = cursor.fetchall()
 
-    print(f"Found {len(rows)} generation(s) with missing sample/game counts.\n")
+        if not rows:
+            print("No generations with missing training_samples/training_games found.")
+            return
 
-    # Cache NPZ sample counts by config_key to avoid re-reading the same file
-    npz_cache: dict[str, int | None] = {}
+        print(f"Found {len(rows)} generation(s) with missing sample/game counts.\n")
 
-    updated_count = 0
-    skipped_count = 0
-    total_samples_recovered = 0
+        # Cache NPZ sample counts by config_key to avoid re-reading the same file
+        npz_cache: dict[str, int | None] = {}
 
-    for row in rows:
-        gen_id = row["generation_id"]
-        board_type = row["board_type"]
-        num_players = row["num_players"]
-        config_key = f"{board_type}_{num_players}p"
-        model_path = row["model_path"]
+        updated_count = 0
+        skipped_count = 0
+        total_samples_recovered = 0
 
-        if args.verbose:
-            print(
-                f"  Gen {gen_id}: {config_key} "
-                f"(model={model_path}, "
-                f"samples={row['training_samples']}, "
-                f"games={row['training_games']})"
-            )
+        for row in rows:
+            gen_id = row["generation_id"]
+            board_type = row["board_type"]
+            num_players = row["num_players"]
+            config_key = f"{board_type}_{num_players}p"
+            model_path = row["model_path"]
 
-        # Look up or read the NPZ file
-        if config_key not in npz_cache:
-            npz_path = args.training_dir / f"{config_key}.npz"
-            if npz_path.exists():
-                npz_cache[config_key] = get_npz_sample_count(npz_path)
-                if npz_cache[config_key] is not None and args.verbose:
-                    print(f"    NPZ {npz_path}: {npz_cache[config_key]:,} samples")
-            else:
-                npz_cache[config_key] = None
-                if args.verbose:
-                    print(f"    NPZ not found: {npz_path}")
-
-        sample_count = row["training_samples"] or npz_cache[config_key]
-        if sample_count is None:
-            skipped_count += 1
-            if args.verbose:
-                print(f"    SKIP: No NPZ data available for {config_key}")
-            continue
-
-        game_count = estimate_games(config_key, sample_count)
-
-        if args.dry_run:
-            print(
-                f"  [DRY RUN] Gen {gen_id} ({config_key}): "
-                f"would set training_samples={sample_count:,}, "
-                f"training_games={game_count:,}"
-            )
-        else:
-            conn.execute(
-                "UPDATE model_generations SET training_samples=?, training_games=? "
-                "WHERE generation_id=?",
-                (sample_count, game_count, gen_id),
-            )
             if args.verbose:
                 print(
-                    f"    UPDATED: training_samples={sample_count:,}, "
-                    f"training_games={game_count:,}"
+                    f"  Gen {gen_id}: {config_key} "
+                    f"(model={model_path}, "
+                    f"samples={row['training_samples']}, "
+                    f"games={row['training_games']})"
                 )
 
-        updated_count += 1
-        total_samples_recovered += sample_count
+            # Look up or read the NPZ file
+            if config_key not in npz_cache:
+                npz_path = args.training_dir / f"{config_key}.npz"
+                if npz_path.exists():
+                    npz_cache[config_key] = get_npz_sample_count(npz_path)
+                    if npz_cache[config_key] is not None and args.verbose:
+                        print(f"    NPZ {npz_path}: {npz_cache[config_key]:,} samples")
+                else:
+                    npz_cache[config_key] = None
+                    if args.verbose:
+                        print(f"    NPZ not found: {npz_path}")
 
-    if not args.dry_run:
-        conn.commit()
+            sample_count = row["training_samples"] or npz_cache[config_key]
+            if sample_count is None:
+                skipped_count += 1
+                if args.verbose:
+                    print(f"    SKIP: No NPZ data available for {config_key}")
+                continue
 
-    conn.close()
+            game_count = estimate_games(config_key, sample_count)
+
+            if args.dry_run:
+                print(
+                    f"  [DRY RUN] Gen {gen_id} ({config_key}): "
+                    f"would set training_samples={sample_count:,}, "
+                    f"training_games={game_count:,}"
+                )
+            else:
+                conn.execute(
+                    "UPDATE model_generations SET training_samples=?, training_games=? "
+                    "WHERE generation_id=?",
+                    (sample_count, game_count, gen_id),
+                )
+                if args.verbose:
+                    print(
+                        f"    UPDATED: training_samples={sample_count:,}, "
+                        f"training_games={game_count:,}"
+                    )
+
+            updated_count += 1
+            total_samples_recovered += sample_count
+
+        if not args.dry_run:
+            conn.commit()
 
     # Summary
     print(f"\n{'=' * 50}")

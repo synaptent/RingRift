@@ -2346,6 +2346,113 @@ def run_continuous_tournament(
 #          is_model_archived, unarchive_discovered_models, unarchive_model
 
 
+def _run_matchups_parallel(
+    *,
+    matchups: list[tuple[dict, dict]],
+    run_single_matchup,
+    max_workers: int,
+    games_per_matchup: int,
+    total_games: int,
+    matchup_timeout: float,
+    tournament_timeout: float,
+    start_time: float,
+) -> int:
+    """Execute tournament matchups in parallel without hanging on timed-out workers."""
+    matchup_data = [(i, m1, m2) for i, (m1, m2) in enumerate(matchups)]
+
+    last_completion_time = time.time()
+    matchups_completed = 0
+    matchups_timed_out = 0
+    games_completed = 0
+    heartbeat_stop = threading.Event()
+
+    def heartbeat_thread():
+        """Log progress periodically to detect stuck tournaments."""
+        while not heartbeat_stop.is_set():
+            heartbeat_stop.wait(HEARTBEAT_INTERVAL)
+            if heartbeat_stop.is_set():
+                break
+            elapsed = time.time() - start_time
+            since_last = time.time() - last_completion_time
+            remaining_timeout = tournament_timeout - elapsed
+            print(
+                f"[Heartbeat] Tournament running for {elapsed:.0f}s, "
+                f"{matchups_completed}/{len(matchups)} matchups done, "
+                f"{since_last:.0f}s since last completion, "
+                f"timeout in {remaining_timeout:.0f}s"
+            )
+            if since_last > matchup_timeout:
+                print(f"[Warning] No matchup completed in {since_last:.0f}s (timeout: {matchup_timeout}s)")
+
+    heartbeat = threading.Thread(target=heartbeat_thread, daemon=True)
+    heartbeat.start()
+
+    executor = ThreadPoolExecutor(max_workers=max_workers)
+    timed_out = False
+    try:
+        futures = {executor.submit(run_single_matchup, data): data for data in matchup_data}
+        pending_futures = set(futures.keys())
+        tournament_deadline = start_time + tournament_timeout
+
+        while pending_futures:
+            remaining_time = tournament_deadline - time.time()
+            if remaining_time <= 0:
+                timed_out = True
+                print(f"\n[Timeout] Tournament timeout ({tournament_timeout}s) exceeded")
+                for f in pending_futures:
+                    f.cancel()
+                break
+
+            try:
+                done_iter = as_completed(
+                    pending_futures,
+                    timeout=min(matchup_timeout, remaining_time),
+                )
+                for future in done_iter:
+                    pending_futures.discard(future)
+                    last_completion_time = time.time()
+
+                    try:
+                        matchup_idx, m1, m2, results, error = future.result(timeout=5)
+                    except Exception as e:
+                        print(f"\n[Error] Failed to get matchup result: {e}")
+                        continue
+
+                    matchups_completed += 1
+
+                    if error:
+                        print(f"\nMatchup {matchup_idx + 1}/{len(matchups)}: {m1['model_id'][:35]} vs {m2['model_id'][:35]}")
+                        print(f"  Error: {error}")
+                        continue
+
+                    games_completed += games_per_matchup
+                    elapsed = time.time() - start_time
+                    rate = games_completed / elapsed if elapsed > 0 else 0
+
+                    print(f"\nMatchup {matchup_idx + 1}/{len(matchups)}: {m1['model_id'][:35]} vs {m2['model_id'][:35]}")
+                    print(f"  Results: A={results['model_a_wins']} B={results['model_b_wins']} D={results['draws']} E={results['errors']}")
+                    print(f"  Progress: {games_completed}/{total_games} games ({rate:.1f} games/sec)")
+
+            except (TimeoutError, FuturesTimeoutError):
+                matchups_timed_out += 1
+                print(f"\n[Timeout] Matchup batch timed out after {matchup_timeout}s ({matchups_timed_out} timeouts so far)")
+                if matchups_timed_out >= 3:
+                    timed_out = True
+                    print(f"[Warning] {matchups_timed_out} timeouts - cancelling stuck futures")
+                    for f in list(pending_futures)[:max_workers]:
+                        f.cancel()
+                        pending_futures.discard(f)
+
+        if pending_futures:
+            print(f"\n[Warning] {len(pending_futures)} matchups did not complete (cancelled/timed out)")
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+        heartbeat_stop.set()
+        heartbeat.join(timeout=2)
+
+    return games_completed
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run model Elo tournament")
     parser.add_argument("--board", default="square8", help="Board type")
@@ -2766,97 +2873,16 @@ def main():
             return (matchup_idx, m1, m2, None, str(e))
 
     if args.workers > 1:
-        # Parallel execution with ThreadPoolExecutor
-        matchup_data = [(i, m1, m2) for i, (m1, m2) in enumerate(matchups)]
-
-        # Heartbeat tracking for stuck detection
-        last_completion_time = time.time()
-        matchups_completed = 0
-        matchups_timed_out = 0
-        heartbeat_stop = threading.Event()
-
-        def heartbeat_thread():
-            """Log progress periodically to detect stuck tournaments."""
-            while not heartbeat_stop.is_set():
-                heartbeat_stop.wait(HEARTBEAT_INTERVAL)
-                if heartbeat_stop.is_set():
-                    break
-                elapsed = time.time() - start_time
-                since_last = time.time() - last_completion_time
-                remaining_timeout = args.tournament_timeout - elapsed
-                print(
-                    f"[Heartbeat] Tournament running for {elapsed:.0f}s, "
-                    f"{matchups_completed}/{len(matchups)} matchups done, "
-                    f"{since_last:.0f}s since last completion, "
-                    f"timeout in {remaining_timeout:.0f}s"
-                )
-                if since_last > args.matchup_timeout:
-                    print(f"[Warning] No matchup completed in {since_last:.0f}s (timeout: {args.matchup_timeout}s)")
-
-        heartbeat = threading.Thread(target=heartbeat_thread, daemon=True)
-        heartbeat.start()
-
-        try:
-            with ThreadPoolExecutor(max_workers=args.workers) as executor:
-                futures = {executor.submit(run_single_matchup, data): data for data in matchup_data}
-                pending_futures = set(futures.keys())
-
-                # Use tournament timeout for overall as_completed
-                tournament_deadline = start_time + args.tournament_timeout
-
-                while pending_futures:
-                    # Calculate remaining time for this batch
-                    remaining_time = tournament_deadline - time.time()
-                    if remaining_time <= 0:
-                        print(f"\n[Timeout] Tournament timeout ({args.tournament_timeout}s) exceeded")
-                        # Cancel remaining futures
-                        for f in pending_futures:
-                            f.cancel()
-                        break
-
-                    # Use matchup timeout for individual completion waits
-                    try:
-                        done_iter = as_completed(pending_futures, timeout=min(args.matchup_timeout, remaining_time))
-                        for future in done_iter:
-                            pending_futures.discard(future)
-                            last_completion_time = time.time()
-
-                            try:
-                                matchup_idx, m1, m2, results, error = future.result(timeout=5)
-                            except Exception as e:
-                                print(f"\n[Error] Failed to get matchup result: {e}")
-                                continue
-
-                            matchups_completed += 1
-
-                            if error:
-                                print(f"\nMatchup {matchup_idx + 1}/{len(matchups)}: {m1['model_id'][:35]} vs {m2['model_id'][:35]}")
-                                print(f"  Error: {error}")
-                                continue
-
-                            games_completed += args.games
-                            elapsed = time.time() - start_time
-                            rate = games_completed / elapsed if elapsed > 0 else 0
-
-                            print(f"\nMatchup {matchup_idx + 1}/{len(matchups)}: {m1['model_id'][:35]} vs {m2['model_id'][:35]}")
-                            print(f"  Results: A={results['model_a_wins']} B={results['model_b_wins']} D={results['draws']} E={results['errors']}")
-                            print(f"  Progress: {games_completed}/{total_games} games ({rate:.1f} games/sec)")
-
-                    except FuturesTimeoutError:
-                        matchups_timed_out += 1
-                        print(f"\n[Timeout] Matchup batch timed out after {args.matchup_timeout}s ({matchups_timed_out} timeouts so far)")
-                        # Cancel oldest pending futures if we hit too many timeouts
-                        if matchups_timed_out >= 3:
-                            print(f"[Warning] {matchups_timed_out} timeouts - cancelling stuck futures")
-                            for f in list(pending_futures)[:args.workers]:
-                                f.cancel()
-                                pending_futures.discard(f)
-
-                if pending_futures:
-                    print(f"\n[Warning] {len(pending_futures)} matchups did not complete (cancelled/timed out)")
-        finally:
-            heartbeat_stop.set()
-            heartbeat.join(timeout=2)
+        games_completed += _run_matchups_parallel(
+            matchups=matchups,
+            run_single_matchup=run_single_matchup,
+            max_workers=args.workers,
+            games_per_matchup=args.games,
+            total_games=total_games,
+            matchup_timeout=args.matchup_timeout,
+            tournament_timeout=args.tournament_timeout,
+            start_time=start_time,
+        )
     else:
         # Sequential execution (original behavior)
         for matchup_idx, (m1, m2) in enumerate(matchups):

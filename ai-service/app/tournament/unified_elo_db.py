@@ -255,18 +255,23 @@ class EloDatabase:
                 self._local.conn = None
 
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = sqlite3.connect(str(self.db_path), timeout=float(SQLITE_TIMEOUT))
-            self._local.conn.row_factory = sqlite3.Row
+            conn = sqlite3.connect(str(self.db_path), timeout=float(SQLITE_TIMEOUT))
+            try:
+                conn.row_factory = sqlite3.Row
 
-            # Enable WAL mode for better concurrency (multiple readers, one writer)
-            # This is safe to call even if already enabled - SQLite handles idempotently
-            self._local.conn.execute('PRAGMA journal_mode=WAL')
+                # Enable WAL mode for better concurrency (multiple readers, one writer)
+                # This is safe to call even if already enabled - SQLite handles idempotently
+                conn.execute('PRAGMA journal_mode=WAL')
 
-            # Increase busy timeout to handle contention from multiple processes
-            self._local.conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
+                # Increase busy timeout to handle contention from multiple processes
+                conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
 
-            # Synchronous NORMAL is safe with WAL mode and faster than FULL
-            self._local.conn.execute('PRAGMA synchronous=NORMAL')
+                # Synchronous NORMAL is safe with WAL mode and faster than FULL
+                conn.execute('PRAGMA synchronous=NORMAL')
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
 
         return self._local.conn
 

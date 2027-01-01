@@ -24,6 +24,7 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -85,63 +86,61 @@ class ContentDeduplicator:
     def _init_db(self) -> None:
         """Initialize the deduplication database."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.executescript("""
-            CREATE TABLE IF NOT EXISTS game_fingerprints (
-                game_id TEXT PRIMARY KEY,
-                content_hash TEXT NOT NULL,
-                move_sequence_hash TEXT NOT NULL,
-                board_type TEXT,
-                num_players INTEGER,
-                game_length INTEGER,
-                outcome_hash TEXT,
-                timestamp REAL NOT NULL,
-                source_host TEXT
-            );
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.executescript("""
+                CREATE TABLE IF NOT EXISTS game_fingerprints (
+                    game_id TEXT PRIMARY KEY,
+                    content_hash TEXT NOT NULL,
+                    move_sequence_hash TEXT NOT NULL,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    game_length INTEGER,
+                    outcome_hash TEXT,
+                    timestamp REAL NOT NULL,
+                    source_host TEXT
+                );
 
-            CREATE INDEX IF NOT EXISTS idx_content_hash
-            ON game_fingerprints(content_hash);
+                CREATE INDEX IF NOT EXISTS idx_content_hash
+                ON game_fingerprints(content_hash);
 
-            CREATE INDEX IF NOT EXISTS idx_move_hash
-            ON game_fingerprints(move_sequence_hash);
+                CREATE INDEX IF NOT EXISTS idx_move_hash
+                ON game_fingerprints(move_sequence_hash);
 
-            CREATE TABLE IF NOT EXISTS duplicate_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                duplicate_game_id TEXT NOT NULL,
-                original_game_id TEXT NOT NULL,
-                duplicate_type TEXT NOT NULL,
-                similarity_score REAL,
-                detected_at REAL NOT NULL,
-                source_host TEXT
-            );
+                CREATE TABLE IF NOT EXISTS duplicate_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    duplicate_game_id TEXT NOT NULL,
+                    original_game_id TEXT NOT NULL,
+                    duplicate_type TEXT NOT NULL,
+                    similarity_score REAL,
+                    detected_at REAL NOT NULL,
+                    source_host TEXT
+                );
 
-            CREATE INDEX IF NOT EXISTS idx_duplicate_time
-            ON duplicate_log(detected_at);
-        """)
-        conn.commit()
-        conn.close()
+                CREATE INDEX IF NOT EXISTS idx_duplicate_time
+                ON duplicate_log(detected_at);
+            """)
+            conn.commit()
 
     def _load_cache(self) -> None:
         """Load recent hashes into memory cache."""
         if self._cache_loaded:
             return
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        # Load hashes from last 24 hours
-        cutoff = time.time() - 86400
-        cursor.execute(
-            "SELECT content_hash, move_sequence_hash FROM game_fingerprints WHERE timestamp > ?",
-            (cutoff,)
-        )
+            # Load hashes from last 24 hours
+            cutoff = time.time() - 86400
+            cursor.execute(
+                "SELECT content_hash, move_sequence_hash FROM game_fingerprints WHERE timestamp > ?",
+                (cutoff,)
+            )
 
-        for content_hash, move_hash in cursor.fetchall():
-            self._content_hash_cache.add(content_hash)
-            self._move_hash_cache.add(move_hash)
+            for content_hash, move_hash in cursor.fetchall():
+                self._content_hash_cache.add(content_hash)
+                self._move_hash_cache.add(move_hash)
 
-        conn.close()
         self._cache_loaded = True
         logger.debug(f"Loaded {len(self._content_hash_cache)} content hashes into cache")
 
@@ -261,14 +260,13 @@ class ContentDeduplicator:
         # Quick cache check first
         if content_hash in self._content_hash_cache:
             # Verify in DB
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT game_id FROM game_fingerprints WHERE content_hash = ? LIMIT 1",
-                (content_hash,)
-            )
-            row = cursor.fetchone()
-            conn.close()
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT game_id FROM game_fingerprints WHERE content_hash = ? LIMIT 1",
+                    (content_hash,)
+                )
+                row = cursor.fetchone()
 
             if row:
                 return DeduplicationResult(
@@ -280,14 +278,13 @@ class ContentDeduplicator:
 
         # Check move sequence (catches games with same moves but different metadata)
         if move_hash in self._move_hash_cache:
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT game_id FROM game_fingerprints WHERE move_sequence_hash = ? LIMIT 1",
-                (move_hash,)
-            )
-            row = cursor.fetchone()
-            conn.close()
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT game_id FROM game_fingerprints WHERE move_sequence_hash = ? LIMIT 1",
+                    (move_hash,)
+                )
+                row = cursor.fetchone()
 
             if row:
                 return DeduplicationResult(
@@ -303,28 +300,25 @@ class ContentDeduplicator:
             board_type = game_data.get("board_type", "")
             game_length = len(game_data.get("moves", []))
 
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT game_id, move_sequence_hash FROM game_fingerprints
-                WHERE board_type = ? AND game_length = ?
-                ORDER BY timestamp DESC LIMIT 100
-            """, (board_type, game_length))
+            with closing(sqlite3.connect(self.db_path)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT game_id, move_sequence_hash FROM game_fingerprints
+                    WHERE board_type = ? AND game_length = ?
+                    ORDER BY timestamp DESC LIMIT 100
+                """, (board_type, game_length))
 
-            for row in cursor.fetchall():
-                orig_id, orig_move_hash = row
-                # Simple similarity: compare hash prefix (rough approximation)
-                # For true near-duplicate, would use MinHash/LSH
-                if move_hash[:16] == orig_move_hash[:16]:
-                    conn.close()
-                    return DeduplicationResult(
-                        is_duplicate=True,
-                        duplicate_type="near_duplicate",
-                        original_game_id=orig_id,
-                        similarity_score=0.9,
-                    )
-
-            conn.close()
+                for row in cursor.fetchall():
+                    orig_id, orig_move_hash = row
+                    # Simple similarity: compare hash prefix (rough approximation)
+                    # For true near-duplicate, would use MinHash/LSH
+                    if move_hash[:16] == orig_move_hash[:16]:
+                        return DeduplicationResult(
+                            is_duplicate=True,
+                            duplicate_type="near_duplicate",
+                            original_game_id=orig_id,
+                            similarity_score=0.9,
+                        )
 
         return DeduplicationResult(is_duplicate=False)
 
@@ -349,26 +343,25 @@ class ContentDeduplicator:
         # Compute and store fingerprint
         fingerprint = self.compute_fingerprint(game_id, game_data, source_host)
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT OR IGNORE INTO game_fingerprints
-            (game_id, content_hash, move_sequence_hash, board_type, num_players,
-             game_length, outcome_hash, timestamp, source_host)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            fingerprint.game_id,
-            fingerprint.content_hash,
-            fingerprint.move_sequence_hash,
-            fingerprint.board_type,
-            fingerprint.num_players,
-            fingerprint.game_length,
-            fingerprint.outcome_hash,
-            fingerprint.timestamp,
-            source_host,
-        ))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR IGNORE INTO game_fingerprints
+                (game_id, content_hash, move_sequence_hash, board_type, num_players,
+                 game_length, outcome_hash, timestamp, source_host)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                fingerprint.game_id,
+                fingerprint.content_hash,
+                fingerprint.move_sequence_hash,
+                fingerprint.board_type,
+                fingerprint.num_players,
+                fingerprint.game_length,
+                fingerprint.outcome_hash,
+                fingerprint.timestamp,
+                source_host,
+            ))
+            conn.commit()
 
         # Update cache
         self._content_hash_cache.add(fingerprint.content_hash)
@@ -383,49 +376,46 @@ class ContentDeduplicator:
         source_host: str,
     ) -> None:
         """Log a detected duplicate."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO duplicate_log
-            (duplicate_game_id, original_game_id, duplicate_type, similarity_score,
-             detected_at, source_host)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            duplicate_id,
-            result.original_game_id,
-            result.duplicate_type,
-            result.similarity_score,
-            time.time(),
-            source_host,
-        ))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO duplicate_log
+                (duplicate_game_id, original_game_id, duplicate_type, similarity_score,
+                 detected_at, source_host)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                duplicate_id,
+                result.original_game_id,
+                result.duplicate_type,
+                result.similarity_score,
+                time.time(),
+                source_host,
+            ))
+            conn.commit()
 
         logger.debug(f"Duplicate detected: {duplicate_id} -> {result.original_game_id} ({result.duplicate_type})")
 
     def get_statistics(self) -> dict[str, Any]:
         """Get deduplication statistics."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("SELECT COUNT(*) FROM game_fingerprints")
-        total_games = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM game_fingerprints")
+            total_games = cursor.fetchone()[0]
 
-        cursor.execute("SELECT COUNT(*) FROM duplicate_log")
-        total_duplicates = cursor.fetchone()[0]
+            cursor.execute("SELECT COUNT(*) FROM duplicate_log")
+            total_duplicates = cursor.fetchone()[0]
 
-        cursor.execute("""
-            SELECT duplicate_type, COUNT(*) FROM duplicate_log
-            GROUP BY duplicate_type
-        """)
-        duplicate_types = dict(cursor.fetchall())
+            cursor.execute("""
+                SELECT duplicate_type, COUNT(*) FROM duplicate_log
+                GROUP BY duplicate_type
+            """)
+            duplicate_types = dict(cursor.fetchall())
 
-        cursor.execute("""
-            SELECT COUNT(DISTINCT content_hash) FROM game_fingerprints
-        """)
-        unique_content = cursor.fetchone()[0]
-
-        conn.close()
+            cursor.execute("""
+                SELECT COUNT(DISTINCT content_hash) FROM game_fingerprints
+            """)
+            unique_content = cursor.fetchone()[0]
 
         return {
             "total_registered": total_games,
@@ -455,51 +445,50 @@ class ContentDeduplicator:
         registered = 0
         duplicates = 0
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
 
-        for game_id, game_data in games:
-            result = self.check_duplicate(game_data, game_id)
+            for game_id, game_data in games:
+                result = self.check_duplicate(game_data, game_id)
 
-            if result.is_duplicate:
-                duplicates += 1
-                cursor.execute("""
-                    INSERT INTO duplicate_log
-                    (duplicate_game_id, original_game_id, duplicate_type, similarity_score,
-                     detected_at, source_host)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                """, (
-                    game_id,
-                    result.original_game_id,
-                    result.duplicate_type,
-                    result.similarity_score,
-                    time.time(),
-                    source_host,
-                ))
-            else:
-                fingerprint = self.compute_fingerprint(game_id, game_data, source_host)
-                cursor.execute("""
-                    INSERT OR IGNORE INTO game_fingerprints
-                    (game_id, content_hash, move_sequence_hash, board_type, num_players,
-                     game_length, outcome_hash, timestamp, source_host)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    fingerprint.game_id,
-                    fingerprint.content_hash,
-                    fingerprint.move_sequence_hash,
-                    fingerprint.board_type,
-                    fingerprint.num_players,
-                    fingerprint.game_length,
-                    fingerprint.outcome_hash,
-                    fingerprint.timestamp,
-                    source_host,
-                ))
-                self._content_hash_cache.add(fingerprint.content_hash)
-                self._move_hash_cache.add(fingerprint.move_sequence_hash)
-                registered += 1
+                if result.is_duplicate:
+                    duplicates += 1
+                    cursor.execute("""
+                        INSERT INTO duplicate_log
+                        (duplicate_game_id, original_game_id, duplicate_type, similarity_score,
+                         detected_at, source_host)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                    """, (
+                        game_id,
+                        result.original_game_id,
+                        result.duplicate_type,
+                        result.similarity_score,
+                        time.time(),
+                        source_host,
+                    ))
+                else:
+                    fingerprint = self.compute_fingerprint(game_id, game_data, source_host)
+                    cursor.execute("""
+                        INSERT OR IGNORE INTO game_fingerprints
+                        (game_id, content_hash, move_sequence_hash, board_type, num_players,
+                         game_length, outcome_hash, timestamp, source_host)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        fingerprint.game_id,
+                        fingerprint.content_hash,
+                        fingerprint.move_sequence_hash,
+                        fingerprint.board_type,
+                        fingerprint.num_players,
+                        fingerprint.game_length,
+                        fingerprint.outcome_hash,
+                        fingerprint.timestamp,
+                        source_host,
+                    ))
+                    self._content_hash_cache.add(fingerprint.content_hash)
+                    self._move_hash_cache.add(fingerprint.move_sequence_hash)
+                    registered += 1
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
         if duplicates > 0:
             logger.info(f"Batch deduplication: {registered} registered, {duplicates} duplicates from {source_host}")
@@ -513,15 +502,14 @@ class ContentDeduplicator:
         """
         cutoff = time.time() - (days * 86400)
 
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute(
-            "DELETE FROM game_fingerprints WHERE timestamp < ?",
-            (cutoff,)
-        )
-        deleted = cursor.rowcount
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM game_fingerprints WHERE timestamp < ?",
+                (cutoff,)
+            )
+            deleted = cursor.rowcount
+            conn.commit()
 
         # Invalidate cache
         self._cache_loaded = False

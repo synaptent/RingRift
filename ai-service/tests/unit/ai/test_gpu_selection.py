@@ -887,10 +887,11 @@ class TestSelectionPerformance:
         state = MockBatchGameState.create(batch_size, board_size, device)
         active_mask = torch.ones(batch_size, dtype=torch.bool, device=device)
 
-        # These should complete without blocking
         for _ in range(10):
-            _ = select_moves_vectorized(moves, active_mask, board_size)
-            _ = select_moves_heuristic(moves, state, active_mask)
+            vec_sel = select_moves_vectorized(moves, active_mask, board_size)
+            heu_sel = select_moves_heuristic(moves, state, active_mask)
 
-        # If we got here without hanging, the test passes
-        # (Would need timing to be precise, but this catches obvious issues)
+        for sel in (vec_sel, heu_sel):
+            assert sel.device.type == device.type
+            assert sel.shape == (batch_size,)
+            assert bool((sel >= 0).all()) and bool((sel < 50).all())

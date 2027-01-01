@@ -192,13 +192,9 @@ class TestLocalBackend:
 
     @pytest.mark.asyncio
     async def test_sync_models_local(self, local_backend):
-        """Test sync_models on local backend."""
-        # LocalBackend.sync_models may be implemented or no-op
-        try:
-            result = await local_backend.sync_models(model_paths=["/path/to/model.pth"])
-            # Should complete without error
-        except NotImplementedError:
-            pass  # Acceptable for local backend
+        """Test sync_models on local backend returns local no-op success mapping."""
+        result = await local_backend.sync_models(model_paths=["/path/to/model.pth"])
+        assert result == {"local": True}
 
     @pytest.mark.asyncio
     async def test_sync_data_local(self, local_backend):

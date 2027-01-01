@@ -14,7 +14,14 @@ import argparse
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def get_games_missing_initial_state(conn: sqlite3.Connection) -> list[tuple[str, str, int]]:
@@ -196,34 +203,35 @@ def process_database(db_path: str, dry_run: bool = False) -> tuple[int, int]:
         print(f"Database not found: {db_path}")
         return 0, 0
 
-    conn = sqlite3.connect(db_path)
+    conn_ctx = closing(
+        open_readonly_sqlite(db_path, recover_hot_journal=True)
+        if dry_run
+        else sqlite3.connect(db_path)
+    )
+    with conn_ctx as conn:
+        # Check if game_initial_state table exists
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT name FROM sqlite_master
+            WHERE type='table' AND name='game_initial_state'
+        """)
+        if not cursor.fetchone():
+            print(f"  Table 'game_initial_state' does not exist in {Path(db_path).name}")
+            return 0, 0
 
-    # Check if game_initial_state table exists
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT name FROM sqlite_master
-        WHERE type='table' AND name='game_initial_state'
-    """)
-    if not cursor.fetchone():
-        print(f"  Table 'game_initial_state' does not exist in {Path(db_path).name}")
-        conn.close()
-        return 0, 0
+        games = get_games_missing_initial_state(conn)
+        if not games:
+            print(f"  No games missing initial_state in {Path(db_path).name}")
+            return 0, 0
 
-    games = get_games_missing_initial_state(conn)
-    if not games:
-        print(f"  No games missing initial_state in {Path(db_path).name}")
-        conn.close()
-        return 0, 0
+        print(f"  Found {len(games)} games missing initial_state in {Path(db_path).name}")
 
-    print(f"  Found {len(games)} games missing initial_state in {Path(db_path).name}")
+        created = populate_initial_states(conn, games, dry_run)
 
-    created = populate_initial_states(conn, games, dry_run)
+        if not dry_run:
+            conn.commit()
 
-    if not dry_run:
-        conn.commit()
-
-    conn.close()
-    return len(games), created
+        return len(games), created
 
 
 def find_canonical_databases() -> list[str]:
@@ -278,10 +286,19 @@ def main():
 
     total_found = 0
     total_created = 0
+    unreadable_dbs = 0
 
     for db_path in databases:
         print(f"\nProcessing {db_path}...")
-        found, created = process_database(db_path, args.dry_run)
+        if args.dry_run:
+            try:
+                found, created = process_database(db_path, True)
+            except sqlite3.Error as e:
+                print(f"ERROR: Could not read {db_path}: {e}", file=sys.stderr)
+                unreadable_dbs += 1
+                continue
+        else:
+            found, created = process_database(db_path, False)
         total_found += found
         total_created += created
         if created > 0:
@@ -291,6 +308,9 @@ def main():
     print(f"Total: {total_created} entries created for {total_found} games")
     if args.dry_run:
         print("(Dry run - no changes were made)")
+    if unreadable_dbs:
+        print(f"Warning: {unreadable_dbs} database(s) could not be read", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

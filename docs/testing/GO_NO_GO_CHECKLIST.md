@@ -63,10 +63,10 @@ These gates ensure the orchestrator, shared rules engine, and cross‑language p
     - Cross‑language contract tests:
       - `./scripts/run-python-contract-tests.sh` → [`scripts/run-python-contract-tests.sh`](../../scripts/run-python-contract-tests.sh)  
         (Python contract test runner; must report 0 mismatches).
-    - TS↔Python parity metrics:
-      - `TS_NODE_PROJECT=tsconfig.server.json npx ts-node ../scripts/run-ts-python-parity-metric.ts` (or corresponding CI job) → [`scripts/run-ts-python-parity-metric.ts`](../../scripts/run-ts-python-parity-metric.ts).
+    - From the repository root, run `TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/run-ts-python-parity-metric.ts`.
+      The [metric runner](../../scripts/run-ts-python-parity-metric.ts) requires at least one Python trace and every trace test must pass. Contract bundles are checked separately.
     - If new contract vectors are added as part of this release:
-      - `TS_NODE_PROJECT=tsconfig.server.json npx ts-node ../scripts/generate-orchestrator-contract-vectors.ts` → [`scripts/generate-orchestrator-contract-vectors.ts`](../../scripts/generate-orchestrator-contract-vectors.ts), followed by re‑running both contract and parity suites.
+      - `TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/generate-orchestrator-contract-vectors.ts` → [`scripts/generate-orchestrator-contract-vectors.ts`](../../scripts/generate-orchestrator-contract-vectors.ts), followed by re‑running both contract and parity suites.
   - **Evidence**
     - Latest CI or local logs showing **100% pass** on contract vectors and parity metrics for the candidate build.
   - **References**

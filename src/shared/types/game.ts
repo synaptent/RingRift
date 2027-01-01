@@ -270,8 +270,8 @@ export interface RulesOptions {
   /** With the land target: the spaces that win, on a board where test games chose another number. */
   landSpaces?: number;
   /**
-   * 'one-player' (RR-CANON-R147, off by default): only a region with at most one player's stacks
-   * can be claimed.
+   * 'one-player' (RR-CANON-R147, new games of three and four except on hexagonal): only a region with at
+   * most one player's stacks can be claimed.
    */
   claimStacks?: 'one-player';
   /** The older name for `landTarget` and `claimStacks` together. Games that have it keep both. */

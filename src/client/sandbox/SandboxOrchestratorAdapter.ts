@@ -559,9 +559,9 @@ export class SandboxOrchestratorAdapter {
       }
 
       // If we did not end in a chain_capture decision, clear any stale options.
-      if (
-        !(result.status === 'awaiting_decision' && result.pendingDecision?.type === 'chain_capture')
-      ) {
+      if (!(
+        result.status === 'awaiting_decision' && result.pendingDecision?.type === 'chain_capture'
+      )) {
         this.chainCaptureOptions = undefined;
       }
 
@@ -942,6 +942,11 @@ export class SandboxOrchestratorAdapter {
           const recordSandboxAiDiagnostics = captureSandboxAiRecorder();
           const stateForService = this.stateAccessor.getGameState();
           const policy = this.stateAccessor.opponents?.();
+          const practiceMove = policy?.practice?.choose(
+            decision.intermediateState ?? stateForService,
+            decision.options
+          );
+          if (practiceMove) return practiceMove;
           const signal = policy?.signal;
           const request = () =>
             tryRequestSandboxAIMove(

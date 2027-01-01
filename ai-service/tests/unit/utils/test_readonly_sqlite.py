@@ -138,6 +138,55 @@ class TestOpenReadonlySqlite:
             assert conn.execute("SELECT COUNT(*) FROM games").fetchone() == (2,)
         assert seen_timeouts and all(t == 7.25 for t in seen_timeouts)
 
+    def test_python310_without_sqlite_cantopen_constant_or_errorcode(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Fallback works on Python 3.10 where SQLITE_CANTOPEN and sqlite_errorcode do not exist."""
+        monkeypatch.delattr(sqlite3, "SQLITE_CANTOPEN", raising=False)
+
+        # Empty DB beside -wal raises OperationalError (code 14), never AttributeError.
+        empty_db, wal = _make_empty_db_with_wal(tmp_path / "py310_empty.db")
+        with pytest.raises(sqlite3.OperationalError) as exc_info:
+            open_readonly_sqlite(empty_db)
+        assert getattr(exc_info.value, "sqlite_errorcode", None) == 14
+        assert wal.read_bytes() == b"unsaved games in wal"
+
+        # Closed WAL DB without -wal reopens with mode=rw even when OperationalError lacks sqlite_errorcode.
+        closed_wal = _make_wal_db_without_wal(tmp_path, tmp_path / "py310_closed_wal.db")
+        real_connect = sqlite3.connect
+
+        class _Py310FailingRoConn:
+            def __init__(self, msg: str) -> None:
+                self._msg = msg
+                self.closed = False
+
+            def execute(self, *_args, **_kwargs):
+                raise sqlite3.OperationalError(self._msg)
+
+            def close(self) -> None:
+                self.closed = True
+
+        def _py310_connect(database, *args, **kwargs):
+            if isinstance(database, str) and "mode=ro" in database:
+                return _Py310FailingRoConn("unable to open database file")
+            return real_connect(database, *args, **kwargs)
+
+        monkeypatch.setattr("app.utils.sqlite_utils.sqlite3.connect", _py310_connect)
+        with closing(open_readonly_sqlite(closed_wal)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM games").fetchone() == (2,)
+            with pytest.raises(sqlite3.OperationalError):
+                conn.execute("DELETE FROM games")
+
+        # Non-cantopen OperationalError without sqlite_errorcode is re-raised, not reopened mode=rw.
+        def _locked_connect(database, *args, **kwargs):
+            if isinstance(database, str) and "mode=ro" in database:
+                return _Py310FailingRoConn("database is locked")
+            raise AssertionError("must not fall back to mode=rw on non-cantopen error")
+
+        monkeypatch.setattr("app.utils.sqlite_utils.sqlite3.connect", _locked_connect)
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            open_readonly_sqlite(closed_wal)
+
 
 class TestReadonlyCallers:
     """All four callers read WAL-without-wal DBs and leave empty DB WAL sidecars intact."""
@@ -173,6 +222,9 @@ class TestReadonlyCallers:
         assert checker.check_schema_consistency(db) is True
         assert checker.check_data_integrity(db) is True
         assert checker.check_game_quality(db) is True
+        moves_ok, moves_stats = checker.check_games_with_moves(db)
+        assert moves_ok is True
+        assert moves_stats["games_with_moves"] == 2
         report = checker._generate_full_report(db)
         assert report.total_games == 2
         assert report.valid_games == 2
@@ -182,6 +234,11 @@ class TestReadonlyCallers:
         assert checker.check_schema_consistency(empty) is False
         assert checker.check_data_integrity(empty) is False
         assert checker.check_game_quality(empty) is False
+        empty_moves_ok, _ = checker.check_games_with_moves(empty)
+        assert empty_moves_ok is False
+        empty_export_ok, _ = validate_database_for_export(empty, board_type="hex8", num_players=2)
+        assert empty_export_ok is False
+        assert wal.exists()
         assert wal.read_bytes() == b"unsaved games in wal"
 
     def test_canonical_sources_reads_wal_without_wal_and_preserves_empty_wal(

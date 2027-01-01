@@ -1,0 +1,215 @@
+import { useLayoutEffect, useMemo, useRef } from 'react';
+import { formatPosition } from '../../../shared/engine/notation';
+import { storedKey } from '../../../shared/engine/positionKeys';
+import { positionsEqual, type GameState, type Position } from '../../../shared/types/game';
+import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
+import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel';
+import { describeLastTurn } from '../game/turnGuide';
+import { lastTurnScore } from './lastTurnScore';
+
+interface Props extends Omit<
+  TurnGuidePanelProps,
+  'yourLastScore' | 'lastTurn' | 'phase' | 'panelRef' | 'jumpOffer'
+> {
+  state: GameState;
+  engine: Pick<ClientSandboxEngine, 'getStateAtMoveIndex'> | null;
+  placementTargets?: readonly Position[];
+  nameOf: (seat: number) => string;
+  paused: boolean;
+  helpOpen?: boolean;
+  playing: boolean;
+  showLastTurn: boolean;
+  beginner: boolean;
+}
+
+/** Only replace a simple placement and move. Keep the full recap for jumps, lines and claims. */
+function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
+  const { moveHistory: moves, currentPlayer: you } = state;
+  if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return null;
+  let end = moves.length - 1;
+  const player = moves[end]?.player;
+  if (player === you || !state.players.some((p) => p.playerNumber === player && p.type === 'ai')) {
+    return null;
+  }
+  while (
+    end >= 0 &&
+    moves[end].player === player &&
+    (moves[end].type === 'no_line_action' || moves[end].type === 'no_territory_action')
+  ) {
+    end--;
+  }
+  const move = moves[end];
+  const placement = moves[end - 1];
+  if (
+    move?.type !== 'move_stack' ||
+    move.player !== player ||
+    !move.from ||
+    move.leaves ||
+    placement?.type !== 'place_ring' ||
+    placement.player !== player ||
+    (placement.placementCount ?? 1) !== 1 ||
+    !positionsEqual(placement.to, move.from)
+  )
+    return null;
+
+  // The live board now has a marker here. A placement alone cannot tell us whose stack it was.
+  const before = engine.getStateAtMoveIndex(end - 1);
+  if (
+    !before ||
+    before.id !== state.id ||
+    before.currentPlayer !== player ||
+    before.currentPhase !== 'ring_placement' ||
+    before.moveHistory.length !== end - 1
+  )
+    return null;
+  const { stacks } = before.board;
+  const stack = stacks.get(storedKey(stacks, placement.to, before.boardType));
+  return stack?.controllingPlayer === you ? move : null;
+}
+
+// A player can keep tapping the pinned board after scrolling past
+// the next instruction or the next player's name and clock.
+function revealInstruction(panel: HTMLElement | null) {
+  const guide = panel?.closest<HTMLElement>('.game-table-guide');
+  const board = guide?.closest('.game-table')?.querySelector<HTMLElement>('.game-table-board');
+  if (!guide || !board) return;
+  const top = guide.getBoundingClientRect().top;
+  if (top >= 0) return;
+  if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
+  if (document.activeElement !== document.body && !board.contains(document.activeElement)) return;
+
+  // Only the side-by-side phone layout starts the guide next to the board.
+  // A board already sliding past the end of its sticky area would jump.
+  if (!window.matchMedia('(35rem <= width < 64rem) and (orientation: landscape)').matches) return;
+  const bounds = board.getBoundingClientRect();
+  const pinned = parseFloat(getComputedStyle(board).top);
+  if (Math.abs(bounds.top - pinned) < 1 && bounds.bottom <= window.innerHeight) {
+    // Align the guide with the pinned board. Round toward the board staying pinned.
+    window.scrollBy({ top: Math.ceil(top - bounds.top), behavior: 'instant' });
+  }
+}
+
+function useLocalGuide(
+  state: GameState,
+  engine: Props['engine'],
+  title: string,
+  helpOpen: boolean
+) {
+  const panel = useRef<HTMLElement>(null);
+  const previous = useRef<{
+    engine: Props['engine'];
+    seat: number;
+    moves: number;
+    title: string;
+  } | null>(null);
+  const { currentPlayer: seat, currentPhase: phase } = state;
+  const moves = state.moveHistory.length;
+  const human = state.players.some((p) => p.playerNumber === seat && p.type === 'human');
+
+  useLayoutEffect(() => {
+    const before = previous.current;
+    // The computer can finish its reply while the player reads Controls.
+    // Compare against the last visible step once help closes.
+    if (helpOpen && human && before?.engine === engine) return;
+
+    // Declining a jump can end the computer's turn without another animation.
+    // Remember the outgoing seat even when only the next player is human.
+    previous.current = engine ? { engine, seat, moves, title } : null;
+    if (!before || before.engine !== engine || !human) return;
+
+    const handoff = before.seat !== seat && moves > before.moves && phase === 'ring_placement';
+    // Picking an occupied stack changes the instruction before it records
+    // a move. Leave the player's scroll alone while the instruction holds.
+    const newStep =
+      before.seat === seat &&
+      before.title !== title &&
+      (phase === 'ring_placement' || phase === 'movement');
+    if (handoff || newStep) revealInstruction(panel.current);
+  }, [engine, helpOpen, human, moves, phase, seat, title]);
+  return panel;
+}
+
+export function SandboxTurnGuide({
+  state,
+  engine,
+  placementTargets = [],
+  nameOf,
+  guide,
+  paused,
+  helpOpen = false,
+  playing,
+  showLastTurn,
+  beginner,
+  actions,
+  children,
+  ...panel
+}: Props) {
+  // A human landing can still be animating when the next turn begins.
+  const panelRef = useLocalGuide(state, paused ? null : engine, guide.title, helpOpen);
+  const explain = beginner && showLastTurn && !playing && !paused;
+  const score = useMemo(
+    () =>
+      explain && engine ? lastTurnScore(state, (step) => engine.getStateAtMoveIndex(step)) : null,
+    [explain, engine, state]
+  );
+  const move = useMemo(
+    () => (explain && engine ? takeoverMove(state, engine) : null),
+    [explain, engine, state]
+  );
+  let instruction = guide;
+  if (playing && showLastTurn && state.currentPhase === 'ring_placement') {
+    // The next player's clock is running, but the first press only finishes
+    // the previous move. The board shows placement targets once it settles.
+    instruction = {
+      ...guide,
+      title: nameOf(state.currentPlayer),
+      text: 'Pressing the board skips the animation. Then you can play.',
+    };
+  }
+
+  let takeover: string | null = null;
+  if (move) {
+    takeover = `${nameOf(move.player)} put its ring on top, so it could move your stack.`;
+    // Landing on a marker can cost the computer its top ring and return control to you.
+    const { stacks } = state.board;
+    const stack = stacks.get(storedKey(stacks, move.to, state.boardType));
+    if (
+      stack?.controllingPlayer === move.player &&
+      placementTargets.some((target) => positionsEqual(target, move.to))
+    ) {
+      const cell = formatPosition(move.to, {
+        boardType: state.boardType,
+        squareRankFromBottom: true,
+      });
+      takeover += ` To take it back, press the stack on ${cell}, then press it again.`;
+    }
+  }
+  const offerJump = state.currentPhase === 'capture';
+  return (
+    <TurnGuidePanel
+      {...panel}
+      jumpOffer={offerJump ? actions : null}
+      actions={offerJump ? null : actions}
+      panelRef={panelRef}
+      phase={state.currentPhase}
+      guide={
+        paused
+          ? {
+              // The board finishes the turn on show.
+              title: playing ? 'Pausing after this turn' : 'Paused',
+              text: 'Press Play to go on, or Next move to see one move at a time.',
+              topic: null,
+            }
+          : instruction
+      }
+      yourLastScore={score}
+      lastTurn={
+        showLastTurn
+          ? (takeover ?? describeLastTurn(state.moveHistory, state.currentPlayer, nameOf))
+          : null
+      }
+    >
+      {children}
+    </TurnGuidePanel>
+  );
+}

@@ -408,50 +408,88 @@ class TestMetricsIntegration:
         assert TrainingMetricNames.CURRENT_ELO == "model_elo"
 
     def test_training_metrics_step(self):
-        """Test TrainingMetrics.step() method."""
+        """Test TrainingMetrics.step() publishes step counter and loss/lr gauges."""
         from app.metrics.unified_publisher import reset_metrics_publisher
-        from app.training.metrics_integration import TrainingMetrics
+        from app.training.metrics_integration import TrainingMetricNames, TrainingMetrics
 
         reset_metrics_publisher()
-
-        # Should not raise
-        TrainingMetrics.step(
-            config_key="square8_2p",
-            step=1000,
-            loss=0.01,
-            learning_rate=0.001,
-        )
-
-        reset_metrics_publisher()
+        try:
+            with (
+                patch("app.training.metrics_integration.publish_counter") as mock_counter,
+                patch("app.training.metrics_integration.publish_gauge") as mock_gauge,
+            ):
+                TrainingMetrics.step(
+                    config_key="square8_2p",
+                    step=1000,
+                    loss=0.01,
+                    learning_rate=0.001,
+                )
+            mock_counter.assert_called_once_with(
+                TrainingMetricNames.STEPS_TOTAL, 1, config="square8_2p"
+            )
+            mock_gauge.assert_any_call(
+                TrainingMetricNames.CURRENT_LOSS, 0.01, config="square8_2p"
+            )
+            mock_gauge.assert_any_call(
+                TrainingMetricNames.CURRENT_LEARNING_RATE, 0.001, config="square8_2p"
+            )
+        finally:
+            reset_metrics_publisher()
 
     def test_training_metrics_evaluation(self):
-        """Test TrainingMetrics.evaluation() method."""
+        """Test TrainingMetrics.evaluation() publishes counter and elo/win_rate gauges."""
         from app.metrics.unified_publisher import reset_metrics_publisher
-        from app.training.metrics_integration import TrainingMetrics
+        from app.training.metrics_integration import TrainingMetricNames, TrainingMetrics
 
         reset_metrics_publisher()
-
-        # Should not raise
-        TrainingMetrics.evaluation(
-            config_key="square8_2p",
-            elo=1650,
-            win_rate=0.65,
-            games_played=100,
-        )
-
-        reset_metrics_publisher()
+        try:
+            with (
+                patch("app.training.metrics_integration.publish_counter") as mock_counter,
+                patch("app.training.metrics_integration.publish_gauge") as mock_gauge,
+            ):
+                TrainingMetrics.evaluation(
+                    config_key="square8_2p",
+                    elo=1650,
+                    win_rate=0.65,
+                    games_played=100,
+                )
+            mock_counter.assert_any_call(
+                TrainingMetricNames.EVALUATIONS_RUN, 1, config="square8_2p"
+            )
+            mock_counter.assert_any_call(
+                "eval_games_total", 100, config="square8_2p"
+            )
+            mock_gauge.assert_any_call(
+                TrainingMetricNames.CURRENT_ELO, 1650, config="square8_2p"
+            )
+            mock_gauge.assert_any_call(
+                TrainingMetricNames.WIN_RATE, 0.65, config="square8_2p"
+            )
+        finally:
+            reset_metrics_publisher()
 
     def test_epoch_timer_context_manager(self):
-        """Test TrainingMetrics.epoch_timer() context manager."""
-        from app.metrics.unified_publisher import reset_metrics_publisher
-        from app.training.metrics_integration import TrainingMetrics
+        """Test TrainingMetrics.epoch_timer() records a non-negative duration."""
+        from app.metrics.unified_publisher import get_metrics_publisher, reset_metrics_publisher
+        from app.training.metrics_integration import TrainingMetricNames, TrainingMetrics
 
         reset_metrics_publisher()
-
-        with TrainingMetrics.epoch_timer("square8_2p", epoch=5):
-            time.sleep(0.01)  # Small delay
-
-        reset_metrics_publisher()
+        try:
+            publisher = get_metrics_publisher()
+            with (
+                patch.object(publisher, "histogram") as mock_histogram,
+                TrainingMetrics.epoch_timer("square8_2p", epoch=5) as timer,
+            ):
+                time.sleep(0.01)
+            assert timer.name == TrainingMetricNames.EPOCH_DURATION
+            assert timer.labels == {"config": "square8_2p", "epoch": "5"}
+            mock_histogram.assert_called_once()
+            name, elapsed, labels = mock_histogram.call_args.args
+            assert name == TrainingMetricNames.EPOCH_DURATION
+            assert elapsed >= 0.0
+            assert labels == {"config": "square8_2p", "epoch": "5"}
+        finally:
+            reset_metrics_publisher()
 
 
 # =============================================================================

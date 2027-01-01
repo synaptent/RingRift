@@ -30,6 +30,15 @@ print(report.summary)
 
 ### GameBalanceAnalyzer
 
+The analyzer opens an existing SQLite database for reading. It includes `completed` and `finished` games. Reports keep zero-based player keys across both formats.
+
+| Format                                   | Move count               | Winner in storage                  | First player in the report |
+| ---------------------------------------- | ------------------------ | ---------------------------------- | -------------------------- |
+| `GameReplayDB` with `game_status`        | `total_moves`            | 1 through the seat count           | 0                          |
+| Older `status` and inline `move_history` | Length of the JSON array | 0 through the seat count minus one | 0                          |
+
+The draw metric counts completed games with no recorded winner (`NULL` in either format or zero in `GameReplayDB`). It does not distinguish why a game ended without a winner. Invalid inline histories contribute to outcome counts only. Trend windows run from oldest to newest by completion date, falling back to creation date. The first-player comparison uses each game’s player count.
+
 ```python
 from app.analysis import GameBalanceAnalyzer
 

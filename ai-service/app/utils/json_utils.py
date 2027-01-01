@@ -17,13 +17,14 @@ Usage:
 
 from __future__ import annotations
 
-import contextlib
 import json
 from datetime import date, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+
+from app.utils.file_utils import atomic_write
 
 __all__ = [
     "JSONEncoder",
@@ -225,7 +226,7 @@ def load_json(path: str | Path, default: Any = None) -> Any:
     try:
         with path.open("r", encoding="utf-8") as f:
             return json.load(f)
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return default
 
 
@@ -246,27 +247,12 @@ def save_json(
         atomic: If True, write to temp file first then rename (safer)
         **kwargs: Additional arguments passed to dump()
     """
-    import os
-    import tempfile
-
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
 
     if atomic:
-        # Write to temp file first, then rename (atomic on POSIX)
-        fd, tmp_path = tempfile.mkstemp(
-            suffix=".json.tmp",
-            dir=path.parent,
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                dump(data, f, indent=indent, **kwargs)
-            os.replace(tmp_path, path)
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
-            # Clean up temp file on error
-            with contextlib.suppress(OSError):
-                os.unlink(tmp_path)
-            raise
+        with atomic_write(path) as f:
+            dump(data, f, indent=indent, **kwargs)
     else:
+        path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as f:
             dump(data, f, indent=indent, **kwargs)

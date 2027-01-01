@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -321,7 +322,7 @@ class EloProgressTracker:
         """Initialize the database schema."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS elo_progress (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -360,7 +361,7 @@ class EloProgressTracker:
 
         timestamp = time.time()
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("""
                 INSERT INTO elo_progress
                 (config_key, timestamp, best_model_id, best_elo, games_played,
@@ -389,7 +390,7 @@ class EloProgressTracker:
         limit: int = 100,
     ) -> list[EloSnapshot]:
         """Get Elo snapshots for a config."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             if since_timestamp:
                 cursor = conn.execute("""
                     SELECT config_key, timestamp, best_model_id, best_elo,
@@ -424,7 +425,7 @@ class EloProgressTracker:
 
     def get_latest_snapshot(self, config_key: str) -> EloSnapshot | None:
         """Get the most recent snapshot for a config."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.execute("""
                 SELECT config_key, timestamp, best_model_id, best_elo,
                        games_played, vs_random_win_rate, vs_heuristic_win_rate

@@ -32,6 +32,7 @@ import logging
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -39,6 +40,7 @@ from typing import Any
 
 from app.utils.checksum_utils import compute_file_checksum
 from app.utils.paths import AI_SERVICE_ROOT
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 DEFAULT_BACKUP_DIR = AI_SERVICE_ROOT / "data" / "registry_backups"
@@ -128,16 +130,15 @@ class RegistryBackupManager:
             return {"model_count": 0, "version_count": 0}
 
         try:
-            conn = sqlite3.connect(str(self.registry_path))
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(self.registry_path, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
 
-            cursor.execute("SELECT COUNT(*) FROM models")
-            model_count = cursor.fetchone()[0]
+                cursor.execute("SELECT COUNT(*) FROM models")
+                model_count = cursor.fetchone()[0]
 
-            cursor.execute("SELECT COUNT(*) FROM versions")
-            version_count = cursor.fetchone()[0]
+                cursor.execute("SELECT COUNT(*) FROM versions")
+                version_count = cursor.fetchone()[0]
 
-            conn.close()
             return {"model_count": model_count, "version_count": version_count}
         except Exception as e:
             logger.warning(f"Failed to get registry stats: {e}")
@@ -171,13 +172,11 @@ class RegistryBackupManager:
 
         try:
             # Copy database using SQLite backup API for consistency
-            source_conn = sqlite3.connect(str(self.registry_path))
-            dest_conn = sqlite3.connect(str(backup_db_path))
-
-            source_conn.backup(dest_conn)
-
-            source_conn.close()
-            dest_conn.close()
+            with (
+                closing(open_readonly_sqlite(self.registry_path, recover_hot_journal=True)) as source_conn,
+                closing(sqlite3.connect(str(backup_db_path))) as dest_conn,
+            ):
+                source_conn.backup(dest_conn)
 
             # Get stats and hash
             stats = self._get_registry_stats()
@@ -300,32 +299,29 @@ class RegistryBackupManager:
 
         # Verify database can be opened
         try:
-            conn = sqlite3.connect(str(backup_db))
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(backup_db, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
 
-            # Check tables exist
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            tables = {row[0] for row in cursor.fetchall()}
+                # Check tables exist
+                cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                tables = {row[0] for row in cursor.fetchall()}
 
-            required_tables = {"models", "versions", "tags", "stage_transitions"}
-            missing = required_tables - tables
-            if missing:
-                result["errors"].append(f"Missing tables: {missing}")
-                conn.close()
-                return result
+                required_tables = {"models", "versions", "tags", "stage_transitions"}
+                missing = required_tables - tables
+                if missing:
+                    result["errors"].append(f"Missing tables: {missing}")
+                    return result
 
-            # Check counts match
-            cursor.execute("SELECT COUNT(*) FROM models")
-            model_count = cursor.fetchone()[0]
-            if model_count != backup.model_count:
-                result["errors"].append(f"Model count mismatch: expected {backup.model_count}, got {model_count}")
+                # Check counts match
+                cursor.execute("SELECT COUNT(*) FROM models")
+                model_count = cursor.fetchone()[0]
+                if model_count != backup.model_count:
+                    result["errors"].append(f"Model count mismatch: expected {backup.model_count}, got {model_count}")
 
-            cursor.execute("SELECT COUNT(*) FROM versions")
-            version_count = cursor.fetchone()[0]
-            if version_count != backup.version_count:
-                result["errors"].append(f"Version count mismatch: expected {backup.version_count}, got {version_count}")
-
-            conn.close()
+                cursor.execute("SELECT COUNT(*) FROM versions")
+                version_count = cursor.fetchone()[0]
+                if version_count != backup.version_count:
+                    result["errors"].append(f"Version count mismatch: expected {backup.version_count}, got {version_count}")
 
         except Exception as e:
             result["errors"].append(f"Database verification failed: {e}")

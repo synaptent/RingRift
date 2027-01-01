@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import clsx from 'clsx';
-import type { BoardType } from '../../shared/types/game';
+import type { BoardType, GameState } from '../../shared/types/game';
 import { aiMoveTimeoutMs, expectedAIThinkMs } from '../../shared/utils/aiTimeouts';
+import { useUsualWait } from '../hooks/useUsualWait';
 
 /** Upper bound the server waits for one AI move (shared with the server). */
 const SERVICE_DEFAULT_TIMEOUT_MS = 30_000;
@@ -25,9 +26,8 @@ interface AIThinkTimeProgressProps {
   thinkingStartedAt: number | null;
   /** AI difficulty level (1-10) */
   aiDifficulty: number;
-  boardType: BoardType;
-  /** Seats in the game, including players who have left. */
-  playerCount: number;
+  /** Its players include those who have left. */
+  game: Pick<GameState, 'boardType' | 'players' | 'rulesOptions'>;
 }
 
 const seconds = (ms: number) => {
@@ -36,7 +36,16 @@ const seconds = (ms: number) => {
 };
 
 /** The usual wait in words, the time in which the bar fills, and when to say more. */
-function usualWait(level: number, boardType: BoardType, playerCount: number) {
+function usualWait(
+  level: number,
+  boardType: BoardType,
+  playerCount: number,
+  measuredMs: number | undefined
+) {
+  if (measuredMs !== undefined) {
+    const text = `Level ${level} usually takes about ${seconds(measuredMs)}.`;
+    return { text, ms: measuredMs, lateMs: measuredMs + 2_000 };
+  }
   const expectedMs = expectedAIThinkMs(level);
   if (level !== 6) {
     const text = `Level ${level} usually takes about ${seconds(expectedMs)}.`;
@@ -61,12 +70,12 @@ export function AIThinkTimeProgress({
   isAiThinking,
   thinkingStartedAt,
   aiDifficulty,
-  boardType,
-  playerCount,
+  game: { boardType, players, rulesOptions },
 }: AIThinkTimeProgressProps) {
   const [elapsed, setElapsed] = useState(0);
 
-  const usual = usualWait(aiDifficulty, boardType, playerCount);
+  const measuredMs = useUsualWait(boardType, players.length, rulesOptions, aiDifficulty);
+  const usual = usualWait(aiDifficulty, boardType, players.length, measuredMs);
   const maxWaitMs = aiMoveTimeoutMs(aiDifficulty, SERVICE_DEFAULT_TIMEOUT_MS);
 
   // Update elapsed time while AI is thinking

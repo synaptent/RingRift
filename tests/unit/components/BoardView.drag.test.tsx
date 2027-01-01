@@ -117,6 +117,18 @@ describe('BoardView: dragging a stack', () => {
     expect(onMiss).not.toHaveBeenCalled();
   });
 
+  it('uses the new landing targets when pickup and release arrive together', () => {
+    render(<Host />);
+    pointer('pointerdown', space(MINE), 0);
+    act(() => {
+      pointer('pointermove', window, 40);
+      under = space(LANDING);
+      pointer('pointerup', window, 80);
+    });
+    expect(presses).toEqual([MINE, LANDING]);
+    expect(onMiss).not.toHaveBeenCalled();
+  });
+
   it('does not press a picked stack again, which could place a ring', () => {
     render(<Host picked={MINE} />);
     drag(MINE, LANDING);
@@ -183,6 +195,28 @@ describe('BoardView: dragging a stack', () => {
     expect(presses).toEqual([MINE, MINE]);
     expect(place).toHaveBeenCalledTimes(1);
     expect(place).toHaveBeenCalledWith(MINE);
+  });
+
+  it('does not drop a carried stack when returning from a hidden tab', () => {
+    holdReleaseClock();
+    const finger = { pointerType: 'touch' };
+    render(<Host picked={MINE} />);
+    pointer('pointerdown', space(MINE), 0, finger);
+    pointer('pointermove', window, 40, finger);
+    expect(screen.getByTestId('dragged-stack')).toBeVisible();
+
+    const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    hidden.mockRestore();
+    fireEvent(document, new Event('visibilitychange'));
+    under = space(LANDING);
+    pointer('pointerup', space(MINE), 80, finger);
+    fireEvent.click(space(MINE), { detail: 1 });
+    expect(presses).toEqual([]);
+    expect(onMiss).not.toHaveBeenCalled();
+
+    drag(MINE, LANDING, finger);
+    expect(presses).toEqual([LANDING]);
   });
 
   it.each(['before pickup', 'while dragging'])('cancels on window blur %s', (when) => {

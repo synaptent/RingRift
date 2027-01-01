@@ -33,6 +33,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +49,7 @@ from app.training.crossboard_strength import (
     aggregate_cross_board_elos,
     config_key,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -94,13 +96,12 @@ def get_game_count_for_config(
             continue
 
         try:
-            conn = sqlite3.connect(str(db_path))
-            cursor = conn.execute(
-                "SELECT COUNT(*) FROM games WHERE board_type = ? AND num_players = ?",
-                (board, num_players)
-            )
-            count = cursor.fetchone()[0]
-            conn.close()
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.execute(
+                    "SELECT COUNT(*) FROM games WHERE board_type = ? AND num_players = ?",
+                    (board, num_players)
+                )
+                count = cursor.fetchone()[0]
             total_games += count
         except (sqlite3.Error, OSError, IndexError):
             pass

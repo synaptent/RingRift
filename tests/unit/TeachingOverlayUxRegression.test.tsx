@@ -2,6 +2,7 @@ import { getTeachingContent, TEACHING_TOPICS } from '../../src/client/components
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import type { BoardType, Player } from '../../src/shared/types/game';
+import curated from '../../src/client/public/scenarios/curated.json';
 
 const text = (topic: Parameters<typeof getTeachingContent>[0]) => {
   const { description, tips } = getTeachingContent(topic);
@@ -34,9 +35,21 @@ describe('help cards tell the rules correctly', () => {
     expect(text('stack_movement')).toMatch(/Landing on any marker costs the stack its top ring/);
   });
 
-  it('says starting a capture is optional and carrying on is not (R103)', () => {
-    expect(text('chain_capture')).toMatch(/Starting to jump is your choice/);
-    expect(text('chain_capture')).toMatch(/have to keep jumping as long as you can/);
+  it('explains when a first jump is required and when it can be declined (R090, R093, R103)', () => {
+    const lesson = text('chain_capture');
+    expect(lesson).toContain('Placing a ring can force the first jump.');
+    expect(lesson).toContain('After a normal move, it’s optional.');
+    expect(lesson).toContain('Once you jump, you have to keep jumping as long as you can.');
+    expect(lesson).not.toMatch(
+      /starting (to jump is your choice|(?:the first |a )capture is optional)/i
+    );
+  });
+
+  it('keeps the optional opening specific to the chain tutorial', () => {
+    const example = curated.scenarios.find((card) => card.id === 'learning.chain.capture');
+    expect(example?.description).toContain('You can start with a normal move here.');
+    expect(example?.rulesSnippet).toContain('Placing a ring can force the first jump.');
+    expect(example?.rulesSnippet).toMatch(/keep capturing.*from the same stack/i);
   });
 
   it('charges one ring for a line and a whole cap for an area (R122, R145)', () => {

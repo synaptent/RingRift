@@ -228,6 +228,60 @@ def test_different_games_with_the_same_id_are_both_used(tmp_path, game, other_ga
 
 
 @BOTH
+def test_sample_cap_keeps_only_the_rows_and_keys_actually_exported(tmp_path, game, other_game, path_option) -> None:
+    # Different games may have the same database id. Only the first contributes a row.
+    first = _store(tmp_path / "a.db", game, "same")
+    second = _store(tmp_path / "b.db", other_game, "same")
+    out = tmp_path / "experimental_out.npz"
+    assert _export([first, second], out, "--max-samples", "1", *path_option) == 0
+    with safe_load_npz(out) as data:
+        assert data["game_ids"].tolist() == ["same"]
+        assert len(data["values"]) == len(data["features"]) == len(data["policy_indices"]) == 1
+        assert data["total_game_moves"].tolist() == [len(game[1])]
+    assert _names(out) == {game_key(*game[:2]): "same"}
+
+
+@BOTH
+def test_environment_sample_cap_changes_cache_and_explicit_limit_wins(tmp_path, game, monkeypatch, path_option) -> None:
+    from app.training.export_cache import ExportCache
+
+    monkeypatch.setattr("app.training.export_cache._default_cache", ExportCache(tmp_path / "cache"))
+    path = _store(tmp_path / "a.db", game, "one")
+    out = tmp_path / "experimental_out.npz"
+    for limit, extra, expected in (("3", (), 3), ("1", (), 1), ("1", ("--max-samples", "2"), 2)):
+        monkeypatch.setenv("RINGRIFT_MAX_EXPORT_SAMPLES", limit)
+        assert _export([path], out, "--use-cache", "--sample-every", "2", *extra, *path_option) == 0
+        with safe_load_npz(out) as data:
+            assert data["move_numbers"].tolist() == list(range(0, 2 * expected, 2))
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "invalid"])
+def test_invalid_default_limit_fails_before_export(monkeypatch, tmp_path, raw) -> None:
+    monkeypatch.setenv("RINGRIFT_MAX_EXPORT_SAMPLES", raw)
+    out = tmp_path / "experimental_out.npz"
+    with pytest.raises(ValueError, match="RINGRIFT_MAX_EXPORT_SAMPLES"):
+        _export([tmp_path / "missing.db"], out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("option", ["max_games", "max_samples"])
+@pytest.mark.parametrize("limit", [0, -1])
+def test_invalid_export_cap_does_not_replace_output(tmp_path, game, parallel, option, limit) -> None:
+    from scripts.export_replay_dataset import export_replay_dataset_multi
+    from scripts.export_replay_dataset_parallel import export_parallel
+
+    path = _store(tmp_path / "a.db", game, "one")
+    out = tmp_path / "experimental_prior.npz"
+    out.write_bytes(b"prior")
+    export = export_parallel if parallel else export_replay_dataset_multi
+    options = {"num_workers": 1} if parallel else {}
+    with pytest.raises(ValueError, match=option.replace("_", "-")):
+        export([str(path)], BoardType.HEX8, 2, str(out), encoder_version="v2", **options, **{option: limit})
+    assert out.read_bytes() == b"prior"
+
+
+@BOTH
 def test_the_report_counts_games_and_not_records(tmp_path, game, other_game, path_option, capsys, caplog) -> None:
     path = tmp_path / "games.db"
     for game_id in ("x1", "x2", "x3"):
@@ -523,3 +577,59 @@ def test_a_file_with_faulty_checksums_is_not_extended(tmp_path, game, other_game
     with pytest.raises(ValueError, match="Incomplete source checksums|Checksum mismatch for policy_indices"):
         _export([_store(tmp_path / "b.db", other_game, "b")], out, "--single-threaded", "--append")
     assert out.read_bytes() == before
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_serial_cli_reports_published_game_and_sample_counts(tmp_path, game, monkeypatch, cached):
+    from unittest.mock import AsyncMock
+
+    from app.training.export_cache import ExportCache
+    from scripts import export_replay_dataset as cli
+
+    cache = ExportCache(cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(cli, "get_export_cache", lambda: cache)
+    emit = AsyncMock()
+    monkeypatch.setattr("app.coordination.event_emission_helpers.safe_emit_event_async", emit)
+    db = _store(tmp_path / "source.db", game, "one")
+    target = tmp_path / "experimental_counts.npz"
+    flags = ["--use-cache"] if cached else []
+    assert _export([db], target, "--single-threaded", "--max-samples", "3", *flags) == 0
+    rows, _, _ = _read(target)
+    assert rows["game_ids"] == ["one"] * 3
+    emit.assert_awaited_once()
+    event, payload = emit.await_args.args
+    assert event == "NPZ_EXPORT_COMPLETE"
+    assert (payload["games_exported"], payload["samples_exported"]) == (1, 3)
+    if cached:
+        entry, = cache.cache_dir.glob("export_*.json")
+        record = json.loads(entry.read_text())
+        assert (record["games_exported"], record["samples_exported"]) == (1, 3)
+        assert _export([db], target, "--single-threaded", "--max-samples", "3", *flags) == 0
+        emit.assert_awaited_once()
+
+
+def test_cached_serial_append_reports_the_joined_rows_once(tmp_path, game, other_game, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.training.export_cache import ExportCache
+    from scripts import export_replay_dataset as cli
+
+    cache = ExportCache(cache_dir=tmp_path / "cache")
+    monkeypatch.setattr(cli, "get_export_cache", lambda: cache)
+    emit = AsyncMock()
+    monkeypatch.setattr("app.coordination.event_emission_helpers.safe_emit_event_async", emit)
+    first = _store(tmp_path / "first.db", game, "first")
+    second = _store(tmp_path / "second.db", other_game, "second")
+    target = tmp_path / "experimental_append.npz"
+    assert _export([first], target, "--single-threaded", "--max-samples", "3") == 0
+    emit.reset_mock()
+    flags = ["--single-threaded", "--append", "--use-cache", "--max-samples", "2"]
+    assert _export([second], target, *flags) == 0
+    rows, _, _ = _read(target)
+    assert rows["game_ids"] == ["first"] * 3 + ["second"] * 2
+    entry, = cache.cache_dir.glob("export_*.json")
+    record = json.loads(entry.read_text())
+    for report in (record, emit.await_args.args[1]):
+        assert (report["games_exported"], report["samples_exported"]) == (2, 5)
+    assert _export([second], target, *flags) == 0
+    emit.assert_awaited_once()

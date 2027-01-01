@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 # Unified logging setup
+from app.utils.sqlite_utils import sqlite_cantopen_error
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("cleanup_corrupt_games")
@@ -86,16 +87,26 @@ def is_move_corrupted(move) -> bool:
     return False
 
 
+def _reject_empty_db_with_wal(db_path: Path) -> None:
+    """Refuse to open a 0-byte database beside a non-empty -wal, which SQLite would delete."""
+    if db_path.exists() and db_path.stat().st_size == 0:
+        wal = Path(f"{db_path}-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise sqlite_cantopen_error(f"{db_path} is empty beside a non-empty -wal file")
+
+
 def _require_existing_db(db_path: str) -> Path:
     """Validate that db_path is an existing regular file instead of creating an empty DB."""
     path = Path(db_path)
     if not path.is_file():
         raise FileNotFoundError(f"Database file not found: {db_path}")
+    _reject_empty_db_with_wal(path)
     return path
 
 
 def _close_wal(db_path: Path) -> None:
     """Write a database's -wal file back into it, so that the database can be moved or replaced."""
+    _reject_empty_db_with_wal(db_path)
     with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         conn.execute("PRAGMA journal_mode=DELETE")
@@ -129,8 +140,6 @@ def analyze_move_corruption(db_path: str, sample_size: int = 1000) -> dict:
     from app.db import GameReplayDB
     from app.models import BoardType
 
-    db = GameReplayDB(db_path)
-
     stats = {
         "total_games": 0,
         "games_with_moves": 0,
@@ -145,48 +154,49 @@ def analyze_move_corruption(db_path: str, sample_size: int = 1000) -> dict:
     # Include all board types including hex8
     board_types = [BoardType.SQUARE8, BoardType.SQUARE19, BoardType.HEXAGONAL, BoardType.HEX8]
 
-    for board_type in board_types:
-        for num_players in [2, 3, 4]:
-            count = 0
-            for meta, _initial_state, moves in db.iterate_games(
-                board_type=board_type,
-                num_players=num_players,
-                require_moves=True,
-            ):
-                stats["total_games"] += 1
-                game_id = meta.get("game_id")
+    with GameReplayDB(db_path) as db:
+        for board_type in board_types:
+            for num_players in [2, 3, 4]:
+                count = 0
+                for meta, _initial_state, moves in db.iterate_games(
+                    board_type=board_type,
+                    num_players=num_players,
+                    require_moves=True,
+                ):
+                    stats["total_games"] += 1
+                    game_id = meta.get("game_id")
 
-                if not moves:
-                    continue
+                    if not moves:
+                        continue
 
-                stats["games_with_moves"] += 1
-                game_is_corrupt = False
+                    stats["games_with_moves"] += 1
+                    game_is_corrupt = False
 
-                # Check for any corrupted moves using unified checker
-                for m in moves:
-                    if is_move_corrupted(m):
-                        game_is_corrupt = True
+                    # Check for any corrupted moves using unified checker
+                    for m in moves:
+                        if is_move_corrupted(m):
+                            game_is_corrupt = True
+                            break
+
+                    if game_is_corrupt:
+                        stats["corrupt_games"] += 1
+                        key = f"{board_type.value}_{num_players}p"
+                        stats["corrupt_by_type"][key] = stats["corrupt_by_type"].get(key, 0) + 1
+                        if len(stats["sample_corrupt_ids"]) < 10:
+                            stats["sample_corrupt_ids"].append(game_id)
+                    else:
+                        stats["valid_games"] += 1
+                        if len(stats["sample_valid_ids"]) < 10:
+                            stats["sample_valid_ids"].append(game_id)
+
+                    count += 1
+                    if count >= sample_size:
                         break
 
-                if game_is_corrupt:
-                    stats["corrupt_games"] += 1
-                    key = f"{board_type.value}_{num_players}p"
-                    stats["corrupt_by_type"][key] = stats["corrupt_by_type"].get(key, 0) + 1
-                    if len(stats["sample_corrupt_ids"]) < 10:
-                        stats["sample_corrupt_ids"].append(game_id)
-                else:
-                    stats["valid_games"] += 1
-                    if len(stats["sample_valid_ids"]) < 10:
-                        stats["sample_valid_ids"].append(game_id)
+                if count > 0:
+                    logger.info(f"  {board_type.value} {num_players}p: checked {count} games")
 
-                count += 1
-                if count >= sample_size:
-                    break
-
-            if count > 0:
-                logger.info(f"  {board_type.value} {num_players}p: checked {count} games")
-
-    stats["unreadable_games"] = len(db.unreadable_games)
+        stats["unreadable_games"] = len(db.unreadable_games)
     return stats
 
 
@@ -204,7 +214,6 @@ def delete_corrupt_games(db_path: str, dry_run: bool = True) -> int:
     from app.db import GameReplayDB
     from app.models import BoardType
 
-    db = GameReplayDB(db_path)
     corrupt_ids: list[str] = []
 
     # Include all board types including hex8
@@ -212,28 +221,29 @@ def delete_corrupt_games(db_path: str, dry_run: bool = True) -> int:
 
     logger.info("Scanning for corrupt games...")
 
-    for board_type in board_types:
-        for num_players in [2, 3, 4]:
-            type_count = 0
-            for meta, _initial_state, moves in db.iterate_games(
-                board_type=board_type,
-                num_players=num_players,
-                require_moves=True,
-                limit=sys.maxsize,  # without this, iterate_games() stops after 10,000 games
-            ):
-                game_id = meta.get("game_id")
-                if not moves:
-                    continue
+    with GameReplayDB(db_path) as db:
+        for board_type in board_types:
+            for num_players in [2, 3, 4]:
+                type_count = 0
+                for meta, _initial_state, moves in db.iterate_games(
+                    board_type=board_type,
+                    num_players=num_players,
+                    require_moves=True,
+                    limit=sys.maxsize,  # without this, iterate_games() stops after 10,000 games
+                ):
+                    game_id = meta.get("game_id")
+                    if not moves:
+                        continue
 
-                # Check for any corrupted moves using unified checker
-                for m in moves:
-                    if is_move_corrupted(m):
-                        corrupt_ids.append(game_id)
-                        type_count += 1
-                        break
+                    # Check for any corrupted moves using unified checker
+                    for m in moves:
+                        if is_move_corrupted(m):
+                            corrupt_ids.append(game_id)
+                            type_count += 1
+                            break
 
-            if type_count > 0:
-                logger.info(f"  {board_type.value} {num_players}p: {type_count} corrupt games")
+                if type_count > 0:
+                    logger.info(f"  {board_type.value} {num_players}p: {type_count} corrupt games")
 
     logger.info(f"Total corrupt games: {len(corrupt_ids)}")
 
@@ -308,16 +318,6 @@ def export_valid_games(
         raise ValueError("The output must be another file than the source database")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    source_db = GameReplayDB(db_path)
-
-    # Build into a sibling temp DB and atomically replace output_path on success
-    # so existing output_path is never destroyed on failure.
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp.db", dir=str(out_path.parent))
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    tmp_path.unlink(missing_ok=True)
-    dest_db = GameReplayDB(str(tmp_path))
-
     # Include all board types including hex8
     board_types = [BoardType.SQUARE8, BoardType.SQUARE19, BoardType.HEXAGONAL, BoardType.HEX8]
     if board_type:
@@ -336,101 +336,106 @@ def export_valid_games(
     exported = 0
     skipped = 0
 
-    try:
-        for bt in board_types:
-            for np in player_counts:
-                type_exported = 0
-                type_skipped = 0
+    with GameReplayDB(db_path) as source_db:
+        # Build into a sibling temp DB and atomically replace output_path on success
+        # so existing output_path is never destroyed on failure.
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp.db", dir=str(out_path.parent))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        tmp_path.unlink(missing_ok=True)
+        dest_db = GameReplayDB(str(tmp_path))
 
-                for meta, initial_state, moves in source_db.iterate_games(
-                    board_type=bt,
-                    num_players=np,
-                    require_moves=True,
-                    limit=sys.maxsize,  # without this, iterate_games() stops after 10,000 games
-                ):
-                    if not moves:
-                        continue
+        try:
+            for bt in board_types:
+                for np in player_counts:
+                    type_exported = 0
+                    type_skipped = 0
 
-                    # Check for any corrupted moves using unified checker
-                    game_is_corrupt = False
-                    for m in moves:
-                        if is_move_corrupted(m):
-                            game_is_corrupt = True
-                            break
+                    for meta, initial_state, moves in source_db.iterate_games(
+                        board_type=bt,
+                        num_players=np,
+                        require_moves=True,
+                        limit=sys.maxsize,  # without this, iterate_games() stops after 10,000 games
+                    ):
+                        if not moves:
+                            continue
 
-                    if game_is_corrupt:
-                        type_skipped += 1
-                        skipped += 1
-                        continue
+                        # Check for any corrupted moves using unified checker
+                        game_is_corrupt = False
+                        for m in moves:
+                            if is_move_corrupted(m):
+                                game_is_corrupt = True
+                                break
 
-                    # Export valid game via GameReplayDB.store_game()
-                    game_id = meta.get("game_id")
-                    if not game_id:
-                        type_skipped += 1
-                        skipped += 1
-                        continue
-                    try:
-                        raw_meta = meta.get("metadata_json")
-                        metadata: dict = {}
-                        if raw_meta:
-                            try:
-                                parsed = json.loads(raw_meta)
-                                if isinstance(parsed, dict):
-                                    metadata = parsed
-                            except (json.JSONDecodeError, TypeError):
-                                metadata = {}
-                        metadata.setdefault("source", meta.get("source") or "export_valid")
-                        metadata["board_type"] = bt.value
-                        metadata["num_players"] = np
-                        metadata["total_moves"] = len(moves)
+                        if game_is_corrupt:
+                            type_skipped += 1
+                            skipped += 1
+                            continue
 
-                        final_state = _reconstruct_final_state(
-                            source_db, game_id, meta, initial_state, moves
-                        )
-                        dest_db.store_game(
-                            game_id=game_id,
-                            initial_state=initial_state,
-                            final_state=final_state,
-                            moves=moves,
-                            metadata=metadata,
-                            store_history_entries=False,
-                            compress_states=True,
-                        )
-                        exported += 1
-                        type_exported += 1
-                    except Exception as e:
-                        logger.warning(f"Failed to export {game_id}: {e}")
-                        type_skipped += 1
-                        skipped += 1
+                        # Export valid game via GameReplayDB.store_game()
+                        game_id = meta.get("game_id")
+                        if not game_id:
+                            type_skipped += 1
+                            skipped += 1
+                            continue
+                        try:
+                            raw_meta = meta.get("metadata_json")
+                            metadata: dict = {}
+                            if raw_meta:
+                                try:
+                                    parsed = json.loads(raw_meta)
+                                    if isinstance(parsed, dict):
+                                        metadata = parsed
+                                except (json.JSONDecodeError, TypeError):
+                                    metadata = {}
+                            metadata.setdefault("source", meta.get("source") or "export_valid")
+                            metadata["board_type"] = bt.value
+                            metadata["num_players"] = np
+                            metadata["total_moves"] = len(moves)
 
-                if type_exported > 0 or type_skipped > 0:
-                    logger.info(f"  {bt.value} {np}p: exported {type_exported}, skipped {type_skipped}")
+                            final_state = _reconstruct_final_state(
+                                source_db, game_id, meta, initial_state, moves
+                            )
+                            dest_db.store_game(
+                                game_id=game_id,
+                                initial_state=initial_state,
+                                final_state=final_state,
+                                moves=moves,
+                                metadata=metadata,
+                                store_history_entries=False,
+                                compress_states=True,
+                            )
+                            exported += 1
+                            type_exported += 1
+                        except Exception as e:
+                            logger.warning(f"Failed to export {game_id}: {e}")
+                            type_skipped += 1
+                            skipped += 1
 
-        dest_db.close()
-        _close_wal(tmp_path)
-        # The SQLite on macOS leaves this file behind; the database no longer needs it.
-        Path(f"{tmp_path}-shm").unlink(missing_ok=True)
-        if exported:
-            if out_path.exists():
-                _close_wal(out_path)
-            os.replace(tmp_path, out_path)
-        else:
-            logger.error(f"No games exported, {out_path} is left as it was")
-            tmp_path.unlink()
-    except Exception:
-        with contextlib.suppress(Exception):
-            if hasattr(dest_db, "close"):
-                dest_db.close()
-        for suffix in ("", "-wal", "-shm"):
-            with contextlib.suppress(OSError):
-                Path(f"{tmp_path}{suffix}").unlink(missing_ok=True)
-        raise
-    finally:
-        with contextlib.suppress(Exception):
-            if hasattr(source_db, "close"):
-                source_db.close()
+                    if type_exported > 0 or type_skipped > 0:
+                        logger.info(f"  {bt.value} {np}p: exported {type_exported}, skipped {type_skipped}")
 
-    skipped += len(source_db.unreadable_games)
+            dest_db.close()
+            _close_wal(tmp_path)
+            # The SQLite on macOS leaves this file behind; the database no longer needs it.
+            Path(f"{tmp_path}-shm").unlink(missing_ok=True)
+            if exported:
+                if out_path.exists():
+                    _close_wal(out_path)
+                os.replace(tmp_path, out_path)
+            else:
+                logger.error(f"No games exported, {out_path} is left as it was")
+                tmp_path.unlink()
+        except Exception:
+            with contextlib.suppress(Exception):
+                if hasattr(dest_db, "close"):
+                    dest_db.close()
+            for suffix in ("", "-wal", "-shm"):
+                with contextlib.suppress(OSError):
+                    Path(f"{tmp_path}{suffix}").unlink(missing_ok=True)
+            raise
+
+        skipped += len(source_db.unreadable_games)
     logger.info(f"Total: exported {exported}, skipped {skipped}")
     return exported
 

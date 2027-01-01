@@ -26,9 +26,18 @@ from app.coordination.canonical_replay_check import find_problem
 from app.coordination.canonical_schema import _columns, _open_read_only
 from app.training.replay_filter import REPLAY_FILTER_VERSION
 
+_MAX_REPLAY_LIMIT = (1 << 63) - 1
+
+
+def _check_replay_limit(limit: int) -> None:
+    # SQLite treats a negative LIMIT as unlimited and binds signed 64-bit integers.
+    if not isinstance(limit, int) or not 0 <= limit <= _MAX_REPLAY_LIMIT:
+        raise ValueError(f"--replay must be an integer between 0 and {_MAX_REPLAY_LIMIT}")
+
 
 def report(db_path: Path, show_failed: bool = False, replay: int = 0) -> None:
     """Print what is known about one database."""
+    _check_replay_limit(replay)
     with _open_read_only(db_path) as conn:
         mark = "replay_filter_version" if "replay_filter_version" in _columns(conn, "games") else "NULL"
         marks = dict(conn.execute(f"SELECT {mark}, COUNT(*) FROM games GROUP BY 1").fetchall())
@@ -64,8 +73,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("databases", nargs="*", type=Path)
     parser.add_argument("--failed", action="store_true", help="name the games that were left out")
-    parser.add_argument("--replay", type=int, default=0, metavar="N", help="replay up to N games per database")
+    parser.add_argument(
+        "--replay", type=int, default=0, metavar="N", help="replay up to N games per database (0 disables replay)"
+    )
     args = parser.parse_args(argv)
+    try:
+        _check_replay_limit(args.replay)
+    except ValueError as exc:
+        parser.error(str(exc))
     databases = args.databases or sorted(Path("data/games").glob("canonical_*.db"))
     if not databases:
         print("No canonical database found", file=sys.stderr)

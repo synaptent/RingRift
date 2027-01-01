@@ -605,7 +605,8 @@ class ModelLifecycleCoordinator:
                                     # Update the existing row with actual data
                                     try:
                                         import sqlite3 as _sqlite3
-                                        with _sqlite3.connect(tracker.db_path) as _conn:
+                                        from contextlib import closing as _closing
+                                        with _closing(_sqlite3.connect(tracker.db_path)) as _conn, _conn:
                                             _conn.execute(
                                                 "UPDATE model_generations SET training_samples=?, training_games=? WHERE generation_id=?",
                                                 (training_samples, training_games, latest.generation_id),

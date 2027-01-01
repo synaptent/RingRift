@@ -320,7 +320,7 @@ export function HistoryPlaybackPanel({
   return (
     <div
       ref={panelRef}
-      className="grid gap-3"
+      className="grid min-w-0 grid-cols-1 gap-3"
       onKeyDown={(event) => {
         // A held Enter can click Pause just after Play. Arrows still repeat.
         if (event.repeat && event.key === 'Enter' && event.target instanceof HTMLButtonElement) {
@@ -329,7 +329,7 @@ export function HistoryPlaybackPanel({
       }}
     >
       {shortcutScope === 'sidebar' && (
-        <div className="flex min-h-9 items-center justify-between gap-2">
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl">Look back</h2>
           {!reviewOnly && isViewingHistory && hasSnapshots && (
             <Button size="sm" variant="secondary" onClick={onExitHistoryView}>
@@ -406,7 +406,7 @@ export function HistoryPlaybackPanel({
         </span>
       </div>
 
-      <fieldset className="flex items-center gap-1">
+      <fieldset className="flex min-w-0 flex-wrap items-center gap-1">
         <legend className="float-left mr-2 text-base text-soft">Speed</legend>
         {PLAYBACK_SPEEDS.map((speed) => (
           <button

@@ -28,6 +28,12 @@ describe('sandboxReplayPlayer', () => {
       });
     });
 
+    it('names no requested level for the practice opponent, which has none', () => {
+      const result = sandboxReplayPlayer({ ...player, username: 'Best of two' });
+      expect(result).toMatchObject({ aiMode: 'local_heuristic', localAfterMove: 12 });
+      expect(result).not.toHaveProperty('requestedDifficulty');
+    });
+
     it('does not report aiDifficulty or aiType', () => {
       const result = sandboxReplayPlayer(player);
       expect(result).not.toHaveProperty('aiDifficulty');

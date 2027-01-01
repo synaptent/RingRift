@@ -437,6 +437,48 @@ export class SelfPlayGameService {
   getGame(dbPath: string, gameId: string): SelfPlayGameDetail | null {
     const db = this.getDb(dbPath);
 
+    // A recorder can commit between SELECTs. Read one snapshot, then release
+    // it before decompressing the opening or decoding the move history.
+    const rows = db.transaction(() => this.readGameRows(db, gameId))();
+    if (!rows) return null;
+    const { game, stateRow, moves, players } = rows;
+
+    let initialState: unknown = null;
+    if (stateRow) {
+      const parsed = parseRecordingJson(
+        gameId,
+        'initial state',
+        stateRow.initial_state_json,
+        Boolean(stateRow.compressed)
+      );
+      if (!isRecord(parsed)) {
+        throw new SelfPlayRecordDamagedError(gameId, 'initial state');
+      }
+      const raw = parsed as Partial<SerializedGameState>;
+      if (raw.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
+      initialState = raw;
+    }
+
+    const parsedMoves: SelfPlayMove[] = moves.map((m) => ({
+      moveNumber: m.moveNumber,
+      turnNumber: m.turnNumber,
+      player: m.player,
+      phase: m.phase,
+      moveType: m.moveType,
+      move: parseRecordingMove(gameId, m),
+      thinkTimeMs: m.thinkTimeMs,
+      engineEval: m.engineEval,
+    }));
+
+    return {
+      ...gameSummary(game),
+      initialState,
+      moves: parsedMoves,
+      players,
+    };
+  }
+
+  private readGameRows(db: Database.Database, gameId: string) {
     // Get game summary
     const game = db
       .prepare(
@@ -462,22 +504,6 @@ export class SelfPlayGameService {
       )
       .get(gameId) as { initial_state_json: string | Buffer; compressed: number } | undefined;
 
-    let initialState: unknown = null;
-    if (stateRow) {
-      const parsed = parseRecordingJson(
-        gameId,
-        'initial state',
-        stateRow.initial_state_json,
-        Boolean(stateRow.compressed)
-      );
-      if (!isRecord(parsed)) {
-        throw new SelfPlayRecordDamagedError(gameId, 'initial state');
-      }
-      const raw = parsed as Partial<SerializedGameState>;
-      if (raw.board?.stacks) raw.board.stacks = reverseStackOrder(raw.board.stacks);
-      initialState = raw;
-    }
-
     // Get moves
     const moves = db
       .prepare(
@@ -498,17 +524,6 @@ export class SelfPlayGameService {
       )
       .all(gameId) as StoredMoveRow[];
 
-    const parsedMoves: SelfPlayMove[] = moves.map((m) => ({
-      moveNumber: m.moveNumber,
-      turnNumber: m.turnNumber,
-      player: m.player,
-      phase: m.phase,
-      moveType: m.moveType,
-      move: parseRecordingMove(gameId, m),
-      thinkTimeMs: m.thinkTimeMs,
-      engineEval: m.engineEval,
-    }));
-
     // Get players
     const players = db
       .prepare(
@@ -528,23 +543,25 @@ export class SelfPlayGameService {
       )
       .all(gameId) as SelfPlayPlayer[];
 
-    return {
-      ...gameSummary(game),
-      initialState,
-      moves: parsedMoves,
-      players,
-    };
+    return { game, stateRow, moves, players };
   }
 
   /**
    * Get game state at a specific move number.
    * Move zero means the initial state. Python's first stored row can be
    * numbered zero or one. Never substitute a snapshot for a missing ply.
+   * Importers that already read the detail must replay that snapshot, even
+   * if the archive was replaced before verification.
    */
-  getStateAtMove(dbPath: string, gameId: string, moveNumber: number): GameState | null {
-    const game = this.getGame(dbPath, gameId);
+  getStateAtMove(
+    dbPath: string,
+    gameId: string,
+    moveNumber: number,
+    game = this.getGame(dbPath, gameId)
+  ): GameState | null {
     if (
       !game?.initialState ||
+      game.gameId !== gameId ||
       !Number.isSafeInteger(moveNumber) ||
       moveNumber < 0 ||
       moveNumber > game.moves.length
@@ -572,8 +589,9 @@ export class SelfPlayGameService {
   /**
    * Get aggregate statistics for a database. byWinner separates player wins
    * (p1, p2, ...) from completed games with no winner (draw) and recordings
-   * marked unfinished. Archives lacking both completion columns retain the
-   * historical draw bucket for missing winners. Empty buckets are omitted.
+   * marked unfinished, even with a provisional winner. Archives without
+   * completion columns retain the historical draw bucket for missing winners.
+   * Empty buckets are omitted.
    */
   getStats(dbPath: string): {
     totalGames: number;
@@ -585,8 +603,11 @@ export class SelfPlayGameService {
   } {
     const db = this.getDb(dbPath);
 
-    const total = db.prepare('SELECT COUNT(*) as count FROM games').get() as { count: number };
+    // Every breakdown must describe the same set of recorded games.
+    return db.transaction(() => this.readStats(db))();
+  }
 
+  private readStats(db: Database.Database) {
     const byBoard = db
       .prepare(
         `
@@ -612,9 +633,9 @@ export class SelfPlayGameService {
         `
       SELECT
         CASE
+          WHEN (${completionSql(db).completed}) = 0 THEN 'unfinished'
           WHEN winner IS NOT NULL THEN 'p' || winner
-          WHEN COALESCE(${completionSql(db).completed}, 1) THEN 'draw'
-          ELSE 'unfinished'
+          ELSE 'draw'
         END as winner_key,
         COUNT(*) as count
       FROM games
@@ -627,15 +648,16 @@ export class SelfPlayGameService {
       .prepare(
         `
       SELECT
+        COUNT(*) as totalGames,
         AVG(total_moves) as avgMoves,
         AVG(duration_ms) as avgDuration
       FROM games
     `
       )
-      .get() as { avgMoves: number; avgDuration: number | null };
+      .get() as { totalGames: number; avgMoves: number | null; avgDuration: number | null };
 
     return {
-      totalGames: total.count,
+      totalGames: avgStats.totalGames,
       byBoardType: Object.fromEntries(byBoard.map((r) => [r.board_type, r.count])),
       byNumPlayers: Object.fromEntries(byPlayers.map((r) => [r.num_players, r.count])),
       byWinner: Object.fromEntries(byWinner.map((r) => [r.winner_key, r.count])),
@@ -693,7 +715,12 @@ export async function importSelfPlayGameAsGameRecord(
     throw new Error(`Self-play game ${options.gameId} is not completed and cannot be imported`);
   }
 
-  const finalState = service.getStateAtMove(resolvedDbPath, detail.gameId, detail.totalMoves);
+  const finalState = service.getStateAtMove(
+    resolvedDbPath,
+    detail.gameId,
+    detail.totalMoves,
+    detail
+  );
   if (!finalState)
     throw new Error('Self-play replay did not reproduce the recorded terminal result');
   const { finalScore, outcome } = verifiedSelfPlayRecord(detail, finalState);

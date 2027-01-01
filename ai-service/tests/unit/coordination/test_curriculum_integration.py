@@ -5,25 +5,27 @@ December 2025: Added as part of test coverage initiative.
 
 from __future__ import annotations
 
-import pytest
+import logging
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.coordination.curriculum_integration import (
     MomentumToCurriculumBridge,
     PFSPWeaknessWatcher,
     QualityPenaltyToCurriculumWatcher,
     QualityToTemperatureWatcher,
-    wire_all_feedback_loops,
-    unwire_all_feedback_loops,
-    get_integration_status,
-    get_exploration_boost,
-    get_mastered_opponents,
     force_momentum_sync,
-    get_quality_penalty_weights,
-    reset_quality_penalty,
+    get_exploration_boost,
+    get_integration_status,
+    get_mastered_opponents,
     get_promotion_failure_counts,
+    get_quality_penalty_weights,
     reset_promotion_failure_count,
+    reset_quality_penalty,
+    unwire_all_feedback_loops,
+    wire_all_feedback_loops,
 )
 
 
@@ -53,9 +55,11 @@ class TestMomentumToCurriculumBridge:
         assert bridge.momentum_weight_boost == 0.5
 
     def test_stop_when_not_running(self):
-        """Stop is safe when not running."""
+        """Stop leaves an unstarted bridge stopped without mutating sync state."""
         bridge = MomentumToCurriculumBridge()
-        bridge.stop()  # Should not raise
+        bridge.stop()
+        assert bridge._running is False
+        assert bridge._last_sync_time == 0.0
 
     def test_start_sets_running_flag(self):
         """Start sets the running flag."""
@@ -183,9 +187,11 @@ class TestPFSPWeaknessWatcher:
         assert watcher.get_mastered_matchups() == []
 
     def test_stop_when_not_running(self):
-        """Stop is safe when not running."""
+        """Stop leaves an unstarted PFSP watcher stopped with empty mastered matchups."""
         watcher = PFSPWeaknessWatcher()
-        watcher.stop()  # Should not raise
+        watcher.stop()
+        assert watcher._running is False
+        assert watcher.get_mastered_matchups() == []
 
     def test_extract_config_standard(self):
         """_extract_config parses standard model IDs."""
@@ -257,9 +263,14 @@ class TestQualityPenaltyToCurriculumWatcher:
         assert "hex8_2p" not in watcher.get_penalty_weights()
 
     def test_reset_penalty_nonexistent(self):
-        """reset_penalty is safe for nonexistent config."""
+        """reset_penalty ignores nonexistent configs without removing existing penalties."""
         watcher = QualityPenaltyToCurriculumWatcher()
-        watcher.reset_penalty("nonexistent")  # Should not raise
+        watcher._compute_weight_multiplier("hex8_2p", {"new_penalty": 1.0})
+        expected = dict(watcher.get_penalty_weights())
+
+        watcher.reset_penalty("nonexistent")
+        assert watcher.get_penalty_weights() == expected
+        assert "nonexistent" not in watcher.get_penalty_weights()
 
 
 # =============================================================================
@@ -398,9 +409,10 @@ class TestConvenienceFunctions:
         assert get_quality_penalty_weights() == {}
 
     def test_reset_quality_penalty_no_watcher(self):
-        """reset_quality_penalty is safe when watcher not active."""
+        """reset_quality_penalty leaves penalty weights empty when watcher is not active."""
         unwire_all_feedback_loops()  # Ensure clean state
-        reset_quality_penalty("any_config")  # Should not raise
+        reset_quality_penalty("any_config")
+        assert get_quality_penalty_weights() == {}
 
     def test_get_promotion_failure_counts_empty(self):
         """get_promotion_failure_counts returns empty dict when watcher not active."""
@@ -408,9 +420,10 @@ class TestConvenienceFunctions:
         assert get_promotion_failure_counts() == {}
 
     def test_reset_promotion_failure_count_no_watcher(self):
-        """reset_promotion_failure_count is safe when watcher not active."""
+        """reset_promotion_failure_count leaves failure counts empty when watcher is not active."""
         unwire_all_feedback_loops()  # Ensure clean state
-        reset_promotion_failure_count("any_config")  # Should not raise
+        reset_promotion_failure_count("any_config")
+        assert get_promotion_failure_counts() == {}
 
 
 # =============================================================================
@@ -453,10 +466,9 @@ class TestCurriculumAdvancementHandler:
     """
 
     def test_handler_with_valid_event(self):
-        """Handler processes valid event with config_key."""
+        """Handler syncs weights and emits CURRICULUM_ADVANCED for valid event."""
         bridge = MomentumToCurriculumBridge()
 
-        # Create mock event with proper structure
         mock_event = MagicMock()
         mock_event.payload = {
             "config_key": "hex8_2p",
@@ -464,25 +476,41 @@ class TestCurriculumAdvancementHandler:
             "timestamp": time.time(),
         }
 
-        # Mock dependencies to avoid side effects
-        with patch.object(bridge, '_sync_weights'):
+        with (
+            patch.object(bridge, "_sync_weights") as mock_sync,
+            patch("app.coordination.event_emission_helpers.safe_emit_event") as mock_emit,
+        ):
             bridge._on_curriculum_advancement_needed(mock_event)
-            # Should not raise
+
+        mock_sync.assert_called_once()
+        mock_emit.assert_called_once()
+        event_name, payload = mock_emit.call_args.args[:2]
+        assert event_name == "CURRICULUM_ADVANCED"
+        assert payload["config_key"] == "hex8_2p"
+        assert payload["trigger"] == "curriculum_advancement_elo_plateau"
+        assert bridge._last_sync_time > 0.0
 
     def test_handler_with_dict_event(self):
-        """Handler accepts dict directly (without .payload attribute)."""
+        """Handler accepts dict directly (without .payload attribute) and emits advancement."""
         bridge = MomentumToCurriculumBridge()
 
-        # Event can be a dict directly
         event = {
             "config_key": "square8_4p",
             "reason": "elo_plateau",
             "timestamp": time.time(),
         }
 
-        with patch.object(bridge, '_sync_weights'):
+        with (
+            patch.object(bridge, "_sync_weights") as mock_sync,
+            patch("app.coordination.event_emission_helpers.safe_emit_event") as mock_emit,
+        ):
             bridge._on_curriculum_advancement_needed(event)
-            # Should not raise
+
+        mock_sync.assert_called_once()
+        mock_emit.assert_called_once()
+        event_name, payload = mock_emit.call_args.args[:2]
+        assert event_name == "CURRICULUM_ADVANCED"
+        assert payload["config_key"] == "square8_4p"
 
     def test_handler_skips_empty_config_key(self):
         """Handler returns early when config_key is missing."""
@@ -528,7 +556,7 @@ class TestCurriculumAdvancementHandler:
             mock_sync.assert_called_once()
 
     def test_handler_with_config_alias(self):
-        """Handler accepts 'config' as alias for 'config_key'."""
+        """Handler accepts 'config' as alias for 'config_key' and emits advancement."""
         bridge = MomentumToCurriculumBridge()
 
         mock_event = MagicMock()
@@ -537,12 +565,21 @@ class TestCurriculumAdvancementHandler:
             "reason": "stagnation",
         }
 
-        with patch.object(bridge, '_sync_weights'):
+        with (
+            patch.object(bridge, "_sync_weights") as mock_sync,
+            patch("app.coordination.event_emission_helpers.safe_emit_event") as mock_emit,
+        ):
             bridge._on_curriculum_advancement_needed(mock_event)
-            # Should not raise
+
+        mock_sync.assert_called_once()
+        mock_emit.assert_called_once()
+        event_name, payload = mock_emit.call_args.args[:2]
+        assert event_name == "CURRICULUM_ADVANCED"
+        assert payload["config_key"] == "hex8_4p"
+        assert payload["trigger"] == "curriculum_advancement_stagnation"
 
     def test_handler_graceful_failure_on_curriculum_import_error(self):
-        """Handler handles ImportError when curriculum_feedback not available."""
+        """Handler still syncs weights and emits advancement when curriculum_feedback is unavailable."""
         bridge = MomentumToCurriculumBridge()
 
         mock_event = MagicMock()
@@ -551,22 +588,34 @@ class TestCurriculumAdvancementHandler:
             "reason": "elo_plateau",
         }
 
-        # Patch the curriculum import to raise ImportError
-        # The import happens inside the handler, so we patch the module path
-        with patch.object(bridge, '_sync_weights'):
-            with patch.dict('sys.modules', {'app.training.curriculum_feedback': None}):
-                # Should handle gracefully without raising
-                bridge._on_curriculum_advancement_needed(mock_event)
+        with (
+            patch.object(bridge, "_sync_weights") as mock_sync,
+            patch("app.coordination.event_emission_helpers.safe_emit_event") as mock_emit,
+            patch.dict("sys.modules", {"app.training.curriculum_feedback": None}),
+        ):
+            bridge._on_curriculum_advancement_needed(mock_event)
 
-    def test_handler_graceful_failure_on_attribute_error(self):
-        """Handler handles AttributeError from malformed event."""
+        mock_sync.assert_called_once()
+        mock_emit.assert_called_once()
+        assert mock_emit.call_args.args[0] == "CURRICULUM_ADVANCED"
+        assert bridge._last_sync_time > 0.0
+
+    def test_handler_graceful_failure_on_attribute_error(self, caplog):
+        """Handler catches AttributeError from malformed payload, warns, and skips sync."""
+        from types import SimpleNamespace
+
         bridge = MomentumToCurriculumBridge()
 
-        # Create event that will cause AttributeError
-        mock_event = None  # This will cause .payload access to fail
+        with (
+            caplog.at_level(logging.WARNING, logger="app.coordination.curriculum_momentum_bridge"),
+            patch.object(bridge, "_sync_weights") as mock_sync,
+        ):
+            bridge._on_curriculum_advancement_needed(None)
+            bridge._on_curriculum_advancement_needed(SimpleNamespace(payload=123))
 
-        # Should not raise, just log warning
-        bridge._on_curriculum_advancement_needed(mock_event)
+        mock_sync.assert_not_called()
+        assert bridge._last_sync_time == 0.0
+        assert "Error handling curriculum advancement:" in caplog.text
 
     def test_curriculum_advancement_needed_event_exists(self):
         """CURRICULUM_ADVANCEMENT_NEEDED event type exists in DataEventType."""
@@ -609,11 +658,12 @@ class TestPromotionFailedToCurriculumWatcher:
         assert watcher.get_failure_counts() == {}
 
     def test_reset_failure_count_nonexistent(self):
-        """reset_failure_count is safe for nonexistent config."""
+        """reset_failure_count leaves failure counts empty for nonexistent config."""
         from app.coordination.curriculum_integration import PromotionFailedToCurriculumWatcher
 
         watcher = PromotionFailedToCurriculumWatcher()
-        watcher.reset_failure_count("nonexistent_config")  # Should not raise
+        watcher.reset_failure_count("nonexistent_config")
+        assert watcher.get_failure_counts() == {}
 
     def test_subscribe_returns_bool(self):
         """subscribe returns a boolean."""
@@ -754,11 +804,12 @@ class TestRegressionCriticalToCurriculumWatcher:
         assert watcher.get_regression_counts() == {}
 
     def test_reset_regression_count_nonexistent(self):
-        """reset_regression_count is safe for nonexistent config."""
+        """reset_regression_count leaves regression counts empty for nonexistent config."""
         from app.coordination.curriculum_integration import RegressionCriticalToCurriculumWatcher
 
         watcher = RegressionCriticalToCurriculumWatcher()
-        watcher.reset_regression_count("nonexistent_config")  # Should not raise
+        watcher.reset_regression_count("nonexistent_config")
+        assert watcher.get_regression_counts() == {}
 
     def test_subscribe_returns_bool(self):
         """subscribe returns a boolean."""
@@ -804,10 +855,15 @@ class TestAdditionalConvenienceFunctions:
         assert isinstance(result, dict)
 
     def test_reset_regression_critical_count_no_watcher(self):
-        """reset_regression_critical_count is safe when no watcher."""
-        from app.coordination.curriculum_integration import reset_regression_critical_count
+        """reset_regression_critical_count leaves counts empty when no watcher is active."""
+        from app.coordination.curriculum_integration import (
+            get_regression_critical_counts,
+            reset_regression_critical_count,
+        )
 
-        reset_regression_critical_count("hex8_2p")  # Should not raise
+        unwire_all_feedback_loops()
+        reset_regression_critical_count("hex8_2p")
+        assert get_regression_critical_counts() == {}
 
 
 # =============================================================================
@@ -819,7 +875,7 @@ class TestMomentumBridgeEventHandlers:
     """Tests for MomentumToCurriculumBridge event handlers."""
 
     def test_on_evaluation_completed(self):
-        """_on_evaluation_completed handles valid event."""
+        """_on_evaluation_completed triggers immediate weight sync."""
         bridge = MomentumToCurriculumBridge()
 
         mock_event = MagicMock()
@@ -829,25 +885,37 @@ class TestMomentumBridgeEventHandlers:
             "elo_change": 50.0,
         }
 
-        # Should not raise
-        bridge._on_evaluation_completed(mock_event)
+        with patch.object(bridge, "_sync_weights") as mock_sync:
+            bridge._on_evaluation_completed(mock_event)
+
+        mock_sync.assert_called_once()
 
     def test_on_selfplay_rate_changed(self):
-        """_on_selfplay_rate_changed handles valid event."""
+        """_on_selfplay_rate_changed syncs only when change_percent reaches 20%."""
         bridge = MomentumToCurriculumBridge()
 
-        mock_event = MagicMock()
-        mock_event.payload = {
+        small_event = MagicMock()
+        small_event.payload = {
             "config_key": "hex8_2p",
-            "old_rate": 0.1,
-            "new_rate": 0.2,
+            "change_percent": 5.0,
+            "momentum_state": "stable",
+        }
+        large_event = MagicMock()
+        large_event.payload = {
+            "config_key": "hex8_2p",
+            "change_percent": 35.0,
+            "momentum_state": "accelerating",
         }
 
-        # Should not raise
-        bridge._on_selfplay_rate_changed(mock_event)
+        with patch.object(bridge, "_sync_weights_for_momentum") as mock_sync:
+            bridge._on_selfplay_rate_changed(small_event)
+            mock_sync.assert_not_called()
+
+            bridge._on_selfplay_rate_changed(large_event)
+            mock_sync.assert_called_once_with("hex8_2p", "accelerating", 35.0)
 
     def test_on_elo_significant_change(self):
-        """_on_elo_significant_change handles valid event."""
+        """_on_elo_significant_change classifies positive delta > 30 as accelerating."""
         bridge = MomentumToCurriculumBridge()
 
         mock_event = MagicMock()
@@ -857,34 +925,54 @@ class TestMomentumBridgeEventHandlers:
             "new_elo": 1350,
         }
 
-        # Should not raise
-        bridge._on_elo_significant_change(mock_event)
+        with patch.object(bridge, "_sync_weights_for_momentum") as mock_sync:
+            bridge._on_elo_significant_change(mock_event)
+
+        mock_sync.assert_called_once_with("hex8_2p", "accelerating", 150)
 
     def test_on_selfplay_allocation_updated(self):
-        """_on_selfplay_allocation_updated handles valid event."""
+        """_on_selfplay_allocation_updated records per-config allocation shares."""
         bridge = MomentumToCurriculumBridge()
 
         mock_event = MagicMock()
         mock_event.payload = {
-            "allocations": {"hex8_2p": 100, "square8_2p": 50},
+            "trigger": "rebalance",
+            "total_games": 150,
+            "configs_allocated": ["hex8_2p", "square8_2p"],
+            "allocation": {
+                "hex8_2p": {"node-1": 100},
+                "square8_2p": {"node-1": 50},
+            },
         }
 
-        # Should not raise
         bridge._on_selfplay_allocation_updated(mock_event)
+        assert bridge._last_allocation_share["hex8_2p"] == pytest.approx(100 / 150)
+        assert bridge._last_allocation_share["square8_2p"] == pytest.approx(50 / 150)
 
     def test_on_model_promoted(self):
-        """_on_model_promoted handles valid event."""
+        """_on_model_promoted triggers weight sync and emits CURRICULUM_REBALANCED."""
         bridge = MomentumToCurriculumBridge()
 
         mock_event = MagicMock()
         mock_event.payload = {
-            "config_key": "hex8_2p",
-            "model_path": "/path/to/model.pth",
-            "elo_gain": 75.0,
+            "board_type": "hex8",
+            "num_players": 2,
+            "model_id": "canonical_hex8_2p_v2",
+            "elo_improvement": 75.0,
         }
 
-        # Should not raise
-        bridge._on_model_promoted(mock_event)
+        with (
+            patch.object(bridge, "_sync_weights") as mock_sync,
+            patch("app.coordination.event_emission_helpers.safe_emit_event") as mock_emit,
+        ):
+            bridge._on_model_promoted(mock_event)
+
+        mock_sync.assert_called_once()
+        mock_emit.assert_called_once()
+        event_name, payload = mock_emit.call_args.args[:2]
+        assert event_name == "CURRICULUM_REBALANCED"
+        assert payload["trigger"] == "model_promoted"
+        assert payload["configs_affected"] == ["hex8_2p"]
 
 
 # =============================================================================

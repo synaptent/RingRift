@@ -166,6 +166,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 
 **Canonical rule (R090–R092)**
 
+- If you placed rings this turn, only the stack you placed them on may move or jump. Otherwise, you may use any stack you control that has a legal move or jump.
 - A stack with height `H` moves in a straight line.
 - It must move **at least** `H` spaces and may move farther if the path stays legal.
 - The path cannot pass through other stacks or collapsed territory spaces; markers do not block movement.
@@ -176,7 +177,8 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 **TeachingOverlay – Stack Movement description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.stack_movement`](../../src/client/components/TeachingOverlay.tsx):
 
-- `"Move any stack with your ring on top in a straight line, at least as many spaces as it has rings. It leaves one of your markers where it started."`
+- `"If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack. You leave a marker behind."`
+- In a practice position that [allows leaving a ring](../rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind), the last sentence changes to “A stack of two or more rings can leave its top or bottom ring instead of a marker.” Joined edges always use the marker sentence.
 
 **Turn guide – Movement**
 See section 8.
@@ -191,9 +193,10 @@ See section 8.
 - The landing cell must be empty or contain markers (no stack, no collapsed territory).
 - You remove the **top ring** from the target stack and place it on the **bottom** of your stack: captured rings stay in play.
 
-**Chain capture (R103)**
+**Starting and continuing a capture (R090, R093, R103)**
 
-- Starting a capture is **optional**.
+- During movement you must jump if all legal moves are jumps. After placing a ring, only that stack may move or jump.
+- After moving without jumping, you may decline a jump offered from the landing stack.
 - Once you take a capture segment, chain continuation is **mandatory**: if another capture exists from your new position, you must keep capturing.
 - When multiple capture directions are available, you choose which capture to take next.
 - The chain ends only when no legal capture segments remain.
@@ -206,7 +209,7 @@ Used in [`TeachingOverlay.TEACHING_CONTENT.capturing`](../../src/client/componen
 **TeachingOverlay – Chain Capture description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.chain_capture`](../../src/client/components/TeachingOverlay.tsx):
 
-- `"Starting to jump is your choice. Once you start, you have to keep jumping as long as you can."`
+- `"Once you jump, you have to keep jumping as long as you can. Placing a ring can force the first jump. After a normal move, it’s optional."`
 
 **Turn guide – Capture / Chain Capture**
 See section 8.

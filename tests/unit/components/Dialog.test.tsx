@@ -54,6 +54,42 @@ describe('Dialog focus during updates', () => {
     }
   );
 
+  it('wraps at the analysis summary until the player opens it', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Dialog isOpen onClose={jest.fn()}>
+          <button>Back to saves</button>
+          <details>
+            <summary>Import analysis</summary>
+            <div>
+              <button>Download analysis request</button>
+              <input type="file" aria-label="Analysis file" />
+            </div>
+          </details>
+        </Dialog>
+        <button>Import notation</button>
+      </>
+    );
+    const back = screen.getByText('Back to saves');
+    const summary = screen.getByText('Import analysis');
+    const file = screen.getByLabelText('Analysis file');
+    await user.tab({ shift: true });
+    expect(summary).toHaveFocus();
+    await user.tab();
+    expect(back).toHaveFocus();
+
+    await user.click(summary);
+    back.focus();
+    await user.tab({ shift: true });
+    expect(file).toHaveFocus();
+    await user.tab();
+    expect(back).toHaveFocus();
+    await user.click(summary);
+    await user.tab();
+    expect(back).toHaveFocus();
+  });
+
   it('allows native traversal on each side of a focused section title', () => {
     render(
       <Dialog isOpen onClose={jest.fn()}>

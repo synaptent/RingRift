@@ -33,9 +33,12 @@ import json
 import logging
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from app.utils.sqlite_utils import open_readonly_sqlite, sqlite_cantopen_error
 
 logging.basicConfig(
     level=logging.INFO,
@@ -261,9 +264,19 @@ def run_upgrade(
     Returns:
         UpgradeSummary with results
     """
-    conn = sqlite3.connect(db_path)
+    if dry_run:
+        conn_cm = closing(open_readonly_sqlite(db_path, recover_hot_journal=True))
+    else:
+        if not db_path.exists():
+            raise sqlite_cantopen_error(f"Database not found: {db_path}")
+        wal_path = Path(f"{db_path}-wal")
+        if db_path.stat().st_size == 0 and wal_path.exists() and wal_path.stat().st_size > 0:
+            raise sqlite_cantopen_error(
+                f"Refusing to open empty database {db_path} beside non-empty WAL file {wal_path}"
+            )
+        conn_cm = closing(sqlite3.connect(db_path))
 
-    try:
+    with conn_cm as conn:
         if game_ids:
             games = game_ids
         else:
@@ -324,9 +337,6 @@ def run_upgrade(
             moves_fixed=total_moves_fixed,
             errors=errors[:10],  # Limit error list
         )
-
-    finally:
-        conn.close()
 
 
 def main():

@@ -3,6 +3,17 @@ import type { GameState } from '../../shared/types/game';
 import { withoutBoardListings } from '../utils/boardListings';
 import { withDisplayName } from '../utils/deletedUsers';
 
+/** Join and turn updates must mark moves for the same seat, even after a colour swap. */
+export function isPlayersTurn(state: GameState, userId: string | undefined): boolean {
+  return (
+    state.gameStatus === 'active' &&
+    !!userId &&
+    state.players.some(
+      (player) => player.playerNumber === state.currentPlayer && player.id === userId
+    )
+  );
+}
+
 /**
  * The state as sent to clients: board Maps become plain objects, which the
  * client's hydrateBoardState() turns back into Maps.

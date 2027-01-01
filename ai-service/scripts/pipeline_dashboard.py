@@ -13,10 +13,16 @@ Usage:
 
 import sqlite3
 import subprocess
+import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def get_game_counts():
@@ -24,12 +30,11 @@ def get_game_counts():
     db_path = AI_SERVICE_ROOT / "data" / "games" / "selfplay.db"
     if not db_path.exists():
         return {}
-    conn = sqlite3.connect(str(db_path))
-    rows = conn.execute("""
-        SELECT board_type, num_players, COUNT(*)
-        FROM games GROUP BY board_type, num_players
-    """).fetchall()
-    conn.close()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        rows = conn.execute("""
+            SELECT board_type, num_players, COUNT(*)
+            FROM games GROUP BY board_type, num_players
+        """).fetchall()
     return {f"{b}_{p}p": c for b, p, c in rows}
 
 
@@ -67,20 +72,18 @@ def get_top_elo():
     db_path = AI_SERVICE_ROOT / "data" / "unified_elo.db"
     if not db_path.exists():
         return []
-    conn = sqlite3.connect(str(db_path))
     try:
-        rows = conn.execute("""
-            SELECT p.model_path, e.board_type, e.num_players, e.rating, e.games_played
-            FROM elo_ratings e
-            JOIN participants p ON e.participant_id = p.participant_id
-            WHERE e.archived_at IS NULL AND p.model_path IS NOT NULL
-            AND p.model_path NOT LIKE '%BASELINE%'
-            ORDER BY e.rating DESC LIMIT 10
-        """).fetchall()
-        conn.close()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            rows = conn.execute("""
+                SELECT p.model_path, e.board_type, e.num_players, e.rating, e.games_played
+                FROM elo_ratings e
+                JOIN participants p ON e.participant_id = p.participant_id
+                WHERE e.archived_at IS NULL AND p.model_path IS NOT NULL
+                AND p.model_path NOT LIKE '%BASELINE%'
+                ORDER BY e.rating DESC LIMIT 10
+            """).fetchall()
         return [(Path(p).name if p else "?", f"{b}_{n}p", r, g) for p, b, n, r, g in rows]
     except (sqlite3.OperationalError, sqlite3.DatabaseError):
-        conn.close()
         return []
 
 

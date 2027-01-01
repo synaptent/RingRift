@@ -28,16 +28,19 @@ from pathlib import Path
 
 
 @contextmanager
-def atomic_output_path(path: str | Path, *, temp_suffix: str | None = None) -> Generator[Path, None, None]:
+def atomic_output_path(
+    path: str | Path, *, temp_suffix: str | None = None, staging_prefix: str = ".atomic-"
+) -> Generator[Path, None, None]:
     """Stage one output privately on the target volume, then publish on success.
 
     With a suffix, preserve the callback's expected filename inside the private
-    directory. Close the output before leaving the context.
+    directory. A storage backend can identify its own in-flight transfers by
+    the staging directory prefix. Close the output before leaving the context.
     """
     path = Path(path).absolute()
     name = "payload" if temp_suffix is None else path.with_suffix(path.suffix + temp_suffix).name
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".atomic-") as staging:
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=staging_prefix) as staging:
         staged = Path(staging) / name
         yield staged
         os.replace(staged, path)

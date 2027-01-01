@@ -47,6 +47,8 @@ export interface AIServiceStatusState {
   status: AIServiceStatus;
   /** User-friendly message describing the current status */
   message: string | null;
+  /** Every visible notice confirms a choice the player already made. */
+  localChoiceOnly: boolean;
   /** Number of consecutive service failures */
   failureCount: number;
   /** Timestamp of last successful service call */
@@ -117,6 +119,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
   });
 
   const [message, setMessage] = useState<string | null>(null);
+  const [localChoiceOnly, setLocalChoiceOnly] = useState(false);
   const [failureCount, setFailureCount] = useState(0);
   const [lastSuccessAt, setLastSuccessAt] = useState<number | null>(null);
   const [lastFailureAt, setLastFailureAt] = useState<number | null>(null);
@@ -136,16 +139,22 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
 
   // Connectivity is shared, but a successful response says nothing about
   // whether a different seat has recovered its full engine.
-  const weakerSeats = useRef(new Map<number, { warning: string; dismissed: boolean }>());
+  const weakerSeats = useRef(
+    new Map<number, { warning: string; dismissed: boolean; local: boolean }>()
+  );
   const refreshSeatWarnings = useCallback((serviceSuccessAt?: number) => {
     const active = weakerSeats.current;
     const warnings: string[] = [];
+    let allLocal = true;
     for (const [player, seat] of active) {
-      if (!seat.dismissed) warnings.push(`Player ${player}: ${seat.warning}`);
+      if (seat.dismissed) continue;
+      if (!seat.local) allLocal = false;
+      warnings.push(`Player ${player}: ${seat.warning}`);
     }
     const nextStatus = active.size ? 'degraded' : 'connected';
     setStatus(nextStatus);
     setMessage(warnings.join(' ') || null);
+    setLocalChoiceOnly(allLocal && warnings.length > 0);
     if (serviceSuccessAt !== undefined) {
       setFailureCount(0);
       setLastSuccessAt(serviceSuccessAt);
@@ -180,15 +189,16 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
           statusVersion.current += 1;
 
           if (entry.source === 'service' || entry.source === 'local') {
-            const warning =
-              entry.source === 'local'
-                ? 'You chose a simpler computer player for this game.'
-                : describeSandboxAiFallback(entry);
+            const local = entry.source === 'local';
+            const warning = local
+              ? 'You chose a simpler computer player for this game.'
+              : describeSandboxAiFallback(entry);
             const active = weakerSeats.current;
+            const previousSeat = active.get(playerNum);
             if (!warning) {
               active.delete(playerNum);
-            } else if (warning !== active.get(playerNum)?.warning) {
-              active.set(playerNum, { warning, dismissed: false });
+            } else if (warning !== previousSeat?.warning || local !== previousSeat.local) {
+              active.set(playerNum, { warning, dismissed: false, local });
             }
             // A local decision neither confirms nor restores service connectivity.
             if (entry.source === 'service') {
@@ -285,6 +295,7 @@ export function useSandboxAIServiceStatus(): UseSandboxAIServiceStatusReturn {
     state: {
       status,
       message,
+      localChoiceOnly: status === 'degraded' && !!message && localChoiceOnly,
       failureCount,
       lastSuccessAt,
       lastFailureAt,

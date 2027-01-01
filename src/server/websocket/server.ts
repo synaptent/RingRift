@@ -3,7 +3,8 @@ import {
   announceReconnection,
   chatPayload,
   observePreview,
-  rematchPayload,
+  offerRematch,
+  restoreRematch,
   socketPlayer,
 } from './roomEvents';
 import { subscribeToRoom } from './roomSubscription';
@@ -51,12 +52,12 @@ import {
 } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
 import { getRematchService } from '../services/RematchService';
-import { rematchSetup } from '../services/rematchSetup';
+import { rematchSetup, seatSelection } from '../services/rematchSetup';
 import { hostedTimeControl } from '../services/hostedTimeControl';
 import { generateGameSeed } from '../../shared/utils/rng';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
-import { toClientState } from '../game/clientState';
+import { isPlayersTurn, toClientState } from '../game/clientState';
 import { sendGameState } from '../game/sendGameState';
 import { playsOnAfterDeparture } from '../../shared/engine/departures';
 
@@ -78,13 +79,6 @@ export interface AuthenticatedSocket extends Socket<ClientToServerEvents, Server
   leavingGame?: Promise<void>;
   provisionalRooms?: Map<string, Promise<void>>;
 }
-
-const seatSelection = {
-  player1Id: true,
-  player2Id: true,
-  player3Id: true,
-  player4Id: true,
-} as const;
 
 export class WebSocketServer {
   private io: SocketIOServer<ClientToServerEvents, ServerToClientEvents>;
@@ -376,8 +370,8 @@ export class WebSocketServer {
       // Join game room
       socket.on('join_game', async (data: unknown) => {
         try {
-          const { gameId } = WebSocketPayloadSchemas.join_game.parse(data);
-          await this.handleJoinGame(socket, gameId);
+          const { gameId, rematchRequestId } = WebSocketPayloadSchemas.join_game.parse(data);
+          await this.handleJoinGame(socket, gameId, rematchRequestId);
         } catch (error) {
           if (error instanceof ZodError) {
             this.handleWebSocketValidationError(socket, 'join_game', error);
@@ -940,7 +934,7 @@ export class WebSocketServer {
           }
 
           // Broadcast to all players in the game room
-          this.io.to(payload.gameId).emit('rematch_requested', rematchPayload(result.request));
+          offerRematch(this.io.to(payload.gameId), result.request);
 
           logger.info('Rematch request broadcast', {
             requestId: result.request.id,
@@ -969,18 +963,22 @@ export class WebSocketServer {
 
       // Handle rematch responses (accept/decline)
       socket.on('rematch_respond', async (data: unknown) => {
+        let requestId: string | undefined;
+        const rejectVote = (code: WebSocketErrorCode, message: string) =>
+          this.emitError(socket, code, message, 'rematch_respond', requestId);
         try {
           const payload = WebSocketPayloadSchemas.rematch_respond.parse(data);
+          requestId = payload.requestId;
 
           if (!socket.userId) {
-            this.emitError(socket, 'ACCESS_DENIED', 'User not authenticated', 'rematch_respond');
+            rejectVote('ACCESS_DENIED', 'User not authenticated');
             return;
           }
 
           const rematchService = getRematchService();
 
           if (payload.accept) {
-            // Accept rematch - creates a new game
+            // The last required reply creates the new game.
             const result = await rematchService.acceptRematch(
               payload.requestId,
               socket.userId,
@@ -1003,7 +1001,8 @@ export class WebSocketServer {
                   throw new Error('Original game not found');
                 }
 
-                // Create new game with swapped player positions (for fairness)
+                const setup = rematchSetup(originalGame);
+                if (!setup) throw new Error('Original rematch lineup is no longer available');
                 const newGame = await prisma.game.create({
                   data: {
                     boardType: originalGame.boardType,
@@ -1012,12 +1011,8 @@ export class WebSocketServer {
                     isRated: originalGame.isRated,
                     allowSpectators: originalGame.allowSpectators,
                     status: 'waiting',
-                    gameState: rematchSetup(originalGame),
+                    ...setup,
                     rngSeed: generateGameSeed(),
-                    player1Id: originalGame.player2Id, // Swap first two players
-                    player2Id: originalGame.player1Id,
-                    player3Id: originalGame.player3Id,
-                    player4Id: originalGame.player4Id,
                   },
                 });
 
@@ -1026,21 +1021,16 @@ export class WebSocketServer {
             );
 
             if (!result.success || !result.request) {
-              this.emitError(
-                socket,
-                'INVALID_PAYLOAD',
-                result.error || 'Failed to accept rematch',
-                'rematch_respond'
-              );
+              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to accept rematch');
               return;
             }
 
-            // Broadcast response to all players in the original game room
+            if (!result.newGameId) return offerRematch(socket, result.request); // Confirm this vote only.
             this.io.to(result.request.gameId).emit('rematch_response', {
               requestId: payload.requestId,
               gameId: result.request.gameId,
               status: 'accepted' as const,
-              ...(result.newGameId ? { newGameId: result.newGameId } : {}),
+              newGameId: result.newGameId,
             });
 
             logger.info('Rematch accepted', {
@@ -1053,12 +1043,7 @@ export class WebSocketServer {
             const result = await rematchService.declineRematch(payload.requestId, socket.userId);
 
             if (!result.success || !result.request) {
-              this.emitError(
-                socket,
-                'INVALID_PAYLOAD',
-                result.error || 'Failed to decline rematch',
-                'rematch_respond'
-              );
+              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to decline rematch');
               return;
             }
 
@@ -1075,7 +1060,7 @@ export class WebSocketServer {
             });
           }
         } catch (error) {
-          if (error instanceof ZodError) {
+          if (requestId === undefined && error instanceof ZodError) {
             this.handleWebSocketValidationError(socket, 'rematch_respond', error);
             return;
           }
@@ -1085,12 +1070,7 @@ export class WebSocketServer {
             userId: socket.userId,
             error: error instanceof Error ? error.message : String(error),
           });
-          this.emitError(
-            socket,
-            'INTERNAL_ERROR',
-            'Failed to process rematch response',
-            'rematch_respond'
-          );
+          rejectVote('INTERNAL_ERROR', 'Failed to process rematch response');
         }
       });
 
@@ -1105,7 +1085,8 @@ export class WebSocketServer {
     socket: AuthenticatedSocket,
     code: WebSocketErrorCode,
     message: string,
-    event?: string
+    event?: string,
+    rematchRequestId?: string
   ): void {
     logger.warn('WebSocket error', {
       code,
@@ -1120,6 +1101,7 @@ export class WebSocketServer {
       code,
       message,
       ...(event ? { event } : {}),
+      ...(rematchRequestId !== undefined && { rematchRequestId }),
     };
 
     socket.emit('error', payload);
@@ -1231,8 +1213,8 @@ export class WebSocketServer {
       return false;
     const choiceId = pending.choice.id;
 
-    // An observer can wait for the lock. A deciding player switching back
-    // needs the prompt to release that lock, so verify their seat here.
+    // Only observers can wait for the move lock if the prompt changes.
+    // Verify the returning decider's seat here so they can answer the current prompt.
     const maySwitch = () =>
       !!socket.gameId &&
       !watching &&
@@ -1279,7 +1261,7 @@ export class WebSocketServer {
           (p) => p.id === userId && p.type === 'human' && p.playerNumber === number
         ) ||
         !live ||
-        live.choice.id !== choiceId ||
+        (watching && live.choice.id !== choiceId) ||
         live.choice.gameId !== gameId ||
         live.choice.playerNumber !== decider ||
         !canResume() ||
@@ -1363,7 +1345,11 @@ export class WebSocketServer {
     this.pendingReconnections.get(`${gameId}:${socket.userId}`)?.returning?.delete(socket);
   }
 
-  private async handleJoinGame(socket: AuthenticatedSocket, gameId: string) {
+  private async handleJoinGame(
+    socket: AuthenticatedSocket,
+    gameId: string,
+    rematchRequestId?: string
+  ) {
     // Socket.IO does not serialize event callbacks. Reserve before the first
     // await, including the preview lookup, and distinguish a leave/rejoin.
     const joins = (socket.joiningGames ??= new Map<string, symbol>());
@@ -1390,7 +1376,7 @@ export class WebSocketServer {
       // A canceled join may still hold a provisional adapter subscription.
       // Only an established membership predates this attempt.
       canRollBack = !this.gameRooms.get(gameId)?.has(socket.id);
-      await this.joinGameOnce(socket, gameId, current);
+      await this.joinGameOnce(socket, gameId, current, rematchRequestId);
     } catch (error) {
       // A preview can fail during either the prompt or the locked callback.
       // Never evict a prior subscription, another tab, or a later join.
@@ -1473,7 +1459,12 @@ export class WebSocketServer {
     return true;
   }
 
-  private async joinGameOnce(socket: AuthenticatedSocket, gameId: string, current: () => boolean) {
+  private async joinGameOnce(
+    socket: AuthenticatedSocket,
+    gameId: string,
+    current: () => boolean,
+    rematchRequestId?: string
+  ) {
     const originalRoom = socket.gameId;
     const resumed = await this.resumePendingChoice(socket, gameId, current);
     if (resumed === true) return;
@@ -1574,7 +1565,7 @@ export class WebSocketServer {
             gameId,
             gameState: transportState,
             validMoves:
-              isPlayer && gameState.gameStatus === 'active'
+              isPlayer && isPlayersTurn(gameState, joiningUser)
                 ? session.getValidMoves(gameState.currentPlayer)
                 : [],
             ...(aiFallback && {
@@ -1650,44 +1641,15 @@ export class WebSocketServer {
       if (cancelled()) return;
       const returningSeat = await this.sessionManager.withGameLock(gameId, finishJoin);
       if (!returningSeat || cancelled() || (resumed && resumed.sent.offer)) return;
-      await this.restoreRematch(
+      await restoreRematch(
         socket,
         gameId,
         returningSeat,
-        (id) => current() && (!resumed || resumed.sent.offer !== id)
+        rematchRequestId,
+        (id) => current() && !!inRoom() && (!resumed || resumed.sent.offer !== id)
       );
     } finally {
       if (resumed) resumed.stop();
-    }
-  }
-
-  private async restoreRematch(
-    socket: AuthenticatedSocket,
-    gameId: string,
-    returningSeat: string,
-    shouldSend: (id: string) => boolean
-  ) {
-    // A seat may have missed the original broadcast. Recover only the still-live
-    // offer, outside the game lock and without restarting its deadline.
-    try {
-      const request = await getRematchService().getPendingRequest(gameId);
-      if (
-        request?.gameId === gameId &&
-        shouldSend(request.id) &&
-        request.status === 'pending' &&
-        request.expiresAt.getTime() > Date.now() &&
-        socket.userId === returningSeat &&
-        socket.gameId === gameId &&
-        !socket.disconnected &&
-        this.gameRooms.get(gameId)?.has(socket.id)
-      ) {
-        socket.emit('rematch_requested', rematchPayload(request));
-      }
-    } catch (error) {
-      logger.warn('Failed to restore pending rematch on join', {
-        gameId,
-        error: error instanceof Error ? error.message : String(error),
-      });
     }
   }
 

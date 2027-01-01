@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -648,10 +649,16 @@ class TestEdgeCases:
         DaemonManager.reset_instance()
 
     def test_sync_shutdown_no_loop(self):
-        """_sync_shutdown should handle no running loop."""
+        """_sync_shutdown does not schedule shutdown when no event loop is running."""
         manager = DaemonManager()
-        # Should not raise
-        manager._sync_shutdown()
+        with (
+            patch("app.coordination.daemon_manager_lifecycle.fire_and_forget") as mock_faf,
+            patch.object(manager, "shutdown", new_callable=AsyncMock) as mock_shutdown,
+        ):
+            manager._sync_shutdown()
+
+        mock_faf.assert_not_called()
+        mock_shutdown.assert_not_called()
 
 
 # =============================================================================
@@ -2286,8 +2293,8 @@ class TestEventHandlers:
         reset_daemon_manager()
 
     @pytest.mark.asyncio
-    async def test_on_regression_critical_logs(self):
-        """_on_regression_critical() logs the event."""
+    async def test_on_regression_critical_logs(self, caplog):
+        """_on_regression_critical() logs critical alert and emits cluster alert."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2299,22 +2306,26 @@ class TestEventHandlers:
             "previous_elo": 1550,
         }
 
-        # Mock the router module to avoid import/method issues
-        # The import happens inside the function, so we patch the source module
-        with patch("app.coordination.event_router.get_router") as mock_get_router:
+        with (
+            caplog.at_level(logging.CRITICAL, logger="app.coordination.daemon_event_handlers"),
+            patch("app.coordination.event_router.get_router") as mock_get_router,
+        ):
             mock_router = MagicMock()
-            # Mock all publish methods as async
             mock_router.publish = AsyncMock()
             mock_router.publish_sync = MagicMock()
             mock_router.publish_async = AsyncMock()
             mock_get_router.return_value = mock_router
 
-            # Should not raise
             await manager._on_regression_critical(event)
 
+        assert "[REGRESSION_CRITICAL]" in caplog.text
+        assert "Config: hex8_2p" in caplog.text
+        assert "Model: test-model" in caplog.text
+        assert "1550 → 1500" in caplog.text
+
     @pytest.mark.asyncio
-    async def test_on_selfplay_target_updated(self):
-        """_on_selfplay_target_updated() handles event."""
+    async def test_on_selfplay_target_updated(self, caplog):
+        """_on_selfplay_target_updated() logs target update details."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2324,12 +2335,14 @@ class TestEventHandlers:
             "reason": "test",
         }
 
-        # Should not raise
-        await manager._on_selfplay_target_updated(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await manager._on_selfplay_target_updated(event)
+
+        assert "SELFPLAY_TARGET_UPDATED: hex8_2p priority=high reason=test" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_exploration_boost(self):
-        """_on_exploration_boost() handles event."""
+    async def test_on_exploration_boost(self, caplog):
+        """_on_exploration_boost() logs boost factor and duration."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2340,12 +2353,14 @@ class TestEventHandlers:
             "duration_seconds": 3600,
         }
 
-        # Should not raise
-        await manager._on_exploration_boost(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await manager._on_exploration_boost(event)
+
+        assert "EXPLORATION_BOOST: hex8_2p factor=1.50x reason=test duration=3600s" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_host_offline(self):
-        """_on_host_offline() handles event."""
+    async def test_on_host_offline(self, caplog):
+        """_on_host_offline() logs offline host and reason."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2354,12 +2369,14 @@ class TestEventHandlers:
             "reason": "connection lost",
         }
 
-        # Should not raise
-        await manager._on_host_offline(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await manager._on_host_offline(event)
+
+        assert "HOST_OFFLINE: test-host (connection lost)" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_host_online(self):
-        """_on_host_online() handles event."""
+    async def test_on_host_online(self, caplog):
+        """_on_host_online() logs online host."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2367,12 +2384,14 @@ class TestEventHandlers:
             "host_id": "test-host",
         }
 
-        # Should not raise
-        await manager._on_host_online(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await manager._on_host_online(event)
+
+        assert "HOST_ONLINE: test-host" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_backpressure_activated(self):
-        """_on_backpressure_activated() handles event."""
+    async def test_on_backpressure_activated(self, caplog):
+        """_on_backpressure_activated() logs warning with threshold details."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2382,12 +2401,14 @@ class TestEventHandlers:
             "current_value": 1500,
         }
 
-        # Should not raise
-        await manager._on_backpressure_activated(event)
+        with caplog.at_level(logging.WARNING, logger="app.coordination.daemon_event_handlers"):
+            await manager._on_backpressure_activated(event)
+
+        assert "BACKPRESSURE_ACTIVATED: queue full (value: 1500, threshold: 1000)" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_backpressure_released(self):
-        """_on_backpressure_released() handles event."""
+    async def test_on_backpressure_released(self, caplog):
+        """_on_backpressure_released() logs release duration."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2395,12 +2416,14 @@ class TestEventHandlers:
             "duration_seconds": 300.0,
         }
 
-        # Should not raise
-        await manager._on_backpressure_released(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.daemon_event_handlers"):
+            await manager._on_backpressure_released(event)
+
+        assert "BACKPRESSURE_RELEASED after 300.0s" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_disk_space_low(self):
-        """_on_disk_space_low() handles event."""
+    async def test_on_disk_space_low(self, caplog):
+        """_on_disk_space_low() logs disk usage warning."""
         manager = DaemonManager()
 
         event = MagicMock()
@@ -2411,8 +2434,10 @@ class TestEventHandlers:
             "threshold": 70,
         }
 
-        # Should not raise
-        await manager._on_disk_space_low(event)
+        with caplog.at_level(logging.WARNING, logger="app.coordination.daemon_event_handlers"):
+            await manager._on_disk_space_low(event)
+
+        assert "DISK_SPACE_LOW: localhost at 90.0% (threshold: 70%, free: 10.0GB)" in caplog.text
 
 
 # =============================================================================

@@ -28,6 +28,7 @@ import argparse
 import shutil
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -43,6 +44,7 @@ ARCHIVE_DIR = AI_SERVICE_ROOT / "models" / "archive"
 ELO_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"  # Canonical Elo database
 
 from app.config.thresholds import ARCHIVE_ELO_THRESHOLD
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Default thresholds
 DEFAULT_MIN_ELO = ARCHIVE_ELO_THRESHOLD  # Prune models below this Elo
@@ -67,6 +69,27 @@ class ModelStats:
     size_mb: float
 
 
+def _resolve_model_file(participant_id: str) -> tuple[str, Path] | None:
+    """Resolve an Elo participant_id to an existing model filename and path."""
+    if not participant_id:
+        return None
+    if participant_id.startswith("nn:"):
+        filename = Path(participant_id[3:]).name
+    else:
+        filename = participant_id
+    if not filename:
+        return None
+
+    full_path = MODELS_DIR / filename
+    if not full_path.is_file():
+        full_path = MODELS_DIR / f"{filename}.pth"
+        if not full_path.is_file():
+            return None
+        filename = f"{filename}.pth"
+
+    return filename, full_path
+
+
 def get_model_elo_stats(db_path: Path) -> dict[str, ModelStats]:
     """Get Elo statistics for all models from the unified database."""
     if not db_path.exists():
@@ -74,49 +97,37 @@ def get_model_elo_stats(db_path: Path) -> dict[str, ModelStats]:
         return {}
 
     stats = {}
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
 
     try:
-        # Get all NN model ratings from elo_ratings table
-        # Schema: participant_id, board_type, num_players, rating, games_played, wins, losses, draws, last_update
-        cursor.execute("""
-            SELECT
-                participant_id,
-                board_type,
-                num_players,
-                rating,
-                games_played,
-                wins,
-                losses,
-                draws,
-                last_update
-            FROM elo_ratings
-            WHERE participant_id LIKE 'nn:%' OR participant_id LIKE '%.pth%'
-               OR participant_id LIKE 'ringrift_%' OR participant_id LIKE 'sq%'
-               OR participant_id LIKE 'hex%' OR participant_id LIKE 'v%'
-        """)
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            # Get all NN model ratings from elo_ratings table
+            # Schema: participant_id, board_type, num_players, rating, games_played, wins, losses, draws, last_update
+            cursor.execute("""
+                SELECT
+                    participant_id,
+                    board_type,
+                    num_players,
+                    rating,
+                    games_played,
+                    wins,
+                    losses,
+                    draws,
+                    last_update
+                FROM elo_ratings
+                WHERE participant_id LIKE 'nn:%' OR participant_id LIKE '%.pth%'
+                   OR participant_id LIKE 'ringrift_%' OR participant_id LIKE 'sq%'
+                   OR participant_id LIKE 'hex%' OR participant_id LIKE 'v%'
+            """)
+            rows = cursor.fetchall()
 
-        for row in cursor.fetchall():
-            model_id, board_type, num_players, elo, games, wins, losses, draws, _last_played = row
+        for row in rows:
+            participant_id, board_type, num_players, elo, games, wins, losses, draws, _last_played = row
 
-            # Extract model filename from model_id
-            # Format is typically: nn:path/to/model.pth or just model_name
-            if model_id.startswith("nn:"):
-                model_path = model_id[3:]
-                filename = Path(model_path).name
-            else:
-                filename = model_id
-                model_path = str(MODELS_DIR / filename)
-
-            # Check if file exists (try with and without .pth extension)
-            full_path = MODELS_DIR / filename
-            if not full_path.exists():
-                # Try adding .pth extension
-                full_path = MODELS_DIR / f"{filename}.pth"
-                if not full_path.exists():
-                    continue
-                filename = f"{filename}.pth"
+            resolved = _resolve_model_file(participant_id)
+            if resolved is None:
+                continue
+            filename, full_path = resolved
 
             # Get file stats
             try:
@@ -144,8 +155,6 @@ def get_model_elo_stats(db_path: Path) -> dict[str, ModelStats]:
 
     except sqlite3.Error as e:
         print(f"Database error: {e}")
-    finally:
-        conn.close()
 
     return stats
 
@@ -167,35 +176,29 @@ def get_canonical_models() -> set[str]:
 
     # Also check the unified Elo database for top-ranked models per config
     if ELO_DB_PATH.exists():
-        conn = sqlite3.connect(ELO_DB_PATH)
-        cursor = conn.cursor()
-        try:
+        with closing(open_readonly_sqlite(ELO_DB_PATH, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
             # Get top model for each board_type/num_players combo
             cursor.execute("""
-                SELECT model_id, board_type, num_players, rating as elo
+                SELECT participant_id, board_type, num_players, rating as elo
                 FROM elo_ratings
                 WHERE games_played >= 10
                 ORDER BY board_type, num_players, rating DESC
             """)
+            rows = cursor.fetchall()
 
-            seen_configs = set()
-            for row in cursor.fetchall():
-                model_id, board_type, num_players, elo = row
-                config_key = f"{board_type}_{num_players}p"
-                if config_key not in seen_configs:
-                    seen_configs.add(config_key)
-                    # Extract filename
-                    if model_id.startswith("nn:"):
-                        filename = Path(model_id[3:]).name
-                    else:
-                        filename = model_id
-                    canonical.add(filename)
-                    print(f"  Canonical for {config_key}: {filename} (Elo: {elo:.0f})")
-
-        except sqlite3.Error:
-            pass
-        finally:
-            conn.close()
+        seen_configs = set()
+        for participant_id, board_type, num_players, elo in rows:
+            config_key = f"{board_type}_{num_players}p"
+            if config_key in seen_configs:
+                continue
+            resolved = _resolve_model_file(participant_id)
+            if resolved is None:
+                continue
+            filename, _ = resolved
+            seen_configs.add(config_key)
+            canonical.add(filename)
+            print(f"  Canonical for {config_key}: {filename} (Elo: {elo or 0:.0f})")
 
     return canonical
 
@@ -325,7 +328,7 @@ def print_stats(stats: dict[str, ModelStats], canonical: set[str]):
     print(f"\nModels needing evaluation (< 10 games): {unevaluated}")
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description="Prune low-performing models")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be pruned without doing it")
     parser.add_argument("--archive", action="store_true", help="Move to archive instead of deleting")
@@ -365,11 +368,18 @@ def main():
     print(f"Found {len(stats)} models")
 
     print("\nIdentifying canonical models...")
-    canonical = get_canonical_models()
+    try:
+        canonical = get_canonical_models()
+    except sqlite3.Error as e:
+        print(
+            f"Error: failed to query canonical models from {ELO_DB_PATH}: {e}. Refusing to prune.",
+            file=sys.stderr,
+        )
+        return 1
 
     if args.stats:
         print_stats(stats, canonical)
-        return
+        return 0
 
     print_stats(stats, canonical)
 
@@ -388,7 +398,7 @@ def main():
 
     if not to_prune:
         print("\nNo models to prune.")
-        return
+        return 0
 
     space_to_free = sum(m.size_mb for m in to_prune)
     print(f"\nModels to prune: {len(to_prune)} ({space_to_free:.1f} MB)")
@@ -397,7 +407,7 @@ def main():
         print("\n[DRY RUN]")
         prune_models(to_prune, archive=args.archive, dry_run=True)
         print(f"\nWould free {space_to_free:.1f} MB")
-        return
+        return 0
 
     # Confirmation
     if not args.force:
@@ -405,12 +415,13 @@ def main():
         confirm = input(f"\n{action} {len(to_prune)} models? [y/N] ")
         if confirm.lower() != 'y':
             print("Cancelled.")
-            return
+            return 0
 
     print(f"\n{'Archiving' if args.archive else 'Deleting'} models...")
     count, space = prune_models(to_prune, archive=args.archive, dry_run=False)
     print(f"\nPruned {count} models, freed {space:.1f} MB")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

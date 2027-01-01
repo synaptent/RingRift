@@ -74,16 +74,16 @@ export function SiteNav() {
         Skip to main content
       </a>
 
-      <nav aria-label="Main" className="relative z-20 px-[max(1rem,4vw)] text-ink">
-        <div className="flex min-h-16 items-center gap-x-3 lg:gap-x-8">
-          <Link to="/" className="flex min-h-11 items-center gap-2.5">
-            <BrandMark className="h-8 w-8 shrink-0" />
-            <span className="font-display text-2xl font-extrabold max-[374px]:text-xl max-[359px]:sr-only">
+      <nav aria-label="Main" className="relative z-20 @container px-[max(1rem,4vw)] text-ink">
+        <div className="flex min-h-16 flex-wrap items-center gap-x-3 @max-[14rem]:gap-x-[4px] lg:gap-x-8">
+          <Link to="/" className="flex min-h-11 shrink-0 items-center gap-2.5">
+            <BrandMark className="h-8 w-8 max-w-[44px] shrink-0" />
+            <span className="font-display text-2xl font-extrabold max-[374px]:text-xl @max-[20.5rem]:sr-only">
               RingRift
             </span>
           </Link>
 
-          <div className="hidden gap-x-6 lg:flex">
+          <div className="hidden flex-wrap gap-x-6 lg:flex">
             {links.map(({ to, label }) => (
               <NavLink
                 key={to}
@@ -100,21 +100,21 @@ export function SiteNav() {
             ))}
           </div>
 
-          <div className="ml-auto flex items-center gap-2 sm:gap-3">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 sm:gap-3 @max-[14rem]:gap-[4px] @max-[14rem]:[&>button]:w-[44px] @max-[14rem]:[&>button]:min-w-[44px]!">
             <ThemeButton compact onOpen={() => setSettingsOpen(true)} />
 
             {user ? (
               <>
                 <Link
                   to="/profile"
-                  className="hidden flex-col items-end text-sm leading-tight hover:underline sm:flex"
+                  className="hidden flex-col items-end text-sm leading-tight hover:underline lg:flex sm:@min-[36rem]:flex"
                 >
                   <span className="max-w-36 truncate font-bold" title={user.username}>
                     {user.username}
                   </span>
                   {rating}
                 </Link>
-                <div className="hidden sm:block">
+                <div className="hidden lg:block sm:@min-[36rem]:block">
                   <Button type="button" variant="secondary" size="sm" onClick={logout}>
                     Sign out
                   </Button>
@@ -127,7 +127,7 @@ export function SiteNav() {
                   state={signInState}
                   variant="secondary"
                   size="sm"
-                  className="whitespace-nowrap"
+                  className="whitespace-nowrap @max-[14rem]:px-1 @max-[14rem]:whitespace-normal"
                 >
                   Sign in
                 </ButtonLink>
@@ -160,14 +160,17 @@ export function SiteNav() {
         </div>
 
         {menuOpen && (
-          <div id="mobile-menu" className="grid gap-1 rounded-2xl bg-raised p-2 lg:hidden">
+          <div
+            id="mobile-menu"
+            className="grid grid-cols-1 gap-1 rounded-2xl bg-raised p-2 wrap-anywhere lg:hidden"
+          >
             {links.map(({ to, label }) => (
               <NavLink
                 key={to}
                 to={to}
                 className={({ isActive }) =>
                   clsx(
-                    'rounded-lg px-4 py-3 text-lg font-medium hover:bg-line/40',
+                    'rounded-lg px-4 py-3 text-lg @max-[14rem]:px-1 font-medium hover:bg-line/40',
                     isActive && 'bg-line/60'
                   )
                 }
@@ -176,8 +179,8 @@ export function SiteNav() {
               </NavLink>
             ))}
             {user && (
-              <div className="flex items-center justify-between gap-3 px-4 py-3 sm:hidden">
-                <Link to="/profile" className="flex min-w-0 flex-col">
+              <div className="flex items-center justify-between gap-3 px-4 py-3 sm:@min-[36rem]:hidden @max-[18rem]:flex-col @max-[18rem]:items-start @max-[14rem]:px-1">
+                <Link to="/profile" className="flex max-w-full min-w-0 flex-col">
                   <span className="font-bold break-words">{user.username}</span>
                   {rating}
                 </Link>

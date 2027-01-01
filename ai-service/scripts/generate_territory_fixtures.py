@@ -16,6 +16,7 @@ import sqlite3
 
 # Add ai-service to path for imports
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,7 @@ from scripts.lib.paths import REPO_ROOT
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 @dataclass
@@ -65,45 +67,36 @@ def get_territory_moves(db_path: Path, limit: int = 50) -> list[tuple[str, int, 
 
     Returns list of (game_id, move_number, move_type, move_json) tuples.
     """
-    conn = sqlite3.connect(str(db_path))
-    cur = conn.cursor()
-
     try:
-        cur.execute(
-            """
-            SELECT game_id, move_number, move_type, move_json
-            FROM game_moves
-            WHERE move_type IN (
-                'process_territory_region',
-                'eliminate_rings_from_stack',
-                'skip_territory_processing'
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT game_id, move_number, move_type, move_json
+                FROM game_moves
+                WHERE move_type IN (
+                    'process_territory_region',
+                    'eliminate_rings_from_stack',
+                    'skip_territory_processing'
+                )
+                ORDER BY game_id, move_number
+                LIMIT ?
+            """,
+                (limit,),
             )
-            ORDER BY game_id, move_number
-            LIMIT ?
-        """,
-            (limit,),
-        )
-
-        results = cur.fetchall()
-        return results
+            return cur.fetchall()
     except sqlite3.OperationalError:
         # Table doesn't exist or other error
         return []
-    finally:
-        conn.close()
 
 
 def get_game_board_type(db_path: Path, game_id: str) -> str:
     """Get board type for a game."""
-    conn = sqlite3.connect(str(db_path))
-    cur = conn.cursor()
-
-    try:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cur = conn.cursor()
         cur.execute("SELECT board_type FROM games WHERE game_id = ?", (game_id,))
         row = cur.fetchone()
         return row[0] if row else "square8"
-    finally:
-        conn.close()
 
 
 def summarize_python_state(db: GameReplayDB, game_id: str, move_index: int) -> StateSummary | None:
@@ -138,11 +131,9 @@ def generate_fixture(
 ) -> Path | None:
     """Generate a single parity fixture file."""
 
-    # Open database
-    db = GameReplayDB(str(db_path))
-
-    # Get Python state summary
-    python_summary = summarize_python_state(db, game_id, move_number)
+    # Open database and get Python state summary
+    with GameReplayDB(str(db_path)) as db:
+        python_summary = summarize_python_state(db, game_id, move_number)
     if python_summary is None:
         return None
 

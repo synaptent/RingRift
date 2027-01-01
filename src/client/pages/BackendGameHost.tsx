@@ -11,7 +11,7 @@ import { RematchNotice, VictoryModal, type RematchStatus } from '../components/V
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { useDisplayPreference } from '../hooks/useDisplayPreference';
-import { useLastStackWarning } from '../hooks/useLastStackWarning';
+import { useBoardDialogs } from '../hooks/useLastStackWarning';
 import { useRecoveryChoice } from '../hooks/useRecoveryChoice';
 import { LastStackDialog } from '../components/LastStackDialog';
 import { RecoveryLineChoiceDialog } from '../components/RecoveryLineChoiceDialog';
@@ -82,13 +82,19 @@ import { useSoundOptional } from '../contexts/SoundContext';
 
 // Import extracted hooks
 import { useBackendBoardSelection } from '../hooks/useBackendBoardSelection';
-import { usePlacementGesture } from '../hooks/usePlacementGesture';
+import { returnPlacementFocus, usePlacementGesture } from '../hooks/usePlacementGesture';
 import { useBackendBoardHandlers } from '../hooks/useBackendBoardHandlers';
+import {
+  onlineBoardCell,
+  onlineChoiceForHighlights,
+  onlinePlacementTargets,
+} from '../utils/onlineChoice';
 import { useBackendGameStatus } from '../hooks/useBackendGameStatus';
 import { useBackendChat } from '../hooks/useBackendChat';
 import { useBackendTelemetry } from '../hooks/useBackendTelemetry';
 import { useBackendConnectionShell } from '../hooks/useBackendConnectionShell';
 import { useBackendDiagnosticsLog } from '../hooks/useBackendDiagnosticsLog';
+import { usePressGuard } from '../hooks/useRematchPress';
 import { usePassControls } from '../hooks/useAutoAdvancePhases';
 import { PAYMENT_PREVIEW_MS, solePayment } from '../hooks/solePayment';
 
@@ -182,9 +188,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   // Invalid move feedback - shake animation, and the reason in the turn guide
   const { shakingCellKey, triggerInvalidMove, invalidMoveMessage, clearInvalidMoveMessage } =
-    useInvalidMoveFeedback({
-      showToast: false,
-    });
+    useInvalidMoveFeedback({ showToast: false });
 
   // DiagnosticsPanel: phase/player/choice + connection status logs
   const { eventLog, showSystemEventsInLog, setShowSystemEventsInLog } = useBackendDiagnosticsLog(
@@ -219,7 +223,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     gameId,
     viewerId: user?.id,
     gameState,
-    victoryState: announcedResult,
+    victoryState,
     routeGameId,
     weirdStateType: telemetry.weirdStateType,
     weirdStateFirstSeenAt: telemetry.weirdStateFirstSeenAt,
@@ -252,6 +256,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const { chatInput, setChatInput, messages: chatMessages, handleSubmit: handleChatSubmit } = chat;
 
   // Help / controls overlay
+  const controlsPress = usePressGuard();
   const [showBoardControls, setShowBoardControls] = useState(false);
 
   const { recoveryChoices, requestRecoveryChoice, resolveRecoveryChoice } = useRecoveryChoice(
@@ -292,6 +297,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // A retained board can still look active while the room reconnects.
   // An open computer offer also pauses play until the host replies.
   const liveTurn = playing && gameId === routeGameId && connectionStatus === 'connected';
+  // The connection banner may be above a phone's viewport while the player
+  // is looking at their next move. Offer the same retry there, once needed.
+  const retryAtBoard =
+    playing && gameId === routeGameId && connectionStatus === 'disconnected' && !isConnecting
+      ? connection.reconnect
+      : undefined;
+
   const announceTurn = liveTurn && !aiFallback?.offerId;
 
   const finalScoring = scoreEnding(victoryState, gameState);
@@ -392,18 +404,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     );
     return () => window.clearTimeout(timer);
   }, [canAnswerPayment, pendingChoice, routeGameId, seat, respondToChoice]);
-
-  // A press belongs to one decision. Clear its hint before painting the next one.
-  useLayoutEffect(clearInvalidMoveMessage, [
-    clearInvalidMoveMessage,
-    gameState?.id,
-    gameState?.currentPlayer,
-    gameState?.currentPhase,
-    gameState?.moveHistory.length,
-    pendingChoice?.id,
-    isMyTurn,
-    isConnectionActive,
-  ]);
 
   useGlobalGameShortcuts({
     onShowHelp: () => {
@@ -704,7 +704,23 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     choosePlacementCount,
   } = boardHandlers;
 
-  const lastStack = useLastStackWarning({
+  // A different stack or ring count changes legal landings within the same turn.
+  useLayoutEffect(clearInvalidMoveMessage, [
+    clearInvalidMoveMessage,
+    gameState?.id,
+    gameState?.currentPlayer,
+    gameState?.currentPhase,
+    gameState?.moveHistory.length,
+    pendingChoice?.id,
+    selected?.x,
+    selected?.y,
+    pendingRingPlacement?.positionKey,
+    pendingRingPlacement?.currentCount,
+    isMyTurn,
+    isConnectionActive,
+  ]);
+
+  const boardDialogs = useBoardDialogs(controlsPress, {
     state: gameState,
     canAct: isPlayer && isMyTurn && isConnectionActive,
     pendingChoice,
@@ -714,16 +730,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     validMoves,
     play: (to) => gameState && handleBackendCellClick(to, gameState.board),
   });
+  const controls = boardDialogs.controls(setShowBoardControls, showValidTargets);
 
-  // Ring placement keyboard shortcuts (Enter to confirm, Escape to cancel)
-  // This effect is placed after boardHandlers destructuring to avoid temporal dead zone issues.
   useEffect(() => {
     if (!pendingRingPlacement) return;
 
     const handleRingPlacementKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' && event.key !== 'Escape') return;
-      // Focus can fall back to the page while a key is held or a dialog
-      // takes focus. Only a fresh, plain key may change the pending rings.
+      // A lesson handles Escape even when it isn't modal. Don't cancel rings
+      // or submit on page Enter behind it. Focused cells handle their own keys.
       if (
         event.defaultPrevented ||
         event.repeat ||
@@ -733,7 +748,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         event.ctrlKey ||
         event.metaKey ||
         event.shiftKey ||
-        document.querySelector('[aria-modal="true"], dialog[open]')
+        document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"]')
       )
         return;
 
@@ -741,10 +756,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       if (target) {
         const tagName = target.tagName;
         const isEditableTag = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
-        const isContentEditable = (target as HTMLElement).isContentEditable;
-        if (isEditableTag || isContentEditable) {
-          return;
-        }
+        if (isEditableTag || target.isContentEditable) return;
       }
 
       // Enter on Help, Cancel or any other focused control must keep
@@ -757,6 +769,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         confirmPendingRingPlacement();
       } else if (event.key === 'Escape') {
         event.preventDefault();
+        returnPlacementFocus(target);
         clearPendingRingPlacement();
       }
     };
@@ -928,7 +941,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   // Derive decision-phase board highlights (if any) from the current GameState
   // and pending PlayerChoice, then feed them into the BoardViewModel so the
   // BoardView can render consistent geometry overlays for all roles.
-  const baseDecisionHighlights = deriveBoardDecisionHighlights(gameState, pendingChoice);
+  const baseDecisionHighlights =
+    boardHandlers.territoryMoves?.marks ??
+    deriveBoardDecisionHighlights(
+      gameState,
+      onlineChoiceForHighlights(pendingChoice, gameState.board)
+    );
 
   // Optional-capture visibility (backend): when the game is in capture phase
   // with no explicit PlayerChoice but canonical overtaking_capture moves
@@ -955,7 +973,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         const landing = move.to as Position | undefined;
 
         if (landing) {
-          const key = positionToString(landing);
+          const key = positionToString(onlineBoardCell(landing, boardType));
           if (!seenPrimary.has(key)) {
             seenPrimary.add(key);
             seenAny.add(key);
@@ -964,7 +982,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         }
 
         if (target) {
-          const key = positionToString(target);
+          const key = positionToString(onlineBoardCell(target, boardType));
           if (!seenAny.has(key)) {
             seenAny.add(key);
             highlights.push({ positionKey: key, intensity: 'secondary' });
@@ -988,7 +1006,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   ) {
     const seen = new Set<string>();
     const highlights = boardHandlers.eliminationMoves.flatMap((move) => {
-      const positionKey = positionToString(move.to);
+      const positionKey = positionToString(onlineBoardCell(move.to, boardType));
       if (seen.has(positionKey)) return [];
       seen.add(positionKey);
       return [{ positionKey, intensity: 'primary' as const }];
@@ -1006,9 +1024,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
   const placing = isPlayer && isMyTurn && gameState.currentPhase === 'ring_placement';
   const boardTargets =
     placing && selected && !pendingRingPlacement && validTargets.length === 0
-      ? (Array.isArray(validMoves) ? validMoves : [])
-          .filter((move) => move.type === 'place_ring')
-          .map((move) => move.to)
+      ? onlinePlacementTargets(gameState, validMoves)
       : validTargets;
   const stackDrag =
     isPlayer &&
@@ -1041,7 +1057,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     ? { selected: undefined, targets: [], highlights: undefined }
     : {
         selected: selected || backendMustMoveFrom,
-        targets: holdsPresses ? [] : boardTargets,
+        targets: holdsPresses || !showValidTargets ? [] : boardTargets,
         highlights: decisionHighlights,
       };
   const boardViewModel = toBoardViewModel(shownBoard, {
@@ -1142,6 +1158,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     };
   })();
 
+  const serverQuiet = playing && hudViewModel.isConnectionStale;
   const showChat =
     !isPlayer ||
     chatMessages.length > 0 ||
@@ -1149,7 +1166,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
 
   return (
     <div className="min-h-screen bg-ground text-ink">
-      <GameTopBar title={boardName} onShowControls={() => setShowBoardControls(true)}>
+      <GameTopBar
+        title={boardName}
+        serverQuiet={serverQuiet}
+        pressGuard={controlsPress.guard}
+        onShowControls={controls.open}
+      >
         {!isPlayer && <span className="text-base text-soft">Watching</span>}
         {(!isPlayer || !playing || watchingAfterElimination) && (
           <Button
@@ -1163,6 +1185,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         )}
         {isPlayer && !hasLeft && canResign && (
           <ResignButton
+            guardDismiss={controlsPress.guardDismiss}
             othersPlayOn={playsOnAfterDeparture(gameState)}
             onResign={handleResign}
             disabled={!isConnectionActive}
@@ -1212,11 +1235,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               onReview={showVictoryModal}
             />
           )}
-        {hudViewModel.isConnectionStale && playing && (
-          <StatusBanner variant="warning">
-            The game server has been quiet for a while, so this picture may be out of date.
-          </StatusBanner>
-        )}
 
         {/* A held click must not answer a replacement offer. Keep the same
             controls when the server repeats the original offer. */}
@@ -1237,15 +1255,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               respond={respondToAIFallback}
             />
           )}
-
-        {/* Opponents have disconnected but the game continues */}
-        {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
-          <StatusBanner variant="warning">
-            {awaitedOpponents.length === 1
-              ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
-              : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
-          </StatusBanner>
-        )}
 
         {gameEndedByAbandonment && (
           <StatusBanner
@@ -1362,7 +1371,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         />
       )}
 
-      <main id="main-content">
+      <main {...boardDialogs.tableGuard} id="main-content" data-online-game="">
         <GameTable
           viewModel={hudViewModel}
           nearPlayer={myPlayer?.playerNumber ?? 1}
@@ -1373,12 +1382,12 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 board={shownBoard}
                 viewModel={boardViewModel}
                 selectedPosition={boardMarks.selected}
-                validTargets={showValidTargets ? boardMarks.targets : []}
+                validTargets={boardMarks.targets}
                 dispatchCellClick={placementGesture.dispatchCellClick}
                 touchKey={
                   holdsPresses || playback.playing ? undefined : boardHandlers.placementTouchKey
                 }
-                onCellClick={unlessHeld(lastStack.press)}
+                onCellClick={unlessHeld(boardDialogs.press)}
                 stackDrag={stackDrag}
                 onCellDoubleClick={unlessHeld((pos) => handleBackendCellDoubleClick(pos, board))}
                 onCellContextMenu={unlessHeld((pos) => handleBackendCellContextMenu(pos, board))}
@@ -1415,6 +1424,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               isMyTurn={isMyTurn}
               isConnected={isConnectionActive}
               isSendingMove={isSendingMove}
+              onReconnect={retryAtBoard}
               onRetryPass={retryPass}
               movingAutomatically={movingAutomatically}
               result={turnStatus}
@@ -1423,12 +1433,15 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               onChoose={respondToChoice}
               selected={selected || backendMustMoveFrom}
               landings={validTargets}
+              showValidTargets={showValidTargets}
               placement={pendingRingPlacement}
               onPlacementCount={choosePlacementCount}
               onCancelPlacement={clearPendingRingPlacement}
               mustPay={!pendingChoice && decisionHighlights?.choiceKind === 'ring_elimination'}
               optionalStep={optionalStep}
               onDecline={unlessHeld(declineOptionalStep)}
+              controlsOpen={showBoardControls}
+              guardDismiss={controlsPress.guardDismiss}
               onSwapColours={
                 canSwapColours
                   ? unlessHeld(() =>
@@ -1444,6 +1457,19 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           }
           tools={
             <>
+              {/* A late check must not move a different cell under a tap. */}
+              {serverQuiet && (
+                <StatusBanner variant="warning" className="mb-2">
+                  The game server has been quiet for a while, so this picture may be out of date.
+                </StatusBanner>
+              )}
+              {awaitedOpponents.length > 0 && !gameEndedByAbandonment && !victoryState && (
+                <StatusBanner variant="warning" className="mb-2 [overflow-wrap:anywhere]">
+                  {awaitedOpponents.length === 1
+                    ? `${awaitedOpponents[0].username || 'A player'} has lost their connection. Waiting for them to come back…`
+                    : `${awaitedOpponents.length} players have lost their connection. Waiting for them to come back…`}
+                </StatusBanner>
+              )}
               {showChat && (
                 <ChatPanel
                   messages={chatMessages}
@@ -1503,22 +1529,13 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
         isOpen={!!ringPlacementCountPrompt}
         maxCount={ringPlacementCountPrompt?.maxCount ?? 1}
         legalCounts={ringPlacementCountPrompt?.placeMovesAtPos.map((m) => m.placementCount ?? 1)}
-        defaultCount={
-          ringPlacementCountPrompt?.hasStack
-            ? 1
-            : Math.min(2, ringPlacementCountPrompt?.maxCount ?? 1)
-        }
+        onDismissPress={controlsPress.rememberDismiss}
         isStackPlacement={ringPlacementCountPrompt?.hasStack ?? false}
         onClose={closeRingPlacementPrompt}
         onConfirm={handleConfirmRingPlacementCount}
       />
 
-      <LastStackDialog
-        state={gameState}
-        loss={lastStack.loss}
-        onCancel={lastStack.cancel}
-        onConfirm={lastStack.confirm}
-      />
+      <LastStackDialog {...boardDialogs.lastStack} />
 
       <RecoveryLineChoiceDialog
         boardType={boardType}
@@ -1527,8 +1544,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       />
 
       <TerritoryRegionChoiceDialog
-        isOpen={!!territoryRegionPrompt}
-        options={territoryRegionPrompt?.options ?? []}
+        {...boardDialogs.areas(territoryRegionPrompt)}
         boardType={boardType}
         reasonFor={(spaces) =>
           whoIsMissing(
@@ -1544,10 +1560,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       />
 
       {showBoardControls && (
-        <BoardControlsOverlay
-          mode={isPlayer ? 'backend' : 'spectator'}
-          onClose={() => setShowBoardControls(false)}
-        />
+        <BoardControlsOverlay mode={isPlayer ? 'backend' : 'spectator'} {...controls.dialog} />
       )}
     </div>
   );

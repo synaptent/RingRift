@@ -22,11 +22,18 @@ import math
 import sqlite3
 import sys
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 @dataclass
@@ -184,38 +191,36 @@ def analyze_database(db_path: str, sample_size: int = 500,
     Returns:
         Dictionary of analysis results
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-
-    # Get games with move probabilities
-    cursor.execute("""
-        SELECT DISTINCT g.game_id
-        FROM games g
-        JOIN game_moves m ON g.game_id = m.game_id
-        WHERE m.move_probs IS NOT NULL
-        AND g.game_status = 'completed'
-        ORDER BY RANDOM()
-        LIMIT ?
-    """, (sample_size,))
-
-    game_ids = [row[0] for row in cursor.fetchall()]
-
-    print(f"Analyzing {len(game_ids)} games from {db_path}...")
-
-    # Analyze each game
     game_stats = []
     all_surprises = []
 
-    for i, game_id in enumerate(game_ids):
-        stats = analyze_game(conn, game_id, surprise_threshold)
-        if stats:
-            game_stats.append(stats)
-            all_surprises.extend(stats.surprises)
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-        if (i + 1) % 100 == 0:
-            print(f"  Processed {i + 1}/{len(game_ids)} games...")
+        # Get games with move probabilities
+        cursor.execute("""
+            SELECT DISTINCT g.game_id
+            FROM games g
+            JOIN game_moves m ON g.game_id = m.game_id
+            WHERE m.move_probs IS NOT NULL
+            AND g.game_status = 'completed'
+            ORDER BY RANDOM()
+            LIMIT ?
+        """, (sample_size,))
 
-    conn.close()
+        game_ids = [row[0] for row in cursor.fetchall()]
+
+        print(f"Analyzing {len(game_ids)} games from {db_path}...")
+
+        # Analyze each game
+        for i, game_id in enumerate(game_ids):
+            stats = analyze_game(conn, game_id, surprise_threshold)
+            if stats:
+                game_stats.append(stats)
+                all_surprises.extend(stats.surprises)
+
+            if (i + 1) % 100 == 0:
+                print(f"  Processed {i + 1}/{len(game_ids)} games...")
 
     if not game_stats:
         return {"error": "No games with move probabilities found"}

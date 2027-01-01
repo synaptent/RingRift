@@ -82,9 +82,13 @@ class QualityFeedbackMixin:
         Returns:
             Quality score 0.0-1.0
         """
+        from contextlib import closing
+        from pathlib import Path
+        import sqlite3
+
+        from app.utils.sqlite_utils import open_readonly_sqlite
+
         try:
-            from pathlib import Path
-            import sqlite3
             from app.quality.unified_quality import compute_game_quality_from_params
 
             db = Path(db_path)
@@ -92,7 +96,7 @@ class QualityFeedbackMixin:
                 logger.debug(f"Database not found: {db_path}")
                 return 0.3
 
-            with sqlite3.connect(db_path) as conn:
+            with closing(open_readonly_sqlite(db, recover_hot_journal=True)) as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.execute("""
                     SELECT game_id, game_status, winner, termination_reason, total_moves
@@ -119,7 +123,8 @@ class QualityFeedbackMixin:
                     )
                     quality_scores.append(quality.quality_score)
                 except (AttributeError, TypeError, KeyError, ValueError) as e:
-                    logger.debug(f"[QualityFeedback] Failed to compute quality for game {game.get('game_id', 'unknown')}: {e}")
+                    game_id = game["game_id"] if "game_id" in game.keys() else "unknown"
+                    logger.debug(f"[QualityFeedback] Failed to compute quality for game {game_id}: {e}")
                     continue
 
             if not quality_scores:
@@ -137,6 +142,9 @@ class QualityFeedbackMixin:
 
         except ImportError:
             logger.debug("UnifiedQualityScorer not available, using count heuristic")
+        except (sqlite3.Error, OSError) as e:
+            logger.warning(f"[QualityFeedback] Failed to read {db_path}: {e}")
+            return 0.3
         except (AttributeError, TypeError, ValueError, RuntimeError) as e:
             logger.debug(f"Quality assessment error: {e}")
 

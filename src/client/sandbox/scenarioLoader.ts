@@ -332,7 +332,7 @@ function readCustomScenarios(operation: 'display' | 'save' | 'delete'): unknown[
   }
 }
 
-class ScenarioLimitError extends Error {}
+export class ScenarioLimitError extends Error {}
 class DuplicateScenarioError extends Error {}
 
 // A picker action names exactly one position. Count even unreadable cards
@@ -350,8 +350,7 @@ function withoutScenario(existing: unknown[], id: string, operation: 'save' | 'd
     retained.filter(hasScenarioCard).length >= MAX_CUSTOM_SCENARIOS
   ) {
     throw new ScenarioLimitError(
-      `The limit is ${MAX_CUSTOM_SCENARIOS} saved positions. Nothing was removed. ` +
-        'In Debug mode, open Load Scenario → My Scenarios. Export any position you want to keep, then delete one and try again.'
+      `The limit is ${MAX_CUSTOM_SCENARIOS} saved positions. Nothing was removed.`
     );
   }
   return retained;

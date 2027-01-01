@@ -523,22 +523,19 @@ class TestLifecycle:
 
     @pytest.mark.asyncio
     async def test_start_does_not_raise(self):
-        """start() should complete without error."""
+        """start() should mark the router running without error."""
         router = get_router()
-        # Should not raise
+        router._running = False
         await router.start()
+        assert router.is_running is True
 
-    @pytest.mark.asyncio
-    async def test_stop_does_not_raise(self):
-        """stop() should complete without error."""
+    def test_stop_does_not_raise(self):
+        """stop() should mark the router stopped and clear its thread pool."""
         router = get_router()
-        # Stop should be safe even without explicit start
-        # (router initializes in __init__)
-        try:
-            await router.stop()
-        except Exception:
-            # Some environments may not have all subsystems
-            pass
+        assert router.is_running is True
+        router.stop()
+        assert router.is_running is False
+        assert router._thread_pool is None
 
     def test_is_running_property(self):
         """is_running should return True after init."""

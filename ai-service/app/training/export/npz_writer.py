@@ -3,7 +3,7 @@
 This module provides safe NPZ writing with:
 - Disk space validation before write
 - Post-write structure validation
-- Atomic operations via existing npz_atomic_writer
+- Atomic publication with the replay exporter’s staging and archive handling
 - Checksum embedding for integrity verification
 
 Usage:
@@ -18,9 +18,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-import os
 import shutil
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -151,7 +149,9 @@ class NPZExportWriter:
             validate_after_write: Validate NPZ structure after write (default: True)
             embed_checksums: Embed checksums in save_kwargs (default: True)
         """
-        self.output_path = Path(output_path)
+        # NumPy appends the lowercase suffix even for e.g. "batch.NPZ".
+        name = str(output_path)
+        self.output_path = Path(name if name.endswith(".npz") else name + ".npz")
         self.archive_existing = archive_existing
         self.validate_after_write = validate_after_write
         self.embed_checksums = embed_checksums
@@ -170,100 +170,63 @@ class NPZExportWriter:
         Returns:
             WriteResult with success status and details
         """
-        errors: list[str] = []
+        from app.utils.npz_publication import publish_npz
+
         warnings: list[str] = []
-
-        # Check disk space
-        has_space, space_msg = check_disk_space(self.output_path, arrays)
-        if not has_space:
-            return WriteResult(
-                success=False,
-                errors=[f"Disk space error: {space_msg}"],
-            )
-        logger.info(space_msg)
-
-        # Create output directory
-        self.output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Archive existing file
-        if self.archive_existing and self.output_path.exists():
-            self._archive_existing_file()
-
-        # Build save kwargs
-        save_kwargs = dict(arrays)
-
-        # Add metadata
-        if metadata:
-            for key, value in metadata.items():
+        file_size = 0
+        try:
+            self.output_path.parent.mkdir(parents=True, exist_ok=True)
+            save_kwargs = dict(arrays)
+            for key, value in (metadata or {}).items():
                 if key not in save_kwargs:
                     save_kwargs[key] = np.asarray(value)
 
-        # Embed checksums
-        if self.embed_checksums:
-            try:
-                from app.training.data_quality import embed_checksums_in_save_kwargs
-                save_kwargs = embed_checksums_in_save_kwargs(save_kwargs)
-            except ImportError:
-                warnings.append("Checksum embedding skipped (data_quality module unavailable)")
+            has_space, space_msg = check_disk_space(self.output_path, save_kwargs)
+            if not has_space:
+                return WriteResult(success=False, errors=[f"Disk space error: {space_msg}"])
+            logger.info(space_msg)
 
-        # Write NPZ
-        try:
-            np.savez_compressed(str(self.output_path), **save_kwargs)
-        except Exception as e:
-            return WriteResult(
-                success=False,
-                errors=[f"Write failed: {e}"],
+            if self.embed_checksums:
+                try:
+                    from app.training.data_quality import embed_checksums_in_save_kwargs
+                except ImportError:
+                    warnings.append("Checksum embedding skipped (data_quality module unavailable)")
+                else:
+                    save_kwargs = embed_checksums_in_save_kwargs(save_kwargs)
+
+            def write_staged(temp: Path) -> None:
+                # Opening the file ourselves prevents NumPy from appending .npz to .partial.
+                with temp.open("wb") as stream:
+                    np.savez_compressed(stream, **save_kwargs)
+
+            def validate_staged(temp: Path) -> None:
+                nonlocal file_size
+                file_size = temp.stat().st_size
+                if self.validate_after_write:
+                    result = self._validate_npz(temp)
+                    warnings.extend(result.get("warnings", []))
+                    if not result["valid"]:
+                        raise ValueError("; ".join(result.get("errors", [])) or "NPZ validation failed")
+
+            shapes = {name: np.shape(arr) for name, arr in arrays.items()}
+            sample_shape = shapes.get("features", shapes.get("values", ()))
+            archived = publish_npz(
+                self.output_path, write_staged, validate_staged, archive_existing=self.archive_existing
             )
+        except Exception as exc:
+            return WriteResult(success=False, errors=[f"Write failed: {exc}"], warnings=warnings)
 
-        # Get file size
-        file_size = self.output_path.stat().st_size if self.output_path.exists() else 0
-
-        # Build array shapes dict
-        array_shapes = {
-            name: arr.shape if isinstance(arr, np.ndarray) else ()
-            for name, arr in arrays.items()
-        }
-
-        # Count samples (from features array)
-        sample_count = 0
-        if "features" in arrays:
-            sample_count = arrays["features"].shape[0]
-        elif "values" in arrays:
-            sample_count = arrays["values"].shape[0]
-
-        # Validate after write
-        validation_passed = False
-        if self.validate_after_write:
-            validation_result = self._validate_npz(self.output_path)
-            validation_passed = validation_result["valid"]
-            if not validation_passed:
-                errors.extend(validation_result.get("errors", []))
-            warnings.extend(validation_result.get("warnings", []))
-
+        if archived is not None:
+            logger.info("Archived existing file to %s", archived)
         return WriteResult(
-            success=len(errors) == 0,
+            success=True,
             path=self.output_path,
-            sample_count=sample_count,
+            sample_count=sample_shape[0] if sample_shape else 0,
             file_size_bytes=file_size,
-            array_shapes=array_shapes,
-            errors=errors,
+            array_shapes=shapes,
             warnings=warnings,
-            validation_passed=validation_passed,
+            validation_passed=self.validate_after_write,
         )
-
-    def _archive_existing_file(self) -> None:
-        """Archive existing file with timestamp suffix."""
-        if not self.output_path.exists():
-            return
-
-        timestamp = time.strftime("%Y%m%d_%H%M%S")
-        archived = self.output_path.with_suffix(f".archived_{timestamp}.npz")
-
-        try:
-            self.output_path.rename(archived)
-            logger.info(f"Archived existing file to: {archived}")
-        except OSError as e:
-            logger.warning(f"Failed to archive {self.output_path}: {e}")
 
     def _validate_npz(self, path: Path) -> dict[str, Any]:
         """Validate NPZ structure.
@@ -275,9 +238,13 @@ class NPZExportWriter:
             from app.coordination.npz_validation import validate_npz_structure
 
             result = validate_npz_structure(path)
+            errors = list(result.errors)
+            for name in ("features", "values"):
+                if result.array_shapes.get(name) == ():
+                    errors.append(f"Missing sample dimension: {name}")
             return {
-                "valid": result.valid,
-                "errors": list(result.errors),
+                "valid": result.valid and not errors,
+                "errors": errors,
                 "warnings": list(result.warnings),
                 "sample_count": result.sample_count,
                 "array_shapes": result.array_shapes,
@@ -309,9 +276,11 @@ class NPZExportWriter:
                     else:
                         arr = data[name]
                         array_shapes[name] = arr.shape
+                        if not arr.ndim:
+                            errors.append(f"Missing sample dimension: {name}")
 
                 # Get sample count from features
-                if "features" in data:
+                if "features" in data and data["features"].ndim:
                     sample_count = data["features"].shape[0]
 
                     # Validate all arrays have consistent sample count
@@ -320,7 +289,9 @@ class NPZExportWriter:
                         if isinstance(arr, np.ndarray) and arr.ndim > 0:
                             if arr.shape[0] != sample_count:
                                 # Some arrays are metadata, not per-sample
-                                if name not in {"board_type", "board_size", "history_length"}:
+                                if name == "values":
+                                    errors.append("Inconsistent sample counts for features and values")
+                                elif name not in {"board_type", "board_size", "history_length"}:
                                     warnings.append(
                                         f"Array '{name}' has {arr.shape[0]} samples, "
                                         f"expected {sample_count}"

@@ -32,6 +32,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -146,28 +147,25 @@ def _check_database_orphaned(
         Tuple of (is_orphaned, OrphanedDatabase or None)
     """
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)) as conn:
+            cursor = conn.cursor()
 
-        # Get game count
-        cursor.execute("SELECT COUNT(*) FROM games WHERE winner IS NOT NULL")
-        game_count = cursor.fetchone()[0]
+            # Get game count
+            cursor.execute("SELECT COUNT(*) FROM games WHERE winner IS NOT NULL")
+            game_count = cursor.fetchone()[0]
 
-        if game_count == 0:
-            conn.close()
-            return False, None
+            if game_count == 0:
+                return False, None
 
-        # Get board type and players
-        cursor.execute("SELECT board_type, num_players FROM games LIMIT 1")
-        row = cursor.fetchone()
-        board_type = row[0] if row else None
-        num_players = row[1] if row else None
+            # Get board type and players
+            cursor.execute("SELECT board_type, num_players FROM games LIMIT 1")
+            row = cursor.fetchone()
+            board_type = row[0] if row else None
+            num_players = row[1] if row else None
 
-        # Get sample of game IDs
-        cursor.execute("SELECT game_id FROM games WHERE winner IS NOT NULL LIMIT 100")
-        game_ids = [row[0] for row in cursor.fetchall()]
-
-        conn.close()
+            # Get sample of game IDs
+            cursor.execute("SELECT game_id FROM games WHERE winner IS NOT NULL LIMIT 100")
+            game_ids = [row[0] for row in cursor.fetchall()]
 
         # Check manifest for these games
         registered_count = 0
@@ -219,14 +217,13 @@ def import_orphaned_database(
         manifest = get_cluster_manifest()
 
         # Read all game IDs from the database
-        conn = sqlite3.connect(f"file:{db.path}?mode=ro", uri=True, timeout=30.0)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(f"file:{db.path}?mode=ro", uri=True, timeout=30.0)) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute(
-            "SELECT game_id, board_type, num_players FROM games WHERE winner IS NOT NULL"
-        )
-        games = cursor.fetchall()
-        conn.close()
+            cursor.execute(
+                "SELECT game_id, board_type, num_players FROM games WHERE winner IS NOT NULL"
+            )
+            games = cursor.fetchall()
 
         # Register games in batches
         batch = []

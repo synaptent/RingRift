@@ -31,6 +31,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -131,11 +134,9 @@ def count_games(db_path: Path) -> int:
     if not db_path.exists():
         return 0
     try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute("SELECT COUNT(*) FROM games")
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.execute("SELECT COUNT(*) FROM games")
+            return cursor.fetchone()[0]
     except Exception as e:
         logger.warning(f"Failed to count games in {db_path}: {e}")
         return 0
@@ -171,12 +172,11 @@ def check_canonical_gate(db_path: Path) -> bool:
 
     # If no summary, check for parity markers in DB
     try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute(
-            "SELECT COUNT(*) FROM games WHERE game_status = 'completed'"
-        )
-        completed = cursor.fetchone()[0]
-        conn.close()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.execute(
+                "SELECT COUNT(*) FROM games WHERE game_status = 'completed'"
+            )
+            completed = cursor.fetchone()[0]
         # Require at least some completed games
         return completed > 0
     except sqlite3.Error:

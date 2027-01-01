@@ -23,6 +23,7 @@ December 27, 2025: Enhanced to address P1 test gap for maintenance_daemon.py.
 import asyncio
 import contextlib
 import gzip
+import logging
 import os
 import sqlite3
 import tempfile
@@ -447,19 +448,21 @@ class TestDatabaseVacuum:
             assert daemon._maintenance_stats.databases_vacuumed == 0
 
     @pytest.mark.asyncio
-    async def test_vacuum_handles_corrupt_db(self, daemon):
-        """Should handle corrupt databases gracefully."""
+    async def test_vacuum_handles_corrupt_db(self, daemon, caplog):
+        """Should warn and leave vacuumed count unchanged on corrupt databases."""
         with tempfile.TemporaryDirectory() as tmpdir:
             daemon._ai_service_dir = Path(tmpdir)
             games_dir = Path(tmpdir) / "data" / "games"
             games_dir.mkdir(parents=True)
 
-            # Create corrupt database (just garbage data)
             corrupt_db = games_dir / "corrupt.db"
             corrupt_db.write_text("not a database")
 
-            # Should not raise
-            await daemon._vacuum_databases()
+            with caplog.at_level(logging.WARNING, logger="app.coordination.maintenance_daemon"):
+                await daemon._vacuum_databases()
+
+        assert daemon._maintenance_stats.databases_vacuumed == 0
+        assert "Failed to VACUUM" in caplog.text
 
 
 # =============================================================================
@@ -655,14 +658,19 @@ class TestOrphanDetection:
                 assert daemon._maintenance_stats.orphan_dbs_found >= 1
 
     @pytest.mark.asyncio
-    async def test_orphan_detection_handles_manifest_error(self, daemon):
-        """Should handle ClusterManifest errors gracefully."""
-        with patch(
-            "app.distributed.cluster_manifest.get_cluster_manifest",
-            side_effect=RuntimeError("Manifest unavailable"),
+    async def test_orphan_detection_handles_manifest_error(self, daemon, caplog):
+        """Should warn and leave orphan stats unchanged on ClusterManifest errors."""
+        with (
+            caplog.at_level(logging.WARNING, logger="app.coordination.maintenance_daemon"),
+            patch(
+                "app.distributed.cluster_manifest.get_cluster_manifest",
+                side_effect=RuntimeError("Manifest unavailable"),
+            ),
         ):
-            # Should not raise - error is caught and logged
             await daemon._detect_orphan_files()
+
+        assert daemon._maintenance_stats.orphan_dbs_found == 0
+        assert "Orphan detection error: Manifest unavailable" in caplog.text
 
 
 # =============================================================================
@@ -762,11 +770,11 @@ class TestDLQCleanup:
 
     @pytest.mark.asyncio
     async def test_dlq_cleanup_handles_import_error(self, daemon):
-        """Should handle import errors gracefully."""
-        # Simulate ImportError by removing the module
+        """Should leave DLQ cleanup stats at zero when unified_manifest is unavailable."""
         with patch.dict("sys.modules", {"app.distributed.unified_manifest": None}):
-            # Should not raise - ImportError is caught
             await daemon._cleanup_dlq()
+
+        assert daemon._maintenance_stats.dlq_entries_cleaned == 0
 
 
 # =============================================================================
@@ -911,45 +919,66 @@ class TestErrorHandling:
         assert call_count >= 1
 
     @pytest.mark.asyncio
-    async def test_rotate_logs_handles_glob_error(self, daemon):
-        """Should handle glob errors gracefully."""
+    async def test_rotate_logs_handles_glob_error(self, daemon, caplog):
+        """Should log error and leave rotated count at zero on glob OSError."""
         with tempfile.TemporaryDirectory() as tmpdir:
             daemon._ai_service_dir = Path(tmpdir)
             logs_dir = Path(tmpdir) / "logs"
             logs_dir.mkdir()
 
-            with patch.object(Path, "glob", side_effect=OSError("Permission denied")):
-                # Should not raise
+            with (
+                caplog.at_level(logging.ERROR, logger="app.coordination.maintenance_daemon"),
+                patch.object(Path, "glob", side_effect=OSError("Permission denied")),
+            ):
                 await daemon._rotate_logs()
 
+        assert daemon._maintenance_stats.logs_rotated == 0
+        assert "Log rotation error: Permission denied" in caplog.text
+
     @pytest.mark.asyncio
-    async def test_vacuum_handles_db_locked_error(self, daemon):
-        """Should handle database locked errors."""
+    async def test_vacuum_handles_db_locked_error(self, daemon, caplog):
+        """Should warn and leave vacuumed count at zero when a non-empty DB is locked."""
         with tempfile.TemporaryDirectory() as tmpdir:
             daemon._ai_service_dir = Path(tmpdir)
             games_dir = Path(tmpdir) / "data" / "games"
             games_dir.mkdir(parents=True)
 
             db_path = games_dir / "locked.db"
-            db_path.touch()
+            db_path.write_bytes(b"SQLite format 3\x00" + b"\x00" * 100)
 
-            with patch("sqlite3.connect", side_effect=sqlite3.OperationalError("database is locked")):
-                # Should not raise
+            with (
+                caplog.at_level(logging.WARNING, logger="app.coordination.maintenance_daemon"),
+                patch("sqlite3.connect", side_effect=sqlite3.OperationalError("database is locked")) as mock_connect,
+            ):
                 await daemon._vacuum_databases()
 
-    @pytest.mark.asyncio
-    async def test_archive_handles_discovery_import_error(self, daemon):
-        """Should handle GameDiscovery import errors."""
-        with patch.dict("sys.modules", {"app.utils.game_discovery": None}):
-            # Should not raise - ImportError is caught
-            await daemon._archive_old_games()
+        mock_connect.assert_called_once()
+        assert daemon._maintenance_stats.databases_vacuumed == 0
+        assert "database is locked" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_detect_orphans_handles_manifest_import_error(self, daemon):
-        """Should handle ClusterManifest import errors."""
-        with patch.dict("sys.modules", {"app.distributed.cluster_manifest": None}):
-            # Should not raise - ImportError is caught
+    async def test_archive_handles_discovery_import_error(self, daemon, caplog):
+        """Should log debug message and leave archived count at zero on GameDiscovery ImportError."""
+        with (
+            caplog.at_level(logging.DEBUG, logger="app.coordination.maintenance_daemon"),
+            patch.dict("sys.modules", {"app.utils.game_discovery": None}),
+        ):
+            await daemon._archive_old_games()
+
+        assert daemon._maintenance_stats.items_cleaned == 0
+        assert "GameDiscovery not available for archival" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_detect_orphans_handles_manifest_import_error(self, daemon, caplog):
+        """Should log debug message and leave orphan count at zero on ClusterManifest ImportError."""
+        with (
+            caplog.at_level(logging.DEBUG, logger="app.coordination.maintenance_daemon"),
+            patch.dict("sys.modules", {"app.distributed.cluster_manifest": None}),
+        ):
             await daemon._detect_orphan_files()
+
+        assert daemon._maintenance_stats.orphan_dbs_found == 0
+        assert "ClusterManifest not available for orphan detection" in caplog.text
 
 
 # =============================================================================

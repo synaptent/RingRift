@@ -13,6 +13,22 @@ describe('BoardControlsOverlay', () => {
     onClose: jest.fn(),
   };
 
+  it('distinguishes adding a ring from clearing a selection on this device', () => {
+    render(<BoardControlsOverlay {...defaultProps} mode="sandbox" />);
+    const help = screen.getByTestId('board-controls-basic-section');
+    expect(help).toHaveTextContent(/press it again to add a ring/i);
+    expect(help).toHaveTextContent(/must move that stack/i);
+    expect(help).not.toHaveTextContent(/again to cancel|let go .*press it again/i);
+    expect(help).toHaveTextContent(/Undo to take back the placement/);
+  });
+
+  it('names the online preview control without promising an undo after sending', () => {
+    render(<BoardControlsOverlay {...defaultProps} mode="backend" />);
+    const help = screen.getByTestId('board-controls-basic-section');
+    expect(help).toHaveTextContent(/preview.*Take it back or press Esc/);
+    expect(help).not.toHaveTextContent(/Undo|let go .*press it again/i);
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });

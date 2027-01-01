@@ -82,6 +82,37 @@ it.each([
   commitPreview(moves);
 });
 
+function openPlacementHelp() {
+  const help = screen.getByTestId('turn-guide-help');
+  help.focus();
+  fireEvent.click(help, { detail: 0 });
+  const close = screen.getByRole('button', { name: 'Close' });
+  expect(close).toHaveFocus();
+  return { help, close };
+}
+
+it('closes placement help on Escape without withdrawing the selected rings', () => {
+  const moves = preview();
+  const { help, close } = openPlacementHelp();
+  fireEvent.keyDown(close, { key: 'Escape' });
+  expect(close).not.toBeInTheDocument();
+  expect(help).toHaveFocus();
+  expect(moves()).toHaveLength(0);
+  commitPreview(moves);
+});
+
+it('does not submit on page Enter while the placement lesson is open', () => {
+  const moves = preview();
+  const { close } = openPlacementHelp();
+  close.blur();
+  expect(document.body).toHaveFocus();
+  fireEvent.keyDown(document.body, { key: 'Enter' });
+  expect(moves()).toHaveLength(0);
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  expect(close).not.toBeInTheDocument();
+  commitPreview(moves);
+});
+
 it('does not confirm the preview behind the controls dialog', () => {
   const moves = preview();
   fireEvent.keyDown(document.body, { key: '?' });
@@ -120,6 +151,19 @@ function previewWithFocusOnLanding() {
   expect(landing).toHaveFocus();
   return { landing, moves };
 }
+
+it('still lets a player move on a focused landing alongside placement help', () => {
+  const { landing, moves } = previewWithFocusOnLanding();
+  openPlacementHelp();
+  act(() => landing.focus());
+  expect(landing).toHaveFocus();
+  fireEvent.keyDown(landing, { key: 'Enter' });
+  expect(moves()).toHaveLength(1);
+  expect(JSON.parse(moves()[0][1].move.position)).toMatchObject({
+    to: { x: 3, y: 4 },
+    placementCount: 2,
+  });
+});
 
 it.each([
   { key: 'Enter', ctrlKey: true },

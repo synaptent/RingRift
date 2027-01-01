@@ -20,6 +20,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Setup paths
@@ -28,6 +29,7 @@ AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.tournament import EloDatabase, UnifiedEloRating
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -40,25 +42,23 @@ UNIFIED_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
 
 
 def get_legacy_connection() -> sqlite3.Connection:
-    """Get connection to legacy database."""
+    """Get read-only connection to legacy database."""
     if not LEGACY_DB_PATH.exists():
         raise FileNotFoundError(f"Legacy database not found: {LEGACY_DB_PATH}")
-    conn = sqlite3.connect(str(LEGACY_DB_PATH))
+    conn = open_readonly_sqlite(LEGACY_DB_PATH, recover_hot_journal=True)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def count_legacy_records() -> dict:
     """Count records in legacy database."""
-    conn = get_legacy_connection()
-    counts = {
-        "models": conn.execute("SELECT COUNT(*) FROM models").fetchone()[0],
-        "elo_ratings": conn.execute("SELECT COUNT(*) FROM elo_ratings").fetchone()[0],
-        "match_history": conn.execute("SELECT COUNT(*) FROM match_history").fetchone()[0],
-        "rating_history": conn.execute("SELECT COUNT(*) FROM rating_history").fetchone()[0],
-    }
-    conn.close()
-    return counts
+    with closing(get_legacy_connection()) as conn:
+        return {
+            "models": conn.execute("SELECT COUNT(*) FROM models").fetchone()[0],
+            "elo_ratings": conn.execute("SELECT COUNT(*) FROM elo_ratings").fetchone()[0],
+            "match_history": conn.execute("SELECT COUNT(*) FROM match_history").fetchone()[0],
+            "rating_history": conn.execute("SELECT COUNT(*) FROM rating_history").fetchone()[0],
+        }
 
 
 def count_unified_records(db: EloDatabase) -> dict:

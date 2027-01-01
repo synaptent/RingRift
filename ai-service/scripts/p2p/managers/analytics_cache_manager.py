@@ -70,13 +70,13 @@ _analytics_cache_manager: AnalyticsCacheManager | None = None
 _manager_lock = threading.Lock()
 
 
-def safe_db_connection(db_path: Path):
+def safe_db_connection(db_path: Path, *, read_only: bool = False):
     """Create a SQLite connection with safe defaults via centralized limiter.
 
     Note: This is a thin wrapper around p2p_db_connection for backward compatibility.
     Returns a context manager.
     """
-    return p2p_db_connection(db_path, timeout=30.0)
+    return p2p_db_connection(db_path, timeout=30.0, read_only=read_only)
 
 
 def open_jsonl_file(path: Path):
@@ -458,7 +458,7 @@ class AnalyticsCacheManager:
             return metrics
 
         try:
-            with safe_db_connection(db_path) as conn:
+            with safe_db_connection(db_path, read_only=True) as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
 
@@ -656,7 +656,7 @@ class AnalyticsCacheManager:
             return matrix
 
         try:
-            with safe_db_connection(db_path) as conn:
+            with safe_db_connection(db_path, read_only=True) as conn:
                 conn.row_factory = sqlite3.Row
 
                 rows = conn.execute("""
@@ -1072,7 +1072,7 @@ class AnalyticsCacheManager:
             return elo_history
 
         try:
-            with safe_db_connection(db_path) as conn:
+            with safe_db_connection(db_path, read_only=True) as conn:
                 rows = conn.execute("""
                     SELECT board_type, num_players, participant_id, rating, timestamp
                     FROM rating_history
@@ -1150,7 +1150,7 @@ class AnalyticsCacheManager:
             return elo_data
 
         try:
-            with safe_db_connection(db_path) as conn:
+            with safe_db_connection(db_path, read_only=True) as conn:
                 rows = conn.execute("""
                     SELECT board_type, num_players, participant_id, rating, timestamp
                     FROM rating_history

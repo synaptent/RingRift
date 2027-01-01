@@ -54,6 +54,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -61,6 +62,7 @@ from typing import Any, Callable
 from app.config.s3_switch import s3_enabled
 from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -559,7 +561,9 @@ class SelfplayUploadDaemon(HandlerBase):
     def _get_database_info_sync(self, db_path: Path) -> dict[str, Any] | None:
         """Synchronous database info retrieval."""
         try:
-            with sqlite3.connect(str(db_path), timeout=10) as conn:
+            with closing(
+                open_readonly_sqlite(db_path, timeout=10.0, recover_hot_journal=True)
+            ) as conn:
                 cursor = conn.cursor()
 
                 # Get game count

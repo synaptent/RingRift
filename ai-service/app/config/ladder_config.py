@@ -65,6 +65,8 @@ class LadderTierConfig:
     # Instead of that search a bot program (``BOTS`` in app/ai/bot_program.py), which has at most whole_turn_ms,
     # or an easy player (``EASY`` in app/ai/easy_turn.py).
     whole_turn_bot: str | None = None
+    # The share of the turns the whole-turn player takes; ``ai_type`` plays the others.
+    whole_turn_share: float = 1.0
     notes: str = ""
 
 

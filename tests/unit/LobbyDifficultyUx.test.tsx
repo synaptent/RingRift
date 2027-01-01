@@ -294,6 +294,13 @@ describe('Lobby difficulty UX and calibration integration', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/game/calibration-game-1');
     });
 
+    it('opens local Best of two with hints without starting a hosted game', () => {
+      setupLobbyWithNoGames();
+      fireEvent.click(screen.getByRole('button', { name: /first game with hints/i }));
+      expect(mockNavigate).toHaveBeenCalledWith('/sandbox?preset=learn-basics');
+      expect(gameApi.createGame).not.toHaveBeenCalled();
+    });
+
     it('offers a guided intro that starts an easy game with the standard rules', async () => {
       setupLobbyWithNoGames();
       fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));

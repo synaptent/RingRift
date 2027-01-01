@@ -176,6 +176,78 @@ it('keeps a second file available when an imported recording fails replay', asyn
   expect(screen.getByTestId('board-view')).toBeInTheDocument();
 });
 
+function delayPlayback() {
+  let finish!: () => void;
+  const check = jest.spyOn(opponents, 'checkOpponents').mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve('service');
+    })
+  );
+  return { check, finish };
+}
+
+it.each(['valid', 'invalid', 'cancelled'])(
+  'only a chosen file supersedes a pending recording (%s)',
+  async (choice) => {
+    const { dialog, add } = await openRecordingFiles();
+    const { check, finish } = delayPlayback();
+    const load = within(dialog).getByRole('button', { name: 'Load' });
+    fireEvent.click(load);
+    const input = dialog.querySelector<HTMLInputElement>('input[accept=".json"]');
+    if (!input) throw new Error('Missing JSON import');
+    if (choice === 'valid') {
+      await add('Another file', 1);
+    } else {
+      const file = new File([''], 'broken.json');
+      Object.defineProperty(file, 'text', { value: async () => '{' });
+      const files = choice === 'cancelled' ? [] : [file];
+      await act(async () => {
+        fireEvent.change(input, { target: { files } });
+      });
+    }
+    await act(async () => finish());
+    if (choice === 'cancelled') {
+      expect(screen.getByTestId('board-view')).toBeInTheDocument();
+      return;
+    }
+    expect(dialog).toBeInTheDocument();
+    expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+    expect(check.mock.calls[0][4]?.aborted).toBe(true);
+    expect(within(dialog).getByText('Good opening')).toBeVisible();
+    expect(
+      within(dialog).getByText(choice === 'valid' ? 'Another file' : 'Invalid JSON file')
+    ).toBeVisible();
+    await act(async () => {
+      fireEvent.click(load);
+    });
+    expect(screen.getByTestId('board-view')).toBeInTheDocument();
+  }
+);
+
+it('checks the newly chosen recording without waiting for the old answer', async () => {
+  const { dialog, add } = await openRecordingFiles();
+  await add('Wrong player', 2);
+  const { check, finish } = delayPlayback();
+  const [wrong, good] = within(dialog).getAllByRole('button', { name: 'Load' });
+  fireEvent.click(good);
+  fireEvent.click(good);
+  expect(check).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    fireEvent.click(wrong);
+  });
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(within(dialog).getByRole('alert')).toHaveTextContent(
+    /conflicts with the position at action 1/i
+  );
+  await act(async () => finish());
+  expect(dialog).toBeInTheDocument();
+  expect(screen.queryByTestId('board-view')).not.toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(good);
+  });
+  expect(screen.getByTestId('board-view')).toBeInTheDocument();
+});
+
 it.each(['close', 'switch tabs'])(
   'retires an imported recording still being checked on %s',
   async (action) => {

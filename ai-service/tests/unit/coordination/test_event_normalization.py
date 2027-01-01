@@ -346,10 +346,18 @@ class TestEventNormalizationIntegration:
         assert event.payload == payload
 
     def test_router_normalization_integration(self):
-        """Test that event router uses normalization."""
-        # This is a placeholder - actual router test would require async setup
-        # The key point is that normalize_event_type is called in router.publish()
-        pass
+        """Test that UnifiedEventRouter normalizes alias event types on publish_sync."""
+        from app.coordination.event_router import UnifiedEventRouter
+
+        router = UnifiedEventRouter()
+        received = []
+        router.subscribe("DATA_SYNC_COMPLETED", lambda event: received.append(event))
+
+        router.publish_sync("sync_complete", {"source": "normalization_test"})
+
+        assert len(received) == 1
+        assert received[0].event_type == "DATA_SYNC_COMPLETED"
+        assert received[0].payload == {"source": "normalization_test"}
 
 
 class TestEventNamingGuidelines:

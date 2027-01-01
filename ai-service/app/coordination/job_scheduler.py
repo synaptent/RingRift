@@ -39,12 +39,14 @@ import random
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
 from typing import Any, TypeVar
 
 from app.config.thresholds import DISK_PRODUCTION_HALT_PERCENT
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -1050,8 +1052,9 @@ def get_config_game_counts(
         return {}
 
     try:
-        # December 27, 2025: Use context manager to prevent connection leaks
-        with sqlite3.connect(str(db_path), timeout=5.0) as conn:
+        with closing(
+            open_readonly_sqlite(db_path, timeout=5.0, recover_hot_journal=True)
+        ) as conn:
             cursor = conn.execute(
                 """
                 SELECT board_type, num_players, COUNT(*) as game_count

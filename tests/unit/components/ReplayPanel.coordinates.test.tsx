@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
 import type { BoardType } from '../../../src/shared/types/game';
 import { gameApi } from '../../../src/client/services/api';
@@ -68,6 +68,14 @@ function queueRecording(
   return game;
 }
 
+async function clickGameRow(id: string) {
+  const row = await screen.findByText(id);
+  // Flush the resolved reads and first replay render before checking the timeline.
+  await act(async () => {
+    fireEvent.click(row);
+  });
+}
+
 async function selectRecording(...args: Parameters<typeof queueRecording>) {
   const game = queueRecording(...args);
   jest.mocked(gameApi.getUserGames).mockResolvedValueOnce({
@@ -82,12 +90,12 @@ async function selectRecording(...args: Parameters<typeof queueRecording>) {
       defaultCollapsed={false}
     />
   );
-  fireEvent.click(await screen.findByText(game.id));
+  await clickGameRow(game.id);
 }
 
 async function openReplay(...args: Parameters<typeof queueRecording>) {
   await selectRecording(...args);
-  return screen.findByTitle(/^Move 2:/);
+  return screen.getByTitle(/^Move 2:/);
 }
 
 // The sandbox board counts square ranks from the bottom. Hex files follow the r axis.
@@ -164,13 +172,13 @@ it.each([
   'explains a rejected recording on %s and lets the player reopen the corrected game',
   async (board, placement, movement, reason) => {
     await selectRecording(board, placement, movement);
-    const alert = await screen.findByRole('alert');
+    const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent(reason);
     expect(alert).not.toHaveTextContent(/FSM|errorCode|phase=/);
     expect(screen.queryByTitle(/^Move 1:/)).toBeNull();
     queueRecording(board);
-    fireEvent.click(screen.getByText('sample'));
-    await screen.findByTitle(/^Move 2:/);
+    await clickGameRow('sample');
+    expect(screen.getByTitle(/^Move 2:/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(screen.getByTitle(/^Move 1:/));
     expect(screen.getByText(board === 'hex8' ? 'e5' : 'm13')).toBeVisible();

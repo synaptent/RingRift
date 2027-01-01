@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import userEvent from '@testing-library/user-event';
-import { SelfPlayBrowser } from '../../../src/client/components/SelfPlayBrowser';
+import { browser } from './SelfPlayBrowser.testutil';
 
 function game(gameId: string) {
   return {
@@ -29,47 +29,6 @@ function action(moveNumber: number) {
     moveType: 'place_ring',
     player: 1,
     move: { type: 'place_ring', player: 1, moveNumber, to: { x: 1, y: 2 } },
-  };
-}
-
-function pending() {
-  let finish!: (response: Response) => void;
-  // Resolve even after cancellation to exercise clients that ignore the signal.
-  const response = new Promise<Response>((resolve) => {
-    finish = resolve;
-  });
-  return {
-    response,
-    async reply(payload: unknown, status = 200) {
-      await act(async () =>
-        finish({ ok: status === 200, status, json: async () => payload } as Response)
-      );
-    },
-  };
-}
-
-function browser() {
-  const requests: Array<ReturnType<typeof pending> & { signal?: AbortSignal | null; url: string }> =
-    [];
-  global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
-    const request = { ...pending(), signal: init?.signal ?? null, url: String(input) };
-    requests.push(request);
-    return request.response;
-  });
-  const select = jest.fn();
-  const close = jest.fn();
-  const dialog = (open: boolean) => (
-    <SelfPlayBrowser isOpen={open} onClose={close} onSelectGame={select} />
-  );
-  const view = render(dialog(true));
-  const latest = () => requests[requests.length - 1];
-  return {
-    select,
-    close,
-    requests,
-    latest,
-    toggle: (open: boolean) => view.rerender(dialog(open)),
-    unmount: view.unmount,
   };
 }
 

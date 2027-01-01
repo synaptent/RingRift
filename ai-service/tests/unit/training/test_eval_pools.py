@@ -185,22 +185,23 @@ class TestLoadStatePool:
             result = load_state_pool(BoardType.SQUARE8, max_states=-1)
             assert result == []
 
-    def test_respects_max_states_limit(self):
+    def test_respects_max_states_limit(self, tmp_path):
         """Should limit loaded states to max_states parameter."""
-        # Mock load_state_pool at a higher level to avoid file I/O
+        pool_file = tmp_path / "fake.jsonl"
+        pool_file.write_text("\n".join(f'{{"id": {i}}}' for i in range(5)) + "\n", encoding="utf-8")
         mock_states = [MagicMock(spec=GameState) for _ in range(5)]
         for s in mock_states:
             s.board_type = BoardType.SQUARE8
 
-        with patch("app.training.eval_pools.GameState") as mock_gs:
+        with (
+            patch("app.training.eval_pools.GameState") as mock_gs,
+            patch.dict(POOL_PATHS, {(BoardType.SQUARE8, "test"): str(pool_file)}),
+        ):
             mock_gs.model_validate_json.side_effect = mock_states
-            with patch("builtins.open", MagicMock()):
-                with patch.dict(
-                    POOL_PATHS, {(BoardType.SQUARE8, "test"): "/tmp/fake.jsonl"}
-                ):
-                    with patch("os.path.isfile", return_value=True):
-                        # This test validates the logic flow - actual file parsing is mocked
-                        pass  # Tested via integration tests
+            result = load_state_pool(BoardType.SQUARE8, pool_id="test", max_states=3)
+
+        assert result == mock_states[:3]
+        assert mock_gs.model_validate_json.call_count == 3
 
     def test_validates_parameters(self):
         """Should validate board_type and pool_id parameters."""

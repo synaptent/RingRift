@@ -451,7 +451,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
       expect(mockSandboxValue.initLocalSandboxEngine).not.toHaveBeenCalled();
       sample();
       fireEvent.click(screen.getByRole('button', { name: 'Load into Sandbox' }));
-      await waitFor(() => expect(configureOpponents).toHaveBeenCalledWith(false));
+      await waitFor(() => expect(configureOpponents).toHaveBeenCalledWith(false, undefined));
       expect(checkOpponents).toHaveBeenCalledTimes(1);
       // Both seats are people here, so there is no computer level to check.
       expect(checkOpponents).toHaveBeenCalledWith(
@@ -578,6 +578,10 @@ describe('SandboxGameHost - Creation & Selection', () => {
 
   it('attempts backend sandbox creation and navigates to /game/:id on success', async () => {
     (gameApi.createGame as jest.Mock).mockResolvedValue({ id: 'backend-123' });
+    const { config } = createMockSandboxContext();
+    mockSandboxValue = createMockSandboxContext({
+      config: { ...config, numPlayers: 2, playerTypes: ['human', 'ai', 'ai', 'ai'] },
+    });
 
     render(
       <MemoryRouter>
@@ -585,8 +589,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const quickStartButtons = screen.getAllByRole('button', { name: /Start the guided game/i });
-    fireEvent.click(quickStartButtons[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(gameApi.createGame).toHaveBeenCalledTimes(1);
@@ -599,10 +602,10 @@ describe('SandboxGameHost - Creation & Selection', () => {
   it('falls back to local sandbox when backend creation fails and triggers AI loop for AI first player', async () => {
     (gameApi.createGame as jest.Mock).mockRejectedValue(new Error('backend error'));
 
-    const aiFirstConfig: LocalConfig = {
+    const config: LocalConfig = {
       numPlayers: 2,
       boardType: 'square8',
-      playerTypes: ['ai', 'human', 'ai', 'ai'] as LocalPlayerType[],
+      playerTypes: ['human', 'ai', 'ai', 'ai'] as LocalPlayerType[],
       aiDifficulties: [5, 5, 5, 5],
     };
 
@@ -626,7 +629,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
     };
 
     mockSandboxValue = createMockSandboxContext({
-      config: aiFirstConfig,
+      config,
       initLocalSandboxEngine: jest.fn(() => fakeEngine),
     });
 
@@ -636,8 +639,7 @@ describe('SandboxGameHost - Creation & Selection', () => {
       </MemoryRouter>
     );
 
-    const quickStartButtons = screen.getAllByRole('button', { name: /Start the guided game/i });
-    fireEvent.click(quickStartButtons[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
 
     await waitFor(() => {
       expect(mockSandboxValue.initLocalSandboxEngine).toHaveBeenCalledTimes(1);

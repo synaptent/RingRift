@@ -42,6 +42,8 @@ export interface GameReview {
   boardAt: (step: number) => BoardState | null;
   /** Optional full GameState snapshot at step N (0..moves.length) for rich review tools. */
   stateAt?: (step: number) => GameState | null;
+  /** Result for the final review step. A points graph alone cannot tell who won on territory. */
+  localReason?: GameResult['reason'];
   /** Timeout without a departure move. Applies only at the last frame. */
   clockEnding?: { expiredSeat: number; winner: number };
   /** An external resignation identifies the winner, not necessarily who left. */
@@ -237,6 +239,7 @@ export async function loadSandboxReview(
   }
   return {
     moves,
+    ...(result && { localReason: result.reason }),
     ...(clockEnding && { clockEnding }),
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
     stateAt: (step) => (Number.isInteger(step) ? (states[step] ?? null) : null),
@@ -671,6 +674,7 @@ export async function loadOnlineReview(
   states.push(final);
   return {
     moves: movesForDisplay,
+    localReason: record.outcome,
     ...(clockEnding && { clockEnding }),
     ...(resignationWinner !== undefined && { resignationWinner }),
     boardAt: (step) => (Number.isInteger(step) ? (boards[step] ?? null) : null),
@@ -877,6 +881,7 @@ function replayRecording(
   states.push(final);
   return {
     moves: raw as Move[],
+    localReason: outcome,
     ...(outcome === 'timeout' && !recordsDepartures(final) && final.winner !== undefined
       ? { clockEnding: { expiredSeat: final.currentPlayer, winner: final.winner } }
       : {}),

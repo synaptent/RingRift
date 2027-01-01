@@ -517,15 +517,19 @@ def _run_ts_replay(db_path: Path, game_id: str) -> tuple[int, dict[int, StateSum
     env = os.environ.copy()
     env.setdefault("TS_NODE_PROJECT", "tsconfig.server.json")
 
-    proc = subprocess.Popen(
+    with subprocess.Popen(
         cmd,
         cwd=str(root),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-    stdout, stderr = proc.communicate(timeout=120)
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=120)
+        except BaseException:
+            proc.kill()
+            raise
 
     if proc.returncode != 0:
         raise RuntimeError(

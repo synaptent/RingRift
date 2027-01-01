@@ -11,6 +11,7 @@ See also test_cluster_hardening.py for SplitBrainDetectionLoop tests.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -470,12 +471,17 @@ class TestUdpDiscoveryLoop:
 
     @pytest.mark.asyncio
     async def test_run_once_no_crash(self, discovery_loop: UdpDiscoveryLoop):
-        """Should not crash when running discovery cycle."""
-        # Just verify it doesn't raise - actual UDP may fail in tests
-        try:
+        """Broadcast OSError and recv timeout are handled and socket is closed."""
+        mock_sock = MagicMock()
+        mock_sock.sendto.side_effect = OSError("no broadcast route")
+        mock_sock.recvfrom.side_effect = TimeoutError()
+
+        with patch("scripts.p2p.loops.discovery_loop.socket.socket", return_value=mock_sock):
             await discovery_loop._run_once()
-        except OSError:
-            pass  # UDP socket operations may fail in test environment
+
+        mock_sock.sendto.assert_called_once()
+        mock_sock.close.assert_called_once()
+        assert discovery_loop._peers_discovered == 0
 
     def test_get_discovery_stats(self, discovery_loop: UdpDiscoveryLoop):
         """Should return correct statistics."""
@@ -489,7 +495,7 @@ class TestUdpDiscoveryLoop:
 
     @pytest.mark.asyncio
     async def test_add_peer_on_discovery(self):
-        """Should add peer when discovered via broadcast."""
+        """Should add peer when discovered via UDP broadcast response."""
         add_peer_mock = MagicMock()
         known_peers: list[str] = []
 
@@ -501,14 +507,21 @@ class TestUdpDiscoveryLoop:
             add_peer=add_peer_mock,
         )
 
-        # Simulate discovering a peer by directly testing the add logic
-        peer_addr = "10.0.0.5:8770"
-        if peer_addr not in known_peers:
-            add_peer_mock(peer_addr)
-            loop._peers_discovered += 1
+        payload = json.dumps({
+            "type": "p2p_discovery",
+            "node_id": "remote-peer",
+            "host": "10.0.0.5",
+            "port": 8770,
+        }).encode()
+        mock_sock = MagicMock()
+        mock_sock.recvfrom.side_effect = [(payload, ("10.0.0.5", 8771)), TimeoutError()]
+
+        with patch("scripts.p2p.loops.discovery_loop.socket.socket", return_value=mock_sock):
+            await loop._run_once()
 
         add_peer_mock.assert_called_once_with("10.0.0.5:8770")
         assert loop._peers_discovered == 1
+        mock_sock.close.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_skip_known_peers(self):
@@ -524,18 +537,25 @@ class TestUdpDiscoveryLoop:
             add_peer=add_peer_mock,
         )
 
-        # Simulate receiving a message from known peer
-        peer_addr = "10.0.0.5:8770"
-        if peer_addr not in known_peers:
-            add_peer_mock(peer_addr)
-            loop._peers_discovered += 1
+        payload = json.dumps({
+            "type": "p2p_discovery",
+            "node_id": "remote-peer",
+            "host": "10.0.0.5",
+            "port": 8770,
+        }).encode()
+        mock_sock = MagicMock()
+        mock_sock.recvfrom.side_effect = [(payload, ("10.0.0.5", 8771)), TimeoutError()]
 
-        # Should not be called since peer is already known
+        with patch("scripts.p2p.loops.discovery_loop.socket.socket", return_value=mock_sock):
+            await loop._run_once()
+
         add_peer_mock.assert_not_called()
+        assert loop._peers_discovered == 0
+        mock_sock.close.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_skip_self_discovery(self):
-        """Should not add self as a peer."""
+        """Should ignore broadcasts originating from this node's own node_id."""
         add_peer_mock = MagicMock()
 
         loop = UdpDiscoveryLoop(
@@ -546,9 +566,21 @@ class TestUdpDiscoveryLoop:
             add_peer=add_peer_mock,
         )
 
-        # Simulate receiving own broadcast - the node_id check prevents this
-        # This is handled in _run_once() by checking msg.get("node_id") != node_id
-        assert loop._get_node_id() == "test-node"
+        payload = json.dumps({
+            "type": "p2p_discovery",
+            "node_id": "test-node",
+            "host": "127.0.0.1",
+            "port": 8770,
+        }).encode()
+        mock_sock = MagicMock()
+        mock_sock.recvfrom.side_effect = [(payload, ("127.0.0.1", 8771)), TimeoutError()]
+
+        with patch("scripts.p2p.loops.discovery_loop.socket.socket", return_value=mock_sock):
+            await loop._run_once()
+
+        add_peer_mock.assert_not_called()
+        assert loop._peers_discovered == 0
+        mock_sock.close.assert_called_once()
 
 
 # =============================================================================
@@ -561,72 +593,78 @@ class TestLoopLifecycle:
 
     @pytest.mark.asyncio
     async def test_ip_discovery_start_stop(self):
-        """IpDiscoveryLoop should start and stop cleanly."""
+        """IpDiscoveryLoop should run at least once and stop cleanly on stop()."""
+        ran = asyncio.Event()
+
+        def _get_nodes():
+            ran.set()
+            return {}
+
         loop = IpDiscoveryLoop(
-            get_nodes=lambda: {},
+            get_nodes=_get_nodes,
             update_node_ip=AsyncMock(),
-            config=IpDiscoveryConfig(check_interval_seconds=0.1),
+            config=IpDiscoveryConfig(check_interval_seconds=0.05),
         )
 
-        # Start in background
         task = asyncio.create_task(loop.run_forever())
-
-        # Let it run briefly
-        await asyncio.sleep(0.2)
-
-        # Stop it
+        await asyncio.wait_for(ran.wait(), timeout=10.0)
         loop.stop()
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(task, timeout=10.0)
 
-        # Task should be done
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        assert loop.running is False
+        assert loop.stats.total_runs >= 1
 
     @pytest.mark.asyncio
     async def test_tailscale_recovery_start_stop(self):
-        """TailscaleRecoveryLoop should start and stop cleanly."""
+        """TailscaleRecoveryLoop should run at least once and stop cleanly on stop()."""
+        ran = asyncio.Event()
+
+        def _get_status():
+            ran.set()
+            return {}
+
         loop = TailscaleRecoveryLoop(
-            get_tailscale_status=lambda: {},
+            get_tailscale_status=_get_status,
             run_ssh_command=AsyncMock(),
-            config=TailscaleRecoveryConfig(check_interval_seconds=0.1),
+            config=TailscaleRecoveryConfig(check_interval_seconds=0.05),
         )
 
         task = asyncio.create_task(loop.run_forever())
-        await asyncio.sleep(0.2)
+        await asyncio.wait_for(ran.wait(), timeout=10.0)
         loop.stop()
-        await asyncio.sleep(0.1)
+        await asyncio.wait_for(task, timeout=10.0)
 
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        assert loop.running is False
+        assert loop.stats.total_runs >= 1
 
     @pytest.mark.asyncio
     async def test_udp_discovery_start_stop(self):
-        """UdpDiscoveryLoop should start and stop cleanly."""
+        """UdpDiscoveryLoop should run at least once and stop cleanly on stop()."""
+        ran = asyncio.Event()
+        mock_sock = MagicMock()
+        mock_sock.recvfrom.side_effect = TimeoutError()
+
+        def _get_node_id() -> str:
+            ran.set()
+            return "test"
+
         loop = UdpDiscoveryLoop(
-            get_node_id=lambda: "test",
+            get_node_id=_get_node_id,
             get_host=lambda: "127.0.0.1",
             get_port=lambda: 8770,
             get_known_peers=lambda: [],
             add_peer=MagicMock(),
-            config=UdpDiscoveryConfig(broadcast_interval_seconds=0.1),
+            config=UdpDiscoveryConfig(broadcast_interval_seconds=0.05),
         )
 
-        task = asyncio.create_task(loop.run_forever())
-        await asyncio.sleep(0.2)
-        loop.stop()
-        await asyncio.sleep(0.1)
+        with patch("scripts.p2p.loops.discovery_loop.socket.socket", return_value=mock_sock):
+            task = asyncio.create_task(loop.run_forever())
+            await asyncio.wait_for(ran.wait(), timeout=10.0)
+            loop.stop()
+            await asyncio.wait_for(task, timeout=10.0)
 
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        assert loop.running is False
+        assert loop.stats.total_runs >= 1
 
 
 class TestDefaultDiscoveryPort:

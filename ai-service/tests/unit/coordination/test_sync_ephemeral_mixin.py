@@ -371,33 +371,92 @@ class TestGetEphemeralSyncTargets:
 
 
 class TestDatabaseIntegrity:
-    """Tests for database integrity verification."""
+    """Tests for database integrity verification during _send_prepared()."""
+
+    @staticmethod
+    def _make_sample_db(tmp_path) -> str:
+        import sqlite3
+
+        db_path = tmp_path / "selfplay_hex8_2p.db"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("CREATE TABLE games (game_id TEXT, created_at TEXT)")
+            conn.execute("INSERT INTO games VALUES ('game-1', '2026-12-31T00:00:00Z')")
+            conn.commit()
+        return str(db_path)
+
+    @staticmethod
+    def _mock_target_node() -> MagicMock:
+        node = MagicMock()
+        node.best_ip = "10.0.0.2"
+        node.ssh_user = "ubuntu"
+        node.ssh_key = "~/.ssh/id_cluster"
+        node.get_storage_path.return_value = "/remote/games"
+        return node
 
     @pytest.mark.asyncio
-    async def test_checksum_verification_pass(self, mock_mixin):
-        """Test successful checksum verification."""
-        # The mixin uses _validate_database_completeness for validation
-        mock_mixin._validate_database_completeness = MagicMock(return_value=(True, "OK"))
-        valid, msg = mock_mixin._validate_database_completeness("games/test.db")
-        assert valid is True
+    async def test_checksum_verification_pass(self, mock_mixin, tmp_path):
+        """Successful rsync + matching checksum increments verified count."""
+        from app.coordination.sync_integrity import ChecksumVerificationResult
+
+        db_path = self._make_sample_db(tmp_path)
+        mock_mixin._direct_rsync = AsyncMock(return_value=True)
+        verify_mock = AsyncMock(return_value=ChecksumVerificationResult(True, ""))
+
+        with (
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"target-1": self._mock_target_node()}),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch("app.coordination.sync_ephemeral_mixin.sync_integrity.verify_pushed_copy", verify_mock),
+        ):
+            result = await mock_mixin._send_prepared(db_path, "target-1")
+
+        assert result is True
+        verify_mock.assert_awaited_once()
+        assert mock_mixin._sync_stats.databases_verified == 1
+        assert mock_mixin._sync_stats.databases_verification_failed == 0
 
     @pytest.mark.asyncio
-    async def test_checksum_verification_retry_on_mismatch(self, mock_mixin):
-        """Test retry on checksum mismatch."""
-        # Simulate validation failure then success
-        mock_mixin._validate_database_completeness = MagicMock(
-            side_effect=[(False, "Invalid"), (True, "OK")]
+    async def test_checksum_verification_retry_on_mismatch(self, mock_mixin, tmp_path):
+        """Checksum mismatch after rsync fails the push and increments failed count."""
+        from app.coordination.sync_integrity import ChecksumVerificationResult
+
+        db_path = self._make_sample_db(tmp_path)
+        mock_mixin._direct_rsync = AsyncMock(return_value=True)
+        verify_mock = AsyncMock(
+            return_value=ChecksumVerificationResult(False, "checksum mismatch", is_not_checked=False)
         )
-        valid1, msg1 = mock_mixin._validate_database_completeness("games/test.db")
-        valid2, msg2 = mock_mixin._validate_database_completeness("games/test.db")
-        assert valid1 is False
-        assert valid2 is True
+
+        with (
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"target-1": self._mock_target_node()}),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch("app.coordination.sync_ephemeral_mixin.sync_integrity.verify_pushed_copy", verify_mock),
+        ):
+            result = await mock_mixin._send_prepared(db_path, "target-1")
+
+        assert result is False
+        verify_mock.assert_awaited_once()
+        assert mock_mixin._sync_stats.databases_verified == 0
+        assert mock_mixin._sync_stats.databases_verification_failed == 1
 
     @pytest.mark.asyncio
-    async def test_skip_verification_when_disabled(self, mock_mixin):
-        """Test skipping verification when disabled."""
-        # Verification is handled through _validate_database_completeness which can be mocked
-        pass
+    async def test_skip_verification_when_disabled(self, mock_mixin, tmp_path):
+        """Checksum verification is skipped when the underlying rsync does not succeed."""
+        db_path = self._make_sample_db(tmp_path)
+        mock_mixin._direct_rsync = AsyncMock(return_value=False)
+        verify_mock = AsyncMock()
+
+        with (
+            patch("app.config.cluster_config.get_cluster_nodes", return_value={"target-1": self._mock_target_node()}),
+            patch("app.coordination.sync_mutex.acquire_sync_lock", return_value=True),
+            patch("app.coordination.sync_mutex.release_sync_lock"),
+            patch("app.coordination.sync_ephemeral_mixin.sync_integrity.verify_pushed_copy", verify_mock),
+        ):
+            result = await mock_mixin._send_prepared(db_path, "target-1")
+
+        assert result is False
+        verify_mock.assert_not_awaited()
+        assert mock_mixin._sync_stats.databases_verified == 0
 
 
 # ============================================

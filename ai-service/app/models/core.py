@@ -13,6 +13,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, mo
 
 from app.rules.lps_counts import LpsCount
 
+MOST_LEVELS = 20  # a ladder of computer players can have; today's have ten
+
 
 class BoardType(str, Enum):
     """Board type enumeration"""
@@ -1200,7 +1202,7 @@ class LineRewardChoiceRequest(BaseModel):
 
     game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
-    difficulty: int = Field(ge=1, le=10, default=5)
+    difficulty: int = Field(ge=1, le=MOST_LEVELS, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
     options: list[LineRewardChoiceOption]
 
@@ -1237,7 +1239,7 @@ class RingEliminationChoiceRequest(BaseModel):
 
     game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
-    difficulty: int = Field(ge=1, le=10, default=5)
+    difficulty: int = Field(ge=1, le=MOST_LEVELS, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
     options: list[RingEliminationChoiceOption]
 
@@ -1283,7 +1285,7 @@ class RegionOrderChoiceRequest(BaseModel):
 
     game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
-    difficulty: int = Field(ge=1, le=10, default=5)
+    difficulty: int = Field(ge=1, le=MOST_LEVELS, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
     options: list[RegionOrderChoiceOption]
 
@@ -1320,7 +1322,7 @@ class LineOrderChoiceRequest(BaseModel):
 
     game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
-    difficulty: int = Field(ge=1, le=10, default=5)
+    difficulty: int = Field(ge=1, le=MOST_LEVELS, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
     options: list[LineOrderChoiceLine]
 
@@ -1353,7 +1355,7 @@ class CaptureDirectionChoiceRequest(BaseModel):
 
     game_state: Optional[AIGameState] = Field(None, alias="gameState")
     player_number: int = Field(alias="playerNumber")
-    difficulty: int = Field(ge=1, le=10, default=5)
+    difficulty: int = Field(ge=1, le=MOST_LEVELS, default=5)
     ai_type: Optional[AIType] = Field(None, alias="aiType")
     options: list[CaptureDirectionChoiceOption]
 

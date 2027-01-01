@@ -49,9 +49,12 @@ import socket
 import sqlite3
 import time
 import zipfile
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
     from app.coordination.protocols import HealthCheckResult
@@ -414,44 +417,46 @@ class DataCatalog:
         Returns:
             DataSource object or None if analysis fails
         """
-        conn = None
+        if not db_path.exists():
+            return None
+
         try:
-            conn = sqlite3.connect(db_path)
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
 
-            # Get game count
-            cursor.execute("SELECT COUNT(*) FROM games")
-            game_count = cursor.fetchone()[0]
+                # Get game count
+                cursor.execute("SELECT COUNT(*) FROM games")
+                game_count = cursor.fetchone()[0]
 
-            if game_count == 0:
-                return None
+                if game_count == 0:
+                    return None
 
-            # Get board type and player count distribution
-            board_types: set[str] = set()
-            player_counts: set[int] = set()
-            try:
-                cursor.execute("SELECT DISTINCT board_type FROM games WHERE board_type IS NOT NULL")
-                board_types = {row[0] for row in cursor.fetchall()}
-                cursor.execute("SELECT DISTINCT num_players FROM games WHERE num_players IS NOT NULL")
-                player_counts = {row[0] for row in cursor.fetchall()}
-            except sqlite3.OperationalError:
-                pass  # Columns may not exist
+                # Get board type and player count distribution
+                board_types: set[str] = set()
+                player_counts: set[int] = set()
+                try:
+                    cursor.execute("SELECT DISTINCT board_type FROM games WHERE board_type IS NOT NULL")
+                    board_types = {row[0] for row in cursor.fetchall()}
+                    cursor.execute("SELECT DISTINCT num_players FROM games WHERE num_players IS NOT NULL")
+                    player_counts = {row[0] for row in cursor.fetchall()}
+                except sqlite3.OperationalError:
+                    pass  # Columns may not exist
 
-            # Get file stats
-            stat = db_path.stat()
+                # Get file stats
+                stat = db_path.stat()
 
-            return DataSource(
-                name=db_path.name,
-                path=db_path,
-                source_type=source_type,
-                host_origin=host_origin,
-                game_count=game_count,
-                total_size_bytes=stat.st_size,
-                last_modified=stat.st_mtime,
-                is_available=True,
-                board_types=board_types,
-                player_counts=player_counts,
-            )
+                return DataSource(
+                    name=db_path.name,
+                    path=db_path,
+                    source_type=source_type,
+                    host_origin=host_origin,
+                    game_count=game_count,
+                    total_size_bytes=stat.st_size,
+                    last_modified=stat.st_mtime,
+                    is_available=True,
+                    board_types=board_types,
+                    player_counts=player_counts,
+                )
 
         except sqlite3.Error as e:
             logger.debug(f"SQLite error analyzing {db_path}: {e}")
@@ -459,9 +464,6 @@ class DataCatalog:
         except OSError as e:
             logger.debug(f"Error analyzing {db_path}: {e}")
             return None
-        finally:
-            if conn is not None:
-                conn.close()
 
     def get_training_data(
         self,

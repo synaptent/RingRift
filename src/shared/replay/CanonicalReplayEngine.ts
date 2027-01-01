@@ -34,6 +34,26 @@ import { evaluateVictory, type VictoryResult } from '../engine';
 import { createInitialGameState } from '../engine/initialState';
 import { deserializeGameState } from '../engine/contracts/serialization';
 
+// A board from another window can have a different Map constructor.
+function isBoardMap(value: unknown): value is Map<string, unknown> {
+  return Object.prototype.toString.call(value) === '[object Map]';
+}
+
+// After clearing both histories a live position contains only plain data,
+// string-keyed board Maps and Dates. A wire round trip would drop host fields
+// such as player ratings and clocks. Keep local prototypes even across realms.
+function copyOpening(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return Array.from(value, copyOpening);
+  if (isBoardMap(value)) {
+    return new Map(Array.from(value, ([key, item]) => [key, copyOpening(item)]));
+  }
+  if (Object.prototype.toString.call(value) === '[object Date]') {
+    return new Date(Date.prototype.getTime.call(value));
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyOpening(item)]));
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
 // ═══════════════════════════════════════════════════════════════════════════
@@ -164,19 +184,10 @@ export class CanonicalReplayEngine {
     } else if (initialState && typeof initialState === 'object') {
       const sanitized = this.sanitizeInitialState(initialState);
 
-      // If the caller passed a live GameState (with Map-backed board fields),
-      // reuse it directly. Otherwise treat it as a serialized recording.
-      // Use Record<string, unknown> for safe property access on potentially mixed data.
-      const maybeState = sanitized as Record<string, unknown>;
-      const maybeBoard = maybeState['board'] as Record<string, unknown> | undefined;
-      const hasLiveBoardMaps =
-        maybeBoard &&
-        (maybeBoard['stacks'] instanceof Map ||
-          maybeBoard['markers'] instanceof Map ||
-          maybeBoard['collapsedSpaces'] instanceof Map);
-
-      if (hasLiveBoardMaps) {
-        this.currentState = sanitized as GameState;
+      // A caller can reuse the opening to set up a different branch.
+      const { board } = sanitized as Partial<GameState>;
+      if (board && [board.stacks, board.markers, board.collapsedSpaces].some(isBoardMap)) {
+        this.currentState = copyOpening(sanitized) as GameState;
       } else {
         this.currentState = deserializeGameState(sanitized as SerializedGameState);
       }

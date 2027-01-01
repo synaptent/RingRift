@@ -4,7 +4,7 @@ import type { BoardType } from '../../shared/types/game';
 import { offeredLevels, readLevels, type OfferedLevel } from '../utils/aiLevels';
 
 /** Boards whose ladder can have another number of levels, with two players. */
-const VARYING: readonly BoardType[] = ['square8', 'hex8'];
+export const VARYING: readonly BoardType[] = ['square8', 'hex8'];
 
 /**
  * The computer levels for a new game: the usual ten until the AI service has reported more. `loaded`

@@ -335,17 +335,21 @@ class TestCheckFileDescriptors:
                 assert "critical" in result["message"].lower()
 
     def test_file_descriptors_windows_fallback(self):
-        """check_file_descriptors should fallback on Windows (no num_fds)."""
+        """check_file_descriptors should fallback on Windows (no num_fds or resource)."""
         mock_proc = MagicMock()
         mock_proc.num_fds.side_effect = AttributeError("num_fds not available")
         mock_proc.open_files.return_value = [MagicMock()] * 50
 
-        with patch("app.distributed.health_checks.psutil.Process", return_value=mock_proc):
-            with patch.dict("sys.modules", {"resource": None}):
-                # Also need to handle the import error
-                with patch("builtins.__import__", side_effect=ImportError):
-                    # Since we can't easily mock the import, let's just verify the function handles it
-                    pass
+        with (
+            patch("app.distributed.health_checks.psutil.Process", return_value=mock_proc),
+            patch.dict("sys.modules", {"resource": None}),
+        ):
+            result = check_file_descriptors()
+
+        assert result["count"] == 50
+        assert result["limit"] == 1024
+        assert result["hard_limit"] == 4096
+        assert result["status"] == "ok"
 
     def test_file_descriptors_error_handling(self):
         """check_file_descriptors should handle errors gracefully."""

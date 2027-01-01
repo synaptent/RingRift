@@ -112,7 +112,7 @@ jest.mock('../../../src/client/components/BoardView', () => {
       }
       return React.createElement(
         'div',
-        { 'data-testid': 'board-view', 'data-board-type': boardType },
+        { role: 'grid', 'data-testid': 'board-view', 'data-board-type': boardType },
         cells
       );
     }),
@@ -683,7 +683,10 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(viewModel?.decisionHighlights?.choiceKind).toBe('capture_direction');
   });
 
-  it('surfaces optional capture opportunities in capture phase via pulsing highlights and the turn guide', () => {
+  it.each([
+    [-493, 1],
+    [20, 0],
+  ])('marks jumps and brings the board back after declining (top %i)', async (top, scrolls) => {
     const sandboxState = createSandboxGameState({
       currentPhase: 'capture',
       gameStatus: 'active',
@@ -693,6 +696,7 @@ describe('SandboxGameHost - Pending Decisions', () => {
       getGameState: jest.fn(() => sandboxState),
       getVictoryResult: jest.fn(() => null as GameResult | null),
       getGameEndExplanation: jest.fn(() => null),
+      applyCanonicalMove: jest.fn().mockResolvedValue(undefined),
       getValidMoves: jest.fn(() => {
         const from: Position = { x: 0, y: 0 };
         const captureTarget: Position = { x: 0, y: 1 };
@@ -737,6 +741,21 @@ describe('SandboxGameHost - Pending Decisions', () => {
     expect(landingCell.className).toContain('decision-pulse-capture');
 
     expect(screen.getByTestId('turn-guide')).toHaveTextContent('You can jump a stack');
+
+    const board = screen.getByTestId('board-view');
+    const scroll = jest.fn();
+    board.scrollIntoView = scroll;
+    jest.spyOn(board, 'getBoundingClientRect').mockReturnValue({ top, height: 294 } as DOMRect);
+    const decline = screen.getByRole('button', { name: "Don't jump" });
+    decline.focus();
+    await act(async () => {
+      fireEvent.click(decline);
+    });
+    expect(engine.applyCanonicalMove).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'skip_capture' })
+    );
+    expect(scroll).toHaveBeenCalledTimes(scrolls);
+    expect(decline).toHaveFocus();
   });
 
   it.each([
@@ -783,6 +802,62 @@ describe('SandboxGameHost - Pending Decisions', () => {
       expect(lastBoardViewProps.validTargets).toEqual([]);
       expect(lastBoardViewProps.selectedPosition).toBeUndefined();
     }
+  });
+
+  it('brings a hidden board back once when a line needs a stack, without taking focus', () => {
+    const state = createSandboxGameState({ currentPhase: 'line_processing', gameStatus: 'active' });
+    const payment = {
+      id: 'payment',
+      gameId: state.id,
+      playerNumber: 1,
+      type: 'ring_elimination',
+      eliminationContext: 'line',
+      prompt: 'Pick a stack',
+      options: [0, 1].map((x) => ({
+        moveId: String(x),
+        stackPosition: { x, y: 0 },
+        capHeight: 1,
+        totalHeight: 1,
+        ringsToEliminate: 1,
+      })),
+    } as const;
+    mockSandboxValue = createMockSandboxContext({
+      isConfigured: true,
+      sandboxEngine: {
+        getGameState: () => state,
+        getVictoryResult: () => null,
+        getGameEndExplanation: () => null,
+      },
+    });
+    const game = () => (
+      <MemoryRouter>
+        <SandboxGameHost />
+      </MemoryRouter>
+    );
+    const { rerender } = render(game());
+    const board = screen.getByTestId('board-view');
+    const scroll = jest.fn();
+    board.scrollIntoView = scroll;
+    const bounds = jest.spyOn(board, 'getBoundingClientRect');
+    const focus = document.activeElement;
+    bounds.mockReturnValue({ top: -320, bottom: -26, height: 294 } as DOMRect);
+    mockSandboxValue.sandboxPendingChoice = { ...payment, eliminationContext: 'territory' };
+    rerender(game());
+    mockSandboxValue.sandboxPendingChoice = { ...payment, options: payment.options.slice(0, 1) };
+    rerender(game());
+    expect(scroll).not.toHaveBeenCalled();
+
+    mockSandboxValue.sandboxPendingChoice = payment;
+    rerender(game());
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(focus);
+    rerender(game());
+    expect(scroll).toHaveBeenCalledTimes(1);
+
+    bounds.mockReturnValue({ top: 20, bottom: 314, height: 294 } as DOMRect);
+    mockSandboxValue.sandboxPendingChoice = { ...payment, id: 'next' };
+    rerender(game());
+    expect(scroll).toHaveBeenCalledTimes(1);
   });
 
   it('applies decision-phase highlights to the sandbox BoardView when a pending choice is active', () => {

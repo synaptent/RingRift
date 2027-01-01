@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import logging
 import os
 import sqlite3
@@ -32,6 +33,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +145,7 @@ class OrphanDetectionDaemon(HandlerBase):
         """
         try:
             self._failed_orphans_db.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(self._failed_orphans_db) as conn:
+            with closing(sqlite3.connect(self._failed_orphans_db)) as conn, conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS failed_orphans (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -171,7 +174,7 @@ class OrphanDetectionDaemon(HandlerBase):
         P0.2 Dec 2025: Ensures orphaned data is not permanently lost.
         """
         try:
-            with sqlite3.connect(self._failed_orphans_db) as conn:
+            with closing(sqlite3.connect(self._failed_orphans_db)) as conn, conn:
                 conn.execute("""
                     INSERT OR REPLACE INTO failed_orphans
                     (path, board_type, num_players, game_count, error_message, retry_count, last_retry_at)
@@ -194,7 +197,7 @@ class OrphanDetectionDaemon(HandlerBase):
     def _clear_failed_orphan(self, path: Path) -> None:
         """Remove successfully registered orphan from failed table."""
         try:
-            with sqlite3.connect(self._failed_orphans_db) as conn:
+            with closing(sqlite3.connect(self._failed_orphans_db)) as conn, conn:
                 conn.execute("DELETE FROM failed_orphans WHERE path = ?", (str(path),))
                 conn.commit()
         except Exception as e:
@@ -384,7 +387,9 @@ class OrphanDetectionDaemon(HandlerBase):
             def _get_game_count() -> int | None:
                 """Sync helper to fetch game count from database."""
                 try:
-                    with sqlite3.connect(str(db_path)) as conn:
+                    with closing(
+                        open_readonly_sqlite(db_path, recover_hot_journal=True)
+                    ) as conn:
                         cursor = conn.execute("SELECT COUNT(*) FROM games")
                         result = cursor.fetchone()
                         return result[0] if result else None

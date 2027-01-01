@@ -352,7 +352,7 @@ class TestDataServer:
         mock_process = AsyncMock()
         mock_process.returncode = None
         mock_process.terminate = MagicMock()
-        mock_process.wait = AsyncMock(side_effect=asyncio.TimeoutError())
+        mock_process.wait = AsyncMock(side_effect=[asyncio.TimeoutError(), -9])
         mock_process.kill = MagicMock()
 
         coordinator._data_server_process = mock_process
@@ -361,6 +361,7 @@ class TestDataServer:
 
         mock_process.terminate.assert_called_once()
         mock_process.kill.assert_called_once()
+        assert mock_process.wait.await_count == 2
 
     def test_is_data_server_running_false_when_none(self, coordinator):
         """Test is_data_server_running returns False when not started."""

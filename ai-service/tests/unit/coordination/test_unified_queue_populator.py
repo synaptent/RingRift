@@ -542,10 +542,19 @@ class TestUnifiedQueuePopulatorStateManagement:
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")
     def test_update_target_elo_unknown_config(self, mock_scale, mock_load):
-        """Test update_target_elo with unknown config is ignored."""
+        """Test update_target_elo with unknown config leaves known targets unchanged."""
         populator = UnifiedQueuePopulator()
+        before = {
+            key: (target.current_best_elo, target.best_model_id)
+            for key, target in populator._targets.items()
+        }
         populator.update_target_elo("unknown_board", 5, 1700.0, "model_123")
-        # Should not raise
+        assert "unknown_board_5p" not in populator._targets
+        after = {
+            key: (target.current_best_elo, target.best_model_id)
+            for key, target in populator._targets.items()
+        }
+        assert after == before
 
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")
@@ -1355,20 +1364,26 @@ class TestEventWiring:
             wire_queue_populator_events()
             assert mock_router.subscribe.called
 
-    @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
-    @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")
-    def test_wire_queue_populator_events_idempotent(self, mock_scale, mock_load):
-        """Test wire_queue_populator_events is idempotent via internal flag."""
-        # The wire function uses an internal _events_wired flag to prevent double-wiring
-        # Test that calling twice doesn't fail
+    def test_wire_queue_populator_events_idempotent(self, monkeypatch):
+        """Test wire_queue_populator_events subscribes once and is idempotent on repeat calls."""
         from app.coordination import unified_queue_populator as uqp
-        # Just test that calling twice doesn't raise
-        try:
-            uqp.wire_queue_populator_events()
-            uqp.wire_queue_populator_events()
-        except Exception:
-            # May fail if event_router isn't fully set up, but that's OK
-            pass
+
+        mock_router = MagicMock()
+        mock_populator = MagicMock()
+        monkeypatch.setattr(uqp, "_events_wired", False)
+        with (
+            patch("app.coordination.unified_queue_populator.get_queue_populator", return_value=mock_populator),
+            patch("app.coordination.event_router.get_router", return_value=mock_router),
+        ):
+            first = uqp.wire_queue_populator_events()
+            first_subscribe_count = mock_router.subscribe.call_count
+            second = uqp.wire_queue_populator_events()
+
+        assert first is mock_populator
+        assert second is mock_populator
+        assert uqp._events_wired is True
+        assert first_subscribe_count > 0
+        assert mock_router.subscribe.call_count == first_subscribe_count
 
 
 # =============================================================================
@@ -1612,8 +1627,10 @@ class TestTaskCallback:
             await task
         except ValueError:
             pass
-        # Should not raise — callback handles the exception gracefully
-        daemon._on_task_done(task)
+        with patch("app.coordination.unified_queue_populator.logger") as mock_logger:
+            daemon._on_task_done(task)
+        mock_logger.error.assert_called_once()
+        assert "Test failure" in mock_logger.error.call_args.args[0]
 
     @pytest.mark.asyncio
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
@@ -1629,8 +1646,9 @@ class TestTaskCallback:
             await task
         except asyncio.CancelledError:
             pass
-        # Should not raise
-        daemon._on_task_done(task)
+        with patch("app.coordination.unified_queue_populator.logger") as mock_logger:
+            daemon._on_task_done(task)
+        mock_logger.error.assert_not_called()
 
 
 # =============================================================================

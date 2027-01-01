@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { BoardView, type MoveAnimationData } from '../../../src/client/components/BoardView';
 import { ReplayPanel } from '../../../src/client/components/ReplayPanel';
 import { gameApi } from '../../../src/client/services/api';
@@ -76,8 +76,12 @@ async function openChain(boardType: 'square8' | 'hex8', leaves?: 'top' | 'bottom
       onForkFromPosition={jest.fn()}
     />
   );
-  fireEvent.click(await screen.findByText('ring-tri'));
-  await screen.findByTitle(/^Move 7:/);
+  const recording = await screen.findByText('ring-tri');
+  // Flush both mocked reads and the chain replay before checking the last move.
+  await act(async () => {
+    fireEvent.click(recording);
+  });
+  expect(screen.getByTitle(/^Move 7:/)).toBeInTheDocument();
   const select = (step: number) =>
     fireEvent.click(screen.getByTitle(new RegExp('^Move ' + step + ':')));
   const landed = (x: number) =>

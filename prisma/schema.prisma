@@ -261,6 +261,7 @@ model RematchRequest {
   requesterId   String
   requester     User                @relation("RematchRequester", fields: [requesterId], references: [id])
   status        RematchRequestStatus @default(pending)
+  acceptedSeats Int[]               @default([]) // Original human seat numbers, excluding the requester
   expiresAt     DateTime            // 30 second timeout
   respondedAt   DateTime?
   newGameId     String?             // ID of the new game if accepted

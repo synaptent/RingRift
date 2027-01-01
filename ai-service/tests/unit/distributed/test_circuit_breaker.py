@@ -304,6 +304,36 @@ class TestExponentialBackoff:
         assert status.consecutive_opens == 0
         assert status.state == CircuitState.CLOSED
 
+    def test_exponential_backoff_increases_timeout(self, monkeypatch):
+        """Exponential backoff should double recovery timeout on consecutive opens."""
+        now = [1000.0]
+        monkeypatch.setattr("app.distributed.circuit_breaker.time.time", lambda: now[0])
+
+        breaker = CircuitBreaker(
+            failure_threshold=2,
+            recovery_timeout=0.05,
+            backoff_multiplier=2.0,
+            jitter_factor=0.0,
+        )
+
+        breaker.record_failure("host1")
+        breaker.record_failure("host1")
+        assert breaker.get_status("host1").consecutive_opens == 1
+
+        # First recovery timeout: 0.05 * 2^1 = 0.10s
+        now[0] += 0.09
+        assert breaker.get_state("host1") == CircuitState.OPEN
+        now[0] += 0.02
+        assert breaker.can_execute("host1") is True
+        breaker.record_failure("host1")
+        assert breaker.get_status("host1").consecutive_opens == 2
+
+        # Second recovery timeout: 0.05 * 2^2 = 0.20s (still open after 0.11s)
+        now[0] += 0.11
+        assert breaker.get_state("host1") == CircuitState.OPEN
+        now[0] += 0.10
+        assert breaker.get_state("host1") == CircuitState.HALF_OPEN
+
 
 class TestCircuitBreakerReset:
     """Tests for circuit reset functionality."""
@@ -719,6 +749,28 @@ class TestFallbackChain:
 
         result = await chain.execute(host="host1")
         assert result == "fallback_result"
+
+    @pytest.mark.asyncio
+    async def test_fallback_chain_tries_alternatives(self):
+        """execute should fall back to later operations when an earlier one raises."""
+        chain = FallbackChain(total_timeout=300.0)
+        results: list[str] = []
+
+        async def fail_op(host, timeout, **kwargs):
+            results.append("fail")
+            raise ValueError("Failed")
+
+        async def success_op(host, timeout, **kwargs):
+            results.append("success")
+            return "result"
+
+        chain.add_operation("ssh", fail_op, timeout=60.0)
+        chain.add_operation("http", success_op, timeout=60.0)
+
+        result = await chain.execute("test-host")
+
+        assert result == "result"
+        assert results == ["fail", "success"]
 
 
 class TestWithCircuitBreakerDecorator:
