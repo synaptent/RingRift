@@ -197,6 +197,17 @@ def get_db_connection() -> sqlite3.Connection:
     return conn
 
 
+def get_readonly_db_connection() -> sqlite3.Connection:
+    """Get a read-only connection to the holdout database without modifying sidecars."""
+    conn = open_readonly_sqlite(
+        HOLDOUT_DB_PATH,
+        recover_hot_journal=True,
+        allow_empty=True,
+    )
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def is_holdout_game(game_id: str, holdout_percent: int = DEFAULT_HOLDOUT_PERCENT) -> bool:
     """Deterministically decide if a game should be in holdout set.
 
@@ -262,6 +273,7 @@ def reserve_games_from_db(
             conn.execute("SELECT game_id FROM holdout_games").fetchall()
         }
 
+        pending_rows: list[tuple[Any, ...]] = []
         for row in cursor:
             game_id = row["game_id"]
 
@@ -327,11 +339,7 @@ def reserve_games_from_db(
             )
 
             if not dry_run:
-                conn.execute("""
-                    INSERT OR IGNORE INTO holdout_games
-                    (game_id, board_type, num_players, source_file, reserved_at, num_positions, game_data)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, (
+                pending_rows.append((
                     holdout.game_id,
                     holdout.board_type,
                     holdout.num_players,
@@ -343,8 +351,13 @@ def reserve_games_from_db(
 
             reserved.append(holdout)
 
-        if not dry_run:
-            conn.commit()
+        if not dry_run and pending_rows:
+            with conn:
+                conn.executemany("""
+                    INSERT OR IGNORE INTO holdout_games
+                    (game_id, board_type, num_players, source_file, reserved_at, num_positions, game_data)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, pending_rows)
 
     return reserved
 
@@ -376,16 +389,16 @@ def reserve_games_from_all_sources(
 
 def get_holdout_stats() -> dict[str, Any]:
     """Get statistics about the holdout set."""
-    conn = get_db_connection()
-
     stats = {
         "total_games": 0,
         "total_positions": 0,
         "by_config": {},
         "recent_evaluations": [],
     }
+    if not HOLDOUT_DB_PATH.exists():
+        return stats
 
-    try:
+    with closing(get_readonly_db_connection()) as conn:
         # Total counts
         row = conn.execute("""
             SELECT COUNT(*), COALESCE(SUM(num_positions), 0)
@@ -427,9 +440,6 @@ def get_holdout_stats() -> dict[str, Any]:
                 "overfit_gap": row[6],
                 "evaluated_at": row[7],
             })
-
-    finally:
-        conn.close()
 
     return stats
 
@@ -525,7 +535,9 @@ def extract_positions_for_config(
     max_positions: int = 10000,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return NNUE features and outcomes for labeled games with full pre-move states."""
-    with closing(get_db_connection()) as conn:
+    if not HOLDOUT_DB_PATH.exists():
+        return np.array([]), np.array([])
+    with closing(get_readonly_db_connection()) as conn:
         samples = _positions(conn, board_type, num_players, max_positions, stratified=False)["all"]
     return np.array([x for x, _ in samples]), np.array([y for _, y in samples])
 
@@ -588,8 +600,7 @@ def evaluate_model_on_holdout(
     )
 
     # Save to database
-    conn = get_db_connection()
-    try:
+    with closing(get_db_connection()) as conn, conn:
         conn.execute("""
             INSERT INTO evaluations
             (model_path, board_type, num_players, holdout_loss, holdout_accuracy,
@@ -606,9 +617,6 @@ def evaluate_model_on_holdout(
             result.evaluated_at,
             result.overfit_gap,
         ))
-        conn.commit()
-    finally:
-        conn.close()
 
     return result
 
@@ -623,10 +631,9 @@ def evaluate_model_stratified(
 
     Returns dict mapping phase -> StratifiedEvaluation.
     """
-    conn = get_db_connection()
     results = {}
 
-    try:
+    with closing(get_db_connection()) as conn:
         buckets = _positions(conn, board_type, num_players, max_positions_per_phase, stratified=True)
         if not any(buckets.values()):
             return {}
@@ -634,63 +641,59 @@ def evaluate_model_stratified(
         if model is None:
             return {}
 
-        for phase, samples in buckets.items():
-            if not samples:
-                continue
-            features = np.array([x for x, _ in samples])
-            values = np.array([y for _, y in samples])
-            loss, correct = _metrics(model, features, values)
-            evaluated_at = datetime.utcnow().isoformat()
+        with conn:
+            for phase, samples in buckets.items():
+                if not samples:
+                    continue
+                features = np.array([x for x, _ in samples])
+                values = np.array([y for _, y in samples])
+                loss, correct = _metrics(model, features, values)
+                evaluated_at = datetime.utcnow().isoformat()
 
-            result = StratifiedEvaluation(
-                model_path=str(model_path),
-                board_type=board_type,
-                num_players=num_players,
-                phase=phase,
-                loss=loss,
-                accuracy=correct,
-                num_samples=len(features),
-                evaluated_at=evaluated_at,
-            )
-            results[phase] = result
+                result = StratifiedEvaluation(
+                    model_path=str(model_path),
+                    board_type=board_type,
+                    num_players=num_players,
+                    phase=phase,
+                    loss=loss,
+                    accuracy=correct,
+                    num_samples=len(features),
+                    evaluated_at=evaluated_at,
+                )
+                results[phase] = result
 
-            # Save to database
-            conn.execute("""
-                INSERT INTO stratified_evaluations
-                (model_path, board_type, num_players, phase, loss, accuracy, num_samples, evaluated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                result.model_path,
-                result.board_type,
-                result.num_players,
-                result.phase,
-                result.loss,
-                result.accuracy,
-                result.num_samples,
-                result.evaluated_at,
-            ))
-
-        conn.commit()
-
-    finally:
-        conn.close()
+                # Save to database
+                conn.execute("""
+                    INSERT INTO stratified_evaluations
+                    (model_path, board_type, num_players, phase, loss, accuracy, num_samples, evaluated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    result.model_path,
+                    result.board_type,
+                    result.num_players,
+                    result.phase,
+                    result.loss,
+                    result.accuracy,
+                    result.num_samples,
+                    result.evaluated_at,
+                ))
 
     return results
 
 
 def get_stratified_summary(board_type: str, num_players: int) -> dict[str, Any]:
     """Get summary of stratified evaluation results for a config."""
-    conn = get_db_connection()
+    summary = {
+        "board_type": board_type,
+        "num_players": num_players,
+        "phases": {},
+        "weakest_phase": None,
+        "strongest_phase": None,
+    }
+    if not HOLDOUT_DB_PATH.exists():
+        return summary
 
-    try:
-        summary = {
-            "board_type": board_type,
-            "num_players": num_players,
-            "phases": {},
-            "weakest_phase": None,
-            "strongest_phase": None,
-        }
-
+    with closing(get_readonly_db_connection()) as conn:
         for phase in GAME_PHASES:
             row = conn.execute("""
                 SELECT loss, accuracy, num_samples, evaluated_at
@@ -714,18 +717,16 @@ def get_stratified_summary(board_type: str, num_players: int) -> dict[str, Any]:
             summary["weakest_phase"] = by_accuracy[0][0]
             summary["strongest_phase"] = by_accuracy[-1][0]
 
-        return summary
-
-    finally:
-        conn.close()
+    return summary
 
 
 def check_for_overfitting(threshold: float = OVERFIT_THRESHOLD) -> list[dict[str, Any]]:
     """Check all recent evaluations for signs of overfitting."""
-    conn = get_db_connection()
-    overfit_models = []
+    overfit_models: list[dict[str, Any]] = []
+    if not HOLDOUT_DB_PATH.exists():
+        return overfit_models
 
-    try:
+    with closing(get_readonly_db_connection()) as conn:
         # Get most recent evaluation for each model/config
         rows = conn.execute("""
             SELECT model_path, board_type, num_players, holdout_loss,
@@ -751,9 +752,6 @@ def check_for_overfitting(threshold: float = OVERFIT_THRESHOLD) -> list[dict[str
                     "gap": row[5],
                     "evaluated_at": row[6],
                 })
-
-    finally:
-        conn.close()
 
     return overfit_models
 
