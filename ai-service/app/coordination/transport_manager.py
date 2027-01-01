@@ -48,7 +48,7 @@ from typing import Any, Callable
 
 from app.config.ports import P2P_DEFAULT_PORT
 from app.utils.async_utils import communicate_or_kill
-from app.utils.remote_database import SIDE_FILES
+from app.utils.remote_database import SIDE_FILES, quote_remote_path
 from app.utils.retry import RetryConfig
 from app.config.cluster_auth import cluster_auth_headers
 from app.config.s3_switch import S3_SWITCH, s3_enabled
@@ -466,13 +466,15 @@ class TransportManager:
         source_spec = self._get_rsync_spec(source_node, source_path)
         target_spec = self._get_rsync_spec(target_node, target_path)
 
+        ssh_key = shlex.quote(str(Path(self.config.ssh_key_path).expanduser()))
         cmd = [
             "rsync",
             "-avz",
+            "-s",
             "--progress",
             f"--bwlimit={self.config.rsync_bandwidth_limit // 1024}k",
             "-e",
-            f"ssh {' '.join(self.config.ssh_options)} -i {Path(self.config.ssh_key_path).expanduser()}",
+            f"ssh {' '.join(self.config.ssh_options)} -i {ssh_key}",
             source_spec,
             target_spec,
         ]
@@ -582,8 +584,21 @@ class TransportManager:
                 error=f"Unknown target node: {target_node}",
             )
 
-        # Ensure directory exists and download
-        cmd = f"mkdir -p $(dirname {target_path}) && wget -q -O {target_path} '{url}'"
+        # Stage into a unique sibling temp path and atomically mv only on success
+        # so failed/partial downloads never truncate an existing target file.
+        target_parent = str(Path(target_path).parent)
+        staged_target = str(
+            Path(target_parent) / f".{Path(target_path).name}.{uuid.uuid4().hex[:12]}.tmp"
+        )
+        q_dir = quote_remote_path(target_parent)
+        q_staged = quote_remote_path(staged_target)
+        q_target = quote_remote_path(target_path)
+        q_url = shlex.quote(url)
+        cmd = (
+            f"mkdir -p -- {q_dir} && "
+            f"(wget -q -O {q_staged} {q_url} && mv -f -- {q_staged} {q_target}) || "
+            f"{{ rm -f -- {q_staged}; exit 1; }}"
+        )
 
         ssh_cmd = [
             "ssh",
@@ -956,7 +971,11 @@ class TransportManager:
         if not ssh_target:
             return False
 
-        cmd = f"sha256sum {path} | cut -d' ' -f1"
+        q_path = quote_remote_path(path)
+        cmd = (
+            f"{{ sha256sum < {q_path} || shasum -a 256 < {q_path}; }} "
+            "2>/dev/null | cut -d' ' -f1"
+        )
         ssh_cmd = [
             "ssh",
             *self.config.ssh_options,
@@ -975,10 +994,10 @@ class TransportManager:
             stdout, _ = await communicate_or_kill(process, timeout=30.0)
 
             if process.returncode == 0:
-                actual = stdout.decode().strip()
-                return actual == expected_checksum
+                actual = stdout.decode("utf-8", errors="replace").strip().lower()
+                return bool(actual) and actual == expected_checksum.lower()
 
-        except (asyncio.TimeoutError, Exception):
+        except (asyncio.TimeoutError, OSError):
             pass
 
         return False
