@@ -374,8 +374,11 @@ class TestP2PBackend:
     async def test_close_session_when_none(self):
         """Test closing when session is None (no-op)."""
         backend = P2PBackend(leader_url="http://localhost:8770")
-        # Should not raise when session is None
-        await backend.close()
+
+        result = await backend.close()
+
+        assert result is None
+        assert backend._session is None
 
     @pytest.mark.asyncio
     async def test_close_session_when_active(self):

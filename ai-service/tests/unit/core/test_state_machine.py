@@ -193,13 +193,15 @@ class TestTransition:
         assert t.can_execute(machine) is False
 
     def test_execute_no_action(self):
-        """Test execute does nothing when no action."""
+        """Test execute is a no-op when transition has no action."""
         s1 = State("idle")
         s2 = State("running")
 
         t = Transition(s1, s2)
         machine = MagicMock()
-        t.execute(machine)  # Should not raise
+
+        assert t.execute(machine) is None
+        assert machine.mock_calls == []
 
     def test_execute_calls_action(self):
         """Test execute calls the action."""
