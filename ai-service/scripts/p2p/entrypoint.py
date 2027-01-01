@@ -315,11 +315,10 @@ def _check_port_available_and_responsive(port: int = 8770, timeout: float = 3.0)
 
     # Step 1: Try to bind to port (instant availability check)
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        # The orchestrator always listens on loopback, whatever else it binds.
-        sock.bind(("127.0.0.1", port))
-        sock.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # The orchestrator always listens on loopback, whatever else it binds.
+            sock.bind(("127.0.0.1", port))
         return (True, "port_free")
     except OSError:
         pass  # Port in use, check if healthy

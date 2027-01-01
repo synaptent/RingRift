@@ -448,10 +448,9 @@ async def create_gossip_sync() -> None:
         return
 
     # Check if port 8771 is already in use (likely P2P orchestrator)
-    test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        test_sock.bind(("0.0.0.0", 8771))
-        test_sock.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as test_sock:
+            test_sock.bind(("0.0.0.0", 8771))
     except OSError:
         # Port already in use - P2P orchestrator likely running
         logger.info("GossipSync skipped: port 8771 already in use (P2P orchestrator running)")

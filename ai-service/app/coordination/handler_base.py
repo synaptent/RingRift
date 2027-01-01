@@ -56,6 +56,7 @@ January 3, 2026 - Added fire-and-forget task helpers (_safe_create_task, _try_em
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -673,10 +674,17 @@ class HandlerBase(SafeEventEmitterMixin, ABC):
         # Subscribe to events via the legacy hook name so older tests and
         # subclasses can still intercept start()/stop() without overriding the
         # newer internal helper names.
-        self._subscribe_to_events()
+        try:
+            self._subscribe_to_events()
 
-        # Hook for subclasses
-        await self._on_start()
+            # Hook for subclasses
+            await self._on_start()
+        except BaseException:
+            self._running = False
+            self._status = CoordinatorStatus.ERROR
+            with contextlib.suppress(Exception):
+                self._unsubscribe_from_events()
+            raise
 
         # Start main loop
         self._status = CoordinatorStatus.RUNNING

@@ -180,10 +180,9 @@ class MonitoringOrchestrator(BaseOrchestrator):
                         voter_ip = node.best_ip
                         if voter_ip:
                             with contextlib.suppress(Exception):
-                                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                                sock.settimeout(2.0)
-                                result = sock.connect_ex((voter_ip, port))
-                                sock.close()
+                                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                                    sock.settimeout(2.0)
+                                    result = sock.connect_ex((voter_ip, port))
                                 if result == 0:
                                     reachable_count += 1
                                     continue

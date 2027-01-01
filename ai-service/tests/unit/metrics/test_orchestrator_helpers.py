@@ -10,19 +10,36 @@ Tests cover:
 - Queue and iteration tracking helpers
 """
 
-import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-from prometheus_client import REGISTRY
 
 from app.metrics.orchestrator import (
+    CURRENT_MODEL_ELO,
+    EVALUATION_DURATION,
+    EVALUATION_ELO_DELTA,
+    EVALUATION_GAMES_TOTAL,
+    EVALUATION_WIN_RATE,
+    MODEL_PROMOTION_ELO_GAIN,
+    MODEL_PROMOTION_REJECTIONS,
+    MODEL_PROMOTIONS_TOTAL,
     PIPELINE_EVALUATION,
     # State constants
     PIPELINE_IDLE,
     PIPELINE_PROMOTION,
     PIPELINE_SELFPLAY,
+    PIPELINE_STAGE_DURATION,
+    PIPELINE_STATE,
     PIPELINE_TRAINING,
+    SELFPLAY_BATCH_DURATION,
+    SELFPLAY_GAMES_PER_SECOND,
+    SELFPLAY_GAMES_TOTAL,
+    TRAINING_ACCURACY,
+    TRAINING_EPOCHS_TOTAL,
+    TRAINING_LOSS,
+    TRAINING_RUN_DURATION,
+    TRAINING_RUNS_TOTAL,
+    TRAINING_SAMPLES_PROCESSED,
     get_pipeline_iterations,
     get_selfplay_queue_size,
     record_evaluation,
@@ -40,11 +57,21 @@ from app.metrics.orchestrator import (
 )
 
 
+def _metric_value(metric, *labels: str) -> float:
+    return metric.labels(*labels)._value.get()
+
+
+def _histogram_sum(metric, *labels: str) -> float:
+    return metric.labels(*labels)._sum.get()
+
+
 class TestRecordSelfplayBatch:
     """Tests for record_selfplay_batch helper."""
 
     def test_records_games_total(self):
-        """Test that games total counter is incremented."""
+        """Test that games total counter and throughput gauge are updated."""
+        before = _metric_value(SELFPLAY_GAMES_TOTAL, "square8", "2", "unified_ai_loop")
+
         record_selfplay_batch(
             board_type="square8",
             num_players=2,
@@ -52,10 +79,13 @@ class TestRecordSelfplayBatch:
             duration_seconds=60.0,
         )
 
-        # Should not raise - metric incremented successfully
+        assert _metric_value(SELFPLAY_GAMES_TOTAL, "square8", "2", "unified_ai_loop") == before + 100
+        assert _metric_value(SELFPLAY_GAMES_PER_SECOND, "square8", "2") == pytest.approx(100 / 60.0)
 
     def test_records_batch_duration(self):
         """Test that batch duration histogram is observed."""
+        dur_before = _histogram_sum(SELFPLAY_BATCH_DURATION, "hex7", "3")
+
         record_selfplay_batch(
             board_type="hex7",
             num_players=3,
@@ -63,10 +93,12 @@ class TestRecordSelfplayBatch:
             duration_seconds=120.0,
         )
 
-        # Should not raise
+        assert _histogram_sum(SELFPLAY_BATCH_DURATION, "hex7", "3") == pytest.approx(dur_before + 120.0)
 
     def test_custom_orchestrator_label(self):
-        """Test using custom orchestrator label."""
+        """Test using custom orchestrator label increments only that label."""
+        before = _metric_value(SELFPLAY_GAMES_TOTAL, "square8", "2", "test_orchestrator")
+
         record_selfplay_batch(
             board_type="square8",
             num_players=2,
@@ -75,14 +107,17 @@ class TestRecordSelfplayBatch:
             orchestrator="test_orchestrator",
         )
 
-        # Should not raise
+        assert _metric_value(SELFPLAY_GAMES_TOTAL, "square8", "2", "test_orchestrator") == before + 10
 
 
 class TestRecordTrainingRun:
     """Tests for record_training_run helper."""
 
     def test_basic_training_run(self):
-        """Test recording a basic training run."""
+        """Test recording a basic training run increments runs and records duration and loss."""
+        runs_before = _metric_value(TRAINING_RUNS_TOTAL, "square8", "2", "nnue")
+        dur_before = _histogram_sum(TRAINING_RUN_DURATION, "square8", "2")
+
         record_training_run(
             board_type="square8",
             num_players=2,
@@ -90,10 +125,12 @@ class TestRecordTrainingRun:
             final_loss=0.5,
         )
 
-        # Should not raise
+        assert _metric_value(TRAINING_RUNS_TOTAL, "square8", "2", "nnue") == runs_before + 1
+        assert _histogram_sum(TRAINING_RUN_DURATION, "square8", "2") == pytest.approx(dur_before + 3600.0)
+        assert _metric_value(TRAINING_LOSS, "square8", "2", "final") == pytest.approx(0.5)
 
     def test_training_run_with_accuracy(self):
-        """Test recording training run with accuracy."""
+        """Test recording training run with accuracy sets TRAINING_ACCURACY."""
         record_training_run(
             board_type="hex7",
             num_players=2,
@@ -102,10 +139,13 @@ class TestRecordTrainingRun:
             final_accuracy=0.85,
         )
 
-        # Should not raise
+        assert _metric_value(TRAINING_LOSS, "hex7", "2", "final") == pytest.approx(0.3)
+        assert _metric_value(TRAINING_ACCURACY, "hex7", "2", "final") == pytest.approx(0.85)
 
     def test_training_run_with_samples(self):
-        """Test recording training run with sample count."""
+        """Test recording training run increments sample counter."""
+        before = _metric_value(TRAINING_SAMPLES_PROCESSED, "square8", "2")
+
         record_training_run(
             board_type="square8",
             num_players=2,
@@ -114,10 +154,12 @@ class TestRecordTrainingRun:
             samples=100000,
         )
 
-        # Should not raise
+        assert _metric_value(TRAINING_SAMPLES_PROCESSED, "square8", "2") == before + 100000
 
     def test_training_run_with_epochs(self):
-        """Test recording training run with epoch count."""
+        """Test recording training run increments epoch counter."""
+        before = _metric_value(TRAINING_EPOCHS_TOTAL, "square8", "4")
+
         record_training_run(
             board_type="square8",
             num_players=4,
@@ -126,14 +168,17 @@ class TestRecordTrainingRun:
             epochs=10,
         )
 
-        # Should not raise
+        assert _metric_value(TRAINING_EPOCHS_TOTAL, "square8", "4") == before + 10
 
 
 class TestRecordEvaluation:
     """Tests for record_evaluation helper."""
 
     def test_basic_evaluation(self):
-        """Test recording a basic evaluation."""
+        """Test recording a basic evaluation updates games, Elo delta, win rate, and duration."""
+        games_before = _metric_value(EVALUATION_GAMES_TOTAL, "square8", "2", "shadow")
+        dur_before = _histogram_sum(EVALUATION_DURATION, "square8", "2", "shadow")
+
         record_evaluation(
             board_type="square8",
             num_players=2,
@@ -143,10 +188,15 @@ class TestRecordEvaluation:
             duration_seconds=600.0,
         )
 
-        # Should not raise
+        assert _metric_value(EVALUATION_GAMES_TOTAL, "square8", "2", "shadow") == games_before + 100
+        assert _metric_value(EVALUATION_ELO_DELTA, "square8", "2", "candidate") == pytest.approx(50.0)
+        assert _metric_value(EVALUATION_WIN_RATE, "square8", "2", "candidate", "baseline") == pytest.approx(0.65)
+        assert _histogram_sum(EVALUATION_DURATION, "square8", "2", "shadow") == pytest.approx(dur_before + 600.0)
 
     def test_evaluation_negative_elo(self):
-        """Test recording evaluation with negative Elo delta."""
+        """Test recording evaluation stores negative Elo delta accurately."""
+        games_before = _metric_value(EVALUATION_GAMES_TOTAL, "hex7", "2", "shadow")
+
         record_evaluation(
             board_type="hex7",
             num_players=2,
@@ -156,14 +206,19 @@ class TestRecordEvaluation:
             duration_seconds=300.0,
         )
 
-        # Should not raise
+        assert _metric_value(EVALUATION_GAMES_TOTAL, "hex7", "2", "shadow") == games_before + 100
+        assert _metric_value(EVALUATION_ELO_DELTA, "hex7", "2", "candidate") == pytest.approx(-30.0)
+        assert _metric_value(EVALUATION_WIN_RATE, "hex7", "2", "candidate", "baseline") == pytest.approx(0.45)
 
 
 class TestRecordModelPromotion:
     """Tests for record_model_promotion helper."""
 
     def test_basic_promotion(self):
-        """Test recording a basic promotion."""
+        """Test recording a basic promotion updates counter, Elo gain, and current Elo."""
+        before = _metric_value(MODEL_PROMOTIONS_TOTAL, "square8", "2", "automatic")
+        gain_before = _histogram_sum(MODEL_PROMOTION_ELO_GAIN, "square8", "2")
+
         record_model_promotion(
             board_type="square8",
             num_players=2,
@@ -171,10 +226,14 @@ class TestRecordModelPromotion:
             new_elo=1600.0,
         )
 
-        # Should not raise
+        assert _metric_value(MODEL_PROMOTIONS_TOTAL, "square8", "2", "automatic") == before + 1
+        assert _histogram_sum(MODEL_PROMOTION_ELO_GAIN, "square8", "2") == pytest.approx(gain_before + 100.0)
+        assert _metric_value(CURRENT_MODEL_ELO, "square8", "2") == pytest.approx(1600.0)
 
     def test_promotion_with_promotion_type(self):
-        """Test recording promotion with promotion type."""
+        """Test recording promotion with custom promotion type increments that label."""
+        before = _metric_value(MODEL_PROMOTIONS_TOTAL, "hex7", "3", "manual")
+
         record_model_promotion(
             board_type="hex7",
             num_players=3,
@@ -183,30 +242,37 @@ class TestRecordModelPromotion:
             promotion_type="manual",
         )
 
-        # Should not raise
+        assert _metric_value(MODEL_PROMOTIONS_TOTAL, "hex7", "3", "manual") == before + 1
+        assert _metric_value(CURRENT_MODEL_ELO, "hex7", "3") == pytest.approx(1550.0)
 
 
 class TestRecordPromotionRejection:
     """Tests for record_promotion_rejection helper."""
 
     def test_basic_rejection(self):
-        """Test recording a basic rejection."""
+        """Test recording a basic rejection increments rejection counter."""
+        before = _metric_value(MODEL_PROMOTION_REJECTIONS, "square8", "2", "elo_insufficient")
+
         record_promotion_rejection(
             board_type="square8",
             num_players=2,
             reason="elo_insufficient",
         )
 
-        # Should not raise
+        assert _metric_value(MODEL_PROMOTION_REJECTIONS, "square8", "2", "elo_insufficient") == before + 1
 
     def test_rejection_with_details(self):
-        """Test recording rejection with various reasons."""
+        """Test recording rejection increments each distinct reason counter."""
         reasons = [
             "elo_regression",
             "significance_failed",
             "parity_check_failed",
             "win_rate_too_low",
         ]
+        before = {
+            reason: _metric_value(MODEL_PROMOTION_REJECTIONS, "square8", "2", reason)
+            for reason in reasons
+        }
 
         for reason in reasons:
             record_promotion_rejection(
@@ -215,24 +281,31 @@ class TestRecordPromotionRejection:
                 reason=reason,
             )
 
-        # Should not raise
+        for reason in reasons:
+            assert (
+                _metric_value(MODEL_PROMOTION_REJECTIONS, "square8", "2", reason)
+                == before[reason] + 1
+            )
 
 
 class TestPipelineStageMetrics:
     """Tests for pipeline stage recording."""
 
     def test_record_pipeline_stage(self):
-        """Test recording a pipeline stage duration."""
+        """Test recording a pipeline stage observes duration in histogram."""
+        dur_before = _histogram_sum(PIPELINE_STAGE_DURATION, "selfplay")
+
         record_pipeline_stage(
             stage="selfplay",
             duration_seconds=300.0,
         )
 
-        # Should not raise
+        assert _histogram_sum(PIPELINE_STAGE_DURATION, "selfplay") == pytest.approx(dur_before + 300.0)
 
     def test_record_multiple_stages(self):
-        """Test recording multiple pipeline stages."""
+        """Test recording multiple pipeline stages observes each stage independently."""
         stages = ["selfplay", "training", "evaluation", "promotion"]
+        before = {stage: _histogram_sum(PIPELINE_STAGE_DURATION, stage) for stage in stages}
 
         for stage in stages:
             record_pipeline_stage(
@@ -240,56 +313,57 @@ class TestPipelineStageMetrics:
                 duration_seconds=100.0,
             )
 
-        # Should not raise
+        for stage in stages:
+            assert _histogram_sum(PIPELINE_STAGE_DURATION, stage) == pytest.approx(before[stage] + 100.0)
 
     def test_time_pipeline_stage_context_manager(self):
-        """Test time_pipeline_stage context manager."""
-        with time_pipeline_stage("test_stage"):
-            # Simulate some work
-            time.sleep(0.01)
+        """Test time_pipeline_stage records elapsed monotonic duration on exit."""
+        dur_before = _histogram_sum(PIPELINE_STAGE_DURATION, "test_stage")
 
-        # Should not raise
+        with patch("app.metrics.orchestrator.time.monotonic", side_effect=[100.0, 100.25]), \
+             time_pipeline_stage("test_stage"):
+            pass
+
+        assert _histogram_sum(PIPELINE_STAGE_DURATION, "test_stage") == pytest.approx(dur_before + 0.25)
 
     def test_time_pipeline_stage_timing(self):
-        """Test that time_pipeline_stage measures actual time."""
-        with time_pipeline_stage("timing_test"):
-            time.sleep(0.05)
+        """Test that time_pipeline_stage measures elapsed monotonic time accurately."""
+        dur_before = _histogram_sum(PIPELINE_STAGE_DURATION, "timing_test")
 
-        # Should have recorded ~0.05 seconds
+        with patch("app.metrics.orchestrator.time.monotonic", side_effect=[200.0, 200.05]), \
+             time_pipeline_stage("timing_test"):
+            pass
+
+        assert _histogram_sum(PIPELINE_STAGE_DURATION, "timing_test") == pytest.approx(dur_before + 0.05)
 
 
 class TestSetPipelineState:
     """Tests for set_pipeline_state helper."""
 
     def test_set_idle(self):
-        """Test setting pipeline to idle."""
+        """Test setting pipeline to idle sets gauge to PIPELINE_IDLE."""
         set_pipeline_state("test_orch", PIPELINE_IDLE)
-
-        # Should not raise
+        assert _metric_value(PIPELINE_STATE, "test_orch") == PIPELINE_IDLE
 
     def test_set_selfplay(self):
-        """Test setting pipeline to selfplay."""
+        """Test setting pipeline to selfplay sets gauge to PIPELINE_SELFPLAY."""
         set_pipeline_state("test_orch", PIPELINE_SELFPLAY)
-
-        # Should not raise
+        assert _metric_value(PIPELINE_STATE, "test_orch") == PIPELINE_SELFPLAY
 
     def test_set_training(self):
-        """Test setting pipeline to training."""
+        """Test setting pipeline to training sets gauge to PIPELINE_TRAINING."""
         set_pipeline_state("test_orch", PIPELINE_TRAINING)
-
-        # Should not raise
+        assert _metric_value(PIPELINE_STATE, "test_orch") == PIPELINE_TRAINING
 
     def test_set_evaluation(self):
-        """Test setting pipeline to evaluation."""
+        """Test setting pipeline to evaluation sets gauge to PIPELINE_EVALUATION."""
         set_pipeline_state("test_orch", PIPELINE_EVALUATION)
-
-        # Should not raise
+        assert _metric_value(PIPELINE_STATE, "test_orch") == PIPELINE_EVALUATION
 
     def test_set_promotion(self):
-        """Test setting pipeline to promotion."""
+        """Test setting pipeline to promotion sets gauge to PIPELINE_PROMOTION."""
         set_pipeline_state("test_orch", PIPELINE_PROMOTION)
-
-        # Should not raise
+        assert _metric_value(PIPELINE_STATE, "test_orch") == PIPELINE_PROMOTION
 
 
 class TestStateConstants:

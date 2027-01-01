@@ -92,6 +92,12 @@ except ImportError:
 STATE_FILE = Path("/tmp/ringrift_alert_router_state.json")
 
 
+def _send_urlopen(req: Request, timeout: float = 10) -> None:
+    """Send a webhook request and close the HTTP response handle."""
+    with urlopen(req, timeout=timeout):
+        pass
+
+
 class SlackIntegration:
     """Slack webhook integration."""
 
@@ -146,7 +152,7 @@ class SlackIntegration:
             # Run in thread pool to not block
             # Dec 2025: Use get_running_loop() instead of deprecated get_event_loop()
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, lambda: urlopen(req, timeout=10))
+            await loop.run_in_executor(None, _send_urlopen, req, 10)
             return True
         except Exception as e:
             logger.error(f"Slack webhook failed: {e}")
@@ -195,7 +201,7 @@ class DiscordIntegration:
             )
             # Dec 2025: Use get_running_loop() instead of deprecated get_event_loop()
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, lambda: urlopen(req, timeout=10))
+            await loop.run_in_executor(None, _send_urlopen, req, 10)
             return True
         except Exception as e:
             logger.error(f"Discord webhook failed: {e}")
@@ -245,7 +251,7 @@ class PagerDutyIntegration:
             )
             # Dec 2025: Use get_running_loop() instead of deprecated get_event_loop()
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, lambda: urlopen(req, timeout=10))
+            await loop.run_in_executor(None, _send_urlopen, req, 10)
             logger.info(f"Sent PagerDuty alert: {alert.alert_type}")
             return True
         except Exception as e:
@@ -272,7 +278,7 @@ class PagerDutyIntegration:
             )
             # Dec 2025: Use get_running_loop() instead of deprecated get_event_loop()
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, lambda: urlopen(req, timeout=10))
+            await loop.run_in_executor(None, _send_urlopen, req, 10)
             return True
         except Exception as e:
             logger.error(f"PagerDuty resolve failed: {e}")
