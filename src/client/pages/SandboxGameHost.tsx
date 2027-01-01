@@ -2157,13 +2157,8 @@ export const SandboxGameHost: React.FC = () => {
     };
   }, [sandboxEngine]);
   const takeLine = async (move: Move) => {
-    if (
-      !sandboxEngine ||
-      lineOwner.current !== sandboxEngine ||
-      takingLine.current === sandboxEngine ||
-      sandboxChoiceResolverRef.current
-    )
-      return;
+    if (!sandboxEngine || lineOwner.current !== sandboxEngine) return;
+    if (takingLine.current === sandboxEngine || sandboxChoiceResolverRef.current) return;
     const current = sandboxEngine.getGameState();
     if (
       current.currentPhase !== 'line_processing' ||
@@ -2176,6 +2171,8 @@ export const SandboxGameHost: React.FC = () => {
     try {
       await sandboxEngine.applyCanonicalMove(move);
       if (lineOwner.current !== sandboxEngine) return;
+      // Free ranges and automatic payments have no stack picker to reveal the board.
+      revealLocalBoard(table.ref);
       clearSandboxSelection();
       setSandboxStateVersion((v) => v + 1);
       maybeRunSandboxAiIfNeeded();
