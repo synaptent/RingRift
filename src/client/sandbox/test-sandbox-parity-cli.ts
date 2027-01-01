@@ -19,7 +19,6 @@
  * @see docs/rules/SSOT_BANNER_GUIDE.md
  */
 
-/* eslint-disable @typescript-eslint/no-explicit-any -- testing CLI accesses internal engine state */
 import { ClientSandboxEngine } from './ClientSandboxEngine';
 import { GameState, Move, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
@@ -92,19 +91,9 @@ async function main() {
       interactionHandler: mockInteractionHandler,
     });
 
-    // Inject the game state directly
-    // We need to cast to any because gameState is private
-    (sandboxEngine as any).gameState = gameState;
-    // Also update the internal board state if needed, though ClientSandboxEngine constructor does it
-    // But we need to make sure the board maps are correctly set
-    // Also update the internal board state if needed, though ClientSandboxEngine constructor does it
-    // But we need to make sure the board maps are correctly set
-    // Also update the internal board state if needed, though ClientSandboxEngine constructor does it
-    // But we need to make sure the board maps are correctly set
-    // Also update the internal board state if needed, though ClientSandboxEngine constructor does it
-    // But we need to make sure the board maps are correctly set
-    // Also update the internal board state if needed, though ClientSandboxEngine constructor does it
-    // But we need to make sure the board maps are correctly set
+    // Inject the game state directly. Bracket access reaches private members
+    // and keeps their types, so a renamed member fails to compile here.
+    sandboxEngine['gameState'] = gameState;
 
     // Validate move by attempting to apply it
     // ClientSandboxEngine doesn't have a pure 'validateMove' method exposed publicly
@@ -127,15 +116,15 @@ async function main() {
         // For placement, we can check enumerateLegalRingPlacements
         // But that returns a list of positions.
         // We can check if the move.to is in that list.
-        const validPlacements = (sandboxEngine as any).enumerateLegalRingPlacements(move.player);
+        const validPlacements = sandboxEngine['enumerateLegalRingPlacements'](move.player);
         isValid = validPlacements.some(
-          (p: any) => p.x === move.to.x && p.y === move.to.y && (p.z || 0) === (move.to.z || 0)
+          (p) => p.x === move.to.x && p.y === move.to.y && (p.z || 0) === (move.to.z || 0)
         );
       } else if (canonicalType === 'move_stack') {
         // For movement, check enumerateSimpleMovementLandings
-        const validMoves = (sandboxEngine as any).enumerateSimpleMovementLandings(move.player);
+        const validMoves = sandboxEngine['enumerateSimpleMovementLandings'](move.player);
         isValid = validMoves.some(
-          (m: any) =>
+          (m) =>
             m.fromKey ===
               `${move.from?.x},${move.from?.y}${move.from?.z !== undefined ? ',' + move.from.z : ''}` &&
             m.to.x === move.to.x &&
@@ -145,12 +134,12 @@ async function main() {
       } else if (canonicalType === 'overtaking_capture') {
         // For capture, check enumerateCaptureSegmentsFrom
         if (move.from) {
-          const validCaptures = (sandboxEngine as any).enumerateCaptureSegmentsFrom(
+          const validCaptures = sandboxEngine['enumerateCaptureSegmentsFrom'](
             move.from,
             move.player
           );
           isValid = validCaptures.some(
-            (c: any) =>
+            (c) =>
               c.landing.x === move.to.x &&
               c.landing.y === move.to.y &&
               (c.landing.z || 0) === (move.to.z || 0) &&
@@ -163,15 +152,14 @@ async function main() {
         // Validate line formation directly against canonical formedLines on the board.
         // A line_formation move is considered valid if there exists a formed line
         // owned by the moving player whose positions include the target square.
-        const formedLines = (gameState.board as any)?.formedLines ?? [];
+        const formedLines = gameState.board?.formedLines ?? [];
         const target = move.to;
         isValid = formedLines.some(
-          (line: any) =>
+          (line) =>
             line.player === move.player &&
             Array.isArray(line.positions) &&
             line.positions.some(
-              (p: any) =>
-                p.x === target.x && p.y === target.y && (p.z ?? null) === (target.z ?? null)
+              (p) => p.x === target.x && p.y === target.y && (p.z ?? null) === (target.z ?? null)
             )
         );
       } else if (move.type === 'territory_claim' || canonicalType === 'choose_territory_option') {
@@ -181,7 +169,7 @@ async function main() {
         // Or rely on processDisconnectedRegionsForCurrentPlayer logic
         // For now, assume valid if phase matches
         isValid = gameState.currentPhase === 'territory_processing';
-      } else if ((move.type as any) === 'forced_elimination') {
+      } else if (move.type === 'forced_elimination') {
         // Forced elimination is valid if player has no other moves
         // Sandbox doesn't explicitly validate this yet via a public method,
         // but we can assume it's valid if we are in a state where it's generated.
