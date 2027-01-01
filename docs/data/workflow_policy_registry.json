@@ -45,7 +45,7 @@
     {
       "path": ".github/workflows/results-freshness.yml",
       "classification": "scheduled",
-      "rationale": "Daily warning when replay evidence approaches the 30-day review limit."
+      "rationale": "Daily check that fails when the replay evidence is older than 30 days or a surface list is older than 45 days."
     },
     {
       "path": ".github/workflows/slo-gate.yml",

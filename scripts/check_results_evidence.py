@@ -19,6 +19,10 @@ SNAPSHOT_PATH = ROOT / "docs" / "data" / "results_snapshot.json"
 MANIFEST_PATH = ROOT / "docs" / "data" / "results_evidence_manifest.json"
 MAX_SNAPSHOT_AGE_DAYS = 30
 WARN_SNAPSHOT_AGE_DAYS = 21
+RENEW = (
+    "A maintainer must replay the recorded games and then renew the date. "
+    'Steps: docs/REVIEWER_GUIDE.md, "Renew the published dates".'
+)
 PUBLIC_DOCS = (
     "README.md",
     "docs/RESULTS.md",
@@ -52,7 +56,9 @@ def _fmt_number(value: Any) -> str:
     return f"{as_float:.1f}"
 
 
-def _check_snapshot_age(snapshot: dict[str, Any], manifest: dict[str, Any], errors: list[str]) -> None:
+def _check_snapshot_age(
+    snapshot: dict[str, Any], manifest: dict[str, Any], errors: list[str], stale: list[str]
+) -> None:
     snapshot_as_of = snapshot.get("as_of")
     manifest_as_of = manifest.get("as_of")
     if snapshot_as_of != manifest_as_of:
@@ -71,12 +77,12 @@ def _check_snapshot_age(snapshot: dict[str, Any], manifest: dict[str, Any], erro
     if age_days < 0:
         errors.append(f"results_snapshot.json as_of is in the future: {snapshot_as_of}")
     elif age_days > MAX_SNAPSHOT_AGE_DAYS:
-        errors.append(
+        stale.append(
             f"results_snapshot.json is stale: {snapshot_as_of} is {age_days} days old "
             f"(max {MAX_SNAPSHOT_AGE_DAYS})"
         )
     elif age_days >= WARN_SNAPSHOT_AGE_DAYS:
-        print(f"::warning::Replay evidence is {age_days} days old. Recheck before day 31.")
+        print(f"::warning::Replay evidence is {age_days} days old. The daily check fails from day 31. {RENEW}")
 
 
 def _check_manifest_claims(
@@ -155,20 +161,27 @@ def _check_progression(snapshot: dict[str, Any], errors: list[str]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--freshness-only", action="store_true")
+    parser.add_argument(
+        "--freshness-only",
+        action="store_true",
+        help="check only the date, and fail instead of warn if it is too old",
+    )
     args = parser.parse_args()
     errors: list[str] = []
+    stale: list[str] = []
     snapshot = _load_json(SNAPSHOT_PATH)
     manifest = _load_json(MANIFEST_PATH)
     headline = _headline(snapshot)
 
     if not headline:
         errors.append("results snapshot has no headline claims")
-    _check_snapshot_age(snapshot, manifest, errors)
+    _check_snapshot_age(snapshot, manifest, errors, stale)
     if args.freshness_only:
-        for error in errors:
-            print(f"::warning::{error}")
-        return 0
+        for error in errors + stale:
+            print(f"::error::{error}. {RENEW}")
+        return 1 if errors or stale else 0
+    for message in stale:
+        print(f"::warning::{message}. {RENEW}")
     check = snapshot.get("replay_check", {})
     if (not isinstance(check, dict) or check != manifest.get("replay_check")
             or check.get("date") != snapshot.get("as_of")):
@@ -184,12 +197,14 @@ def main() -> int:
                 errors.append("Training date is in the future")
         except (TypeError, ValueError):
             errors.append("Invalid training date")
-    with tempfile.TemporaryDirectory() as folder:
-        generate_visuals(SNAPSHOT_PATH, Path(folder))
-        for chart in Path(folder).glob("*.svg"):
-            published = ROOT / "docs/assets/results" / chart.name
-            if not published.is_file() or published.read_bytes() != chart.read_bytes():
-                errors.append(f"Stale result chart: {chart.name}")
+    # The charts cannot be drawn without the date. Its absence is already an error.
+    if "as_of" in snapshot:
+        with tempfile.TemporaryDirectory() as folder:
+            generate_visuals(SNAPSHOT_PATH, Path(folder))
+            for chart in Path(folder).glob("*.svg"):
+                published = ROOT / "docs/assets/results" / chart.name
+                if not published.is_file() or published.read_bytes() != chart.read_bytes():
+                    errors.append(f"Stale result chart: {chart.name}")
     for board in ("hex8", "square8"):
         pair = _load_json(ROOT / f"tests/fixtures/search-qualification/pairs/{board}-empty-pair.json")
         counts = [len(leg["steps"]) for leg in pair["legs"]]
