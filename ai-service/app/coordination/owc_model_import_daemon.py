@@ -33,6 +33,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -463,48 +464,56 @@ class OWCModelImportDaemon(HandlerBase, ImportDaemonMixin):
         source_path = Path(self._daemon_config.owc_base_path) / model.path
 
         try:
-            if self._is_local:
-                # Local mode: direct file copy
-                if not source_path.exists():
-                    logger.warning(f"[OWCModelImport] Source not found: {source_path}")
-                    return None
+            with tempfile.TemporaryDirectory(
+                dir=self._daemon_config.import_dir,
+                prefix=f".{model.file_name}.",
+            ) as tmp_dir:
+                staged_path = Path(tmp_dir) / model.file_name
+                if self._is_local:
+                    # Local mode: copy into staging dir before validating
+                    if not source_path.exists():
+                        logger.warning(f"[OWCModelImport] Source not found: {source_path}")
+                        return None
 
-                await asyncio.to_thread(shutil.copy2, source_path, local_path)
-            else:
-                # Remote mode: rsync
-                rsync_cmd = [
-                    "rsync",
-                    "-az",
-                    "--progress",
-                    "-e",
-                    f"ssh -i {self._daemon_config.owc_ssh_key} -o StrictHostKeyChecking=no",
-                    f"{self._daemon_config.owc_user}@{self._daemon_config.owc_host}:{source_path}",
-                    str(local_path),
-                ]
+                    await asyncio.to_thread(shutil.copy2, source_path, staged_path)
+                else:
+                    # Remote mode: rsync into staging dir before validating
+                    rsync_cmd = [
+                        "rsync",
+                        "-az",
+                        "--progress",
+                        "-e",
+                        f"ssh -i {self._daemon_config.owc_ssh_key} -o StrictHostKeyChecking=no",
+                        f"{self._daemon_config.owc_user}@{self._daemon_config.owc_host}:{source_path}",
+                        str(staged_path),
+                    ]
 
-                result = await asyncio.to_thread(
-                    subprocess.run,
-                    rsync_cmd,
-                    capture_output=True,
-                    timeout=self._daemon_config.rsync_timeout,
-                )
-
-                if result.returncode != 0:
-                    logger.error(
-                        f"[OWCModelImport] rsync failed for {model.file_name}: "
-                        f"{result.stderr.decode()}"
+                    result = await asyncio.to_thread(
+                        subprocess.run,
+                        rsync_cmd,
+                        capture_output=True,
+                        timeout=self._daemon_config.rsync_timeout,
                     )
+
+                    if result.returncode != 0:
+                        logger.error(
+                            f"[OWCModelImport] rsync failed for {model.file_name}: "
+                            f"{result.stderr.decode()}"
+                        )
+                        return None
+
+                # Validate staged file BEFORE replacing local_path
+                validation = await self._validate_import(staged_path, expected_type="pth")
+                if not validation.valid:
+                    logger.warning(
+                        f"[OWCModelImport] Imported file failed validation: {validation.error}"
+                    )
+                    self._stats.models_skipped_invalid += 1
                     return None
 
-            # Validate imported file using ImportDaemonMixin
-            validation = await self._validate_import(local_path, expected_type="pth")
-            if not validation.valid:
-                logger.warning(
-                    f"[OWCModelImport] Imported file failed validation: {validation.error}"
-                )
-                local_path.unlink(missing_ok=True)
-                self._stats.models_skipped_invalid += 1
-                return None
+                if not await self._atomic_replace(staged_path, local_path):
+                    self._stats.import_errors += 1
+                    return None
 
             logger.info(f"[OWCModelImport] Imported: {model.file_name}")
             self._stats.models_imported += 1

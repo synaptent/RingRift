@@ -36,11 +36,13 @@ import shutil
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
+from app.utils.sqlite_utils import SQLITE_SIDECAR_SUFFIXES
 
 if TYPE_CHECKING:
     pass
@@ -208,17 +210,19 @@ class ImportDaemonMixin:
 
             # Atomic move to final destination
             success = await self._atomic_replace(tmp_path, dest_path)
+            if not success:
+                tmp_path.unlink(missing_ok=True)
+                return False
 
             elapsed = time.time() - start_time
-            if success:
-                size_mb = dest_path.stat().st_size / (1024 * 1024)
-                speed_mb = size_mb / max(elapsed, 0.001)
-                logger.info(
-                    f"{self.IMPORT_LOG_PREFIX} Downloaded {dest_path.name} "
-                    f"({size_mb:.1f} MB in {elapsed:.1f}s, {speed_mb:.1f} MB/s)"
-                )
+            size_mb = dest_path.stat().st_size / (1024 * 1024)
+            speed_mb = size_mb / max(elapsed, 0.001)
+            logger.info(
+                f"{self.IMPORT_LOG_PREFIX} Downloaded {dest_path.name} "
+                f"({size_mb:.1f} MB in {elapsed:.1f}s, {speed_mb:.1f} MB/s)"
+            )
 
-            return success
+            return True
 
         except Exception as e:
             logger.warning(f"{self.IMPORT_LOG_PREFIX} Download failed: {e}")
@@ -290,8 +294,9 @@ class ImportDaemonMixin:
     ) -> bool:
         """Atomically replace file after successful download.
 
-        Uses os.replace() for atomic rename on POSIX systems.
-        Creates backup of existing file if present.
+        Uses a single POSIX os.replace() so final_path is never deleted or
+        left missing if replacement fails, and cleans stale SQLite sidecars
+        when replacing a .db file.
 
         Args:
             temp_path: Temporary file path
@@ -304,25 +309,15 @@ class ImportDaemonMixin:
             # Ensure parent directory exists
             final_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Create backup if file exists
-            backup_path = None
-            if final_path.exists():
-                backup_path = final_path.with_suffix(final_path.suffix + ".bak")
-                try:
-                    os.replace(final_path, backup_path)
-                except (OSError, IOError) as e:
-                    logger.debug(f"{self.IMPORT_LOG_PREFIX} Backup failed: {e}")
-                    # Continue anyway - atomic replace will overwrite
-
-            # Atomic replace
+            # Single atomic rename preserves existing final_path intact on error.
             os.replace(temp_path, final_path)
 
-            # Remove backup on success
-            if backup_path and backup_path.exists():
-                try:
-                    backup_path.unlink()
-                except (OSError, IOError):
-                    pass  # Non-critical
+            # Stale -wal/-shm/-journal sidecars from a prior DB would replay over
+            # the newly replaced .db file on the next SQLite open.
+            if final_path.suffix.lower() == ".db":
+                for suffix in SQLITE_SIDECAR_SUFFIXES:
+                    with suppress(OSError):
+                        Path(f"{final_path}{suffix}").unlink(missing_ok=True)
 
             return True
 
