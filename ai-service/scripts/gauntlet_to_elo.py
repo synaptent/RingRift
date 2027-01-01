@@ -351,7 +351,11 @@ def main():
         print("-" * 60)
         for u in sorted(summary["updates"], key=lambda x: x["calibrated_elo"], reverse=True)[:20]:
             print(f"  {u['participant_id'][:30]:<32} {u['board_type']}_{u['num_players']}p  Elo: {u['calibrated_elo']:.0f}")
-            print(f"    vs_random: {u['vs_random']:.1%}  vs_heuristic: {u['vs_heuristic']:.1%}  vs_mcts: {u['vs_mcts']:.1%}")
+            rates = (
+                f"{name}: {'missing' if u[name] is None else format(u[name], '.1%')}"
+                for name in ("vs_random", "vs_heuristic", "vs_mcts")
+            )
+            print(f"    {'  '.join(rates)}")
         if len(summary["updates"]) > 20:
             print(f"  ... and {len(summary['updates']) - 20} more")
 

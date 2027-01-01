@@ -83,3 +83,31 @@ def test_win_rate_that_is_not_a_number_is_an_error(
         assert good.rating == pytest.approx(gauntlet_to_elo.calibrate_elo_from_gauntlet(0.9, 0.5, 0.4))
     else:
         assert good.games_played == 0
+
+
+def test_dry_run_shows_a_missing_win_rate_as_missing(tmp_path, monkeypatch, capsys):
+    def saved(name, vs_mcts, games_played):
+        return {
+            "model_path": f"models/{name}_hex8_2p.pth", "model_type": "nn", "vs_random": 0.9, "vs_heuristic": 0.5,
+            "vs_mcts": vs_mcts, "games_played": games_played, "score": 1.9, "timestamp": "2025-12-01T12:00:00",
+        }
+
+    source, database = tmp_path / "baseline_gauntlet_results.json", tmp_path / "elo.db"
+    # baseline_gauntlet.py saved 0.0 for MCTS when it hadn't played it
+    results = [saved("without_mcts", 0.0, 20), saved("with_mcts", 0.4, 30)]
+    source.write_text(
+        json.dumps({"timestamp": "2025-12-01T12:00:00", "num_models": 2, "results": results}), encoding="utf-8"
+    )
+    monkeypatch.setattr("sys.argv", ["gauntlet_to_elo.py", "--dry-run", "--input", str(source), "--db", str(database)])
+
+    gauntlet_to_elo.main()
+
+    lines = capsys.readouterr().out.splitlines()
+    shown = {name: lines[i + 1].strip() for i, line in enumerate(lines) for name in ("without_mcts", "with_mcts")
+             if line.strip().startswith(f"model_{name}")}
+    assert shown == {
+        "without_mcts": "vs_random: 90.0%  vs_heuristic: 50.0%  vs_mcts: missing",
+        "with_mcts": "vs_random: 90.0%  vs_heuristic: 50.0%  vs_mcts: 40.0%",
+    }
+    db = EloDatabase(database)
+    assert [db.get_rating(f"model_{name}_hex8_2p", "hex8", 2).games_played for name in shown] == [0, 0]
