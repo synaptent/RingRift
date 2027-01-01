@@ -204,6 +204,92 @@ class TestBase64AndHttpFallbackIntegrity:
         assert dest.read_bytes() == b"new-model-part1-part2"
         assert stat.S_IMODE(dest.stat().st_mode) == 0o640
 
+    @pytest.mark.asyncio
+    async def test_http_pull_rejects_early_eof_when_content_length_mismatches(
+        self, tmp_path: Path, sandbox_filesystem: None
+    ) -> None:
+        """_http_pull must reject early-EOF truncated downloads when Content-Length is given."""
+        dest = tmp_path / "models" / "canonical_hex8_2p.pth"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"existing-live-model")
+
+        class _HeaderResponse:
+            def __init__(self, chunks: list[bytes], headers: dict[str, str]) -> None:
+                self._chunks = list(chunks)
+                self.headers = headers
+
+            def __enter__(self) -> _HeaderResponse:
+                return self
+
+            def __exit__(self, *args) -> None:
+                return None
+
+            def read(self, _size: int) -> bytes:
+                return self._chunks.pop(0) if self._chunks else b""
+
+        rsync = BandwidthCoordinatedRsync(BandwidthManager())
+
+        # 1. Early EOF: server advertises 100 bytes, sends only 10 bytes then EOF (b"")
+        trunc_resp = _HeaderResponse([b"0123456789", b""], {"Content-Length": "100"})
+        with patch.object(urllib.request, "urlopen", return_value=trunc_resp):
+            res_trunc = await rsync._http_pull(
+                "user@192.0.2.10:/remote/models/canonical_hex8_2p.pth",
+                str(dest),
+                "node-1",
+                8770,
+                0.0,
+            )
+
+        assert res_trunc.success is False
+        assert "content-length" in (res_trunc.error or "").lower()
+        assert dest.read_bytes() == b"existing-live-model"
+        assert [p.name for p in dest.parent.iterdir() if ".tmp" in p.name] == []
+
+        # 2. Malformed Content-Length header fails closed without touching live file
+        bad_hdr_resp = _HeaderResponse([b"payload", b""], {"Content-Length": "not-a-number"})
+        with patch.object(urllib.request, "urlopen", return_value=bad_hdr_resp):
+            res_bad_hdr = await rsync._http_pull(
+                "user@192.0.2.10:/remote/models/canonical_hex8_2p.pth",
+                str(dest),
+                "node-1",
+                8770,
+                0.0,
+            )
+        assert res_bad_hdr.success is False
+        assert dest.read_bytes() == b"existing-live-model"
+
+        # 3. Matching Content-Length succeeds and replaces atomically
+        payload = b"complete-verified-model"
+        ok_resp = _HeaderResponse(
+            [payload[:8], payload[8:], b""],
+            {"Content-Length": str(len(payload))},
+        )
+        with patch.object(urllib.request, "urlopen", return_value=ok_resp):
+            res_ok = await rsync._http_pull(
+                "user@192.0.2.10:/remote/models/canonical_hex8_2p.pth",
+                str(dest),
+                "node-1",
+                8770,
+                0.0,
+            )
+        assert res_ok.success is True
+        assert res_ok.bytes_transferred == len(payload)
+        assert dest.read_bytes() == payload
+
+        # 4. Omitted Content-Length (e.g. chunked encoding) still succeeds
+        chunked_payload = b"chunked-body-without-length"
+        no_hdr_resp = _HeaderResponse([chunked_payload, b""], {})
+        with patch.object(urllib.request, "urlopen", return_value=no_hdr_resp):
+            res_chunked = await rsync._http_pull(
+                "user@192.0.2.10:/remote/models/canonical_hex8_2p.pth",
+                str(dest),
+                "node-1",
+                8770,
+                0.0,
+            )
+        assert res_chunked.success is True
+        assert dest.read_bytes() == chunked_payload
+
 
 class TestBatchRsyncAndReapingIntegrity:
     """Tests for temp-file cleanup, WAL include pattern accuracy, and cancellation reaping."""
