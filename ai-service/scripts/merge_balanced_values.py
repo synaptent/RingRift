@@ -22,6 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.training.checked_games import copied_marks
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -142,21 +143,22 @@ def main():
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    np.savez(
-        args.output,
-        features=balanced[0],
-        globals=balanced[1],
-        values=balanced[2],
-        policy_indices=balanced[3],
-        policy_values=balanced[4],
-        # Copy metadata
-        board_type=board_type,
-        board_size=board_size,
-        history_length=history_length,
-        feature_version=feature_version,
-        policy_encoding=policy_encoding,
-        **marks,
-    )
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez(
+            handle,
+            features=balanced[0],
+            globals=balanced[1],
+            values=balanced[2],
+            policy_indices=balanced[3],
+            policy_values=balanced[4],
+            # Copy metadata
+            board_type=board_type,
+            board_size=board_size,
+            history_length=history_length,
+            feature_version=feature_version,
+            policy_encoding=policy_encoding,
+            **marks,
+        )
 
     logger.info(f"Saved balanced data to {args.output}")
 

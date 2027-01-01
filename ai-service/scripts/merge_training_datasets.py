@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.ai.feature_versions import refuse_mixed_files
 from app.training.checked_games import MARKS, JoinedGames
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
+from app.utils.file_utils import atomic_write
 
 
 def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = True) -> int:
@@ -115,7 +116,8 @@ def merge_datasets(input_paths: list[Path], output_path: Path, verbose: bool = T
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if has_checksums:
         merged = embed_checksums_in_save_kwargs(merged)
-    np.savez_compressed(output_path, **merged)
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez_compressed(handle, **merged)
 
     file_size = output_path.stat().st_size / (1024 * 1024)
     if verbose:
