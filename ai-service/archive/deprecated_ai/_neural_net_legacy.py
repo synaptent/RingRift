@@ -184,13 +184,13 @@ def _runtime_feature_version(model_path: str, digest: str) -> int:
 
 @lru_cache(maxsize=64)
 def _cached_inferred_model_version(resolved_path: str, digest: str) -> str | None:
-    """Infer 'v5-heavy' / 'v5-heavy-large' once per (resolved_path, sha256 digest)."""
+    """Infer 'v5-heavy' / 'v5-heavy-large' once per (resolved_path, sha256 digest).
+
+    Raises on read failure so transient I/O or memory errors are never cached
+    as ``None`` by ``lru_cache``.
+    """
     del digest  # Content-addressed cache key
-    try:
-        ckpt = torch.load(resolved_path, map_location="cpu", weights_only=True)
-    except Exception as e:  # noqa: BLE001 - inference is best effort
-        logger.debug("Could not read %s to infer architecture: %s", resolved_path, e)
-        return None
+    ckpt = torch.load(resolved_path, map_location="cpu", weights_only=True)
     meta = ckpt.get("_versioning_metadata") if isinstance(ckpt, dict) else None
     model_class = str((meta or {}).get("model_class", ""))
     if "v5_Heavy_Large" in model_class:
@@ -4567,7 +4567,12 @@ class NeuralNetAI(BaseAI):
         digest = _runtime_digest(path)
         if not digest:
             return None
-        return _cached_inferred_model_version(os.path.realpath(path), digest)
+        resolved_path = os.path.realpath(path)
+        try:
+            return _cached_inferred_model_version(resolved_path, digest)
+        except Exception as e:  # noqa: BLE001 - inference is best effort
+            logger.debug("Could not read %s to infer architecture: %s", resolved_path, e)
+            return None
 
     def _init_v5_heavy_model(
         self,

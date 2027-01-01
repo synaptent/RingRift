@@ -395,3 +395,66 @@ def test_cached_and_cold_players_pick_identical_moves_for_same_seed(
     assert warm_vals == cold_vals
     assert (warm_pol == cold_pol).all()
     assert _move_key(warm_move) == _move_key(cold_move)
+
+
+def test_transient_read_error_not_cached_for_version_inference(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    isolated_model_cache,
+) -> None:
+    """A transient torch.load error during version inference must not poison the cache."""
+    ckpt = tmp_path / "canonical_hex8_2p.pth"
+    _make_small_v5_heavy_checkpoint(ckpt, seed=404)
+    monkeypatch.setattr(
+        v5_heavy,
+        "create_v5_heavy_model",
+        _make_small_v5_heavy_factory(v5_heavy.create_v5_heavy_model),
+    )
+
+    cfg = AIConfig(
+        difficulty=8,
+        randomness=0.0,
+        rngSeed=7,
+        num_players=2,
+        use_neural_net=True,
+        nn_model_id=str(ckpt),
+        allow_fresh_weights=False,
+    )
+
+    # First read fails with a transient OS error; subsequent reads succeed.
+    real_torch_load = torch.load
+    attempts = {"count": 0}
+
+    def flaky_torch_load(path, *args, **kwargs):
+        if Path(str(path)).resolve() == ckpt.resolve():
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise OSError("simulated transient disk error")
+        return real_torch_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "load", flaky_torch_load)
+
+    probe = NeuralNetAI.__new__(NeuralNetAI)
+    probe.config = cfg
+    probe._base_dir = str(tmp_path)
+
+    # First read fails -> best-effort returns None, must NOT cache that failure.
+    assert probe._infer_model_version_from_checkpoint(str(ckpt)) is None
+    assert attempts["count"] == 1
+
+    # Second read succeeds -> recovers "v5-heavy" and loads the real model.
+    assert probe._infer_model_version_from_checkpoint(str(ckpt)) == "v5-heavy"
+    assert attempts["count"] == 2
+
+    # Real NeuralNetAI now loads cleanly as HexNeuralNet_v5_Heavy without extra inference reads.
+    ai = NeuralNetAI(1, cfg, board_type=BoardType.HEX8, num_players=2)
+    assert ai.model is not None
+    assert type(ai.model).__name__ == "HexNeuralNet_v5_Heavy"
+    # 1 failed inference + 1 recovered inference + 1 weight load via safe_load_checkpoint
+    assert attempts["count"] == 3
+
+    # Subsequent warm player reuses both the version cache and _MODEL_CACHE with 0 disk loads.
+    warm_ai = NeuralNetAI(2, cfg, board_type=BoardType.HEX8, num_players=2)
+    assert warm_ai.model is ai.model
+    assert attempts["count"] == 3
+
