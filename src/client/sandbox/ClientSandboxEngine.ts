@@ -624,6 +624,10 @@ export class ClientSandboxEngine {
       opponents: () => this.opponents,
       getGameState: () => this.getGameState(),
       updateGameState: (state: GameState) => {
+        // A player can save at a choice before the first move finishes recording.
+        if (this.gameState.moveHistory.length === 0 && state.moveHistory.length > 0) {
+          this._initialStateSnapshot = cloneGameState(this.gameState);
+        }
         this.gameState = state;
       },
       getPlayerInfo: (playerId: string): { type: 'human' | 'ai'; aiDifficulty?: number } => {
@@ -1041,11 +1045,6 @@ export class ClientSandboxEngine {
    *   - N = state after move N (1-indexed moves)
    *   - Total moves = current/final state
    * @returns The GameState at that point, or null if unavailable
-   *
-   * This method extracts state from the history entries which contain
-   * before/after snapshots for each move. For fixtures loaded with
-   * pre-existing move history, historical states are only available
-   * if the history entries contain the snapshots.
    */
   public getStateAtMoveIndex(moveIndex: number): GameState | null {
     // Playback needs one saved state per recorded move, and normal play saves one
@@ -1061,6 +1060,7 @@ export class ClientSandboxEngine {
         : null;
     }
     if (
+      (moveIndex !== 0 || !this._initialStateSnapshot) &&
       historyLength > 0 &&
       this._stateSnapshots.length !== historyLength &&
       this._snapshotsRebuiltForLength !== historyLength
