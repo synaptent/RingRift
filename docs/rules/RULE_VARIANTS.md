@@ -42,11 +42,11 @@ same under all five.
 
 ### What the claim costs and scores
 
-| Choice                                   | State       | What is known                                                                                                                                                                                                                                                  |
-| ---------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rings paid for a claim **score**         | **default** | AI players often complain about it: one claim of a single space was worth 36 points                                                                                                                                                                            |
-| Rings paid for a claim **do not score**  | tested      | Alone: no board is clearly better, and the points target has to come down by 10 to 20%, on `square8` with two players from 48 to about 27 to 30 (a rough look with quick bots only). Together with the stronger recovery it is good on three boards, see below |
-| A limit on the size or points of a claim | closed      | The project owner wants big swings                                                                                                                                                                                                                             |
+| Choice                                   | State       | What is known                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Rings paid for a claim **score**         | **default** | AI players often complain about it: one claim of a single space was worth 36 points                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Rings paid for a claim **do not score**  | tested      | **With leaving a ring on `square8`, still to 72: strong bots end 49/41/10 instead of 33/62/4**, and games last 31 instead of 26 turns (160 games each on the same starts; to 60: 35/62/3). A hint, not a grade: no bot has learned with it. With a marker alone no board is clearly better, and the points target has to come down by 10 to 20%, on `square8` with two players from 48 to about 27 to 30 (a rough look with quick bots). Together with the stronger recovery it is good on three boards, see below |
+| A limit on the size or points of a claim | closed      | The project owner wants big swings                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ### Recovery
 
@@ -99,13 +99,13 @@ Every choice above is a switch of its own, so nearly everything can be combined.
 | Two claim rules at once                           | No, exactly one of the five                                                                            |
 | Selective sudden death + Classic                  | No. It needs points                                                                                    |
 | Claim payment does not score + Classic            | It would have to be defined: Classic counts rings, not points                                          |
-| Claim payment does not score + leaving a ring     | Yes, but the target must be found anew                                                                 |
+| Claim payment does not score + leaving a ring     | Yes. On `square8` the target of 72 seems to fit without a change                                       |
 | Stronger recovery + any claim rule or scoring     | Yes. The price of a claim after such a slide follows the claim rule                                    |
 | At most one player's stacks inside + two players  | Changes nothing: it is the same as the ordinary condition                                              |
 | The land formula + two players                    | Changes nothing: it is half of the board                                                               |
 | Joined edges + another board than `square8`       | Only joined hex8, and only in the test program                                                         |
 
-**Each combination needs its own points target.** Leaving a ring raises it a lot (48 to 72, 60 to 96). Claims that do not score lower it.
+**Each combination needs its own points target.** Leaving a ring raises it a lot (48 to 72, 60 to 96). Claims that do not score lower it with a marker, and perhaps not at all when stacks may leave a ring.
 
 ## 3. Which combinations were tested
 
@@ -113,18 +113,19 @@ Every choice above is a switch of its own, so nearly everything can be combined.
 
 ### Two players
 
-| Board, what a step leaves, target                      | Standard         | Advanced         | Sudden death        | Selective A | Selective B  | Claims do not score | Stronger recovery        |
-| ------------------------------------------------------ | ---------------- | ---------------- | ------------------- | ----------- | ------------ | ------------------- | ------------------------ |
-| `square8`, marker, 48                                  | ✔ optimal        | —                | ✔ too much land (1) | —           | —            | ◐ target 27 to 30   | ◐ changes almost nothing |
-| `square8`, moves and jumps, 72                         | ✔ optimal        | ✔ optimal        | ✔ fails             | ✔ optimal   | ✔ acceptable | —                   | —                        |
-| Joined sides, moves and jumps, 54                      | ✔ acceptable     | ✔ too abrupt (2) | ✔ too abrupt (2)    | —           | —            | —                   | —                        |
-| Joined corners, marker, 60                             | ✔ acceptable     | —                | ◐                   | —           | —            | —                   | —                        |
-| `hex8`, marker, 60                                     | ✔ acceptable (3) | —                | ✔ (1)               | —           | —            | —                   | —                        |
-| `hex8`, jumps only, 96                                 | ✔ acceptable     | ◐ best for skill | ◐                   | —           | —            | —                   | —                        |
-| Joined hex8, moves and jumps, 84                       | ✔ optimal        | ◐ like Standard  | ◐                   | —           | —            | —                   | —                        |
-| `square19` 192, `hexagonal` 720, `square10` 66, marker | ✔ optimal        | —                | —                   | —           | —            | ◐ (`square10`)      | —                        |
+| Board, what a step leaves, target                      | Standard         | Advanced         | Sudden death        | Selective A | Selective B  | Claims do not score       | Stronger recovery        |
+| ------------------------------------------------------ | ---------------- | ---------------- | ------------------- | ----------- | ------------ | ------------------------- | ------------------------ |
+| `square8`, marker, 48                                  | ✔ optimal        | —                | ✔ too much land (1) | —           | —            | ◐ target 27 to 30         | ◐ changes almost nothing |
+| `square8`, moves and jumps, 72                         | ✔ optimal        | ✔ optimal        | ✔ fails             | ✔ optimal   | ✔ acceptable | ◐ **promising** to 72 (4) | —                        |
+| Joined sides, moves and jumps, 54                      | ✔ acceptable     | ✔ too abrupt (2) | ✔ too abrupt (2)    | —           | —            | —                         | —                        |
+| Joined corners, marker, 60                             | ✔ acceptable     | —                | ◐                   | —           | —            | —                         | —                        |
+| `hex8`, marker, 60                                     | ✔ acceptable (3) | —                | ✔ (1)               | —           | —            | —                         | —                        |
+| `hex8`, jumps only, 96                                 | ✔ acceptable     | ◐ best for skill | ◐                   | —           | —            | —                         | —                        |
+| Joined hex8, moves and jumps, 84                       | ✔ optimal        | ◐ like Standard  | ◐                   | —           | —            | —                         | —                        |
+| `square19` 192, `hexagonal` 720, `square10` 66, marker | ✔ optimal        | —                | —                   | —           | —            | ◐ (`square10`)            | —                        |
 
 (1) Older games, before the newest learning bots. (2) 62 to 92% of search games end before turn 15. (3) Only with both groups of bots together.
+(4) Strong bots only, and their look-ahead still counts the paid rings.
 
 ### Three and four players, always a marker
 
@@ -132,12 +133,12 @@ Every choice above is a switch of its own, so nearly everything can be combined.
 | ---------------------------------------- | ------------ | --------- | ----------- | ------------ | ------------------------ | ----------------- | --------------------------------- |
 | `hex8`, 3, 23 / 30                       | ✔ optimal    | ✔ optimal | ✔ optimal   | ✔ optimal    | ◐ target 27              | ✔ optimal         | ✔ optimal, to 27                  |
 | `hex8`, 4, 19 / 30                       | ✔ acceptable | ✔ fails   | ✔ fails     | ✔ acceptable | ◐ target 27              | ✔ **optimal**     | ✔ **optimal**, to 27              |
-| Hexagon 91, 3, 33 / 42                   | ✔ (4)        | —         | —           | —            | ◐ target 36              | ✔ fails           | ✔ to 39: fails once, optimal once |
+| Hexagon 91, 3, 33 / 42                   | ✔ (5)        | —         | —           | —            | ◐ target 36              | ✔ fails           | ✔ to 39: fails once, optimal once |
 | Hexagon 91, 4, 28 / 42                   | ✔ acceptable | —         | —           | —            | ◐ target 36              | ✔ fails           | ✔ **optimal**, to 39              |
 | `square8`, 3 / 4                         | ✔            | —         | —           | —            | ◐ target 24 to 27 with 3 | —                 | —                                 |
 | `square10`, `square19`, `hexagonal`      | ✔            | —         | —           | —            | ◐ (`square10`)           | —                 | —                                 |
 
-(4) Optimal once and acceptable once. 24 spaces and 36 points were optimal on both sets of starts.
+(5) Optimal once and acceptable once. 24 spaces and 36 points were optimal on both sets of starts.
 
 ### Leaving a ring with three and four players
 
@@ -156,7 +157,7 @@ These games were played before the newest learning bots and the territory bot ex
 
 ## 4. Never tested together
 
-- **Leaving a ring + claims that do not score**, on any board.
+- **Leaving a ring + claims that do not score** on any board but `square8`. There it has no full grade with all kinds of player yet.
 - **Leaving a ring + the stronger recovery**, on any board.
 - **Selective sudden death + claims that do not score**, on any board.
 - Selective sudden death on `hex8` with two players, on joined boards and on every board from 9x9 up.
@@ -168,18 +169,18 @@ These games were played before the newest learning bots and the territory bot ex
 graded on every board. The project owner leans towards selective sudden death and claims that do not score, and both have
 something for them:
 
-| Idea                     | For it                                                                                                                | Against it, or missing                                                                                                                                                                                                                     | Recommendation                                                                                                |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| Selective sudden death A | Optimal on `square8` to 72. It avoids short games (5% under 15 turns, sudden death 38%)                               | More comebacks were seen once (41 against 37%), but not on new starts (24 against 29%). More skill is likely but not proven (109 against 98 of 120). It fails on `hex8` with 4 players. In two games of language models it changed nothing | Build it as an **expert option** on `square8`. Default only if it also passes on `hex8` and joined sides      |
-| Claims do not score      | Fits the complaint heard most from AI players. It makes points and land two different plans                           | Never played with leaving a ring. Needs a new, lower target on every board. Alone it has not made any board better                                                                                                                         | **Test it first**, on `square8` with leaving a ring, at 48, 54, 60 and 66, with Standard and with selective A |
-| Stronger recovery        | Best supported of the three: `hex8` with 4 players goes from acceptable to optimal, and far fewer forced eliminations | Fails on the hexagon with 91 spaces unless claims also stop scoring. Nearly no effect on `square8` with two players                                                                                                                        | First candidate for a default on **`hex8` with 4 players**. Then test `square8`, `square19` and `hexagonal`   |
-| Advanced                 | Fewest other endings on `square8`, best for skill on `hex8` with two players                                          | Too abrupt on joined sides, too much land on `hex8` with 4 players                                                                                                                                                                         | The second expert option. With selective A there, one of the two is enough                                    |
+| Idea                     | For it                                                                                                                                                                                                    | Against it, or missing                                                                                                                                                                                                                     | Recommendation                                                                                                                                         |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Selective sudden death A | Optimal on `square8` to 72. It avoids short games (5% under 15 turns, sudden death 38%)                                                                                                                   | More comebacks were seen once (41 against 37%), but not on new starts (24 against 29%). More skill is likely but not proven (109 against 98 of 120). It fails on `hex8` with 4 players. In two games of language models it changed nothing | Build it as an **expert option** on `square8`. Default only if it also passes on `hex8` and joined sides                                               |
+| Claims do not score      | The most promising of all with leaving a ring on `square8`: at the same 72 points strong bots go from 33/62/4 to 49/41/10, and games get longer. It also answers the complaint heard most from AI players | One test with strong bots, which had not learned it. Nothing with leaving a ring on `hex8` and joined sides. With a marker it needs lower targets                                                                                          | **First candidate for a default on `square8`**, if the full grade with all kinds of player at 72 confirms it. Then `hex8` to 96 and joined sides to 54 |
+| Stronger recovery        | Best supported of the three: `hex8` with 4 players goes from acceptable to optimal, and far fewer forced eliminations                                                                                     | Fails on the hexagon with 91 spaces unless claims also stop scoring. Nearly no effect on `square8` with two players                                                                                                                        | First candidate for a default on **`hex8` with 4 players**. Then test `square8`, `square19` and `hexagonal`                                            |
+| Advanced                 | Fewest other endings on `square8`, best for skill on `hex8` with two players                                                                                                                              | Too abrupt on joined sides, too much land on `hex8` with 4 players                                                                                                                                                                         | The second expert option. With selective A there, one of the two is enough                                                                             |
 
-One rule book for every board is worth something too. If the two ideas pass on `hex8` with three and four players **and** on `square8`, both together
+One rule book for every board is worth something too. If claims that do not score and the stronger recovery pass on `hex8` with three and four players **and** on `square8`, both together
 (claims do not score, recovery with an empty hand) would be a better default than either alone: each repairs the other's weak side in the tests so far.
 
 ## Sources
 
 The studies are not in this repository. They are in the project owner's folders `ringrift-best-ruleset-1227` (two players),
 `ringrift-small-boards-1226` (three and four players, other boards, recovery and claim payments) and `ringrift-skill-tiers-1227` (skill, claim
-rules). The figures are those of 1 January 2027, 02:00.
+rules). The figures are those of 1 January 2027, 02:30.
