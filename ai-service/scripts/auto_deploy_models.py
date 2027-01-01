@@ -32,9 +32,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -44,7 +47,7 @@ from typing import Any, Optional
 # Add ai-service to path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.utils.file_utils import atomic_write
+from app.utils.file_utils import atomic_output_path, atomic_write
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 RINGRIFT_ROOT = AI_SERVICE_ROOT.parent
@@ -84,6 +87,35 @@ class EvaluationResult:
     baseline_model: str
     passed: bool
     details: dict[str, Any]
+
+
+def _is_same_file(path_a: Path, path_b: Path) -> bool:
+    """Return True if both paths refer to the same existing file."""
+    try:
+        return path_a.exists() and path_b.exists() and os.path.samefile(path_a, path_b)
+    except OSError:
+        return False
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    """Copy src to dst atomically with fsync, preserving existing dst permissions."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_output_path(dst) as staged:
+        shutil.copy2(src, staged)
+        if dst.exists() and not dst.is_symlink():
+            os.chmod(staged, stat.S_IMODE(dst.stat().st_mode))
+        with open(staged, "rb") as f:
+            os.fsync(f.fileno())
+
+
+def _unique_archive_path(archive_dir: Path, stem: str, suffix: str) -> Path:
+    """Return a collision-safe archive path inside archive_dir."""
+    candidate = archive_dir / f"{stem}{suffix}"
+    counter = 1
+    while candidate.exists():
+        candidate = archive_dir / f"{stem}_{counter}{suffix}"
+        counter += 1
+    return candidate
 
 
 def compute_model_hash(model_path: Path) -> str:
@@ -162,34 +194,36 @@ def evaluate_model(
 
     # Run tournament using tier evaluation
     try:
-        result = subprocess.run(
-            [
-                sys.executable, "-m", "scripts.run_model_tournament",
-                "--model-a", str(model_path),
-                "--model-b", str(baseline_path),
-                "--board-type", board_type,
-                "--num-players", str(num_players),
-                "--games", str(games),
-                "--output-json", "/tmp/eval_result.json"
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            cwd=AI_SERVICE_ROOT
-        )
-
-        if result.returncode == 0 and Path("/tmp/eval_result.json").exists():
-            with open("/tmp/eval_result.json") as f:
-                eval_data = json.load(f)
-            win_rate = eval_data.get("model_a_win_rate", 0.5)
-            passed = win_rate >= 0.55  # 55% threshold for promotion
-            return EvaluationResult(
-                win_rate=win_rate,
-                games_played=games,
-                baseline_model=baseline_path.name,
-                passed=passed,
-                details=eval_data
+        with tempfile.TemporaryDirectory(prefix="eval_result_") as tmp_dir:
+            output_json = Path(tmp_dir) / "eval_result.json"
+            result = subprocess.run(
+                [
+                    sys.executable, "-m", "scripts.run_model_tournament",
+                    "--model-a", str(model_path),
+                    "--model-b", str(baseline_path),
+                    "--board-type", board_type,
+                    "--num-players", str(num_players),
+                    "--games", str(games),
+                    "--output-json", str(output_json),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                cwd=AI_SERVICE_ROOT,
             )
+
+            if result.returncode == 0 and output_json.exists():
+                with open(output_json) as f:
+                    eval_data = json.load(f)
+                win_rate = eval_data.get("model_a_win_rate", 0.5)
+                passed = win_rate >= 0.55  # 55% threshold for promotion
+                return EvaluationResult(
+                    win_rate=win_rate,
+                    games_played=games,
+                    baseline_model=baseline_path.name,
+                    passed=passed,
+                    details=eval_data,
+                )
     except subprocess.TimeoutExpired:
         print("[Deploy] Tournament timed out")
     except Exception as e:
@@ -226,7 +260,8 @@ def deploy_to_sandbox(model_path: Path, board_type: str, num_players: int) -> bo
     target_path = SANDBOX_MODEL_DIR / target_name
 
     try:
-        shutil.copy2(model_path, target_path)
+        if not _is_same_file(model_path, target_path):
+            _atomic_copy_file(model_path, target_path)
         print(f"[Deploy] Copied to sandbox: {target_path}")
 
         # Also create a JSON manifest for the model
@@ -238,7 +273,7 @@ def deploy_to_sandbox(model_path: Path, board_type: str, num_players: int) -> bo
             "hash": compute_model_hash(target_path)
         }
         manifest_path = SANDBOX_MODEL_DIR / f"{target_name}.json"
-        with atomic_write(manifest_path, encoding="utf-8") as f:
+        with atomic_write(manifest_path, encoding="utf-8", sync=True) as f:
             json.dump(manifest, f, indent=2)
 
         return True
@@ -444,14 +479,15 @@ def run_deployment_pipeline(
     archive_dir = NNUE_DIR / "archive"
     archive_dir.mkdir(parents=True, exist_ok=True)
     current_model = NNUE_DIR / f"nnue_{board_type}_{num_players}p.pt"
-    if current_model.exists() and current_model != model_path:
-        archive_name = f"nnue_{board_type}_{num_players}p_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pt"
-        shutil.copy2(current_model, archive_dir / archive_name)
+    if current_model.exists() and not _is_same_file(current_model, model_path):
+        archive_stem = f"nnue_{board_type}_{num_players}p_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        archive_path = _unique_archive_path(archive_dir, archive_stem, ".pt")
+        _atomic_copy_file(current_model, archive_path)
         print("[Deploy] Archived previous model")
 
     # Copy to standard location
-    if model_path != current_model:
-        shutil.copy2(model_path, current_model)
+    if not _is_same_file(model_path, current_model):
+        _atomic_copy_file(model_path, current_model)
         print(f"[Deploy] Updated {current_model}")
 
     # Record deployment
