@@ -777,6 +777,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
           if (!onClearSelection || isSpectator) return;
           e.preventDefault();
           if (e.repeat) return;
+          // A local stack pick has no placement preview to retire its first tap.
+          // A tap after Escape must select it again before it can add a ring.
+          cancelTouchGesture();
           onClearSelection();
           setKeyAnnouncement('Selection cleared');
           break;
@@ -827,6 +830,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       decisionChoiceKind,
       board.stacks,
       moveFocus,
+      cancelTouchGesture,
       onClearSelection,
       allPositions,
       onShowKeyboardHelp,
