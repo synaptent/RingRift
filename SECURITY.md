@@ -187,4 +187,5 @@ In case of a security incident:
 - `src/server/middleware/securityHeaders.ts` - Security headers & CORS
 - `src/server/middleware/errorHandler.ts` - Error handling
 - `src/server/routes/auth.ts` - Authentication endpoints
+- `src/server/services/loginLockout.ts` - Login lockout after repeated failures
 - `src/server/utils/email.ts` - Email services
