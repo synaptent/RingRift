@@ -340,9 +340,11 @@ class TestS3BackupDaemonDebounce:
 
     @pytest.mark.asyncio
     async def test_check_pending_empty(self, daemon):
-        """Test check_pending_backups with no pending items."""
-        # Should not raise and should not trigger backup
-        await daemon._check_pending_backups()
+        """Test check_pending_backups with no pending items does not trigger backup."""
+        with patch.object(daemon, "_process_pending_backups") as mock_process:
+            await daemon._check_pending_backups()
+
+        mock_process.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_check_pending_before_debounce(self, daemon):

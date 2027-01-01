@@ -766,13 +766,13 @@ class TrainingProtocolMixin:
         params.append(job_id)
         params.append(os.getpid())
 
-        cursor = conn.execute(
-            f'''UPDATE training_jobs
-                SET {', '.join(updates)}
-                WHERE job_id = ? AND pid = ?''',
-            params
-        )
-        conn.commit()
+        with conn:
+            cursor = conn.execute(
+                f'''UPDATE training_jobs
+                    SET {', '.join(updates)}
+                    WHERE job_id = ? AND pid = ?''',
+                params
+            )
         return cursor.rowcount > 0
 
     def complete_training(
@@ -811,27 +811,25 @@ class TrainingProtocolMixin:
         if resolved_elo is None:
             resolved_elo = job["current_elo"]
 
-        # Archive to history
+        # Archive to history and remove from active jobs atomically
         # Jan 6, 2026: P2 - Include before_elo for Elo delta tracking
-        conn.execute(
-            '''INSERT INTO training_history
-               (job_id, board_type, num_players, node_name, started_at,
-                completed_at, status, final_val_loss, final_elo,
-                epochs_completed, before_elo, metadata)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-            (
-                job_id, job["board_type"], job["num_players"],
-                job["node_name"], job["started_at"], now, status,
-                resolved_val_loss,
-                resolved_elo,
-                job["epochs_completed"], job["before_elo"],
-                job["metadata"]
+        with conn:
+            conn.execute(
+                '''INSERT INTO training_history
+                   (job_id, board_type, num_players, node_name, started_at,
+                    completed_at, status, final_val_loss, final_elo,
+                    epochs_completed, before_elo, metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (
+                    job_id, job["board_type"], job["num_players"],
+                    job["node_name"], job["started_at"], now, status,
+                    resolved_val_loss,
+                    resolved_elo,
+                    job["epochs_completed"], job["before_elo"],
+                    job["metadata"]
+                )
             )
-        )
-
-        # Remove from active jobs
-        conn.execute("DELETE FROM training_jobs WHERE job_id = ?", (job_id,))
-        conn.commit()
+            conn.execute("DELETE FROM training_jobs WHERE job_id = ?", (job_id,))
 
         # Release distributed lock
         config_key = f"{job['board_type']}_{job['num_players']}p"
@@ -1229,11 +1227,11 @@ class TrainingProtocolMixin:
         old_elo = row["final_elo"]
 
         # Update the final_elo
-        conn.execute(
-            "UPDATE training_history SET final_elo = ? WHERE history_id = ?",
-            (valid_elo, history_id)
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                "UPDATE training_history SET final_elo = ? WHERE history_id = ?",
+                (valid_elo, history_id)
+            )
 
         logger.info(
             f"[TrainingCoordinator] Updated final_elo for {board_type}_{num_players}p "
@@ -1260,37 +1258,37 @@ class TrainingProtocolMixin:
         )
         stale_jobs = cursor.fetchall()
 
-        for job in stale_jobs:
-            logger.warning(
-                f"Cleaning up stale training job {job['job_id']} "
-                f"from {job['node_name']}"
-            )
-            # Archive with stale status, preserving progress telemetry
-            conn.execute(
-                '''INSERT INTO training_history
-                   (job_id, board_type, num_players, node_name, started_at,
-                    completed_at, status, final_val_loss, before_elo, final_elo,
-                    epochs_completed, metadata)
-                   VALUES (?, ?, ?, ?, ?, ?, 'stale', ?, ?, ?, ?, ?)''',
-                (
-                    job["job_id"], job["board_type"], job["num_players"],
-                    job["node_name"], job["started_at"], now,
-                    job["best_val_loss"], job["before_elo"], job["current_elo"],
-                    job["epochs_completed"], job["metadata"] or "{}",
-                )
-            )
-            conn.execute(
-                "DELETE FROM training_jobs WHERE job_id = ?",
-                (job["job_id"],)
-            )
-
-            # Release the distributed lock
-            config_key = f"{job['board_type']}_{job['num_players']}p"
-            lock = _create_distributed_lock(f"training:{config_key}")
-            lock.release()
-
         if stale_jobs:
-            conn.commit()
+            with conn:
+                for job in stale_jobs:
+                    logger.warning(
+                        f"Cleaning up stale training job {job['job_id']} "
+                        f"from {job['node_name']}"
+                    )
+                    # Archive with stale status, preserving progress telemetry
+                    conn.execute(
+                        '''INSERT INTO training_history
+                           (job_id, board_type, num_players, node_name, started_at,
+                            completed_at, status, final_val_loss, before_elo, final_elo,
+                            epochs_completed, metadata)
+                           VALUES (?, ?, ?, ?, ?, ?, 'stale', ?, ?, ?, ?, ?)''',
+                        (
+                            job["job_id"], job["board_type"], job["num_players"],
+                            job["node_name"], job["started_at"], now,
+                            job["best_val_loss"], job["before_elo"], job["current_elo"],
+                            job["epochs_completed"], job["metadata"] or "{}",
+                        )
+                    )
+                    conn.execute(
+                        "DELETE FROM training_jobs WHERE job_id = ?",
+                        (job["job_id"],)
+                    )
+
+            # Release distributed locks only after the DB state commits
+            for job in stale_jobs:
+                config_key = f"{job['board_type']}_{job['num_players']}p"
+                lock = _create_distributed_lock(f"training:{config_key}")
+                lock.release()
         return len(stale_jobs)
 
     def get_status(self) -> dict[str, Any]:

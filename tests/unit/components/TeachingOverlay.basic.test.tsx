@@ -74,18 +74,27 @@ describe('TeachingOverlay basic rendering', () => {
     expect(lesson).not.toHaveTextContent('top or bottom ring');
   });
 
-  it('returns to marker-only help when a saved position has joined edges', () => {
-    const card = { topic: 'stack_movement' as const, isOpen: true, onClose: jest.fn() };
-    const { rerender } = render(
-      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either' }} />
-    );
-    expect(screen.getByRole('dialog')).toHaveTextContent('top or bottom ring');
-    rerender(
-      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either', boardEdges: 'joined' }} />
-    );
-    expect(screen.getByRole('dialog')).toHaveTextContent('You leave a marker behind.');
-    expect(screen.getByRole('dialog')).not.toHaveTextContent('top or bottom ring');
-  });
+  it.each(['stack_movement', 'capturing', 'chain_capture'] as const)(
+    'explains marker credit in %s and restores the ordinary lesson on joined edges',
+    (topic) => {
+      const card = { topic, isOpen: true, onClose: jest.fn() };
+      const { rerender } = render(
+        <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either' }} />
+      );
+      const lesson = screen.getByRole('dialog');
+      expect(lesson).toHaveTextContent('top or bottom ring');
+      expect(lesson).toHaveTextContent('counts for you even if it belongs to a rival');
+      expect(lesson).not.toHaveTextContent(/costs your top ring|ring you lose/i);
+      rerender(
+        <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either', boardEdges: 'joined' }} />
+      );
+      const joined = screen.getByRole('dialog');
+      expect(joined).not.toHaveTextContent('top or bottom ring');
+      expect(joined).toHaveTextContent(
+        topic === 'stack_movement' ? 'You leave a marker behind.' : 'costs your top ring'
+      );
+    }
+  );
 
   it('closes on Escape key', () => {
     const onClose = jest.fn();

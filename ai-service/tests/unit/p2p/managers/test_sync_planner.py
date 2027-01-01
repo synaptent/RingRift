@@ -1052,9 +1052,9 @@ class TestEventEmission:
         result = _validate_event_types()
         assert result is True  # Or check it doesn't raise
 
-    @patch("scripts.p2p.managers.sync_planner._publish_sync", None)
-    def test_emit_sync_event_no_emitter(self):
-        """Test event emission gracefully handles missing emitter."""
+    @patch("scripts.p2p.managers.sync_planner._get_event_emitter", return_value=None)
+    def test_emit_sync_event_no_emitter(self, mock_get_emitter):
+        """Test event emission returns False when emitter is unavailable."""
         planner = SyncPlanner(
             node_id="test-node",
             data_directory=Path("/tmp"),
@@ -1064,9 +1064,12 @@ class TestEventEmission:
             is_leader=lambda: True,
         )
 
-        # Should not raise
         from app.distributed.data_events import DataEventType
-        planner._emit_sync_event(DataEventType.DATA_SYNC_COMPLETED, test="value")
+
+        result = planner._emit_sync_event(DataEventType.DATA_SYNC_COMPLETED, test="value")
+
+        assert result is False
+        mock_get_emitter.assert_called_once()
 
 
 # ============================================================================

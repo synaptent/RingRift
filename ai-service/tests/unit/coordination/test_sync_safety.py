@@ -269,11 +269,10 @@ class TestSyncStallHandler:
         assert is_stalled is True
 
     def test_record_stall(self, handler):
-        """Test recording a stall."""
+        """Test recording a stall penalizes the stalled source."""
         handler.record_stall(host="node-5", sync_id="stalled-sync")
 
-        # Should be able to record without error
-        # The penalty tracking is internal
+        assert handler.is_source_available("node-5") is False
 
     def test_get_alternative_source(self, handler):
         """Test getting alternative source."""

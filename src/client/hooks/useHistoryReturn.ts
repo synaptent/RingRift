@@ -89,8 +89,9 @@ export function useHistoryReturn(
     const restore = captureFocusReturn(trigger) ?? captureFocusReturn(cancel);
     if (!restore) return;
     returnFocus.current = (board) => {
-      // A mounted replay panel removes Fork one effect after the board returns.
-      if (trigger && document.activeElement === trigger) board.focus();
+      // Fork and Cancel check can stay mounted until after the new board appears.
+      const active = document.activeElement;
+      if (active && (active === trigger || active === cancel)) board.focus();
       else restore(board);
     };
   }, []);

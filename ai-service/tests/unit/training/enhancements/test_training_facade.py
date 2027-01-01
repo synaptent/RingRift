@@ -598,8 +598,9 @@ class TestEdgeCases:
         empty_indices = []
         empty_losses = torch.tensor([])
 
-        # Should not raise
         facade.record_batch(empty_indices, empty_losses)
+
+        assert facade._total_samples_seen == 0
 
     def test_large_batch(self):
         """Test handling of large batches."""

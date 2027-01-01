@@ -487,6 +487,7 @@ def write_memory_report(
         format: "json" or "text"
     """
     import json
+    from app.utils.file_utils import atomic_write
 
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -501,10 +502,10 @@ def write_memory_report(
                 "max_memory_increase_mb": max(p.memory_increase_mb for p in profiles) if profiles else 0,
             },
         }
-        with open(output, "w") as f:
+        with atomic_write(output) as f:
             json.dump(data, f, indent=2)
     else:
-        with open(output, "w") as f:
+        with atomic_write(output) as f:
             f.write(f"Memory Report - Generated {datetime.now().isoformat()}\n")
             f.write("=" * 60 + "\n\n")
 

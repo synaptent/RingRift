@@ -26,6 +26,8 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from app.utils.file_utils import atomic_write
+
 
 PARITY_GATE_FILENAME = "parity_promotion_gate.json"
 CROSSBOARD_GATE_FILENAME = "crossboard_gate_report.json"
@@ -253,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
 
     combined = combine_gate_reports(parity_report, full_gate_report)
     out_path = os.path.join(run_dir, CROSSBOARD_GATE_FILENAME)
-    with open(out_path, "w", encoding="utf-8") as f:
+    with atomic_write(out_path, mode="w", encoding="utf-8") as f:
         json.dump(combined, f, indent=2, sort_keys=True)
 
     print(f"Wrote cross-board gate report to {out_path}")

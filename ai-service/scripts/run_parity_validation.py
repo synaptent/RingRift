@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.db.game_replay import GameReplayDB
 from app.db.parity_validator import compare_game_with_typescript
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 
@@ -247,7 +248,7 @@ def main():
     if args.output_json:
         output_path = Path(args.output_json)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w") as f:
+        with atomic_write(output_path, mode="w", encoding="utf-8") as f:
             json.dump(aggregate, f, indent=2)
         if not args.quiet:
             print(f"\nResults written to {args.output_json}")

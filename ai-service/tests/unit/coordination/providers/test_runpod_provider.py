@@ -69,22 +69,16 @@ class TestRunPodConfig:
 
                 assert config.api_key is None
 
-    def test_from_env_with_config_file(self):
+    def test_from_env_with_config_file(self, tmp_path):
         """Test from_env loads from config file when no env var."""
-        config_content = 'apikey = "config_file_key"\n'
+        config_file = tmp_path / "config.toml"
+        config_file.write_text('apikey = "config_file_key"\n', encoding="utf-8")
 
         with patch.dict(os.environ, {}, clear=True):
-            with patch("os.path.exists", return_value=True):
-                with patch("builtins.open", MagicMock(return_value=iter(config_content.splitlines(True)))):
-                    # Mock file reading
-                    with patch("builtins.open") as mock_file:
-                        mock_file.return_value.__enter__ = MagicMock(return_value=iter(config_content.splitlines(True)))
-                        mock_file.return_value.__exit__ = MagicMock(return_value=False)
+            with patch("os.path.expanduser", return_value=str(config_file)):
+                config = RunPodConfig.from_env()
 
-                        config = RunPodConfig.from_env()
-
-                        # This should read from config file
-                        # Note: Actual implementation may vary
+        assert config.api_key == "config_file_key"
 
 
 class TestRunPodProviderInit:
@@ -794,8 +788,10 @@ class TestRunPodProviderClose:
         provider = RunPodProvider(config=RunPodConfig(api_key="test"))
         provider._session = None
 
-        # Should not raise
-        await provider.close()
+        result = await provider.close()
+
+        assert result is None
+        assert provider._session is None
 
 
 class TestRunPodProviderSingleton:

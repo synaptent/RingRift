@@ -391,7 +391,10 @@ class TestBaseOrchestratorCallbacks:
     async def test_invoke_callbacks_no_callbacks(self):
         """_invoke_callbacks is safe when no callbacks registered."""
         orch = MockOrchestrator()
-        await orch._invoke_callbacks("no_event", {})  # Should not raise
+        result = await orch._invoke_callbacks("no_event", {})
+
+        assert result is None
+        assert orch._status.error_count == 0
 
     @pytest.mark.asyncio
     async def test_invoke_callbacks_handles_errors(self):

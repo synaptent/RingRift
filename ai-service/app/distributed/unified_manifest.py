@@ -285,6 +285,7 @@ class DataManifest:
                     self.db_path,
                     check_same_thread=False,
                     timeout=30.0,
+                    factory=sqlite3.Connection,
                 )
                 try:
                     # Enable WAL mode for better concurrent read performance

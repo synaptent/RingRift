@@ -903,8 +903,18 @@ class TestEventEmission:
             is_emergency=False,
         )
 
-        # Should not crash even if event module not available
-        await daemon._emit_status_events(critical_status)
+        with patch(
+            "app.distributed.data_events.emit_disk_space_low", new_callable=AsyncMock
+        ) as mock_emit:
+            await daemon._emit_status_events(critical_status)
+
+        mock_emit.assert_awaited_once_with(
+            host=daemon.node_id,
+            usage_percent=90,
+            free_gb=10,
+            threshold=daemon.config.critical_threshold,
+            source=daemon.name,
+        )
 
     @pytest.mark.asyncio
     async def test_emit_cleanup_event(self, daemon: DiskSpaceManagerDaemon) -> None:

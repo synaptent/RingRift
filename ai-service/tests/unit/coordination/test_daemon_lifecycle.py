@@ -335,8 +335,10 @@ class TestDependencyValidation:
     def test_validate_no_circular_deps(self, lifecycle_manager):
         """Validation passes with no circular dependencies."""
         types = [DaemonType.EVENT_ROUTER, DaemonType.DATA_PIPELINE]
-        # No exception should be raised
-        lifecycle_manager.validate_dependency_graph(types)
+        result = lifecycle_manager.validate_dependency_graph(types)
+
+        assert result is None
+        assert lifecycle_manager._daemons[DaemonType.EVENT_ROUTER].depends_on == []
 
     def test_validate_detects_self_dependency(self, lifecycle_manager):
         """Validation detects self-dependencies."""
@@ -507,17 +509,15 @@ class TestLifecycleEventEmission:
 
     def test_emit_lifecycle_event_handles_import_error(self, lifecycle_manager):
         """Event emission handles ImportError gracefully."""
-        # Patch the emit_sync import to simulate missing event_router
-        with patch(
-            'app.coordination.daemon_lifecycle.emit_sync',
-            side_effect=ImportError("event_router not available"),
-            create=True
-        ):
-            # Should not raise - just logs debug message
-            lifecycle_manager._emit_daemon_lifecycle_event(
+        import sys
+
+        with patch.dict(sys.modules, {"app.coordination.event_router": None}):
+            result = lifecycle_manager._emit_daemon_lifecycle_event(
                 DaemonType.EVENT_ROUTER,
-                "DAEMON_STARTED"
+                "DAEMON_STARTED",
             )
+
+        assert result is None
 
     @pytest.mark.asyncio
     async def test_start_emits_daemon_started_event(self, lifecycle_manager):

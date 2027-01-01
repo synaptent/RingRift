@@ -240,6 +240,49 @@ describe('recording review recovery', () => {
     );
   });
 
+  it.each(['verified', 'wrong gain', 'missing frame', 'wrong move', 'same turn'])(
+    'explains a mid-game score only on a verified handoff: %s',
+    async (scenario) => {
+      const last = { ...createTestMove(1), type: 'no_territory_action' as const };
+      const reply = { ...createTestMove(2), type: 'place_ring' as const };
+      const before = createTestGameState({
+        currentPlayer: 1,
+        currentPhase: 'territory_processing',
+        players: [createTestPlayer(1, { eliminatedRings: 3 }), createTestPlayer(2)],
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+        turnPoints: { points: [7, 2], ringsAtTurnStart: 2 },
+      });
+      addStack(before.board, { x: 1, y: 0 }, 1);
+      addStack(before.board, { x: 7, y: 7 }, 1);
+      const after = createTestGameState({
+        ...before,
+        currentPhase: 'ring_placement',
+        currentPlayer: scenario === 'same turn' ? 1 : 2,
+        moveHistory: [scenario === 'wrong move' ? { ...last, type: 'no_line_action' } : last],
+        turnPoints: { points: [scenario === 'wrong gain' ? 10 : 9, 2], ringsAtTurnStart: 0 },
+      });
+      const frames = [scenario === 'missing frame' ? null : before, after];
+      const game: GameReview = {
+        moves: [last, reply],
+        boardAt: () => after.board,
+        stateAt: (i) => frames[i] ?? null,
+      };
+      await act(async () => {
+        render(<GameReviewDialog load={async () => game} onBack={back} />);
+      });
+      const step = screen.getByTestId('review-step');
+      fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+      expect(step).toHaveTextContent('Player 1 had no area to claim.');
+      if (scenario === 'verified') {
+        expect(step).toHaveTextContent('Turn score: 1 ring out × 2 stacks = 2 points.');
+      } else {
+        expect(step).not.toHaveTextContent('Turn score:');
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Step forward' }));
+      expect(step).not.toHaveTextContent('Turn score:');
+    }
+  );
+
   it('holds a selected score gain until Play resumes', async () => {
     const frames = [0, 3, 3].map((eliminatedRings, i) =>
       createTestGameState({

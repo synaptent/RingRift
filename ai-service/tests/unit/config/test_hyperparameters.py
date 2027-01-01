@@ -122,9 +122,11 @@ class TestReloadConfig:
     """Tests for reload_config function."""
 
     def test_reload_does_not_raise(self):
-        """Test that reload_config doesn't raise exceptions."""
-        # Should not raise even if config file doesn't exist
-        reload_config()
+        """Test that reload_config succeeds and hyperparameters remain loadable."""
+        result = reload_config()
+
+        assert result is None
+        assert get_hyperparameters("square8", 2)["learning_rate"] > 0
 
     def test_reload_clears_cache(self):
         """Test that reload clears the cache."""

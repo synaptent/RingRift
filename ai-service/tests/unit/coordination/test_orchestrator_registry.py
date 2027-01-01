@@ -532,9 +532,10 @@ class TestOrchestratorRegistry:
         mock_registry.release_role()
 
     def test_heartbeat_when_not_registered(self, mock_registry):
-        """Test heartbeat when not registered does nothing."""
-        # Should not raise
+        """Test heartbeat when not registered leaves active orchestrators empty."""
         mock_registry.heartbeat()
+
+        assert mock_registry.get_active_orchestrators() == []
 
     def test_get_active_orchestrators(self, mock_registry):
         """Test getting active orchestrators."""

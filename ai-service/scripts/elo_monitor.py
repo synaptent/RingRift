@@ -31,6 +31,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config.thresholds import ELO_TIER_EXPERT, ELO_TIER_MASTER
+from app.utils.file_utils import atomic_write
 from scripts.lib.alerts import (
     Alert,
     AlertSeverity,
@@ -161,7 +162,7 @@ class EloMonitor:
         """Save monitoring history to file."""
         self.history_file.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with open(self.history_file, "w") as f:
+            with atomic_write(self.history_file, mode="w", encoding="utf-8") as f:
                 json.dump(self._history, f, indent=2, default=str)
             logger.debug(f"Saved history to {self.history_file}")
         except Exception as e:

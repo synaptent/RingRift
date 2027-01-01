@@ -282,6 +282,8 @@ class _Turn:
             return 1 if step == ["move", f"{at(move.from_pos)}-{at(move.to)}"] else None
         if move.capture_target is not None:
             path = f"{at(move.from_pos)}x{at(move.capture_target)}-{at(move.to)}"
+            if not step and self.winner is not None and kind == "continue_capture_segment":
+                return 0  # the program stops at the jump that wins, the rules only when no jump is left
             return 1 if step == ["cap", path] else None
         if kind == "recovery_slide":
             return 0 if word in ("slide", "strike") and step[1] == f"{at(move.from_pos)}-{at(move.to)}" else None

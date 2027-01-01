@@ -46,6 +46,7 @@ from app.training.tier_eval_runner import (
     TierEvaluationResult,
     run_tier_evaluation,
 )
+from app.utils.file_utils import atomic_write, write_atomic
 
 
 def _get_heuristic_tier_spec(tier_id: str) -> HeuristicTierSpec:
@@ -202,11 +203,7 @@ def _run_heuristic_mode(args: argparse.Namespace) -> int:
 
     if args.output_json:
         out_path = os.path.abspath(args.output_json)
-        out_dir = os.path.dirname(out_path)
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(json_text)
+        write_atomic(out_path, json_text)
         print(f"\nWrote tier gate report to {out_path}")
 
     return 0
@@ -493,10 +490,7 @@ def _run_difficulty_mode(args: argparse.Namespace) -> int:
 
     if args.output_json:
         out_path = os.path.abspath(args.output_json)
-        out_dir = os.path.dirname(out_path)
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-        with open(out_path, "w", encoding="utf-8") as f:
+        with atomic_write(out_path, mode="w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
         print(f"\nWrote tier gate report to {out_path}")
 
@@ -529,10 +523,7 @@ def _run_difficulty_mode(args: argparse.Namespace) -> int:
         }
 
         out_path = os.path.abspath(args.promotion_plan_out)
-        out_dir = os.path.dirname(out_path)
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-        with open(out_path, "w", encoding="utf-8") as f:
+        with atomic_write(out_path, mode="w", encoding="utf-8") as f:
             json.dump(plan, f, indent=2, sort_keys=True)
         print(f"\nWrote promotion plan to {out_path}")
 

@@ -265,7 +265,11 @@ class TestTaskErrorCallback:
 
         task = MagicMock(spec=asyncio.Task)
         task.exception.side_effect = asyncio.CancelledError()
-        _task_error_callback(task)  # Should not raise
+        with patch("app.coordination.integration_bridge.logger") as mock_logger:
+            _task_error_callback(task)
+
+        task.exception.assert_called_once()
+        mock_logger.error.assert_not_called()
 
 
 class TestHealthCheck:

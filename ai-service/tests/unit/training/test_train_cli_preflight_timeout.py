@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.coordination import sync_facade  # Loaded here, not while the test measures time
+from app.distributed import data_catalog
 from app.training import train_cli
 
 

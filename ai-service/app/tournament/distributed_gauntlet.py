@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import logging
 import math
 import os
@@ -35,6 +36,7 @@ from typing import Any
 
 from app.config.cluster_config import get_host_provider
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +275,17 @@ class DistributedNNGauntlet:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _get_readonly_db_connection(self) -> sqlite3.Connection:
+        """Get a read-only database connection without creating sidecars."""
+        conn = open_readonly_sqlite(
+            self.elo_db_path,
+            timeout=30.0,
+            recover_hot_journal=True,
+            allow_empty=True,
+        )
+        conn.row_factory = sqlite3.Row
+        return conn
+
     def _init_gauntlet_tables(self) -> None:
         """Initialize gauntlet tracking tables if they don't exist."""
         conn = self._get_db_connection()
@@ -374,8 +387,10 @@ class DistributedNNGauntlet:
         """
         board_type, num_players = _parse_config_key(config_key)
 
-        conn = self._get_db_connection()
-        try:
+        if not self.elo_db_path.exists():
+            return []
+
+        with closing(self._get_readonly_db_connection()) as conn:
             # Get models with < min games for this config
             min_games = self.config.min_games_for_rating
 
@@ -400,8 +415,6 @@ class DistributedNNGauntlet:
             """, (board_type, num_players, min_games))
 
             return [row[0] for row in cursor.fetchall()]
-        finally:
-            conn.close()
 
     def get_models_by_elo(self, config_key: str) -> list[tuple[str, float]]:
         """Get all active (non-archived) models for a config sorted by Elo rating.
@@ -414,8 +427,10 @@ class DistributedNNGauntlet:
         """
         board_type, num_players = _parse_config_key(config_key)
 
-        conn = self._get_db_connection()
-        try:
+        if not self.elo_db_path.exists():
+            return []
+
+        with closing(self._get_readonly_db_connection()) as conn:
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
             if not columns:
@@ -438,8 +453,6 @@ class DistributedNNGauntlet:
                 (row[0], float(row[1]) if _is_finite_number(row[1]) else 1500.0)
                 for row in cursor.fetchall()
             ]
-        finally:
-            conn.close()
 
     def count_models(self, config_key: str) -> int:
         """Count total models for a config."""

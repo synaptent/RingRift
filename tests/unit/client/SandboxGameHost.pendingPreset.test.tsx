@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
@@ -102,6 +102,30 @@ it('still cancels the reversible preset check when returning to setup', async ()
   await act(async () => finish());
   expect(screen.getByRole('button', { name: 'Start game' })).toBeEnabled();
   expect(gameApi.createGame).not.toHaveBeenCalled();
+});
+
+it('returns to setup without reopening the completed rules introduction', async () => {
+  render(
+    <MemoryRouter initialEntries={['/sandbox']}>
+      <SandboxProvider>
+        <SandboxGameHost />
+      </SandboxProvider>
+    </MemoryRouter>
+  );
+  const openRules = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'See the rules first' }));
+  openRules();
+  const intro = within(screen.getByRole('dialog', { name: 'RingRift onboarding' }));
+  for (let i = 0; i < 3; i++) fireEvent.click(intro.getByRole('button', { name: 'Next' }));
+  fireEvent.click(intro.getByRole('button', { name: 'Start the guided game' }));
+  expect(await screen.findByTestId('board-view')).toBeVisible();
+  expect(document.body).toHaveTextContent('Best of two');
+
+  fireEvent.click(setup());
+  expect(screen.queryByRole('dialog', { name: 'RingRift onboarding' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start game' })).toBeEnabled();
+  openRules();
+  expect(screen.getByRole('heading', { name: 'Welcome to RingRift!' })).toBeVisible();
 });
 
 it.each(['learn-basics', 'learn-basics-hex8'])(

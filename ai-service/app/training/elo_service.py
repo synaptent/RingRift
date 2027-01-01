@@ -160,6 +160,9 @@ class EloService(EloReportingMixin):
         self.db_path = db_path or DEFAULT_ELO_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._all_connections: set[sqlite3.Connection] = set()
+        self._connections_by_thread: dict[int, sqlite3.Connection] = {}
         self._feedback_callbacks: list[Callable[[TrainingFeedback], None]] = []
         self._enforce_single_writer = enforce_single_writer and HAS_COORDINATION
         self._use_raft = use_raft
@@ -190,13 +193,18 @@ class EloService(EloReportingMixin):
                 # Connection is stale/closed — close handle before recreating
                 with contextlib.suppress(Exception):
                     conn.close()
+                with self._connections_lock:
+                    self._all_connections.discard(conn)
+                    if self._connections_by_thread.get(threading.get_ident()) is conn:
+                        self._connections_by_thread.pop(threading.get_ident(), None)
                 conn = None
                 self._local.connection = None
         if conn is None:
             new_conn = sqlite3.connect(
                 str(self.db_path),
                 timeout=30.0,
-                check_same_thread=False
+                check_same_thread=False,
+                factory=sqlite3.Connection,
             )
             try:
                 new_conn.row_factory = sqlite3.Row
@@ -205,7 +213,31 @@ class EloService(EloReportingMixin):
                     new_conn.close()
                 raise
             self._local.connection = new_conn
+            with self._connections_lock:
+                self._all_connections.add(new_conn)
+                self._connections_by_thread[threading.get_ident()] = new_conn
         return self._local.connection
+
+    def close(self) -> None:
+        """Close the current thread's connection and any connections from exited threads."""
+        current_tid = threading.get_ident()
+        current_conn = getattr(self._local, "connection", None)
+        self._local.connection = None
+        with self._connections_lock:
+            alive_others = {t.ident for t in threading.enumerate()} - {current_tid}
+            in_use = {
+                tid: conn
+                for tid, conn in self._connections_by_thread.items()
+                if tid in alive_others
+            }
+            to_close = self._all_connections - set(in_use.values())
+            if current_conn is not None:
+                to_close.add(current_conn)
+            self._all_connections = set(in_use.values())
+            self._connections_by_thread = in_use
+        for conn in to_close:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
     @contextmanager
     def _transaction(self, is_write: bool = True):
@@ -1840,9 +1872,11 @@ def reset_elo_service() -> None:
     global _elo_service_instance
     with _elo_service_lock:
         if _elo_service_instance is not None:
-            # Try to close thread-local connection if accessible
+            # Close the current thread's connection and any connections from exited threads
             try:
-                if hasattr(_elo_service_instance, '_local'):
+                if hasattr(_elo_service_instance, "close"):
+                    _elo_service_instance.close()
+                elif hasattr(_elo_service_instance, '_local'):
                     local = _elo_service_instance._local
                     if hasattr(local, 'connection') and local.connection is not None:
                         local.connection.close()

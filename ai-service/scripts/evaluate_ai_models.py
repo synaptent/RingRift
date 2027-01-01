@@ -94,6 +94,7 @@ from app.ai.heuristic_weights import (
     BASE_V1_BALANCED_WEIGHTS,
     HEURISTIC_WEIGHT_PROFILES,
 )
+from app.utils.file_utils import atomic_write
 from app.ai.minimax_ai import MinimaxAI
 from app.ai.policy_only_ai import PolicyOnlyAI
 from app.ai.random_ai import RandomAI
@@ -1250,10 +1251,7 @@ def main() -> int:
 
     # Write to output file if specified
     if args.output:
-        output_dir = os.path.dirname(args.output)
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-        with open(args.output, "w") as f:
+        with atomic_write(args.output, mode="w", encoding="utf-8") as f:
             json.dump(formatted_results, f, indent=2)
         print(f"\nResults written to: {args.output}")
 

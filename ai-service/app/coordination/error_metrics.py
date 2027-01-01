@@ -34,7 +34,12 @@ def _get_conn() -> sqlite3.Connection:
     if _conn is not None:
         return _conn
     _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False, timeout=5.0)
+    conn = sqlite3.connect(
+        str(_DB_PATH),
+        check_same_thread=False,
+        timeout=5.0,
+        factory=sqlite3.Connection,
+    )
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
@@ -66,12 +71,12 @@ def record_error(daemon_name: str, exc: BaseException) -> None:
         msg = str(exc)
         msg_hash = hashlib.md5(msg.encode("utf-8", errors="replace")).hexdigest()[:12]
         preview = msg[:_PREVIEW_LEN]
-        conn.execute(
-            "INSERT INTO errors (ts, daemon, error_class, msg_hash, msg_preview) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (time.time(), daemon_name, error_class, msg_hash, preview),
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                "INSERT INTO errors (ts, daemon, error_class, msg_hash, msg_preview) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (time.time(), daemon_name, error_class, msg_hash, preview),
+            )
     except Exception:
         # Fail open: auxiliary metrics must never interrupt daemon error paths.
         logger.debug("error_metrics: failed to record error", exc_info=True)

@@ -76,7 +76,7 @@ class TestLoadApiKey:
         with patch.dict("os.environ", {}, clear=True):
             with patch("pathlib.Path.exists", return_value=False):
                 key = _load_api_key()
-                # May return None or a cached value
+                assert key is None
 
 
 class TestLambdaManager:
@@ -93,7 +93,8 @@ class TestLambdaManager:
         with patch.dict("os.environ", {}, clear=True):
             with patch("pathlib.Path.exists", return_value=False):
                 manager = LambdaManager()
-                # Should not crash
+                assert manager.api_key is None
+                assert manager.provider == Provider.LAMBDA
 
     @pytest.mark.asyncio
     async def test_list_instances_no_key(self):

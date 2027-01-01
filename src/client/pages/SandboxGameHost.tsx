@@ -1134,10 +1134,10 @@ export const SandboxGameHost: React.FC = () => {
     };
   }, [presetParam, linkedPreset, setSearchParams, applyQuickStartPreset]);
 
-  // Handler for starting tutorial from onboarding modal - selects "Learn the Basics"
   const handleStartTutorial = useCallback(() => {
     const learnBasicsPreset = QUICK_START_PRESETS.find((p) => p.id === 'learn-basics');
     if (learnBasicsPreset) {
+      setShowIntro(false);
       applyQuickStartPreset(learnBasicsPreset);
     }
   }, [applyQuickStartPreset]);

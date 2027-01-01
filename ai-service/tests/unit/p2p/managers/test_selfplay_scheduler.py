@@ -309,22 +309,34 @@ class TestPickWeightedConfig:
         assert isinstance(config["effective_priority"], int)
 
     def test_rate_multiplier_affects_priority(self) -> None:
-        """Test that rate multiplier affects effective priority."""
-        scheduler = SelfplayScheduler()
-        scheduler._rate_multipliers["hex8_2p"] = 1.5  # 50% boost
-
+        """Test that rate multiplier adjusts effective_priority deterministically."""
         node = MockNodeInfo()
-        configs_with_boost = []
 
-        for _ in range(50):
-            config = scheduler.pick_weighted_config(node)
-            if config and f"{config['board_type']}_{config['num_players']}p" == "hex8_2p":
-                configs_with_boost.append(config)
+        def pick_hex8_2p(scheduler: SelfplayScheduler) -> dict[str, Any]:
+            # Pick the first hex8_2p entry deterministically by patching random.choice
+            with patch(
+                "scripts.p2p.managers.selfplay.config_selection.random.choice",
+                side_effect=lambda items: next(
+                    c for c in items if f"{c['board_type']}_{c['num_players']}p" == "hex8_2p"
+                ),
+            ):
+                config = scheduler.pick_weighted_config(node)
+            assert config is not None
+            return config
 
-        # With boost, hex8_2p should be selected more often
-        # (probabilistic, so just check we got some)
-        # Note: This is a statistical test that may occasionally fail
-        # In a real test suite, we'd use seeded random for determinism
+        base_scheduler = SelfplayScheduler()
+        base_priority = pick_hex8_2p(base_scheduler)["effective_priority"]
+
+        boosted_scheduler = SelfplayScheduler()
+        boosted_scheduler._rate_multipliers["hex8_2p"] = 2.0
+        boosted_priority = pick_hex8_2p(boosted_scheduler)["effective_priority"]
+
+        throttled_scheduler = SelfplayScheduler()
+        throttled_scheduler._rate_multipliers["hex8_2p"] = 0.4
+        throttled_priority = pick_hex8_2p(throttled_scheduler)["effective_priority"]
+
+        assert boosted_priority == base_priority + 5
+        assert throttled_priority == base_priority - 3
 
     def test_curriculum_weights_applied(self) -> None:
         """Test that curriculum weights affect priority."""
@@ -960,13 +972,19 @@ class TestEventEmission:
         """Test that event emission fails gracefully when router unavailable."""
         scheduler = SelfplayScheduler()
 
-        # Should not raise even if event router is not available
-        scheduler._emit_selfplay_target_updated(
-            config_key="hex8_2p",
-            priority="normal",
-            reason="test",
-            target_jobs=10,
-        )
+        with patch(
+            "app.coordination.event_router.publish_sync",
+            side_effect=RuntimeError("router unavailable"),
+        ) as mock_publish:
+            result = scheduler._emit_selfplay_target_updated(
+                config_key="hex8_2p",
+                priority="normal",
+                reason="test",
+                target_jobs=10,
+            )
+
+        assert result is False
+        mock_publish.assert_called_once()
 
     def test_emit_selfplay_target_updated_with_router(self) -> None:
         """Test event emission when router is available."""

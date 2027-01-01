@@ -39,6 +39,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, cast
 
+from app.utils.file_utils import atomic_write
+
 # Import base monitoring framework for integration (2025-12)
 try:
     from app.config.thresholds import AlertLevel
@@ -275,7 +277,7 @@ class TrainingHealthMonitor(BaseHealthMonitor):
                 } for k, v in self._configs.items()},
                 "saved_at": time.time(),
             }
-            with open(self.state_path, "w") as f:
+            with atomic_write(self.state_path) as f:
                 json.dump(data, f, indent=2)
         except Exception as e:
             logger.warning(f"Could not save health state: {e}")

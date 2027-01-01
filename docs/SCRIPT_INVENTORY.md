@@ -73,13 +73,13 @@ The most-used script references were gathered from `package.json`, `CLAUDE.md`, 
 
 ## Supported Operator Entrypoints
 
-If you are operating the current supported training path, start with these before browsing the full inventory:
+No training fleet is running now, see the [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). For the supported training path, start with these before browsing the full inventory:
 
 - `./scripts/run_proven_experiment.sh <config>`: local reproducibility wrapper for the supported minimal loop.
-- `ai-service/scripts/deploy_minimal_loops.sh`: supported canary-trainer rollout path for the minimal-loop fleet.
+- `ai-service/scripts/deploy_minimal_loops.sh`: canary-trainer rollout path for a minimal-loop fleet.
 - `ai-service/scripts/minimal_alphazero_loop.py`: canonical trainer loop used by the published results.
 - `ai-service/scripts/training_dashboard.py`: lightweight status view over active minimal-loop work directories.
-- `ai-service/scripts/autonomy_fleet_check.py`: current fleet-health summary for the role-based GH200 deployment.
+- `ai-service/scripts/autonomy_fleet_check.py`: fleet-health summary for a role-based deployment.
 
 Operational note:
 

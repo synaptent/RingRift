@@ -38,6 +38,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.utils.file_utils import atomic_write
+
 from app.utils.checksum_utils import compute_file_checksum
 from app.utils.paths import AI_SERVICE_ROOT
 from app.utils.sqlite_utils import open_readonly_sqlite
@@ -112,7 +114,7 @@ class RegistryBackupManager:
     def _save_manifest(self):
         """Save backup manifest to disk."""
         try:
-            with open(self._metadata_file, 'w') as f:
+            with atomic_write(self._metadata_file) as f:
                 json.dump({
                     "backups": [b.to_dict() for b in self._backups],
                     "last_updated": datetime.now().isoformat(),
@@ -198,7 +200,7 @@ class RegistryBackupManager:
             )
 
             # Save metadata
-            with open(metadata_path, 'w') as f:
+            with atomic_write(metadata_path) as f:
                 json.dump(metadata.to_dict(), f, indent=2)
 
             # Add to manifest

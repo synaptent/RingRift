@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums
+from app.utils.file_utils import atomic_write
 from app.utils.numpy_utils import safe_load_npz
 
 if TYPE_CHECKING:
@@ -385,27 +386,26 @@ def create_weighted_sampler_for_npz(npz_path: str, config: SourceWeightConfig | 
     """
     import numpy as np
 
-    data = safe_load_npz(npz_path)
+    with safe_load_npz(npz_path) as data:
+        # Try to find engine mode data
+        engine_modes = None
+        for key in ['engine_modes', 'engine_mode', 'source_type', 'data_source']:
+            if key in data:
+                engine_modes = data[key]
+                logger.info(f"Found source metadata '{key}' in {npz_path}")
+                break
 
-    # Try to find engine mode data
-    engine_modes = None
-    for key in ['engine_modes', 'engine_mode', 'source_type', 'data_source']:
-        if key in data:
-            engine_modes = data[key]
-            logger.info(f"Found source metadata '{key}' in {npz_path}")
-            break
-
-    if engine_modes is None:
-        # No source metadata - use first data array to get sample count
-        for key in data.keys():
-            arr = data[key]
-            if hasattr(arr, 'shape') and len(arr.shape) > 0:
-                n_samples = arr.shape[0]
-                logger.warning(
-                    f"No engine_mode metadata in {npz_path}, "
-                    f"using uniform weights for {n_samples} samples"
-                )
-                return SourceWeightedSampler(None, config), n_samples
+        if engine_modes is None:
+            # No source metadata - use first data array to get sample count
+            for key in data.keys():
+                arr = data[key]
+                if hasattr(arr, 'shape') and len(arr.shape) > 0:
+                    n_samples = arr.shape[0]
+                    logger.warning(
+                        f"No engine_mode metadata in {npz_path}, "
+                        f"using uniform weights for {n_samples} samples"
+                    )
+                    return SourceWeightedSampler(None, config), n_samples
 
     sampler = SourceWeightedSampler(engine_modes, config)
     return sampler, len(sampler)
@@ -425,9 +425,8 @@ def add_engine_mode_to_npz(
         output_path: Path to output NPZ file.
         default_mode: Default engine mode to assign to all samples.
     """
-    import numpy as np
-
-    data = dict(safe_load_npz(input_path))
+    with safe_load_npz(input_path) as loaded:
+        data = {key: loaded[key] for key in loaded.files}
     has_checksums = take_checksums(data, input_path)
 
     # Get sample count from first array
@@ -446,5 +445,6 @@ def add_engine_mode_to_npz(
     logger.info(f"Adding engine_mode='{default_mode}' to {n_samples} samples")
     if has_checksums:
         data = embed_checksums_in_save_kwargs(data)
-    np.savez_compressed(output_path, **data)
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez_compressed(handle, **data)
     logger.info(f"Saved to {output_path}")

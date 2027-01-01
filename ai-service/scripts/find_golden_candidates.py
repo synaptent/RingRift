@@ -48,6 +48,7 @@ from typing import Any, Optional
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.db import GameReplayDB
+from app.utils.file_utils import atomic_write
 
 
 @dataclass
@@ -291,7 +292,7 @@ def main() -> None:
         out_dir = out_path.parent
         if out_dir:
             out_dir.mkdir(parents=True, exist_ok=True)
-        with out_path.open("w", encoding="utf-8") as f:
+        with atomic_write(out_path, mode="w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
             f.write("\n")
 

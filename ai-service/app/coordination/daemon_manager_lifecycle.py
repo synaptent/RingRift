@@ -1766,12 +1766,10 @@ daemon_manager_running_daemons {sum(1 for d in manager._daemons.values() if d.st
                 "permanently_failed": self._permanently_failed,  # Dict[str, float]: daemon -> fail timestamp
             }
 
-            with open(RESTART_STATE_FILE, "w") as f:
+            from app.utils.file_utils import atomic_write
+            with atomic_write(RESTART_STATE_FILE) as f:
                 json.dump(data, f, indent=2)
-
-            logger.debug(
-                f"[DaemonManager] Saved restart counts: {len(counts)} daemons"
-            )
+            logger.debug(f"[DaemonManager] Saved restart counts: {len(counts)} daemons")
 
         except OSError as e:
             logger.warning(f"[DaemonManager] Failed to save restart counts: {e}")

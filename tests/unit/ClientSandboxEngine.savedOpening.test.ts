@@ -10,6 +10,7 @@ import { restoreOpening } from '../../src/client/sandbox/sandboxHistoryManager';
 import { getSerializedState } from '../../src/client/sandbox/sandboxStateManager';
 import type { SerializedGameState } from '../../src/shared/engine/contracts/serialization';
 import { positionToString, type GameState, type Move } from '../../src/shared/types/game';
+import { addMarker, addStack } from '../utils/fixtures';
 
 const handler: SandboxInteractionHandler = {
   async requestChoice(choice) {
@@ -135,6 +136,31 @@ describe('the opening saved with a custom sandbox game', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(() => jest.restoreAllMocks());
+
+  it('keeps the opening when saved at the first line choice', async () => {
+    const start = customGame().getGameState();
+    start.currentPhase = 'movement';
+    for (const x of [0, 1, 3, 4]) addMarker(start.board, { x, y: 2 }, 1);
+    addStack(start.board, { x: 2, y: 2 }, 1);
+    start.players[0].ringsInHand--;
+
+    const game = engine();
+    const saves: ClientSandboxEngine[] = [];
+    game.initFromSerializedState(getSerializedState(start), ['human', 'human'], {
+      requestChoice(choice) {
+        if (choice.type === 'line_reward_option') saves.push(reload(game));
+        return handler.requestChoice(choice);
+      },
+    });
+    await game.handleHumanCellClick({ x: 2, y: 2 });
+    await game.handleHumanCellClick({ x: 2, y: 3 });
+
+    expect(saves).toHaveLength(1);
+    expect(saves[0].getGameState().currentPhase).toBe('line_processing');
+    expect(saves[0].getStateAtMoveIndex(0)?.board.stacks.get('2,2')?.rings).toEqual([1]);
+    expect(boardOf(undo(saves[0]).getGameState())).toEqual(boardOf(start));
+    expect(boards(game)).toEqual(boards(reload(game)));
+  });
 
   it('lets Undo go back to the opening after a reload', async () => {
     const original = customGame();

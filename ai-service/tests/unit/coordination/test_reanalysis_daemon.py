@@ -300,8 +300,10 @@ class TestReanalysisDaemonEvents:
             "model_path": "models/test.pth",
         }
 
-        # Should not raise, just log warning
+        before_states = dict(daemon._config_states)
         await daemon._on_model_promoted(event)
+
+        assert daemon._config_states == before_states
 
     @pytest.mark.asyncio
     async def test_on_evaluation_completed_updates_elo(

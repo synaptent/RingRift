@@ -121,6 +121,7 @@ class ConnectionPool:
                 str(self.db_path),
                 timeout=self.timeout,
                 check_same_thread=self.check_same_thread,
+                factory=sqlite3.Connection,
             )
             conn.row_factory = sqlite3.Row
 

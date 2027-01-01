@@ -742,8 +742,10 @@ class TransportBase(ABC):
             return False
 
         try:
+            from app.utils.file_utils import atomic_write
+
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._state_path, "w") as f:
+            with atomic_write(self._state_path) as f:
                 json.dump(data, f, indent=2)
             return True
         except (OSError, TypeError) as e:

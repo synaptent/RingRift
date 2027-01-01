@@ -263,7 +263,8 @@ docker compose up -d --scale ai-service=3
 
 ### 2.4 GPU Proxy Configuration (Staging)
 
-For staging environments without GPU (e.g., AWS r5.xlarge), proxy AI requests to a GPU cluster:
+For staging environments without GPU (e.g., AWS r5.xlarge), proxy AI requests to a GPU cluster.
+No such cluster is available now. Replace `<gpu-host>` with the address of a new one:
 
 **Architecture:**
 
@@ -286,7 +287,7 @@ For staging environments without GPU (e.g., AWS r5.xlarge), proxy AI requests to
 
 ```bash
 # SSH to GPU node (via Tailscale)
-ssh ubuntu@100.88.35.19
+ssh ubuntu@<gpu-host>
 
 # Start AI service
 cd ~/ringrift/ai-service
@@ -298,7 +299,7 @@ nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8765 > logs/inference
 
 ```bash
 # On staging server
-AI_SERVICE_URL=http://100.88.35.19:8765
+AI_SERVICE_URL=http://<gpu-host>:8765
 AI_SERVICE_PORT=8765
 ```
 
@@ -312,14 +313,9 @@ pm2 restart ringrift-server --update-env
 
 ```bash
 # From staging, verify cluster connectivity
-curl -s http://100.88.35.19:8765/health
+curl -s http://<gpu-host>:8765/health
 # Should return {"status":"healthy",...}
 ```
-
-**Active Cluster Nodes (Dec 2025):**
-
-- GH200 nodes: 100.88.35.19 (active), 100.123.183.70, 100.88.176.74
-- Each has 96GB GPU memory, ideal for neural network inference
 
 ### 2.5 Add Read Replicas for PostgreSQL
 

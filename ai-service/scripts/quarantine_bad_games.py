@@ -176,23 +176,22 @@ def quarantine_games(db_path: Path, dry_run: bool = True) -> dict:
                 return stats
 
             # Add excluded_from_training column if it doesn't exist
-            cursor.execute("PRAGMA table_info(games)")
-            cols = {row[1] for row in cursor.fetchall()}
-            if "excluded_from_training" not in cols:
-                cursor.execute("ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 0")
+            with conn:
+                cursor.execute("PRAGMA table_info(games)")
+                cols = {row[1] for row in cursor.fetchall()}
+                if "excluded_from_training" not in cols:
+                    cursor.execute("ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 0")
 
-            # Mark games as excluded
-            game_id_list = list(all_bad_ids)
-            for i in range(0, len(game_id_list), 500):
-                batch = game_id_list[i:i+500]
-                placeholders = ",".join(["?"] * len(batch))
-                cursor.execute(f"""
-                    UPDATE games
-                    SET excluded_from_training = 1
-                    WHERE game_id IN ({placeholders})
-                """, batch)
-
-            conn.commit()
+                # Mark games as excluded
+                game_id_list = list(all_bad_ids)
+                for i in range(0, len(game_id_list), 500):
+                    batch = game_id_list[i:i+500]
+                    placeholders = ",".join(["?"] * len(batch))
+                    cursor.execute(f"""
+                        UPDATE games
+                        SET excluded_from_training = 1
+                        WHERE game_id IN ({placeholders})
+                    """, batch)
 
     except Exception as e:
         stats["errors"].append(str(e))
@@ -248,16 +247,15 @@ def unquarantine_valid_games(db_path: Path, dry_run: bool = True) -> dict:
                 return stats
 
             # Clear the exclusion flag
-            for i in range(0, len(valid_game_ids), 500):
-                batch = valid_game_ids[i:i+500]
-                placeholders = ",".join(["?"] * len(batch))
-                cursor.execute(f"""
-                    UPDATE games
-                    SET excluded_from_training = 0
-                    WHERE game_id IN ({placeholders})
-                """, batch)
-
-            conn.commit()
+            with conn:
+                for i in range(0, len(valid_game_ids), 500):
+                    batch = valid_game_ids[i:i+500]
+                    placeholders = ",".join(["?"] * len(batch))
+                    cursor.execute(f"""
+                        UPDATE games
+                        SET excluded_from_training = 0
+                        WHERE game_id IN ({placeholders})
+                    """, batch)
 
     except Exception as e:
         stats["errors"].append(str(e))

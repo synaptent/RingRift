@@ -137,6 +137,7 @@ from app.training.replay_export import (
     export_replay_dataset_multi,
 )
 from app.training.replay_filter import REPLAY_FILTER_VERSION
+from app.utils.file_utils import write_atomic
 from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.cli import BOARD_TYPE_MAP
 
@@ -1117,7 +1118,7 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
         )
         output = json.dumps(report, indent=2, sort_keys=True)
         if args.provenance_report_output:
-            Path(args.provenance_report_output).write_text(output + "\n")
+            write_atomic(args.provenance_report_output, output + "\n")
         else:
             print(output)
         return 0

@@ -136,6 +136,7 @@ class SyncMutex:
                 str(self.db_path),
                 timeout=float(SQLITE_TIMEOUT),
                 check_same_thread=False,
+                factory=sqlite3.Connection,
             )
             try:
                 conn.row_factory = sqlite3.Row
@@ -318,6 +319,9 @@ class SyncMutex:
                         return False
 
                     time.sleep(RELEASE_RETRY_INTERVAL)
+                except sqlite3.Error:
+                    self._rollback(conn)
+                    raise
         finally:
             conn.execute(f"PRAGMA busy_timeout={original_busy_timeout}")
 
@@ -429,23 +433,24 @@ class SyncMutex:
     def _cleanup_expired(self, conn: sqlite3.Connection) -> int:
         """Remove expired locks and crashed process locks."""
         try:
-            # Remove timed-out locks
-            cursor = conn.execute(
-                'DELETE FROM sync_locks WHERE timeout_at < ?', (time.time(),)
-            )
-            expired_count = cursor.rowcount
+            # Remove timed-out locks and commit before crashed-lock cleanup
+            with conn:
+                cursor = conn.execute(
+                    'DELETE FROM sync_locks WHERE timeout_at < ?', (time.time(),)
+                )
+                expired_count = cursor.rowcount
 
-            # Also clean up crashed locks (does its own commit)
+            # Also clean up crashed locks (manages its own transaction)
             crashed_count = self.cleanup_crashed_locks()
-
-            # Always commit: even a zero-row DELETE opens a write transaction.
-            conn.commit()
             return expired_count + crashed_count
         except sqlite3.OperationalError as e:
             self._rollback(conn)
             if "locked" in str(e).lower():
                 logger.debug("Skipping expired lock cleanup due to transient SQLite lock")
                 return 0
+            raise
+        except sqlite3.Error:
+            self._rollback(conn)
             raise
 
     def force_release(self, host: str) -> bool:
@@ -575,6 +580,9 @@ class SyncMutex:
             if "locked" in str(e).lower():
                 logger.debug("Skipping crashed lock cleanup due to transient SQLite lock")
                 return cleaned
+            raise
+        except sqlite3.Error:
+            self._rollback(conn)
             raise
 
     def get_stats(self) -> dict[str, Any]:
