@@ -38,6 +38,11 @@ from pathlib import Path
 from typing import Any
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.file_utils import atomic_write
+
 CONFIG_DIR = AI_SERVICE_ROOT / "config"
 
 
@@ -523,7 +528,8 @@ def main(argv: list[str] | None = None) -> int:
         "ok": [r.host for r in results if r.ok],
         "failed": [r.host for r in results if not r.ok],
     }
-    summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
+    with atomic_write(summary_path, encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, sort_keys=True)
 
     try:
         merge_reports(local_out)

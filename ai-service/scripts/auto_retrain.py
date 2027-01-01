@@ -42,6 +42,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
@@ -208,7 +209,7 @@ def save_state(config: RetrainConfig, states: dict[str, TrainingState]) -> None:
     """Save training state to disk."""
     config.state_file.parent.mkdir(parents=True, exist_ok=True)
     data = {key: state.to_dict() for key, state in states.items()}
-    with open(config.state_file, "w") as f:
+    with atomic_write(config.state_file, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
 

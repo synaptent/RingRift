@@ -44,6 +44,8 @@ from typing import Any, Optional
 # Add ai-service to path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.utils.file_utils import atomic_write
+
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 RINGRIFT_ROOT = AI_SERVICE_ROOT.parent
 
@@ -109,7 +111,7 @@ def load_deployment_log() -> list[DeploymentRecord]:
 def save_deployment_log(records: list[DeploymentRecord]) -> None:
     """Save deployment history."""
     data = [asdict(r) for r in records]
-    with open(DEPLOYMENT_LOG, "w") as f:
+    with atomic_write(DEPLOYMENT_LOG, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
 
@@ -236,7 +238,7 @@ def deploy_to_sandbox(model_path: Path, board_type: str, num_players: int) -> bo
             "hash": compute_model_hash(target_path)
         }
         manifest_path = SANDBOX_MODEL_DIR / f"{target_name}.json"
-        with open(manifest_path, "w") as f:
+        with atomic_write(manifest_path, encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
 
         return True
@@ -363,7 +365,7 @@ def trigger_retraining(
             pass
 
     queue.append(request)
-    with open(retrain_queue, "w") as f:
+    with atomic_write(retrain_queue, encoding="utf-8") as f:
         json.dump(queue, f, indent=2)
 
     print("[Deploy] Retrain request queued")
