@@ -147,10 +147,13 @@ def _compute_checksum(path: Path, algorithm: str = "sha256") -> str:
         return ""
 
 
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
 def _unused_path(path: Path) -> Path:
     """This path, or if it is taken, the first of path.1, path.2, ... that isn't."""
     free, suffix = path, 1
-    while free.exists():
+    while free.exists() or any(Path(f"{free}{s}").exists() for s in _SQLITE_SIDECAR_SUFFIXES):
         free = path.with_name(f"{path.name}.{suffix}")
         suffix += 1
     return free
@@ -179,6 +182,13 @@ def _quarantine_file(path: Path | str, reason: str = "checksum_mismatch") -> Pat
         QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
         quarantine_path = _unused_path(QUARANTINE_DIR / base_name)
         shutil.move(str(path), str(quarantine_path))
+        for sidecar_suffix in _SQLITE_SIDECAR_SUFFIXES:
+            sidecar = Path(f"{path}{sidecar_suffix}")
+            if sidecar.exists():
+                try:
+                    shutil.move(str(sidecar), f"{quarantine_path}{sidecar_suffix}")
+                except OSError as sidecar_err:
+                    logger.warning(f"Could not quarantine sidecar {sidecar}: {sidecar_err}")
         logger.warning(f"Quarantined corrupted file: {path} -> {quarantine_path}")
 
         return quarantine_path
@@ -186,6 +196,13 @@ def _quarantine_file(path: Path | str, reason: str = "checksum_mismatch") -> Pat
         logger.error(f"Failed to quarantine {path}: {e}")
         try:
             renamed = path.rename(_unused_path(path.with_name(base_name)))
+            for sidecar_suffix in _SQLITE_SIDECAR_SUFFIXES:
+                sidecar = Path(f"{path}{sidecar_suffix}")
+                if sidecar.exists():
+                    try:
+                        sidecar.rename(Path(f"{renamed}{sidecar_suffix}"))
+                    except OSError as sidecar_err:
+                        logger.warning(f"Could not rename sidecar {sidecar}: {sidecar_err}")
             logger.warning(f"Renamed corrupted file (quarantine failed): {path} -> {renamed}")
             return renamed
         except OSError as rename_err:
@@ -1283,7 +1300,15 @@ async def rsync_directory_verified_async(
         # Snapshot files before sync (detects both new and modified files)
         files_before = _snapshot_dir_files(local_dir)
 
-        rsync_args = ["rsync", "-az", "--partial", "--copy-unsafe-links", "--checksum", f"--timeout={timeout}"]
+        # A part of a file must not get its name, or it could count as complete later
+        rsync_args = [
+            "rsync",
+            "-az",
+            "--partial-dir=.rsync-partial",
+            "--copy-unsafe-links",
+            "--checksum",
+            f"--timeout={timeout}",
+        ]
 
         if delete:
             rsync_args.append("--delete")
