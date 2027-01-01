@@ -155,7 +155,7 @@ export function useSandboxMoveHandlers({
                   positionsEqual(m.from, selected) &&
                   m.to &&
                   positionsEqual(m.to, pos) &&
-                  goesBy(m, way)
+                  goesBy(m, way, afterSkip.rulesOptions)
               );
               if (moveFromSelected) await engine.applyCanonicalMove(moveFromSelected);
               if (activeOwner.current !== owner) return;

@@ -1,8 +1,9 @@
-"""``rulesOptions.leaveRing = "either"``: leaving a ring behind. Mirrors ``src/shared/engine/leaveRing.ts``.
+"""``rulesOptions.leaveRing``: leaving a ring behind. Mirrors ``src/shared/engine/leaveRing.ts``.
 
-When a stack of two or more moves or jumps, it may leave its top or its bottom ring on the space
-instead of a marker. Distance and what may be jumped go by the stack as it stood. The ring left is
-a stack of its own for the player of its colour.
+With ``"either"`` a stack of two or more that moves or jumps may leave its top or its bottom ring on
+the space instead of a marker, with ``"jumps"`` only when it jumps. Distance and what may be jumped go by the stack as it stood. The ring left is
+a stack of its own for the player of its colour. With ``leftRings = "safe"`` it cannot be jumped again
+in the same turn: ``board.left_rings`` lists those spaces until the jumps of the turn end.
 """
 from __future__ import annotations
 
@@ -14,12 +15,18 @@ from app.models import GameState, Move, MoveType, RingStack
 if TYPE_CHECKING:
     from app.rules.mutable_state import MutableStack
 
+LEAVE_RING = ("either", "jumps")
 _STEPS = frozenset({MoveType.MOVE_STACK, MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT})
 
 
 def may_leave_rings(state: GameState) -> bool:
     """Whether the game has the option."""
-    return (state.rules_options or {}).get("leaveRing") == "either"
+    return (state.rules_options or {}).get("leaveRing") in LEAVE_RING
+
+
+def rings_stay_safe(rules: dict | None) -> bool:
+    """Whether a ring just left cannot be jumped again in the same turn."""
+    return (rules or {}).get("leftRings") == "safe"
 
 
 def rings_to_leave(rings: list[int]) -> tuple[str, ...]:
@@ -31,6 +38,8 @@ def rings_to_leave(rings: list[int]) -> tuple[str, ...]:
 
 def _choices(state: GameState, move: Move) -> tuple[str, ...]:
     if not may_leave_rings(state) or move.type not in _STEPS or move.from_pos is None:
+        return ()
+    if move.type == MoveType.MOVE_STACK and state.rules_options["leaveRing"] == "jumps":
         return ()
     stack = BoardManager.get_stack(move.from_pos, state.board)
     return rings_to_leave(stack.rings) if stack else ()

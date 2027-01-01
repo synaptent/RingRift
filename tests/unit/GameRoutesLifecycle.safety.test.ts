@@ -210,10 +210,12 @@ describe('Game lifecycle routes safety regressions', () => {
           { pointsTarget: 36 },
           { territoryClaim: 'keep-a-stack' },
           { landTarget: 'alone' },
+          { landSpaces: 21 },
           { claimStacks: 'one-player' },
           { territoryRules: 'land-target' },
           { realMoves: 'played' },
           { leaveRing: 'either' },
+          { leftRings: 'safe' },
           { boardEdges: 'joined' },
           { territoryJoins: 'corners' },
         ]) {
@@ -231,7 +233,21 @@ describe('Game lifecycle routes safety regressions', () => {
     });
 
     it.each([
-      [undefined, { scoring: 'multiplier', pointsTarget: 48, territoryClaim: 'keep-a-stack' }],
+      [
+        undefined,
+        {
+          scoring: 'multiplier',
+          pointsTarget: 72,
+          territoryClaim: 'keep-a-stack',
+          realMoves: 'played',
+          leaveRing: 'either',
+          leftRings: 'safe',
+        },
+      ],
+      [
+        { leaveRing: false },
+        { scoring: 'multiplier', pointsTarget: 48, territoryClaim: 'keep-a-stack' },
+      ],
       [{ claim: 'last-stack' }, { scoring: 'multiplier', pointsTarget: 48 }],
       [{ classic: true }, {}],
     ])('stores the full rules of a new game for the choice %j', async (rulesChoice, rules) => {

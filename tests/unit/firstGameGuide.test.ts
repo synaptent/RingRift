@@ -1,3 +1,4 @@
+import { guided } from '../../src/client/config/quickStartPresets';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { computeTerritoryVictoryMinimum } from '../../src/shared/engine/core';
@@ -15,7 +16,9 @@ const readGuide = (name: string) =>
 it('teaches the same two-player square8 game the sandbox starts', () => {
   const guide = readGuide('GUIDED_FIRST_GAME_TUTORIAL.md');
   const quick = readGuide('LEARN_IN_2_MINUTES.md');
-  const rules = rulesForNewGame('square8', 2);
+  const standard = rulesForNewGame('square8', 2);
+  const rules = rulesForNewGame('square8', 2, guided('first', 'square8').config.rules);
+  expect(rules.leaveRing).toBeUndefined();
   const rings = getEffectiveRingsPerPlayer('square8', rules);
   const line = getEffectiveLineLengthThreshold('square8', 2, rules);
   const spaces = computeTerritoryVictoryMinimum(BOARD_CONFIGS.square8.totalSpaces, 2);
@@ -27,6 +30,6 @@ it('teaches the same two-player square8 game the sandbox starts', () => {
   expect(guide).toContain(`line of ${line} markers`);
   expect(guide).toContain(`Own ${spaces} spaces`);
   expect(guide).toContain(`${LPS_DEFAULT_REQUIRED_ROUNDS} consecutive rounds`);
-  expect(quick).toContain(`${rules.pointsTarget} wins on 8×8 2-player`);
+  expect(quick).toContain(`${standard.pointsTarget} wins on 8×8 2-player`);
   expect(quick).toContain(`${spaces} on 8×8 2-player`);
 });

@@ -75,6 +75,13 @@ export default function HelpPage() {
             {rulesForNewGame('hex8', 3).ringsPerPlayer} rings.
           </p>
           <p className="max-w-[60ch] text-soft">
+            With two players on the small boards, a stack may leave one of its rings behind instead
+            of a marker. The starter rules leave that out, and the guided game uses them. Then{' '}
+            {rulesForNewGame('square8', 2, { leaveRing: false }).pointsTarget} points win on the
+            small square board and {rulesForNewGame('hex8', 2, { leaveRing: false }).pointsTarget}{' '}
+            on the small hex board.
+          </p>
+          <p className="max-w-[60ch] text-soft">
             On this device you can also try a 10x10 board. It is still being tested. Everyone starts
             with {rulesForNewGame('square10', 2).ringsPerPlayer} rings, and{' '}
             {rulesForNewGame('square10', 2).pointsTarget} points win with two players,{' '}

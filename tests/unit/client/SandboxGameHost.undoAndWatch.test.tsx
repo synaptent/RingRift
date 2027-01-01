@@ -415,6 +415,9 @@ describe('sandbox undo', () => {
     expect(game.moves()).toEqual(history);
     expect(game.view().selectedPosition).toEqual(stack);
     expect(game.view().validTargets).toContainEqual(landing);
+    // That tap chose to leave a ring. The next one goes back to a marker.
+    await game.press(stack);
+    expect(game.view().selectedPosition).toEqual(stack);
     await game.press(landing);
     expect(game.engine().getGameState().board.stacks.get('5,2')?.rings).toEqual([1, 1]);
     expect(game.engine().getGameState().currentPlayer).toBe(2);

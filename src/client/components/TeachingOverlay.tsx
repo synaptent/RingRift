@@ -93,6 +93,12 @@ const jumpLanding = [
   'The ring you lose counts as one out. In a points game, that earns one point for each stack you own at the end of your turn.',
 ];
 
+const leavingRings =
+  'In the standard game for two on the small boards, a stack of two or more rings may leave its top or bottom ring behind instead of a marker. On the small hex board it can only do so when it jumps. That ring is a stack of its own, for the player of its colour.';
+
+const choosingRings =
+  'To choose, press your stack again before you press where it goes. A ring you have just left cannot be jumped again in the same turn.';
+
 const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   ring_placement: {
     ...card('ring_placement'),
@@ -110,6 +116,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
       'Territory blocks both moves. You can pass over markers.',
       'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
+      leavingRings,
+      choosingRings,
     ],
   },
   capturing: {
@@ -120,6 +128,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'Count the rings of one colour at the top of each stack. You need at least as many as the stack you jump.',
       'The stack can be next to you or further away, and it can be one of your own. Other stacks and territory block the way, but markers do not.',
       'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings.',
+      leavingRings,
     ],
   },
   chain_capture: {
@@ -169,7 +178,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'If you still have stacks, you have to give up the rings of your colour on top of one of them, unless you claim an area this turn. You choose the stack.',
       'If you have no stacks, you may still be able to slide one of your markers.',
-      'If only one player can place, move or jump for three full rounds in a row, that player wins at the start of their next turn. With three or four players it goes by who really does.',
+      'If only one player can place, move or jump for three full rounds in a row, that player wins at the start of their next turn. What counts is who really does it. With two players and the starter, sudden death or classic rules, it is who could.',
     ],
   },
   forced_elimination: {
@@ -196,7 +205,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('victory_elimination'),
     alsoKnownAs: 'ring elimination victory rings out multiplier',
     tips: [
-      'Each player’s panel shows the target. With two players on the small square board it is 48.',
+      'Each player’s panel shows the target. With two players on the small square board it is 72, or 48 with the starter rules.',
       'Take 3 rings out and end the turn with 4 stacks, and you score 12. End it without a stack and you score nothing.',
       'Rings go out when you land on a marker, take a line, claim an area or come back with a marker. Your own rings count too.',
       'In a classic game there are no points. The number of rings you took out wins.',
@@ -216,10 +225,10 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('victory_stalemate'),
     alsoKnownAs: 'last player standing stalemate',
     tips: [
-      'With two players, what counts is whether you can place, move or jump, not whether you do.',
-      'With three or four players you have to do it. Placing one ring and losing it on a marker does not count, unless you also take a line or claim an area.',
+      'You have to do it, not only be able to. Placing one ring and losing it on a marker does not count, unless you also take a line or claim an area.',
+      'With two players on the small boards, the starter, sudden death and classic rules go by whether you could place, move or jump, not by whether you did.',
       'Giving up rings because you are stuck does not count, and neither does sliding a marker with no stacks left.',
-      'If nobody can do anything at all, the game ends. With three or four players it also ends after a full round in which nobody really placed, moved or jumped. The most territory wins, then the most rings out, not points, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
+      'If nobody can do anything at all, the game ends. It also ends after a full round in which nobody really placed, moved or jumped, except with the rules that go by what you could do. The most territory wins, then the most rings out, not points, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
     ],
   },
 };
@@ -276,9 +285,19 @@ export function getTeachingContent(
   topic: TeachingTopic,
   ctx?: TeachingRulesContext | null
 ): TeachingContent {
-  const base = TEACHING_CONTENT[topic];
+  const all = TEACHING_CONTENT[topic];
+  // In a game whose stacks leave only markers, the lessons do not mention the other rule.
+  const base =
+    ctx?.rulesOptions && !mayLeaveRings(ctx)
+      ? { ...all, tips: all.tips.filter((tip) => tip !== leavingRings && tip !== choosingRings) }
+      : all;
   if (topic === 'stack_movement' && ctx && mayLeaveRings(ctx)) {
-    return { ...base, description: describeStackMovement(true) };
+    return {
+      ...base,
+      description: describeStackMovement(
+        ctx.rulesOptions?.leaveRing === 'jumps' ? 'jumps' : 'either'
+      ),
+    };
   }
   if (knownLineLength(ctx) === null) return base;
   const genericLine = describeLineLengthRequirement();

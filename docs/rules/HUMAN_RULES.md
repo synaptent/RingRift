@@ -56,20 +56,20 @@ There are four standard boards:
 
 - **Hex8** (small hex, radius 4; 5 cells per side, 9 across the middle)
   - 61 spaces.
-  - Each player has **24 rings** with two players, **18** with three or four.
-  - Territory victory: **31** (2p), **25** (3p), **21** (4p) spaces.
+  - Each player has **24 rings** with two players, **15** with three or four.
+  - Territory victory: **31** (2p), **23** (3p), **19** (4p) spaces.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
 - **19×19 square** (full version)
   - 361 spaces.
   - **72 rings** per player.
-  - Territory victory: **181** (2p), **145** (3p), **121** (4p) spaces.
+  - Territory victory: **181** (2p), **136** (3p), **109** (4p) spaces.
   - Lines: **4+** markers in a row.
 
 - **Hexagonal** (radius 12; 13 cells per side, 25 across the middle)
   - 469 spaces.
-  - **96 rings** per player.
-  - Territory victory: **235** (2p), **188** (3p), **157** (4p) spaces.
+  - **120 rings** per player with two players, **96** with three or four.
+  - Territory victory: **235** (2p), **149** (3p), **141** (4p) spaces.
   - Lines: **4+** markers along hex directions.
 
 These parameters (size, rings per player, line length, adjacency) come from
@@ -171,8 +171,12 @@ After (or instead of) placing, you **move** a stack you control:
   - You may land on any marker (yours or an opponent's).
   - When you do, the marker is removed and the top ring of your stack
     is immediately eliminated (credited to you).
-- As you leave a space, you always leave a **marker** of your colour
-  behind.
+- As you leave a space, you leave a **marker** of your colour behind.
+- **Leaving a ring instead** (two players on 8×8 and Hex8, not with the starter
+  rules): a stack of two or more rings may leave its **top** or **bottom** ring
+  there in place of the marker. On Hex8 only a jump may do this. The ring is a
+  stack of its own for the player of its colour, and nobody can jump it again
+  in the same turn ([details](STANDARD_RULES.md#leaving-a-ring-behind)).
 
 ### 3.3 Overtaking captures and capture chains
 
@@ -367,13 +371,13 @@ When your turn ends you score **the rings you eliminated in it times the stacks
 you control**. Three rings and four stacks score 12. Without a stack you score
 nothing. You win when your points reach the target:
 
-- 8×8: **48** (2p, the default game), **30** (3p), **27** (4p).
-- Hex8: **60** (2p, the default game), **36** (3p and 4p).
-- 19×19: **120** (2p and 3p), **108** (4p).
-- Hexagonal: **336** (2p), **240** (3p), **168** (4p).
+- 8×8: **72** (2p), **30** (3p), **27** (4p).
+- Hex8: **96** (2p), **30** (3p and 4p).
+- 19×19: **192** (2p), **144** (3p), **108** (4p).
+- Hexagonal: **720** (2p), **360** (3p), **240** (4p).
 
-Some targets are provisional; [STANDARD_RULES.md](STANDARD_RULES.md) says
-what is still being tested.
+With the **starter rules** (two players, every step leaves a marker) 8×8 goes to **48** and Hex8 to **60**.
+[STANDARD_RULES.md](STANDARD_RULES.md) says how sure each target is.
 
 **Classic games** have no points. You win by eliminating a number of rings equal to
 two thirds of your starting rings plus one third of your opponents' combined
@@ -411,7 +415,7 @@ You win when you own **more than 2 / (players + 2) of the board**: more than
 the others hold (RR-CANON-R064). In spaces:
 
 - 8×8 (64 spaces): 33 (2p), 26 (3p), 22 (4p)
-- Hex8 (61 spaces): 31 (2p), 25 (3p), 21 (4p)
+- Hex8 (61 spaces): 31 (2p), 21 (3p), 17 (4p). With three or four players it has its own numbers, below the formula.
 - 19×19 (361 spaces): 181 (2p), 145 (3p), 121 (4p)
 - Hexagonal (469 spaces): 235 (2p), 188 (3p), 157 (4p)
 
@@ -540,12 +544,13 @@ When this happens:
       (placement, movement, capture, recovery slide, line or territory
       processing, or ring elimination; no-action moves and skips do not count).
 
-**With three or four players** the game also ends after a full round in which
+The game also ends after a full round in which
 nobody makes a real move, with the same tiebreakers (RR-CANON-R174). If you
 place one ring on an empty space and lose it on a marker, without forming a
 line or claiming a region, that turn counts toward this ending **only if you
 had no real move**. If you had one, the count starts again. It also starts
-again after a forced elimination. Classic games do not have this ending.
+again after a forced elimination. Classic games and the starter rules do
+not have this ending.
 
 This ensures that even in a stalemate, there is a **single, well‑defined
 winner**.

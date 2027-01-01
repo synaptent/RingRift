@@ -1,13 +1,24 @@
 import { enumerateAllCaptureMoves, enumerateSimpleMovesForPlayer } from '../../shared/engine';
 import { withRingsToLeave } from '../../shared/engine/leaveRing';
-import { positionsEqual, type GameState, type Move, type Position } from '../../shared/types/game';
+import {
+  positionsEqual,
+  type GameState,
+  type Move,
+  type Position,
+  type RulesOptions,
+} from '../../shared/types/game';
 
 /** What tells apart several moves of one stack to the same space. */
 export type MoveChoice = Pick<Move, 'direction' | 'leaves'>;
 
 /** Whether a move takes the way that is asked for, and leaves that ring, or else a marker. */
-export const goesBy = (move: Move, { direction, leaves }: MoveChoice = {}) =>
-  move.leaves === leaves &&
+export const goesBy = (
+  move: Move,
+  { direction, leaves }: MoveChoice = {},
+  rules?: RulesOptions | undefined
+) =>
+  // Where only a jump leaves a ring, a plain move leaves its marker whatever was chosen.
+  (move.leaves === leaves || (rules?.leaveRing === 'jumps' && move.type === 'move_stack')) &&
   (!direction || (!!move.direction && positionsEqual(move.direction, direction)));
 
 /** A stack can move before placement, while the turn only lists placements and a skip. */

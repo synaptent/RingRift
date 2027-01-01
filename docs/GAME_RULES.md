@@ -19,10 +19,15 @@ Choose a board and give each player the matching ring supply:
 | `square8`   |   `64` |             `24` | `4` in 2-player, `3` in 3-4 player |
 | `hex8`      |   `61` |             `24` | `4` in 2-player, `3` in 3-4 player |
 | `square19`  |  `361` |             `72` | `4`                                |
-| `hexagonal` |  `469` |             `96` | `4`                                |
+| `hexagonal` |  `469` |            `120` | `4`                                |
 
-The default game is for two players on a small board: `square8` to `48` points or
-`hex8` to `60`.
+With three or four players, `hex8` starts with `15` rings each and `hexagonal` with `96`.
+
+The default game is for two players on a small board: `square8` to `72` points or
+`hex8` to `96`. In these games a stack of two or more rings may leave its top or bottom
+ring behind instead of a marker, on `hex8` only when it jumps. With the **starter rules** it
+always leaves a marker, and the targets are `48` and `60`.
+[Details](rules/STANDARD_RULES.md#leaving-a-ring-behind).
 
 Everyone starts with an empty board and their own rings in hand.
 
@@ -189,7 +194,7 @@ Without a stack you score nothing. The first to the target wins:
 | Board       | 2-Player | 3-Player | 4-Player |
 | ----------- | -------: | -------: | -------: |
 | `square8`   |     `48` |     `30` |     `27` |
-| `hex8`      |     `60` |     `36` |     `36` |
+| `hex8`      |     `60` |     `30` |     `29` |
 | `square19`  |    `120` |    `120` |    `108` |
 | `hexagonal` |    `336` |    `240` |    `168` |
 
@@ -214,8 +219,8 @@ or 30 on the small boards, 72, 96 or 120 on `square19`, 96, 128 or 160 on
 ### Territory victory
 
 You win when you own more than 1/2 of the board with two players, 2/5 with three
-or 1/3 with four. It does not matter what the others hold. With three or
-four players, on every board except `hexagonal`, a region can be claimed only if at most one
+or 1/3 with four. Three or four players need 23 or 19 spaces on `hex8`, 136 or 109 on
+`square19` and 149 or 141 on `hexagonal`. It does not matter what the others hold. With three or four players, on every board except `hexagonal`, a region can be claimed only if at most one
 player has stacks in it.
 [Details](rules/STANDARD_RULES.md#three-and-four-players).
 
@@ -241,10 +246,10 @@ as eliminated for their owner, which rewards holding some back), then markers,
 then whichever tied player most recently completed a turn action (no-action
 bookkeeping moves and skips do not count).
 
-### Three and four players: a lost single ring
+### A lost single ring
 
 Placing one ring on an empty space and losing it on a
-marker is legal and scores, but with three or four players it is not a real move, unless the turn also forms a line
+marker is legal and scores, but it is not a real move, unless the turn also forms a line
 or claims a region.
 
 - The game also ends after a full round in which nobody makes a real move. The
@@ -252,6 +257,7 @@ or claims a region.
   had no real move.** If you had one, the count starts again.
 - Last Player Standing counts the real moves that are played, not those that are
   possible.
+- The starter rules and sudden death with two players on the small boards, and classic games, do not have this.
 
 Classic games do not have this rule. [STANDARD_RULES.md](rules/STANDARD_RULES.md#a-lost-single-ring) has the details.
 
@@ -259,7 +265,7 @@ Classic games do not have this rule. [STANDARD_RULES.md](rules/STANDARD_RULES.md
 
 RingRift is strategically interesting because the board never stays neutral.
 
-- Every move leaves a marker, so movement also builds future structure.
+- Most moves leave a marker, so movement also builds future structure.
 - Captures steal rings into stacks instead of simply deleting them.
 - Territory usually requires self-sacrifice, so "winning locally" can cost you.
 - Buried rings and recovery actions make player elimination less final than it

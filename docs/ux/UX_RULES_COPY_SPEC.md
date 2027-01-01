@@ -60,8 +60,8 @@ Semantics must always match:
 
 - _Real moves_ are placements, movements, and captures.
 - Forced elimination, recovery and automatic line/territory processing are **not** real moves for LPS.
-- With two players, and in classic games, Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
-- **With three or four players (RR-CANON-R174)** it counts the real moves that are played. A single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. The copy is in 3.3.
+- With the starter rules, and in classic games, Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
+- **In standard games (RR-CANON-R174)** it counts the real moves that are played. A single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. The copy is in 3.3.
 
 - **With three or four players (RR-CANON-R064)** more than 2/5 or 1/3 of the board wins by territory. On every board except `hexagonal` a region can also be claimed only if at most one player has stacks in it (RR-CANON-R147). Classic games keep both conditions above.
 
@@ -92,7 +92,7 @@ This section defines the canonical labels and one‑liners used by:
 **Standard game**
 
 - Label: `"Points"`
-- Text: `"Score 48 points. A turn scores the rings you took out times the stacks you control when it ends."` with the game's own target.
+- Text: `"Score 72 points. A turn scores the rings you took out times the stacks you control when it ends."` with the game's own target.
 
 **HUD label (classic)**
 
@@ -151,7 +151,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../.
 - Line 2: `"Last Player Standing requires three consecutive full rounds in which you can take a real action and no other player can."`
 - Line 3: `"If any other player regains a real move before all three rounds complete, the LPS condition resets and victory is not declared."`
 
-**Copy for RR-CANON-R174 (three or four players)**
+**Copy for RR-CANON-R174 (standard games)**
 
 - LPS one‑liner: `"Win when you make a real move on three turns in a row and nobody else makes one."`
 - Lost single ring: `"Placing one ring and losing it on a marker is not a real move, unless the turn also forms a line or claims a region."`
@@ -178,7 +178,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 Used in [`TeachingOverlay.TEACHING_CONTENT.stack_movement`](../../src/client/components/TeachingOverlay.tsx):
 
 - `"If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack. You leave a marker behind."`
-- In a practice position that [allows leaving a ring](../rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind), the last sentence changes to “A stack of two or more rings can leave its top or bottom ring instead of a marker.” Joined edges always use the marker sentence.
+- In a game that [allows leaving a ring](../rules/STANDARD_RULES.md#leaving-a-ring-behind), the last sentence changes to “A stack of two or more rings can leave its top or bottom ring instead of a marker.” Joined edges always use the marker sentence.
 
 **Turn guide – Movement**
 See section 8.

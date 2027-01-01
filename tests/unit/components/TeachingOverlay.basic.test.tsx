@@ -71,7 +71,7 @@ describe('TeachingOverlay basic rendering', () => {
     expect(lesson).toHaveTextContent(/if you placed a ring this turn, only that stack can move/i);
     expect(lesson).toHaveTextContent(/otherwise, pick one with your ring on top/i);
     expect(lesson).toHaveTextContent('You leave a marker behind.');
-    expect(lesson).not.toHaveTextContent('top or bottom ring');
+    expect(lesson).toHaveTextContent('may leave its top or bottom ring behind');
   });
 
   it('explains leaving a ring on joined sides, but not with joined corners', () => {
@@ -82,6 +82,8 @@ describe('TeachingOverlay basic rendering', () => {
     rerender(<TeachingOverlay {...card} rulesOptions={{ ...sides, territoryJoins: 'corners' }} />);
     expect(screen.getByRole('dialog')).toHaveTextContent('You leave a marker behind.');
     expect(screen.getByRole('dialog')).not.toHaveTextContent('top or bottom ring');
+    rerender(<TeachingOverlay {...card} rulesOptions={{ leaveRing: 'jumps' }} />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('Only when it jumps');
   });
 
   it('closes on Escape key', () => {

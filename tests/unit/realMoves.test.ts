@@ -364,11 +364,14 @@ describe('the count', () => {
 });
 
 describe('a new game', () => {
-  it('has the rule with two players only when it is asked for', () => {
+  it('has the rule, except in the starter rules and sudden death for two', () => {
+    expect(rulesForNewGame('hex8', 2).realMoves).toBe('played');
+    expect(rulesForNewGame('square19', 2, { claim: 'last-stack' }).realMoves).toBe('played');
+    expect(rulesForNewGame('hex8', 2, { claim: 'last-stack' }).realMoves).toBeUndefined();
     for (const players of [2, 3, 4]) {
-      const usual = rulesForNewGame('hex8', players);
+      const usual = rulesForNewGame('hex8', players, { leaveRing: false });
       expect(usual.realMoves).toBe(players > 2 ? 'played' : undefined);
-      const rules = rulesForNewGame('hex8', players, { realMoves: true });
+      const rules = rulesForNewGame('hex8', players, { leaveRing: false, realMoves: true });
       expect(rules).toEqual({ ...usual, realMoves: 'played' });
       expect(hasTrialRules('hex8', rules)).toBe(players === 2);
     }

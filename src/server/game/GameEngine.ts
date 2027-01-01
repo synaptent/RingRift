@@ -554,6 +554,8 @@ export class GameEngine {
 
         // Update scalar board fields
         existingBoard.size = incomingBoard.size;
+        if (incomingBoard.leftRings) existingBoard.leftRings = [...incomingBoard.leftRings];
+        else delete existingBoard.leftRings;
 
         // Update the gameState while preserving the board reference
         this.gameState = {

@@ -44,9 +44,9 @@ const game = (count: number): GameState =>
 
 describe('the 10x10 board', () => {
   it.each([
-    [2, 60, 51],
-    [3, 48, 41],
-    [4, 42, 34],
+    [2, 66, 51],
+    [3, 48, 38],
+    [4, 39, 31],
   ])('has the numbers for %i players', (count, points, land) => {
     const rules = rulesForNewGame('square10', count);
     expect(rules).toMatchObject({

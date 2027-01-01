@@ -137,6 +137,7 @@ def serialize_board_state(board: BoardState) -> SerializedDict:
         "markers": markers,
         "collapsedSpaces": collapsed,
         "eliminatedRings": eliminated,
+        **({"leftRings": list(board.left_rings)} if board.left_rings else {}),
     }
 
 
@@ -186,6 +187,7 @@ def deserialize_board_state(data: SerializedDict) -> BoardState:
         eliminatedRings=eliminated_rings,
         formedLines=[],
         territories={},
+        leftRings=data.get("leftRings"),
     )
 
 

@@ -1,13 +1,14 @@
 /**
- * An option of a game, `rulesOptions.leaveRing = 'either'`: when a stack of two or more moves or
- * jumps, it may leave its top or its bottom ring on the space instead of a marker.
+ * A rule of a game, `rulesOptions.leaveRing = 'either'`: when a stack of two or more moves or
+ * jumps, it may leave its top or its bottom ring on the space instead of a marker. With 'jumps' it
+ * may do so only when it jumps.
  *
  * Distance and what may be jumped go by the stack as it stood. The ring left is a stack of its own
  * for the player of its colour. If that puts another player's ring on top, the moving stack is
  * theirs and the turn's jumps end. See docs/rules/STANDARD_RULES.md.
  *
- * With joined edges a stack could go round for ever, so there a ring just left cannot be jumped
- * again in the same turn. `board.leftRings` lists those spaces until the jumps of the turn end.
+ * With `leftRings = 'safe'`, and always with joined edges, a ring just left cannot be jumped again in
+ * the same turn. `board.leftRings` lists those spaces until the jumps of the turn end.
  */
 import type { BoardState, GameState, Move, RingStack, RulesOptions } from '../types/game';
 import { calculateCapHeight } from './core';
@@ -23,7 +24,11 @@ const STEPS: ReadonlySet<Move['type']> = new Set([
 
 /** Not where territory also joins over corners: no target is decided for that. */
 export const mayLeaveRings = (state: { rulesOptions?: RulesOptions | undefined }): boolean =>
-  state.rulesOptions?.leaveRing === 'either' && !state.rulesOptions.territoryJoins;
+  !!state.rulesOptions?.leaveRing && !state.rulesOptions.territoryJoins;
+
+/** The action engine calls a move `MOVE_STACK`. */
+const isPlainMove = ({ type }: { type?: string | undefined }): boolean =>
+  type === 'move_stack' || type === 'MOVE_STACK';
 
 /** What a stack can leave instead of a marker. With rings of one colour both ends are the same. */
 export function ringsToLeave({ rings }: Pick<RingStack, 'rings'>): LeftRing[] {
@@ -32,10 +37,15 @@ export function ringsToLeave({ rings }: Pick<RingStack, 'rings'>): LeftRing[] {
 }
 
 type StepState = Pick<GameState, 'board' | 'rulesOptions'>;
-type Step = Pick<Move, 'from'> & { leaves?: LeftRing | null | undefined };
+type Step = Pick<Move, 'from'> & {
+  /** Needed to tell a move from a jump, which matters with 'jumps'. */
+  type?: string | undefined;
+  leaves?: LeftRing | null | undefined;
+};
 
 function choicesFor(state: StepState, move: Step): LeftRing[] {
   if (!mayLeaveRings(state) || !move.from) return [];
+  if (state.rulesOptions?.leaveRing === 'jumps' && isPlainMove(move)) return [];
   const { stacks, type } = state.board;
   const stack = stacks.get(storedKey(stacks, move.from, type));
   return stack ? ringsToLeave(stack) : [];
@@ -59,6 +69,14 @@ export function leavesLegally(state: GameState, move: Move): boolean {
   return move.leaves == null || (STEPS.has(move.type) && stepLeavesLegally(state, move));
 }
 
+/** Of moves that differ only in what stays: the one that leaves that ring, or else the one with a marker. */
+export function moveLeaving(moves: readonly Move[], leaves?: LeftRing | null): Move | undefined {
+  const ring = leaves ?? undefined;
+  return (
+    moves.find((m) => (m.leaves ?? undefined) === ring) ?? moves.find((m) => !m.leaves) ?? moves[0]
+  );
+}
+
 /** Also used by the action engine, whose steps use different type names. */
 export function stepLeavesLegally(state: StepState, step: Step): boolean {
   return step.leaves == null || choicesFor(state, step).includes(step.leaves);
@@ -72,9 +90,15 @@ export function splitForStep(state: StepState, stack: RingStack, step: Step) {
 }
 
 /** Puts the ring that stays on the board. */
-export function keepRing(board: BoardState, key: string, stays: RingStack): void {
+export function keepRing(
+  board: BoardState,
+  key: string,
+  stays: RingStack,
+  rules: RulesOptions | undefined
+): void {
   board.stacks.set(key, stays);
-  if (board.edges) board.leftRings = [...(board.leftRings ?? []), key];
+  if (board.edges || rules?.leftRings === 'safe')
+    board.leftRings = [...(board.leftRings ?? []), key];
 }
 
 /** Once the jumps of a turn are over, its rings are like all others. */

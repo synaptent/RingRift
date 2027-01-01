@@ -1035,6 +1035,7 @@ export class GameSession {
     let placementCount: number | undefined;
     let placedOnStack: boolean | undefined;
     let captureTarget: Position | undefined;
+    let leaves: unknown;
 
     if (typeof moveData.position === 'string') {
       try {
@@ -1052,6 +1053,7 @@ export class GameSession {
           typeof parsedObj.placedOnStack === 'boolean' ? parsedObj.placedOnStack : undefined;
         // Extract capture-specific fields for capture moves
         captureTarget = parsedObj.captureTarget as Position | undefined;
+        leaves = parsedObj.leaves;
       } catch (err) {
         logger.warn('Failed to parse move.position payload', {
           gameId: this.gameId,
@@ -1068,6 +1070,7 @@ export class GameSession {
             placementCount?: number;
             placedOnStack?: boolean;
             captureTarget?: Position;
+            leaves?: unknown;
           }
         | Position;
       if ('from' in parsed || 'to' in parsed) {
@@ -1077,18 +1080,23 @@ export class GameSession {
           placementCount?: number;
           placedOnStack?: boolean;
           captureTarget?: Position;
+          leaves?: unknown;
         };
         from = posObj.from;
         to = (posObj.to as Position | undefined) ?? (posObj as unknown as Position | undefined);
         placementCount = posObj.placementCount;
         placedOnStack = posObj.placedOnStack;
         captureTarget = posObj.captureTarget;
+        leaves = posObj.leaves;
       } else {
         to = parsed as Position;
       }
     }
 
     if (!to) throw new Error('Move destination is required');
+    if (leaves != null && leaves !== 'top' && leaves !== 'bottom') {
+      throw new Error('Invalid move position payload');
+    }
 
     const engineMove = {
       player: player.playerNumber,
@@ -1098,6 +1106,7 @@ export class GameSession {
       placementCount,
       placedOnStack,
       captureTarget,
+      ...(leaves && { leaves }),
       thinkTime: 0,
     } as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>;
 

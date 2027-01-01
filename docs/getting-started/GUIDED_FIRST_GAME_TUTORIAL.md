@@ -5,11 +5,12 @@ This tutorial walks you through five basic steps in RingRift, teaching core mech
 ## Prerequisites
 
 [Open the sandbox](https://ringrift.ai/sandbox) and choose an empty **8×8 square
-board** with **2 players**. Use the standard rules with ordinary edges. You
+board** with **2 players**. Choose the **Starter** rules with ordinary edges. You
 can play both sides to set up the examples below.
 
 Each player starts with **24 rings**. Reach **48 points** to win. You can
-also win by territory or by being the last player able to play. See the
+also win by territory or by being the last player able to play. The standard game goes to
+72 points, and a stack may leave a ring behind instead of a marker. See the
 [targets for other boards and rules](../rules/STANDARD_RULES.md).
 
 ---

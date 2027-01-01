@@ -42,8 +42,9 @@ describe('practice games with the standard rules', () => {
     expect(game.players.map((p) => p.ringsInHand)).toEqual([24, 24]);
     expect(game.rulesOptions).toMatchObject({
       scoring: 'multiplier',
-      pointsTarget: 48,
+      pointsTarget: 72,
       territoryClaim: 'keep-a-stack',
+      leaveRing: 'either',
     });
   });
 
@@ -61,16 +62,16 @@ describe('practice games with the standard rules', () => {
       lastHeartbeatAt: null,
       isSpectator: false,
     });
-    expect(hud.victoryProgress?.points).toEqual({ threshold: 48 });
+    expect(hud.victoryProgress?.points).toEqual({ threshold: 72 });
     render(
       <AccessibilityProvider>
-        <PlayerPanel player={hud.players[0]} ringGoal={24} pointsGoal={48} territoryGoal={33} />
-        <WaysToWin ringGoal={24} pointsGoal={48} territoryGoal={33} />
+        <PlayerPanel player={hud.players[0]} ringGoal={24} pointsGoal={72} territoryGoal={33} />
+        <WaysToWin ringGoal={24} pointsGoal={72} territoryGoal={33} />
       </AccessibilityProvider>
     );
-    expect(screen.getByTestId('player-panel-1')).toHaveTextContent('Points12 of 48');
+    expect(screen.getByTestId('player-panel-1')).toHaveTextContent('Points12 of 72');
     expect(screen.queryByText('Rings out')).toBeNull();
-    expect(screen.getByText(/^Score 48 points\./)).toBeInTheDocument();
+    expect(screen.getByText(/^Score 72 points\./)).toBeInTheDocument();
   });
 
   it('name points as the reason for a win', () => {
@@ -82,15 +83,15 @@ describe('practice games with the standard rules', () => {
         finalScore: { ringsEliminated: score, territorySpaces: score, ringsRemaining: score },
       },
       players: [1, 2].map((playerNumber) => ({ playerNumber, username: `Player ${playerNumber}` })),
-      gameState: withPoints([50, 9]),
+      gameState: withPoints([75, 9]),
     });
-    expect(text.reason).toBe('Player 1 scored 50 points. The first to 48 wins.');
+    expect(text.reason).toBe('Player 1 scored 75 points. The first to 72 wins.');
     expect(text.decidedBy).toBe('points');
   });
 
   it('show points in the final table', () => {
     const score = { 1: 8, 2: 3 };
-    const game: GameState = { ...withPoints([50, 9]), gameStatus: 'completed', winner: 1 };
+    const game: GameState = { ...withPoints([75, 9]), gameStatus: 'completed', winner: 1 };
     const model = toVictoryViewModel(
       {
         reason: 'ring_elimination',
@@ -106,8 +107,8 @@ describe('practice games with the standard rules', () => {
       </AccessibilityProvider>
     );
     const table = screen.getByRole('table', { name: 'Final scores' });
-    expect(table).toHaveTextContent('Points48 wins');
-    expect(table).toHaveTextContent('Player 1 (winner)508');
+    expect(table).toHaveTextContent('Points72 wins');
+    expect(table).toHaveTextContent('Player 1 (winner)758');
     expect(table).not.toHaveTextContent('Rings out');
   });
 
@@ -117,9 +118,24 @@ describe('practice games with the standard rules', () => {
       <RulesPicker boardType={boardType} numPlayers={2} value={value} onChange={onChange} />
     );
     const { rerender } = render(picker());
+    expect(screen.getByText(/72 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/moves or jumps, it may leave its top or/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot be jumped again in the same turn/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(/^Starter/));
+    expect(onChange).toHaveBeenLastCalledWith({ leaveRing: false });
+    rerender(picker({ leaveRing: false }));
+    expect(screen.getByLabelText(/^Starter/)).toBeChecked();
     expect(screen.getByText(/48 points win/)).toBeInTheDocument();
+    expect(screen.queryByText(/may leave its top or/)).toBeNull();
+    expect(screen.queryByText(/real move/)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/^Standard/));
+    expect(onChange).toHaveBeenLastCalledWith({});
     fireEvent.click(screen.getByLabelText(/^Sudden death/));
     expect(onChange).toHaveBeenLastCalledWith({ claim: 'last-stack' });
+    rerender(picker({ claim: 'last-stack' }));
+    expect(screen.getByText(/48 points win/)).toBeInTheDocument();
+    expect(screen.queryByText(/may leave its top or/)).toBeNull();
+    rerender(picker());
     fireEvent.click(screen.getByLabelText(/^Joined sidesLeft/));
     expect(onChange).toHaveBeenLastCalledWith({ edges: 'sides' });
     fireEvent.click(screen.getByLabelText(/^Classic/));
@@ -130,15 +146,23 @@ describe('practice games with the standard rules', () => {
     expect(screen.getByText(/A full round without a real move ends/)).toBeInTheDocument();
     expect(rulesName('square8', 2, { edges: 'sides' })).toBe('joined edges');
     expect(rulesName('square8', 2, { edges: 'sides', leaveRing: false })).toBe(
-      'joined edges, stacks leave only markers'
+      'starter rules, joined edges'
     );
     fireEvent.click(screen.getByLabelText(/^Sudden death/));
     expect(onChange).toHaveBeenLastCalledWith({ edges: 'sides', claim: 'last-stack' });
     rerender(picker({ classic: true }));
     expect(screen.queryByText(/points win/)).toBeNull();
     expect(screen.queryByText('Board edges')).toBeNull();
+    rerender(picker({ edges: 'corners' }));
+    expect(screen.queryByLabelText(/^Starter/)).toBeNull();
+    rerender(picker(undefined, 'square19'));
+    expect(screen.getByText(/192 points win/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Starter/)).toBeNull();
+    rerender(picker({ leaveRing: false }, 'square19'));
+    expect(screen.getByLabelText(/^Standard/)).toBeChecked();
     rerender(picker(undefined, 'hex8'));
-    expect(screen.getByText(/60 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/96 points win/)).toBeInTheDocument();
+    expect(screen.getByText(/rings jumps, it may leave its top or/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Sudden death/)).toBeInTheDocument();
     expect(screen.queryByText('Board edges')).toBeNull();
   });
@@ -162,12 +186,12 @@ describe('practice games with the standard rules', () => {
     rerender(picker(4, 'square8'));
     says(/27 points win/);
     rerender(picker(4, 'hex8'));
-    says('Each player has 18 rings.');
-    says(/36 points win/);
-    says('21 spaces win, whatever the others hold.');
+    says('Each player has 15 rings.');
+    says(/30 points win/);
+    says('19 spaces win, whatever the others hold.');
     expect(rulesName('hex8', 4)).toBeNull();
     for (const [players, value] of [
-      [2, undefined],
+      [2, { leaveRing: false }],
       [3, { classic: true }],
     ] as const) {
       rerender(picker(players, 'square8', value));
@@ -218,21 +242,23 @@ describe('practice games with the standard rules', () => {
       expect(box()).toBeNull();
       rerender(picker(2, { classic: true }));
       expect(box()).toBeNull();
-      rerender(picker(2));
+      rerender(picker(2, { leaveRing: false }));
       fireEvent.click(screen.getByLabelText('A lost single ring is no real move'));
-      expect(onChange).toHaveBeenLastCalledWith({ realMoves: true });
-      rerender(picker(2, { realMoves: true }));
+      expect(onChange).toHaveBeenLastCalledWith({ leaveRing: false, realMoves: true });
+      rerender(picker(2, { leaveRing: false, realMoves: true }));
       expect(screen.getByText(/A full round without a real move ends/)).toBeInTheDocument();
-      expect(rulesName('square8', 2, { realMoves: true })).toBe('real moves only');
-      fireEvent.click(screen.getByLabelText('A stack may leave a ring behind'));
-      expect(onChange).toHaveBeenLastCalledWith({ realMoves: true, leaveRing: true });
-      rerender(picker(2, { leaveRing: true }));
-      expect(screen.getByText(/may leave its top or its bottom ring/)).toBeInTheDocument();
-      expect(rulesName('square8', 2, { leaveRing: true })).toBe('stacks may leave a ring');
+      expect(rulesName('square8', 2, { leaveRing: false, realMoves: true })).toBe(
+        'starter rules, real moves only'
+      );
+      rerender(picker(2));
+      expect(box()).toBeChecked();
+      expect(rulesName('square8', 2, { realMoves: false })).toBe('a lost ring is a real move');
+      expect(rulesName('square8', 2, { leaveRing: true })).toBeNull();
+      expect(rulesName('square8', 2, { leaveRing: true, claim: 'last-stack' })).toBe(
+        'sudden death, stacks may leave a ring'
+      );
       // It exists for two players only.
       expect(rulesName('square8', 3, { leaveRing: true })).toBeNull();
-      rerender(picker(3));
-      expect(screen.queryByLabelText('A stack may leave a ring behind')).toBeNull();
     } finally {
       delete getClientEnv().VITE_TRIAL_RULES;
     }
@@ -267,6 +293,7 @@ describe('joined edges stay on the practice board', () => {
       return opponents.localAfterMove('any') === 0;
     };
     expect(localOnly(rulesForNewGame('square8', 2))).toBe(false);
+    expect(localOnly(rulesForNewGame('square8', 2, { leaveRing: false }))).toBe(false);
     expect(localOnly(rulesForNewGame('square8', 2, { edges: 'corners' }))).toBe(true);
     expect(localOnly({ boardEdges: 'joined' })).toBe(true);
     expect(localOnly({ claimStacks: 'one-player' })).toBe(true);

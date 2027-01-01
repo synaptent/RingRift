@@ -7,13 +7,18 @@ import { CreateGameSchema, unavailableAIType } from '../../shared/validation/sch
 import { config } from '../config';
 import { readGameSnapshot } from './replayMetadata';
 
-/** The later settings that a new online game gets: only three and four players have them. */
+/** The later settings that a new online game gets. */
 function standardLaterRules(boardType: BoardType, numPlayers: number): RulesOptions {
-  const { landTarget, claimStacks, realMoves } = rulesForNewGame(boardType, numPlayers);
+  const { landTarget, claimStacks, realMoves, leaveRing, leftRings } = rulesForNewGame(
+    boardType,
+    numPlayers
+  );
   return {
     ...(landTarget && { landTarget }),
     ...(claimStacks && { claimStacks }),
     ...(realMoves && { realMoves }),
+    ...(leaveRing && { leaveRing }),
+    ...(leftRings && { leftRings }),
   };
 }
 
@@ -66,6 +71,7 @@ export function rematchSetup(
     scoring,
     pointsTarget,
     territoryClaim,
+    landSpaces,
     ...laterRules
   } = CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
   // A game from before these settings has none of them and stays as it was. Any other set than the
@@ -91,6 +97,7 @@ export function rematchSetup(
     ...(pointsTarget !== undefined && { pointsTarget }),
     ...(territoryClaim && { territoryClaim }),
     ...laterRules,
+    ...(laterRules.landTarget && landSpaces !== undefined && { landSpaces }),
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {

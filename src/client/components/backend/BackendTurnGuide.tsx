@@ -14,6 +14,7 @@ import type { DecisionAutoResolvedMeta } from '../../../shared/types/websocket';
 import type { HUDViewModel } from '../../adapters/gameViewModels';
 import type { NO_ACTION_MOVE_TYPES } from '../../hooks/useAutoAdvancePhases';
 import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
+import type { RingToLeave } from '../../hooks/useRingToLeave';
 import { preventRepeatedChoice, useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
 import { revealBesideBoard } from '../../hooks/useLineRewardVisibility';
@@ -29,6 +30,7 @@ import {
   describeClaimCost,
   describeLandings,
   describeLastTurn,
+  describeLeaving,
   getTurnGuide,
   whyClaimable,
   type OptionalStep,
@@ -62,6 +64,8 @@ export interface BackendTurnGuideProps {
   landings: readonly Position[];
   showValidTargets?: boolean;
   placement: PendingRingPlacement | null;
+  /** What the chosen stack will leave on its space, when it has a choice. */
+  ringToLeave?: RingToLeave | undefined;
   onPlacementCount: (count: number) => void;
   onCancelPlacement: () => void;
   /** Rings have to be given up, and the board already shows which stacks can pay. */
@@ -139,6 +143,7 @@ export function BackendTurnGuide({
   landings,
   showValidTargets = true,
   placement,
+  ringToLeave,
   onPlacementCount,
   onCancelPlacement,
   mustPay,
@@ -309,6 +314,21 @@ export function BackendTurnGuide({
           (move) =>
             move.type === 'place_ring' && positionToString(move.to) === positionToString(selected)
         ),
+      leaving:
+        canAct && ringToLeave && !isSendingMove
+          ? describeLeaving(
+              ringToLeave,
+              currentPlayer,
+              nameOf,
+              phase === 'ring_placement' &&
+                (!!placement ||
+                  validMoves.some(
+                    (move) =>
+                      move.type === 'place_ring' &&
+                      positionToString(move.to) === positionToString(ringToLeave.position)
+                  ))
+            )
+          : undefined,
       isSending: isSendingMove,
       mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
       ...describeJumps(gameState, validMoves, choice),

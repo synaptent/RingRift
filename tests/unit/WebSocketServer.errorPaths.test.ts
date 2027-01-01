@@ -1244,6 +1244,24 @@ describe('WebSocket Server - Error Paths', () => {
       });
     });
 
+    it.each([
+      ['square8', undefined],
+      ['square8', { leaveRing: false }],
+      ['hex8', undefined],
+      ['hex8', { leaveRing: false }],
+    ] as const)('repeats a %s game for two with the rules %j', async (board, choice) => {
+      const rulesOptions = rulesForNewGame(board, 2, choice);
+      const create = await acceptFrom({ rulesOptions }, 2, false, null, people(2), board);
+      expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+    });
+
+    it('keeps the land target of a hex8 game from before its own number of spaces', async () => {
+      const { landSpaces: _, ...now } = rulesForNewGame('hex8', 3);
+      const rulesOptions = { ...now, ringsPerPlayer: 18, pointsTarget: 36 };
+      const create = await acceptFrom({ rulesOptions }, 3, false, null, people(3), 'hex8');
+      expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+    });
+
     it('keeps a points game of three players from before the land target', async () => {
       const rulesOptions = {
         scoring: 'multiplier',
@@ -1266,7 +1284,8 @@ describe('WebSocket Server - Error Paths', () => {
       [3, { leaveRing: 'either' }],
       [4, { territoryRules: 'land-target' }],
     ])('refuses practice rules with %i players: %j', async (players, practice) => {
-      const rulesOptions = { ...rulesForNewGame('square8', players), ...practice };
+      const starter = rulesForNewGame('square8', players, { leaveRing: false });
+      const rulesOptions = { ...starter, ...practice };
       const create = await acceptFrom({ rulesOptions }, players, false, null, people(players));
       expect(create).not.toHaveBeenCalled();
     });

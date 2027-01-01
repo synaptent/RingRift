@@ -702,6 +702,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     confirmPendingRingPlacement,
     clearPendingRingPlacement,
     choosePlacementCount,
+    ringToLeave,
   } = boardHandlers;
 
   // A different stack or ring count changes legal landings within the same turn.
@@ -728,7 +729,9 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     ringsAdded: pendingRingPlacement?.currentCount,
     landings: validTargets,
     validMoves,
-    play: (to) => gameState && handleBackendCellClick(to, gameState.board),
+    ringToLeave,
+    play: (to, leaving) =>
+      gameState && handleBackendCellClick(to, gameState.board, leaving ?? ringToLeave.now()),
   });
   const controls = boardDialogs.controls(setShowBoardControls, showValidTargets);
 
@@ -1389,6 +1392,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
                 }
                 onCellClick={unlessHeld(boardDialogs.press)}
                 stackDrag={stackDrag}
+                ringToLeave={holdsPresses ? undefined : ringToLeave.shown}
                 onCellDoubleClick={unlessHeld((pos) => handleBackendCellDoubleClick(pos, board))}
                 onCellContextMenu={unlessHeld((pos) => handleBackendCellContextMenu(pos, board))}
                 onCellLongPress={unlessHeld((pos) => handleBackendCellContextMenu(pos, board))}
@@ -1435,6 +1439,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               landings={validTargets}
               showValidTargets={showValidTargets}
               placement={pendingRingPlacement}
+              ringToLeave={ringToLeave.shown}
               onPlacementCount={choosePlacementCount}
               onCancelPlacement={clearPendingRingPlacement}
               mustPay={!pendingChoice && decisionHighlights?.choiceKind === 'ring_elimination'}

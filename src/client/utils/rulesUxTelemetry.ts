@@ -418,23 +418,24 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'onboarding.victory.territory',
       title: 'Territory Control',
       // UX_RULES_COPY_SPEC.md §3.2 – TeachingOverlay victory topic – territory
-      body: 'Own more than your share of the board and more territory than all your opponents combined. Complete lines of markers or claim enclosed regions to gain permanent territory.',
+      body: 'Own enough of the board: more than half with two players, less with three or four. Complete lines of markers or claim enclosed regions to gain permanent territory.',
     },
     {
       id: 'onboarding.victory.lps',
       title: 'Last Player Standing',
       // UX_RULES_COPY_SPEC.md §3.3 – TeachingOverlay victory topic – stalemate / LPS
-      body: 'Last Player Standing happens when, for THREE consecutive complete rounds, you are the only player who can still make real moves (placements, movements, or captures). What counts is that you can act and nobody else can, not whether you do. Forced eliminations and automatic territory processing do not count as real actions for LPS.',
+      body: 'Last Player Standing happens when, for THREE consecutive complete rounds, you are the only player who makes real moves (placements, movements, or captures). Placing one ring and losing it on a marker is not a real move. In the starter game for two, it is enough that you can act and nobody else can. Forced eliminations and automatic territory processing do not count as real actions for LPS.',
     },
   ],
 };
 
-export function describeStackMovement(canLeaveRing: boolean): string {
+export function describeStackMovement(leaveRing?: 'either' | 'jumps'): string {
   const movement =
     'If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack.';
-  return canLeaveRing
-    ? `${movement} A stack of two or more rings can leave its top or bottom ring instead of a marker.`
-    : `${movement} You leave a marker behind.`;
+  if (!leaveRing) return `${movement} You leave a marker behind.`;
+  return leaveRing === 'jumps'
+    ? `${movement} You leave a marker behind. Only when it jumps can a stack of two or more rings leave its top or bottom ring instead.`
+    : `${movement} A stack of two or more rings can leave its top or bottom ring instead of a marker.`;
 }
 
 /**
@@ -451,7 +452,7 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   stack_movement: {
     topicId: 'stack_movement',
     heading: 'Moving a stack',
-    body: describeStackMovement(false),
+    body: describeStackMovement(),
   },
   capturing: {
     topicId: 'capturing',
@@ -496,6 +497,6 @@ export const TEACHING_TOPICS_COPY: Record<string, TeachingTopicCopy> = {
   victory_stalemate: {
     topicId: 'victory_stalemate',
     heading: 'Winning as the last one moving',
-    body: 'If you are the only player who can place, move or jump for three full rounds in a row, you win. With three or four players it goes by who really does.',
+    body: 'If you are the only player who can place, move or jump for three full rounds in a row, you win. In most games it goes by who really does.',
   },
 };

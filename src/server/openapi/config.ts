@@ -607,6 +607,12 @@ Rate limit headers are included in responses:
                   description:
                     'What a territory claim may cost. keep-a-stack is the standard, last-stack is "sudden death".',
                 },
+                leaveRing: {
+                  type: 'boolean',
+                  enum: [false],
+                  description:
+                    'false gives the starter rules on a board where a stack may leave a ring behind: stacks leave only markers.',
+                },
               },
             },
             seed: {

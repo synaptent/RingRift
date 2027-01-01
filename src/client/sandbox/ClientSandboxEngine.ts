@@ -2839,7 +2839,10 @@ export class ClientSandboxEngine {
       if (m.player !== currentPlayer) return false;
       if (m.type !== 'continue_capture_segment') return false;
       if (!m.to) return false;
-      return positionToString(m.to as Position) === targetKey && goesBy(m, way);
+      return (
+        positionToString(m.to as Position) === targetKey &&
+        goesBy(m, way, this.gameState.rulesOptions)
+      );
     });
 
     if (matching.length === 0) {
@@ -2875,7 +2878,7 @@ export class ClientSandboxEngine {
             m.type === 'overtaking_capture' &&
             m.to &&
             positionToString(m.to as Position) === key &&
-            goesBy(m, way)
+            goesBy(m, way, this.gameState.rulesOptions)
         );
 
         if (captureMoves.length > 0) {
@@ -2918,7 +2921,7 @@ export class ClientSandboxEngine {
         positionToString(m.from) === this._selectedStackKey &&
         m.to &&
         positionToString(m.to) === key &&
-        goesBy(m, way)
+        goesBy(m, way, this.gameState.rulesOptions)
     );
 
     if (matchingMoves.length === 0) {

@@ -710,7 +710,7 @@ export function mutateCapture(
   // 2. Place marker at origin, unless a ring stays there
   const split = splitForStep(state, standing, action);
   const attacker = split ? split.goes : standing;
-  if (split) keepRing(newState.board, fromKey, split.stays);
+  if (split) keepRing(newState.board, fromKey, split.stays, state.rulesOptions);
   else
     newState.board.markers.set(positionToString(action.from), {
       player: action.playerId,

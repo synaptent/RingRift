@@ -162,8 +162,8 @@ export function usesLandTarget({
  * This dual-condition rule makes territory victory more achievable in
  * multiplayer games while maintaining balance through the dominance check.
  *
- * With `landTarget: 'alone'` it is the land target of RR-CANON-R064, more than
- * 2 / (players + 2) of the board, and condition 2 does not apply.
+ * With `landTarget: 'alone'` it is the land target of RR-CANON-R064: `landSpaces`, or
+ * else more than 2 / (players + 2) of the board. Condition 2 does not apply.
  *
  * @param totalSpaces - Total number of spaces on the board
  * @param numPlayers - Number of players in the game
@@ -175,7 +175,9 @@ export function computeTerritoryVictoryMinimum(
   numPlayers: number,
   rulesOptions?: RulesOptions
 ): number {
-  if (usesLandTarget({ rulesOptions })) return Math.floor((2 * totalSpaces) / (numPlayers + 2)) + 1;
+  if (usesLandTarget({ rulesOptions })) {
+    return rulesOptions?.landSpaces ?? Math.floor((2 * totalSpaces) / (numPlayers + 2)) + 1;
+  }
   return Math.floor(totalSpaces / numPlayers) + 1;
 }
 

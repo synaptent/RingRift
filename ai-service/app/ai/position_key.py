@@ -38,4 +38,4 @@ def board_contents(board: BoardState | MutableGameState) -> tuple:
     )
     raw_collapsed = board.collapsed_spaces
     collapsed = frozenset(raw_collapsed.items()) if raw_collapsed else _EMPTY_FROZENSET
-    return stacks, markers, collapsed
+    return stacks, markers, collapsed, frozenset(board.left_rings or ())

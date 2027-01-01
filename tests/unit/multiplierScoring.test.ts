@@ -353,27 +353,27 @@ describe('the rules of a new game', () => {
     );
     expect(Object.fromEntries(boards.map((board, i) => [board, table[i]]))).toEqual({
       square8: [
-        [24, 48],
+        [24, 72],
         [24, 30],
         [24, 27],
       ],
       square19: [
-        [72, 120],
-        [72, 120],
+        [72, 192],
+        [72, 144],
         [72, 108],
       ],
       hex8: [
-        [24, 60],
-        [18, 36],
-        [18, 36],
+        [24, 96],
+        [15, 30],
+        [15, 30],
       ],
       hexagonal: [
-        [96, 336],
+        [120, 720],
+        [96, 360],
         [96, 240],
-        [96, 168],
       ],
     });
-    expect(rulesForNewGame('square8', 2)).toEqual({
+    expect(rulesForNewGame('square8', 2, { leaveRing: false })).toEqual({
       swapRuleEnabled: false,
       ringsPerPlayer: 24,
       scoring: 'multiplier',

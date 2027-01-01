@@ -267,6 +267,8 @@ export interface RulesOptions {
   territoryClaim?: 'keep-a-stack';
   /** 'alone' (RR-CANON-R064, new games of three and four): more than 2 / (players + 2) of the board wins alone. */
   landTarget?: 'alone';
+  /** With the land target: the spaces that win, on a board where test games chose another number. */
+  landSpaces?: number;
   /**
    * 'one-player' (RR-CANON-R147, new games of three and four except on hexagonal): only a region with at
    * most one player's stacks can be claimed.
@@ -280,10 +282,15 @@ export interface RulesOptions {
    */
   realMoves?: 'played';
   /**
-   * 'either' (new games on joined sides): a stack of two or more that moves or jumps may leave its top or its
-   * bottom ring behind instead of a marker (`Move.leaves`). See engine/leaveRing.ts.
+   * 'either': a stack of two or more that moves or jumps may leave its top or its bottom ring behind
+   * instead of a marker (`Move.leaves`). 'jumps': only when it jumps. See engine/leaveRing.ts.
    */
-  leaveRing?: 'either';
+  leaveRing?: 'either' | 'jumps';
+  /**
+   * 'safe': a ring just left cannot be jumped again in the same turn. Always so with joined edges;
+   * games from before January 2027 lack it on normal edges.
+   */
+  leftRings?: 'safe';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
   boardEdges?: 'joined';
   /** With joined edges: territory also connects over corners, not only over sides. */
@@ -310,7 +317,7 @@ export interface CreateGameRequest {
    */
   rulesOptions?: RulesOptions | undefined;
   /** Which of the offered rules, when not the board's standard rules. */
-  rulesChoice?: Pick<RulesChoice, 'classic' | 'claim'> | undefined;
+  rulesChoice?: Pick<RulesChoice, 'classic' | 'claim' | 'leaveRing'> | undefined;
   /** Optional RNG seed for deterministic games; auto-generated if not provided */
   seed?: number | undefined;
   /**
@@ -869,7 +876,7 @@ export interface BoardState {
   edges?: 'joined';
   /** Territory connects over corners too (`rulesOptions.territoryJoins`). */
   territoryJoins?: 'corners';
-  /** With joined edges: spaces where this turn's stack left a ring, while it may still jump. */
+  /** Spaces where this turn's stack left a ring that it cannot jump, while it may still jump. */
   leftRings?: string[];
 }
 

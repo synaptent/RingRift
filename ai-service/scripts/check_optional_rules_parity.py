@@ -218,7 +218,8 @@ def main() -> int:
     parser.add_argument("--claim-stacks", action="store_true", help="claimStacks in every game")
     parser.add_argument("--old-land-rules", action="store_true", help="territoryRules, the older name for both")
     parser.add_argument("--real-moves", action="store_true", help="realMoves in every game")
-    parser.add_argument("--leave-ring", action="store_true", help="leaveRing in every game")
+    parser.add_argument("--leave-ring", choices=("either", "jumps"), nargs="?", const="either", help="leaveRing in every game")
+    parser.add_argument("--safe", action="store_true", help="with --leave-ring: leftRings too")
     parser.add_argument("--drop", help="control: leave this option out in Python only")
     parser.add_argument("--repo", type=Path, default=REPO, help="another checkout to take the TypeScript engine from")
     parser.add_argument("--save", type=Path, help="write the games for a test")
@@ -232,7 +233,9 @@ def main() -> int:
     if args.real_moves:
         extra["realMoves"] = "played"
     if args.leave_ring:
-        extra["leaveRing"] = "either"
+        extra["leaveRing"] = args.leave_ring
+        if args.safe:
+            extra["leftRings"] = "safe"
     wanted = list(plans(args.games, args.seed, args.departures, args.only, args.standard, extra))
     count: Counter[str] = Counter()
     ended: Counter[str] = Counter()

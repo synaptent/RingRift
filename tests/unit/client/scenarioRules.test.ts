@@ -26,7 +26,6 @@ describe('rematchChoice', () => {
   });
 
   it.each<[number, RulesChoice]>([
-    [2, { leaveRing: true, realMoves: true }],
     [3, { claimStacks: true }],
     [3, { claimStacks: false }],
   ])('retains only explicitly selected trials for %i seats', (seats, choice) => {
@@ -35,14 +34,30 @@ describe('rematchChoice', () => {
     expect(rematchChoice(game)).toEqual({});
   });
 
+  it.each(['square8', 'hex8'] as const)('plays the starter rules on %s again', (boardType) => {
+    const starter = rulesForNewGame(boardType, 2, { leaveRing: false });
+    const players = [1, 2];
+    const again = rematchChoice({ boardType, players, rulesOptions: starter });
+    expect(again).toEqual({ leaveRing: false });
+    expect(rulesForNewGame(boardType, 2, again)).toEqual(starter);
+    const usual = rulesForNewGame(boardType, 2);
+    expect(rematchChoice({ boardType, players, rulesOptions: usual }, again)).toEqual({});
+    // Sudden death leaves only markers too, and stays sudden death.
+    const sudden = rulesForNewGame(boardType, 2, { claim: 'last-stack' });
+    expect(rematchChoice({ boardType, players, rulesOptions: sudden })).toEqual({
+      claim: 'last-stack',
+    });
+  });
+
   it('plays joined sides from before leaving rings again by the rules of a new game', () => {
     const before = { leaveRing: false, realMoves: false };
     const game = { rulesOptions: rulesForNewGame('square8', 2, { edges: 'sides', ...before }) };
     expect(game.rulesOptions).toMatchObject({ pointsTarget: 40 });
     const next = rulesForNewGame('square8', 2, rematchChoice(game));
     expect(next).toMatchObject({ pointsTarget: 54, leaveRing: 'either', realMoves: 'played' });
-    // Only who switched the rules off in the setup keeps them off.
-    expect(rulesForNewGame('square8', 2, rematchChoice(game, before))).toEqual(game.rulesOptions);
+    // With the board known, its stacks still leave only markers.
+    const again = rematchChoice({ ...game, boardType: 'square8', players: [1, 2] }, before);
+    expect(rulesForNewGame('square8', 2, again)).toEqual(game.rulesOptions);
   });
 
   it('drops a trial that the game did not have', () => {
