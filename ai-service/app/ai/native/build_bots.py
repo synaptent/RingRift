@@ -10,7 +10,8 @@ The sources in bots/ come from the rule studies of December 2026, as they were
 in the matches that ranked them: rules.h (their own turn engine), tree.cpp (a
 tree search with a fitted judgement, weights/) and styles.cpp (six styles of
 play, set by hand). style_turn.cpp gives the styles the same way of being called.
-New since: clock.h, a limit on the clock, after which both answer with the best turn they have.
+New since: clock.h, a limit on the clock, after which both answer with the best turn they have;
+and stacks that leave a ring behind (rulesOptions.leaveRing), 1 January 2027.
 """
 
 from __future__ import annotations

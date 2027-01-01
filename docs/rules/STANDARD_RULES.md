@@ -69,20 +69,20 @@ the server writes the options; single options from a client are refused.
 
 ## Where the rules work
 
-| Part                                 | Standard                                            | Starter, sudden death | Classic | Joined edges |
-| ------------------------------------ | --------------------------------------------------- | --------------------- | ------- | ------------ |
-| Practice board and shared engine     | yes                                                 | yes                   | yes     | yes          |
-| Online games, rematches, saved games | yes                                                 | yes                   | yes     | no           |
-| Text notation                        | yes                                                 | yes                   | yes     | no           |
-| Python rules and AI service          | yes, but slow where a stack may leave a ring (note) | yes                   | yes     | no           |
-| Self-play with mixed opponents       | yes, with `--rules`                                 | yes, with `--rules`   | yes     | no           |
-| Other self-play, published levels    | no                                                  | no                    | yes     | no           |
-| Training of networks                 | no                                                  | no                    | yes     | no           |
+| Part                                 | Standard                                        | Starter, sudden death | Classic | Joined edges |
+| ------------------------------------ | ----------------------------------------------- | --------------------- | ------- | ------------ |
+| Practice board and shared engine     | yes                                             | yes                   | yes     | yes          |
+| Online games, rematches, saved games | yes                                             | yes                   | yes     | no           |
+| Text notation                        | yes                                             | yes                   | yes     | no           |
+| Python rules and AI service          | yes, strength of the levels not measured (note) | yes                   | yes     | no           |
+| Self-play with mixed opponents       | yes, with `--rules`                             | yes, with `--rules`   | yes     | no           |
+| Other self-play, published levels    | no                                              | no                    | yes     | no           |
+| Training of networks                 | no                                              | no                    | yes     | no           |
 
-**Note, before this goes live:** the fast computer opponents, with up to 13 measured levels, were built and measured with the starter
-rules. Where a stack may leave a ring, the AI service falls back to its older search. It plays legal moves and uses the
-rule, but the strong levels took 5 to 19 seconds a move in a first try, and their strength is not known. The search program of the
-study knows the rule and could replace them.
+**Note on the computer opponents:** the compiled search and the bot programs know how a stack leaves a ring behind. The ten usual
+levels answer standard games in the time they have for starter games. Their strength was measured with the starter rules only, and the
+optional new ladder (`RINGRIFT_NEW_LADDER`) still covers starter games only.
+[RING_RULE_LEVELS.md](../ai/RING_RULE_LEVELS.md) has the answer times and the plan for measuring the strength.
 
 The practice board of a local copy that is started with `VITE_TRIAL_RULES=1` can also switch the claim rule for three and four
 players and the rule for a lost single ring. Online games refuse other mixes of these options.

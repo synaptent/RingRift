@@ -1,5 +1,6 @@
 """A level that the whole-turn player plays (LadderTierConfig.whole_turn_ms). No level does now."""
 
+import random
 import resource
 import shutil
 import struct
@@ -40,6 +41,7 @@ from app.models import (
     RingStack,
     TurnPoints,
 )
+from app.rules.standard_rules import rules_for_new_game
 from app.training.initial_state import create_initial_state
 
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
@@ -220,11 +222,14 @@ def programs(tmp_path_factory):
 
 
 @pytest.mark.parametrize("bot", bot_program.BOTS)
-@pytest.mark.parametrize("board, target", [(BoardType.SQUARE8, 48), (BoardType.HEX8, 60)])
+@pytest.mark.parametrize("board, target", [(BoardType.SQUARE8, 48), (BoardType.HEX8, 60), (BoardType.SQUARE8, 72), (BoardType.HEX8, 96)])
 def test_a_level_can_be_a_bot_program(service, core, monkeypatch, programs, bot, board, target):
     monkeypatch.setattr(bot_program, "_BOTS", programs)
     service.changes |= {"whole_turn_bot": bot, "whole_turn_ms": 30000}
     state = with_points(start(board), target)
+    if target in (72, 96):
+        state.rules_options = rules_for_new_game(board, 2)
+        assert state.rules_options["pointsTarget"] == target and state.rules_options["leaveRing"]
     while state.current_player == 1:
         reply = service(state)
         assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", False, None)
@@ -251,6 +256,65 @@ def test_a_bot_program_ends_a_game_counted_by_real_moves_as_the_rules_do(program
         text = line[:-1] + str(solo_turns) + "\n"
         answer = subprocess.run(program, input=text, capture_output=True, text=True, cwd=programs, check=True).stdout
         assert (answer == "OVER\n") is over
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("board", BOARDS)
+def test_a_bot_programs_turns_in_a_standard_game_are_turns_of_the_rules(core, monkeypatch, programs, bot, board):
+    """Stacks leave rings behind here, which the programs must do exactly as the rules."""
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    settings = bot_program._TREE_SETTINGS
+    if bot == "tree":
+        monkeypatch.setitem(settings, bot, settings["tree_8"])  # the same program with fewer trial games
+    state, left, turns = create_initial_state(board, 2, rules="standard"), set(), 0
+    state.id = "standard"
+    config = AIConfig(difficulty=5, think_time=60_000, rng_seed=7)
+    ais = {p: bot_program.bot_player(bot, p, config, state) for p in (1, 2)}
+    if bot == "styles":  # without the look two turns ahead, which takes seconds a turn
+        for ai in ais.values():
+            full = ai.command
+            ai.command = lambda seed, full=full: [*full(seed)[:4], "3", *full(seed)[5:]]
+    while state.game_status == GameStatus.ACTIVE and turns < 14:
+        ai, moves = ais[state.current_player], _moves_for(state)
+        thoughts = len(ai.thoughts)
+        move = ai.covered_move(state) if len(moves) > 1 else moves[0]
+        assert move is not None, bot_program.position_line(state)
+        turns += len(ai.thoughts) - thoughts
+        left.add(move.leaves)
+        state = GameEngine.apply_move(state, move)
+    assert left - {None}, "no ring was left behind"
+
+
+@pytest.mark.parametrize("board", BOARDS)
+def test_the_bot_programs_find_every_win_with_rings_left_behind(core, programs, board):
+    """Two engines of their own, the programs' and the compiled search's, agree whether this turn can win."""
+    wins, others = 0, 0
+    for seed in range(60):
+        rng = random.Random(seed)
+        state = create_initial_state(board, 2, rules="standard")
+        for _ in range(rng.randrange(8, 40)):
+            if state.game_status == GameStatus.ACTIVE:
+                state = GameEngine.apply_move(state, rng.choice(_moves_for(state)))
+        while state.game_status == GameStatus.ACTIVE and state.current_phase != GamePhase.RING_PLACEMENT:
+            state = GameEngine.apply_move(state, rng.choice(_moves_for(state)))
+        if state.game_status != GameStatus.ACTIVE:
+            continue
+        me, target = state.current_player, state.rules_options["pointsTarget"]
+        points = [0, 0]
+        points[me - 1] = target - rng.choice((4, 9, 16, 60))
+        state.turn_points = TurnPoints(points=tuple(points), rings_at_turn_start=state.players[me - 1].eliminated_rings)
+        found = fts.search(state, me, float("inf"), 200_000)
+        if found is None or found[0] is None:
+            continue
+        ai = bot_program.bot_player("greedy", me, AIConfig(difficulty=5), state)
+        program = ai.command(1)
+        program[0] = str(programs / Path(program[0]).name)
+        line = bot_program.position_line(state) + "\n"
+        answer = subprocess.run(program, input=line, capture_output=True, text=True, cwd=programs, check=True).stdout
+        assert answer.startswith(f"W{me}") is found[0], line
+        wins += found[0] and any(move.leaves for move in found[1])
+        others += not found[0]
+    assert wins >= 5 and others >= 3, (wins, others)
 
 
 def put_on_the_board(state, player, board, points):
@@ -340,6 +404,38 @@ def test_a_bot_program_answers_with_what_it_has_when_its_time_on_the_clock_is_go
         assert ai.covered_move(state) is not None
         used.append(resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - before)
     assert used[1] < used[0] / 2
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("board, target, options", [
+    (BoardType.SQUARE8, 36, {}), (BoardType.HEX8, 84, {"leaveRing": "either", "leftRings": "safe"}),
+    (BoardType.SQUARE8, 54, {"leaveRing": "jumps", "leftRings": "safe"}),
+])
+def test_a_bot_program_plays_the_rules_of_the_game(core, monkeypatch, programs, bot, board, target, options):
+    """Target and rings left come from the game, in any mix, not from the board."""
+    monkeypatch.setattr(bot_program, "_BOTS", programs)
+    state = with_points(start(board), target)
+    state.rules_options |= options
+    for _ in range(4):
+        ai = bot_program.bot_player(bot, state.current_player, AIConfig(difficulty=5, think_time=60_000, rng_seed=3), state)
+        me = state.current_player
+        while state.current_player == me and state.game_status == GameStatus.ACTIVE:
+            moves = _moves_for(state)
+            move = moves[0] if moves[0].type.value.startswith("no_") else ai.covered_move(state)
+            assert move is not None, bot_program.position_line(state)
+            state = GameEngine.apply_move(state, move)
+
+
+@pytest.mark.parametrize("bot", bot_program.BOTS)
+@pytest.mark.parametrize("options", [
+    {"territoryClaim": None}, {"landTarget": "alone"}, {"landSpaces": 23}, {"claimStacks": "one-player"}, {"leftRings": None},
+    {"leaveRing": "a later choice"}, {"aLaterSwitch": True}, {"ringsPerPlayer": 30}, {"pointsTarget": None},
+], ids=lambda options: next(iter(options)))
+def test_a_rule_the_bot_programs_do_not_know_is_left_to_the_level(core, monkeypatch, bot, options):
+    monkeypatch.setattr(bot_program.subprocess, "Popen", lambda *_, **__: pytest.fail("started"))
+    state = create_initial_state(BoardType.SQUARE8, 2, rules="standard")
+    state.rules_options |= options
+    assert bot_program.bot_player(bot, 1, AIConfig(difficulty=5), state).covered_move(state) is None
 
 
 @pytest.mark.parametrize("target", [None, 36, 48])
@@ -575,6 +671,9 @@ def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(mo
     assert others == [[*game, *game[-1:] * 7] for game in before[1:-1]]  # above 10: level 10
     assert [new[0], new[5]] == before[0][:2] and [hex8[0], hex8[4]] == before[-1][:2]
     assert hex8[12:] == hex8[12:13] * 5  # 13 levels
+    rings = with_points(start(BoardType.SQUARE8))
+    rings.rules_options |= {"leaveRing": "either", "leftRings": "safe"}
+    assert not any(t.whole_turn_ms for t in tiers(rings, 17))
     for ladder in (new, hex8[:13]):
         assert len({((t.ai_type, t.think_time_ms) if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style), t.whole_turn_share)
                     for t in ladder}) == len(ladder)
