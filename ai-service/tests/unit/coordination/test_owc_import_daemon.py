@@ -17,6 +17,7 @@ import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -471,31 +472,38 @@ class TestOWCImportDaemonAsync:
 
         assert info is None
 
-    async def test_sync_database_success(self):
-        """Database sync creates local file."""
+    async def test_sync_database_success(self, tmp_path):
+        """Database sync runs rsync and returns the validated staged path."""
         daemon = OWCImportDaemon()
-        daemon.config.staging_dir = Path("/tmp/test_owc_staging")
+        daemon._is_local = False
+        daemon.config.staging_dir = tmp_path
 
+        expected_path = tmp_path / "path_to_db.db"
         mock_proc = MagicMock()
         mock_proc.returncode = 0
         mock_proc.communicate = AsyncMock(return_value=(b"", b""))
 
-        # Create a mock stat result with proper st_size
-        mock_stat_result = MagicMock()
-        mock_stat_result.st_size = 1024 * 1024  # 1MB
+        async def _fake_rsync(*cmd, **_kwargs):
+            expected_path.write_bytes(b"sqlite-bytes")
+            return mock_proc
 
-        # Create a mock Path that returns proper values
-        mock_local_path = MagicMock(spec=Path)
-        mock_local_path.exists.return_value = True
-        mock_local_path.stat.return_value = mock_stat_result
+        with (
+            patch("app.coordination.owc_import_daemon.should_backoff_internal_write", return_value=False),
+            patch("asyncio.create_subprocess_exec", side_effect=_fake_rsync) as mock_exec,
+            patch.object(
+                daemon,
+                "_validate_import",
+                new_callable=AsyncMock,
+                return_value=SimpleNamespace(valid=True, error=None),
+            ) as mock_validate,
+        ):
+            result = await daemon._sync_database("path/to/db.db")
 
-        with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
-            with patch.object(Path, "mkdir"):
-                with patch.object(Path, "__truediv__", return_value=mock_local_path):
-                    result = await daemon._sync_database("path/to/db.db")
-
-        # Verify sync was attempted (rsync called)
-        # Result depends on mock setup
+        assert result == expected_path
+        mock_exec.assert_awaited_once()
+        assert mock_exec.await_args.args[0] == "rsync"
+        assert str(expected_path) in mock_exec.await_args.args
+        mock_validate.assert_awaited_once_with(expected_path, expected_type="db")
 
     async def test_sync_database_failure(self):
         """Database sync returns None on failure."""
@@ -601,11 +609,26 @@ class TestOWCImportDaemonEvents:
             mock_emit.assert_called_once()
 
     def test_emit_new_games_available_import_error(self):
-        """NEW_GAMES_AVAILABLE handles import errors gracefully."""
+        """NEW_GAMES_AVAILABLE handles unavailable event router without raising."""
         daemon = OWCImportDaemon()
 
-        # Should not raise even if data_events is not importable
-        daemon._emit_new_games_available("hex8_2p", 100, "owc:test.db")
+        with patch(
+            "app.coordination.owc_import_daemon.safe_emit_event",
+            return_value=False,
+        ) as mock_emit:
+            result = daemon._emit_new_games_available("hex8_2p", 100, "owc:test.db")
+
+        assert result is None
+        mock_emit.assert_called_once_with(
+            "new_games_available",
+            {
+                "config_key": "hex8_2p",
+                "new_games": 100,
+                "source": "owc:test.db",
+                "trigger": "owc_import",
+            },
+            context="OWCImport",
+        )
 
     def test_emit_data_sync_completed(self):
         """DATA_SYNC_COMPLETED event emission."""
@@ -616,11 +639,26 @@ class TestOWCImportDaemonEvents:
             mock_emit.assert_called_once()
 
     def test_emit_data_sync_completed_import_error(self):
-        """DATA_SYNC_COMPLETED handles import errors gracefully."""
+        """DATA_SYNC_COMPLETED handles unavailable event router without raising."""
         daemon = OWCImportDaemon()
 
-        # Should not raise even if data_events is not importable
-        daemon._emit_data_sync_completed(["hex8_2p"], 100)
+        with patch(
+            "app.coordination.owc_import_daemon.safe_emit_event",
+            return_value=False,
+        ) as mock_emit:
+            result = daemon._emit_data_sync_completed(["hex8_2p"], 100)
+
+        assert result is None
+        mock_emit.assert_called_once_with(
+            "data_sync_completed",
+            {
+                "sync_type": "owc_import",
+                "configs_updated": ["hex8_2p"],
+                "games_imported": 100,
+                "source": "OWCImportDaemon",
+            },
+            context="OWCImport",
+        )
 
 
 # =============================================================================
