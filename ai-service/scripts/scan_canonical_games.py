@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.coordination.canonical_replay_check import CHECK_FAILED, NO_LIMIT, CheckedGames, ReplayRound
 from app.coordination.canonical_schema import LostMovesError, ensure_canonical_schema
 from app.coordination.pulled_databases import _copy_new_games
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import connect_safe, open_readonly_sqlite
 
 logging.basicConfig(
@@ -147,7 +148,7 @@ class ScanSummary:
 def save_state(state: ScanState, path: Path) -> None:
     """Save scan state to JSON file."""
     state.last_checkpoint = datetime.now().isoformat()
-    with open(path, "w") as f:
+    with atomic_write(path, mode="w", encoding="utf-8") as f:
         json.dump(state.to_dict(), f, indent=2)
     logger.debug(f"State saved to {path}")
 

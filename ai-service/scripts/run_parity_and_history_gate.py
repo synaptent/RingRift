@@ -59,6 +59,12 @@ if __package__:
 else:
     from replay_summary import check_summary_path
 
+_AI_SERVICE_ROOT = str(Path(__file__).resolve().parents[1])
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
+
+from app.utils.file_utils import atomic_write
+
 
 def run_cmd(
     cmd: Sequence[str],
@@ -246,7 +252,7 @@ def main(argv: list[str]) -> int:
     if args.summary_json:
         summary_path = Path(args.summary_json).resolve()
         summary_path.parent.mkdir(parents=True, exist_ok=True)
-        with summary_path.open("w", encoding="utf-8") as f:
+        with atomic_write(summary_path, mode="w", encoding="utf-8") as f:
             json.dump(gate_summary, f, indent=2, sort_keys=True)
 
     if not canonical_ok and args.parity_mode == "canonical":

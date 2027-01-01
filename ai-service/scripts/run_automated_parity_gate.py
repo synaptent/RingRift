@@ -47,6 +47,8 @@ PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from app.utils.file_utils import atomic_write
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -474,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output_json:
         output_path = Path(args.output_json)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w", encoding="utf-8") as f:
+        with atomic_write(output_path, mode="w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2, sort_keys=True)
         logger.info(f"Results written to {args.output_json}")
 
