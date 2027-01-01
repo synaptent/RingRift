@@ -589,10 +589,7 @@ class TestRealTrainingComponents:
 
     def test_ringrift_model_trains_on_gpu(self, synthetic_training_data):
         """RingRift CNN should train on GPU."""
-        try:
-            from app.ai.neural_net import RingRiftCNN_v2
-        except ImportError:
-            pytest.skip("RingRiftCNN_v2 not available")
+        from app.ai.neural_net import RingRiftCNN_v2
 
         features, values, policies = synthetic_training_data
 
@@ -629,10 +626,7 @@ class TestRealTrainingComponents:
 
     def test_data_validation_before_gpu_training(self, training_npz_file):
         """Data validation should work before GPU training."""
-        try:
-            from app.training.data_validation import validate_npz_file
-        except ImportError:
-            pytest.skip("data_validation not available")
+        from app.training.data_validation import validate_npz_file
 
         result = validate_npz_file(str(training_npz_file))
         assert result.valid, f"Validation failed: {result.summary()}"

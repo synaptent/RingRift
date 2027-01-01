@@ -17,6 +17,17 @@ import numpy as np
 import pytest
 import torch
 
+from app.ai.gpu_heuristic import evaluate_positions_batch
+from app.ai.gpu_kernels import (
+    generate_placement_mask_kernel,
+)
+from app.ai.gpu_move_generation import (
+    generate_placement_moves_batch,
+)
+from app.ai.gpu_parallel_games import (
+    BatchGameState,
+    detect_lines_vectorized as detect_lines_batch,
+)
 from app.models import BoardType, GamePhase, MoveType
 from app.rules.core import (
     BOARD_CONFIGS,
@@ -26,52 +37,6 @@ from app.rules.core import (
     get_territory_victory_threshold,
     get_victory_threshold,
 )
-
-# Conditional imports - tests skip if GPU modules unavailable
-try:
-    from app.ai.gpu_heuristic import evaluate_positions_batch
-    from app.ai.gpu_kernels import (
-        generate_placement_mask_kernel,
-    )
-    from app.ai.gpu_move_generation import (
-        generate_placement_moves_batch,
-    )
-    from app.ai.gpu_parallel_games import (
-        BatchGameState,
-        detect_lines_vectorized as detect_lines_batch,
-    )
-    GPU_MODULES_AVAILABLE = True
-except ImportError as e:
-    GPU_MODULES_AVAILABLE = False
-    GPU_IMPORT_ERROR = str(e)
-
-# Check if from_game_states is functional by testing the actual method
-FROM_GAME_STATES_AVAILABLE = False
-FROM_GAME_STATES_ERROR = ""
-if GPU_MODULES_AVAILABLE:
-    try:
-        import torch
-
-        from app.training.initial_state import create_initial_state
-        # Actually test the method works
-        test_gs = create_initial_state(num_players=2)
-        test_batch = BatchGameState.from_game_states([test_gs], device=torch.device('cpu'))
-        if test_batch.batch_size == 1:
-            FROM_GAME_STATES_AVAILABLE = True
-    except Exception as e:
-        FROM_GAME_STATES_ERROR = str(e)
-
-pytestmark = [
-    pytest.mark.skipif(
-        not GPU_MODULES_AVAILABLE,
-        reason=f"GPU modules not available: {GPU_IMPORT_ERROR if not GPU_MODULES_AVAILABLE else ''}"
-    ),
-    pytest.mark.skipif(
-        GPU_MODULES_AVAILABLE and not FROM_GAME_STATES_AVAILABLE,
-        reason=f"BatchGameState.from_game_states not functional: {FROM_GAME_STATES_ERROR}"
-    ),
-]
-
 
 # =============================================================================
 # Board Configuration Parity Tests
@@ -209,9 +174,6 @@ class TestLineLengthParity:
 
         Per RR-CANON-R120: Line detection counts stacks, not markers.
         """
-        if not GPU_MODULES_AVAILABLE:
-            pytest.skip("GPU modules not available")
-
         # This test verifies the GPU code respects the 2-player line length of 4
         state = state_with_line_opportunity
         # Currently has 3 markers - should NOT form a line in 2-player
@@ -241,9 +203,6 @@ class TestLineLengthParity:
         This test validates that the GPU code uses the correct player-count-aware
         line length (3 for 3-4 player 8x8, 4 for all others).
         """
-        if not GPU_MODULES_AVAILABLE:
-            pytest.skip("GPU modules not available")
-
         state = state_3p_with_line_opportunity
         # Currently has 2 markers - should NOT form a line (needs 3)
 

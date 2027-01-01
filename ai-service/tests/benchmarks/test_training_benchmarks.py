@@ -232,29 +232,29 @@ class TestMoveEncodingBenchmarks:
 
     def test_policy_encoding_throughput(self):
         """Benchmark policy encoding speed."""
-        try:
-            from app.ai.neural_net import (
-                SQUARE8_2P_POLICY_SIZE,
-                _encode_move_for_policy,
-            )
-            from app.models import Move, Position
-        except ImportError:
-            pytest.skip("Neural net module not available")
+        from app.ai.neural_net import INVALID_MOVE_INDEX, _encode_move_square8
+        from app.models import BoardType, Move, MoveType, Position
+        from app.training.initial_state import create_initial_state
+
+        board = create_initial_state(BoardType.SQUARE8, num_players=2).board
 
         # Create sample moves
         moves = []
         for i in range(100):
             move = Move(
                 id=f"move_{i}",
+                type=MoveType.MOVE_STACK,
                 player=1,
                 from_pos=Position(x=i % 8, y=i // 8 % 8),
-                to=Position(x=(i + 1) % 8, y=(i + 2) % 8),
+                to=Position(x=(i + 1) % 8, y=i // 8 % 8),
             )
             moves.append(move)
 
+        assert all(_encode_move_square8(move, board) != INVALID_MOVE_INDEX for move in moves)
+
         def encode_batch():
             for move in moves:
-                _encode_move_for_policy(move, 8)
+                _encode_move_square8(move, board)
 
         _min_t, avg_t, _max_t = simple_benchmark(encode_batch, iterations=100)
         throughput = (len(moves) / avg_t) * 1000
@@ -337,17 +337,14 @@ class TestHeuristicWeightBenchmarks:
 
     def test_flatten_reconstruct_throughput(self):
         """Benchmark heuristic weight flatten/reconstruct."""
-        try:
-            from app.ai.heuristic_weights import (
-                HEURISTIC_WEIGHT_KEYS,
-                HEURISTIC_WEIGHT_PROFILES,
-            )
-            from app.training.train import (
-                _flatten_heuristic_weights,
-                _reconstruct_heuristic_profile,
-            )
-        except ImportError:
-            pytest.skip("Heuristic weights not available")
+        from app.ai.heuristic_weights import (
+            HEURISTIC_WEIGHT_KEYS,
+            HEURISTIC_WEIGHT_PROFILES,
+        )
+        from app.training.train import (
+            _flatten_heuristic_weights,
+            _reconstruct_heuristic_profile,
+        )
 
         if not HEURISTIC_WEIGHT_PROFILES:
             pytest.skip("No profiles defined")
@@ -372,10 +369,7 @@ class TestAdvancedTrainingBenchmarks:
 
     def test_pfsp_sampling_throughput(self):
         """Benchmark PFSP opponent sampling."""
-        try:
-            from app.training.advanced_training import PFSPOpponentPool
-        except ImportError:
-            pytest.skip("Advanced training not available")
+        from app.training.advanced_training import PFSPOpponentPool
 
         pool = PFSPOpponentPool(max_pool_size=50)
 
@@ -403,10 +397,7 @@ class TestAdvancedTrainingBenchmarks:
 
     def test_lr_finder_analysis_throughput(self):
         """Benchmark LR finder result analysis."""
-        try:
-            from app.training.advanced_training import LRFinder
-        except ImportError:
-            pytest.skip("Advanced training not available")
+        from app.training.advanced_training import LRFinder
 
         model = SimpleTestModel()
         optimizer = torch.optim.SGD(model.parameters(), lr=1e-5)
