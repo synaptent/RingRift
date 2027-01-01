@@ -254,6 +254,19 @@ test('a guest can see how the computer passed 48 points and start over', async (
   await page.setViewportSize({ width: 320, height: 480 });
   await review.getByRole('button', { name: 'Jump to start' }).tap();
   await expect(step).toContainText('before the first move');
+  // A second tap at the same spot should still pause after Play reveals the board.
+  await review.getByRole('button', { name: '0.5x', exact: true }).tap();
+  const play = review.getByRole('button', { name: 'Play', exact: true });
+  const center = await play.evaluate((button) => {
+    button.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  });
+  await page.touchscreen.tap(center.x, center.y);
+  await expect(review.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await page.touchscreen.tap(center.x, center.y);
+  await expect(play).toBeVisible();
+  await expect(step).toContainText('before the first move');
   await review.getByRole('button', { name: '5x', exact: true }).tap();
   await review.getByRole('button', { name: 'Play', exact: true }).tap();
   await expect(step).toContainText(explanation);

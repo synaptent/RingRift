@@ -502,31 +502,43 @@ export function GameReviewDialog({
         ) : (
           <>
             <div
-              ref={position}
-              className="mx-auto flex justify-center w-full max-w-[min(43dvh,27rem)] overflow-clip"
+              className="grid grid-cols-1 gap-3"
+              role="presentation"
+              onClick={(event) => {
+                // Play can bring the board or caption under the player's finger.
+                // A second tap here should still pause, even between cells.
+                if (event.detail > 0) pausePlayback.current?.();
+              }}
             >
-              <BoardView
-                traceMode="history"
-                boardType={board.type}
-                board={board}
-                squareRankFromBottom
-                showCoordinateLabels
-                showMovementGrid={false}
-                showLineOverlays={false}
-                showTerritoryRegionOverlays={false}
-                {...(decisionHighlights && { decisionHighlights })}
-              />
+              <div
+                ref={position}
+                className="mx-auto flex justify-center w-full max-w-[min(43dvh,27rem)] overflow-clip"
+              >
+                <BoardView
+                  traceMode="history"
+                  boardType={board.type}
+                  board={board}
+                  squareRankFromBottom
+                  showCoordinateLabels
+                  showMovementGrid={false}
+                  showLineOverlays={false}
+                  showTerritoryRegionOverlays={false}
+                  {...(decisionHighlights && { decisionHighlights })}
+                />
+              </div>
+              <p
+                role="status"
+                aria-atomic="true"
+                data-testid="review-step"
+                className="min-h-12 text-center text-base wrap-anywhere"
+              >
+                {last && describeStep(last, board, nameAtStep)}
+                {alternative && ` ${alternative}`}
+                {ending
+                  ? `${last ? ' ' : ''}${ending}`
+                  : !last && 'The board before the first move.'}
+              </p>
             </div>
-            <p
-              role="status"
-              aria-atomic="true"
-              data-testid="review-step"
-              className="min-h-12 text-center text-base wrap-anywhere"
-            >
-              {last && describeStep(last, board, nameAtStep)}
-              {alternative && ` ${alternative}`}
-              {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
-            </p>
             <HistoryPlaybackPanel
               pauseRef={pausePlayback}
               onPointerJump={revealPosition}
