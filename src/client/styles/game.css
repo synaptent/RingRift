@@ -52,6 +52,19 @@
     container: local-guide / inline-size;
   }
 
+  /* On narrow guides the calculation can be below the screen after a
+     reply. Show the gain beside the clock and keep the full explanation. */
+  @container local-guide (width < 16rem) {
+    .game-table-guide [data-turn-gain] {
+      display: block;
+    }
+
+    .game-table:has([data-turn-clock]) .game-table-guide [data-turn-gain] + h2 {
+      padding-top: 0;
+      margin-inline-end: 0;
+    }
+  }
+
   @container local-guide (width < 10rem) {
     .game-table:has([data-turn-clock]) .game-table-guide h2 {
       margin-inline-end: 0;
@@ -62,6 +75,12 @@
       float: none;
       margin-right: 0;
     }
+  }
+}
+
+@media (width < 22rem) and (height < 33rem) {
+  .game-table-guide [data-turn-gain] {
+    display: block;
   }
 }
 
