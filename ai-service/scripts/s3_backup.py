@@ -19,8 +19,12 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -34,6 +38,9 @@ sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.utils.file_utils import atomic_write
+from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
+
+_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
 
 # Paths to back up
 BACKUP_PATHS = {
@@ -99,16 +106,49 @@ def list_s3_objects(prefix: str) -> dict[str, dict]:
     return {}
 
 
-def sync_to_s3(
+def _has_nonempty_wal_or_journal(db_path: Path) -> bool:
+    if db_path.suffix.lower() != ".db":
+        return False
+    for suffix in ("-wal", "-journal"):
+        try:
+            if db_path.with_name(f"{db_path.name}{suffix}").stat().st_size > 0:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _build_sqlite_snapshot(source: Path, destination: Path) -> None:
+    required_bytes = source.stat().st_size + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
+    for suffix in ("-wal", "-journal"):
+        try:
+            required_bytes += source.with_name(f"{source.name}{suffix}").stat().st_size
+        except OSError:
+            pass
+    free_bytes = shutil.disk_usage(destination.parent).free
+    if free_bytes < required_bytes:
+        raise OSError(
+            f"Insufficient temp space for snapshot of {source.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
+    destination.touch(mode=0o600)
+    with (
+        closing(open_readonly_sqlite(source, recover_hot_journal=True)) as src_conn,
+        closing(sqlite3.connect(str(destination))) as dst_conn,
+    ):
+        write_sqlite_snapshot(src_conn, dst_conn)
+
+
+def _sync_to_s3_with_status(
     local_path: Path,
     s3_prefix: str,
     include_patterns: list[str],
-    dry_run: bool = False
-) -> tuple[int, int]:
-    """Sync local directory to S3."""
+    dry_run: bool = False,
+) -> tuple[int, int, int]:
+    """Sync local directory to S3 and return ``(uploaded, deleted, failed)``."""
     if not local_path.exists():
         print(f"  Warning: {local_path} does not exist, skipping")
-        return 0, 0
+        return 0, 0, 0
 
     # Build aws s3 sync command with includes
     # NOTE: --delete intentionally omitted to prevent S3 data loss when
@@ -136,7 +176,7 @@ def sync_to_s3(
         cmd.append("--dryrun")
 
     print(f"  Syncing {local_path} -> s3://{S3_BUCKET}/{s3_prefix}/")
-    _success, output = run_command(cmd)
+    success, output = run_command(cmd)
 
     # Parse output to count files
     uploaded = output.count("upload:")
@@ -148,43 +188,84 @@ def sync_to_s3(
         if output.count("\n") > 10:
             print(f"    ... and {output.count(chr(10)) - 10} more")
 
+    return uploaded, deleted, (0 if success else 1)
+
+
+def sync_to_s3(
+    local_path: Path,
+    s3_prefix: str,
+    include_patterns: list[str],
+    dry_run: bool = False
+) -> tuple[int, int]:
+    """Sync local directory to S3."""
+    uploaded, deleted, _failed = _sync_to_s3_with_status(
+        local_path, s3_prefix, include_patterns, dry_run
+    )
     return uploaded, deleted
 
 
 def backup_models(dry_run: bool = False) -> dict[str, int]:
     """Backup all models to S3."""
     print("\n=== Backing up Models ===")
-    stats = {"uploaded": 0, "deleted": 0}
+    stats = {"uploaded": 0, "deleted": 0, "failed": 0}
 
     for s3_prefix, local_path in [
         ("models/best", AI_SERVICE_ROOT / "models"),
         ("models/nnue", AI_SERVICE_ROOT / "models" / "nnue"),
     ]:
         patterns = INCLUDE_PATTERNS.get(s3_prefix, ["*"])
-        uploaded, deleted = sync_to_s3(local_path, s3_prefix, patterns, dry_run)
+        uploaded, deleted, failed = _sync_to_s3_with_status(
+            local_path, s3_prefix, patterns, dry_run
+        )
         stats["uploaded"] += uploaded
         stats["deleted"] += deleted
+        stats["failed"] += failed
 
     return stats
 
 
 def backup_databases(dry_run: bool = False) -> dict[str, int]:
-    """Backup game databases to S3."""
+    """Backup game databases to S3 using WAL-complete SQLite snapshots."""
     print("\n=== Backing up Game Databases ===")
 
     games_path = AI_SERVICE_ROOT / "data" / "games"
     if not games_path.exists():
         print(f"  No games directory found at {games_path}")
-        return {"uploaded": 0, "deleted": 0}
+        return {"uploaded": 0, "deleted": 0, "failed": 0}
 
-    uploaded, deleted = sync_to_s3(
-        games_path,
-        "data/games",
-        INCLUDE_PATTERNS.get("data/games", ["*.db"]),
-        dry_run
-    )
+    stats = {"uploaded": 0, "deleted": 0, "failed": 0}
+    for db_path in sorted(games_path.rglob("*.db")):
+        if not db_path.is_file():
+            continue
+        rel = db_path.relative_to(games_path).as_posix()
+        s3_uri = f"s3://{S3_BUCKET}/data/games/{rel}"
 
-    return {"uploaded": uploaded, "deleted": deleted}
+        if dry_run:
+            run_command(["aws", "s3", "cp", str(db_path), s3_uri, "--dryrun"], dry_run=True)
+            continue
+
+        if _has_nonempty_wal_or_journal(db_path):
+            try:
+                with tempfile.TemporaryDirectory(prefix="s3-backup-snap-") as tmp_dir:
+                    snap_path = Path(tmp_dir) / db_path.name
+                    _build_sqlite_snapshot(db_path, snap_path)
+                    success, output = run_command(["aws", "s3", "cp", str(snap_path), s3_uri])
+            except (sqlite3.Error, OSError) as e:
+                print(f"  Error snapshotting {db_path.name} for S3 backup: {e}")
+                stats["failed"] += 1
+                continue
+        else:
+            success, output = run_command(["aws", "s3", "cp", str(db_path), s3_uri])
+
+        if success:
+            stats["uploaded"] += 1
+            if output.strip():
+                print(f"    {output.strip().splitlines()[0]}")
+        else:
+            print(f"  Error uploading {db_path.name} to {s3_uri}: {output[:200]}")
+            stats["failed"] += 1
+
+    return stats
 
 
 def backup_state(dry_run: bool = False) -> dict[str, int]:
@@ -194,16 +275,16 @@ def backup_state(dry_run: bool = False) -> dict[str, int]:
     data_path = AI_SERVICE_ROOT / "data"
     if not data_path.exists():
         print(f"  No data directory found at {data_path}")
-        return {"uploaded": 0, "deleted": 0}
+        return {"uploaded": 0, "deleted": 0, "failed": 0}
 
-    uploaded, deleted = sync_to_s3(
+    uploaded, deleted, failed = _sync_to_s3_with_status(
         data_path,
         "data/state",
         ["*.json"],
         dry_run
     )
 
-    return {"uploaded": uploaded, "deleted": deleted}
+    return {"uploaded": uploaded, "deleted": deleted, "failed": failed}
 
 
 def create_backup_manifest(dry_run: bool = False) -> None:
@@ -288,33 +369,38 @@ def main():
         return 0
 
     # Backup mode
-    total_stats = {"uploaded": 0, "deleted": 0}
+    total_stats = {"uploaded": 0, "deleted": 0, "failed": 0}
 
     if args.models_only:
         stats = backup_models(args.dry_run)
         total_stats["uploaded"] += stats["uploaded"]
         total_stats["deleted"] += stats["deleted"]
+        total_stats["failed"] += stats.get("failed", 0)
     elif args.databases_only:
         stats = backup_databases(args.dry_run)
         total_stats["uploaded"] += stats["uploaded"]
         total_stats["deleted"] += stats["deleted"]
+        total_stats["failed"] += stats.get("failed", 0)
     else:
         # Full backup
         for backup_func in [backup_models, backup_databases, backup_state]:
             stats = backup_func(args.dry_run)
             total_stats["uploaded"] += stats["uploaded"]
             total_stats["deleted"] += stats["deleted"]
+            total_stats["failed"] += stats.get("failed", 0)
 
         create_backup_manifest(args.dry_run)
 
     print("\n=== Backup Summary ===")
     print(f"  Files uploaded: {total_stats['uploaded']}")
     print(f"  Files deleted from S3: {total_stats['deleted']}")
+    if total_stats["failed"]:
+        print(f"  Failed operations: {total_stats['failed']}")
 
     if args.dry_run:
         print("\n  This was a DRY RUN. Run without --dry-run to perform backup.")
 
-    return 0
+    return 1 if total_stats["failed"] else 0
 
 
 if __name__ == "__main__":

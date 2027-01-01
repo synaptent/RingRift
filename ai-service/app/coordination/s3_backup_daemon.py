@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -364,7 +365,9 @@ class S3BackupDaemon(HandlerBase):
                 if attempt.should_retry:
                     await attempt.wait_async()
 
-            # All attempts failed
+            # All attempts failed — re-queue promotions so they are not permanently lost
+            with self._pending_lock:
+                self._pending_promotions = promotions + self._pending_promotions
             self._failed_backups += 1
             logger.error(
                 f"S3 backup failed after {retry_config.max_attempts} attempts"
@@ -423,6 +426,16 @@ class S3BackupDaemon(HandlerBase):
 
         logger.info(f"Running: {' '.join(cmd)}")
 
+        process: asyncio.subprocess.Process | None = None
+
+        async def _reap(proc: asyncio.subprocess.Process | None) -> None:
+            if proc is None:
+                return
+            with suppress(ProcessLookupError, OSError):
+                proc.kill()
+            with suppress(ProcessLookupError, OSError):
+                await proc.wait()
+
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -465,7 +478,11 @@ class S3BackupDaemon(HandlerBase):
                     duration_seconds=duration,
                 )
 
+        except asyncio.CancelledError:
+            await _reap(process)
+            raise
         except asyncio.TimeoutError:
+            await _reap(process)
             return BackupResult(
                 success=False,
                 uploaded_count=0,
