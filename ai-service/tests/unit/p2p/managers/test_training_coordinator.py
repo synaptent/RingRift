@@ -406,10 +406,15 @@ class TestGauntletIntegration:
 
         # Mock gauntlet to raise an exception
         # Dec 2025: Also mock _fetch_model_from_training_node so gauntlet is actually called
-        with patch.object(coord, '_fetch_model_from_training_node', return_value=True):
-            with patch.object(coord, '_run_post_training_gauntlet', side_effect=Exception("Gauntlet error")):
-                # Should not raise - exception should be caught
+        with patch.object(coord, '_fetch_model_from_training_node', return_value=True) as mock_fetch:
+            with patch.object(
+                coord, '_run_post_training_gauntlet', side_effect=Exception("Gauntlet error")
+            ) as mock_gauntlet:
                 await coord.handle_training_job_completion(job)
+
+        mock_fetch.assert_awaited_once()
+        mock_gauntlet.assert_awaited_once()
+        assert not cycle_manager.handle_training_complete_called
 
     @pytest.mark.asyncio
     async def test_model_promotion_on_gauntlet_pass(self, temp_ringrift_path, mock_training_jobs, training_lock, peers_lock):
@@ -655,10 +660,13 @@ class TestEventSubscriptions:
             "game_count": 500,
         })
 
-        # Readiness check should find jobs
-        await coord._on_selfplay_complete(event)
+        # Readiness check should be invoked on SELFPLAY_COMPLETE
+        with patch.object(
+            coord, "check_training_readiness", wraps=coord.check_training_readiness
+        ) as mock_check:
+            await coord._on_selfplay_complete(event)
 
-        # No direct assertions - the method logs info if jobs are found
+        mock_check.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_on_task_abandoned_clears_cache(self, training_coordinator):
