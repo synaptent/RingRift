@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 
 from app.ai.feature_versions import refuse_mixed_weights
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 
@@ -69,7 +70,8 @@ def save_ensemble(
             "ensemble_type": "weighted_average" if weights else "simple_average",
         },
     }
-    torch.save(checkpoint, output_path)
+    with atomic_write(output_path, mode="wb") as f:
+        torch.save(checkpoint, f)
     print(f"Saved ensemble model to {output_path}")
 
 
