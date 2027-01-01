@@ -965,6 +965,34 @@ describe('WebSocket Server - Error Paths', () => {
 
   describe('Rematch Events', () => {
     const attempts = [undefined, '0303e160-dead-4cf3-a8dc-34a56bec38cf'];
+    it.each(attempts)('identifies a failed rematch request when possible %#', async (attemptId) => {
+      connectionHandler?.(socket);
+      const ask = socket.on.mock.calls.find(
+        ([event]: [string]) => event === 'rematch_request'
+      )?.[1];
+      const payload = attemptId ? { gameId, attemptId } : { gameId };
+      const expected = {
+        type: 'error',
+        event: 'rematch_request',
+        ...(attemptId && { rematchRequestId: `${userId}:${attemptId}` }),
+      };
+      const create = mockRematchService.createRematchRequest;
+      create.mockResolvedValueOnce({ success: false, error: 'Already pending' });
+      await ask(payload);
+      expect(socket.emit).toHaveBeenCalledWith('error', {
+        ...expected,
+        code: 'INVALID_PAYLOAD',
+        message: 'Already pending',
+      });
+      create.mockRejectedValueOnce(new Error('Unavailable'));
+      await ask(payload);
+      expect(socket.emit).toHaveBeenCalledWith('error', {
+        ...expected,
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to process rematch request',
+      });
+    });
+
     it.each(attempts)('creates and broadcasts a rematch request %#', async (attemptId) => {
       const expiresAt = new Date('2025-12-01T00:00:00.000Z');
 
