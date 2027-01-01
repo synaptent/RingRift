@@ -83,7 +83,7 @@ export interface TurnGuideInput {
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
   /** What a slide from the selected marker would cost. */
-  slideCost?: 'ring' | 'strike' | 'lineChoice';
+  slideCost?: 'ring' | 'strike' | 'lineChoice' | 'mixed';
   /** One of the offered jump landings would cost the top ring. */
   jumpOnMarker?: boolean;
   /** The stack in the middle of a chain of jumps, and what it can jump next. */
@@ -153,8 +153,12 @@ export function describeRecovery(
     (move) => move.type === 'recovery_slide' && move.from && positionsEqual(move.from, selected)
   );
   if (!slides.length) return { mustSlide };
-  if (slides.some((move) => move.recoveryOption === 2))
-    return { mustSlide, slideCost: 'lineChoice' };
+  const free = slides.filter((move) => move.recoveryOption === 2);
+  if (free.length) {
+    // An exact line has no free part, even beside a landing that has one.
+    const everywhere = slides.every(({ to }) => free.some((move) => positionsEqual(move.to, to)));
+    return { mustSlide, slideCost: everywhere ? 'lineChoice' : 'mixed' };
+  }
   if (slides.some((move) => move.recoveryMode === 'stack_strike'))
     return { mustSlide, slideCost: 'strike' };
   return { mustSlide, slideCost: 'ring' };
@@ -446,14 +450,16 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     }
     return {
       title:
-        input.slideCost === 'ring' || input.slideCost === 'strike'
+        input.slideCost && input.slideCost !== 'lineChoice'
           ? 'Slide costs 1 ring'
           : 'Slide one space',
       text: sentences(
         marks ? 'Press a marked space next to your marker.' : 'Choose a space next to your marker.',
         input.slideCost === 'lineChoice'
           ? 'Take part of a longer line for free or pay one buried ring for a whole line.'
-          : input.slideCost && 'A slide costs one buried ring.',
+          : input.slideCost === 'mixed'
+            ? 'A slide costs one buried ring, unless it makes a longer line and you take part of it for free.'
+            : input.slideCost && 'A slide costs one buried ring.',
         input.slideCost === 'strike' &&
           'Landing on a stack also uses up your marker and removes the top ring of that stack.'
       ),

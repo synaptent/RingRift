@@ -11,6 +11,7 @@ import {
   whyClaimable,
   type TurnGuideInput,
 } from '../../../src/client/components/game/turnGuide';
+import { enumerateRecoveryMoves } from '../../../src/shared/engine/aggregates/RecoveryAggregate';
 import type {
   BoardState,
   Move,
@@ -329,6 +330,43 @@ describe('the price of sliding a marker', () => {
     expect(price(moves, from).text).toMatch(/part of a longer line for free.*one buried ring/);
     expect(price(moves, other).text).toContain('A slide costs one buried ring.');
     expect(price(moves, other).text).not.toContain('free');
+  });
+
+  it('warns when only some landings of the chosen marker have a free part', () => {
+    const state = createTestGameState({ currentPlayer: 1, currentPhase: 'movement' });
+    state.board.stacks.set('7,7', {
+      position: { x: 7, y: 7 },
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+      controllingPlayer: 2,
+    });
+    // Four markers through (3,4) and five through (3,2).
+    for (const [x, y] of [
+      [3, 3],
+      [1, 2],
+      [2, 2],
+      [4, 2],
+      [5, 2],
+      [1, 4],
+      [2, 4],
+      [4, 4],
+    ] as const)
+      addMarker(state.board, { x, y }, 1);
+    state.players[0].ringsInHand = 0;
+    const moves = enumerateRecoveryMoves(state, 1);
+    const options = (y: number) =>
+      moves
+        .filter((move) => move.from?.x === 3 && move.from.y === 3 && move.to.y === y)
+        .map((move) => move.recoveryOption);
+    expect(options(4)).toEqual([1]);
+    expect(new Set(options(2))).toEqual(new Set([1, 2]));
+
+    const mixed = price(moves, from);
+    expect(mixed.title).toBe('Slide costs 1 ring');
+    expect(mixed.text).toMatch(/one buried ring, unless.*longer line.*part of it for free/);
+    const longer = moves.filter((move) => move.to.y === 2);
+    expect(price(longer, from).title).toBe('Slide one space');
   });
 });
 
