@@ -46,7 +46,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import sqlite3
+import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -80,6 +83,10 @@ from app.coordination.handler_base import HandlerBase
 from app.core.async_context import fire_and_forget
 from app.config.cluster_auth import cluster_auth_headers
 from app.config.s3_switch import s3_enabled
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    write_sqlite_snapshot_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -869,26 +876,44 @@ class UnifiedDataPlaneDaemon(HandlerBase, CoordinatorProtocol):
                 # Build S3 path
                 s3_path = f"s3://{self._config.s3_bucket}/{self._config.s3_prefix}{entry.path}"
 
-                # December 30, 2025: Wrap subprocess.run in asyncio.to_thread()
-                # to avoid blocking the event loop during S3 upload
-                def _run_s3_upload() -> subprocess.CompletedProcess[bytes]:
-                    return subprocess.run(
-                        ["aws", "s3", "cp", str(local_path), s3_path],
-                        capture_output=True,
-                        timeout=300,
-                    )
+                with ExitStack() as stack:
+                    upload_path = local_path
+                    uploaded_size = entry.size_bytes
+                    if has_nonempty_sqlite_journal(local_path):
+                        tmp_dir = stack.enter_context(
+                            tempfile.TemporaryDirectory(prefix="udp-s3-snap-")
+                        )
+                        upload_path = Path(tmp_dir) / local_path.name
+                        try:
+                            uploaded_size = await asyncio.to_thread(
+                                write_sqlite_snapshot_file, local_path, upload_path
+                            )
+                        except (sqlite3.Error, OSError) as e:
+                            logger.warning(
+                                f"[UnifiedDataPlane] Failed to snapshot {local_path.name} for S3 backup: {e}"
+                            )
+                            continue
 
-                result = await asyncio.to_thread(_run_s3_upload)
+                    # December 30, 2025: Wrap subprocess.run in asyncio.to_thread()
+                    # to avoid blocking the event loop during S3 upload
+                    def _run_s3_upload(src: Path = upload_path, dst: str = s3_path) -> subprocess.CompletedProcess[bytes]:
+                        return subprocess.run(
+                            ["aws", "s3", "cp", str(src), dst],
+                            capture_output=True,
+                            timeout=300,
+                        )
 
-                if result.returncode == 0:
-                    self._stats.s3_backups += 1
-                    self._stats.s3_bytes += entry.size_bytes
-                    self._stats.last_s3_backup = time.time()
+                    result = await asyncio.to_thread(_run_s3_upload)
 
-                    # Mark as having S3 location
-                    self._catalog.mark_synced(entry.path, "s3")
+                    if result.returncode == 0:
+                        self._stats.s3_backups += 1
+                        self._stats.s3_bytes += uploaded_size
+                        self._stats.last_s3_backup = time.time()
 
-                    logger.info(f"[UnifiedDataPlane] S3 backup: {entry.path}")
+                        # Mark as having S3 location
+                        self._catalog.mark_synced(entry.path, "s3")
+
+                        logger.info(f"[UnifiedDataPlane] S3 backup: {entry.path}")
 
             except subprocess.TimeoutExpired:
                 logger.warning(f"[UnifiedDataPlane] S3 backup timeout: {entry.path}")
