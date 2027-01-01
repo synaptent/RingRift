@@ -138,7 +138,7 @@ test('a guest can see how the computer passed 48 points and start over', async (
   const state = createTestGameState({
     currentPhase: 'movement',
     currentPlayer: 2,
-    rulesOptions: rulesForNewGame('square8', 2),
+    rulesOptions: rulesForNewGame('square8', 2, { leaveRing: false }),
     turnPoints: { points: [32, 47], ringsAtTurnStart: 0 },
     totalRingsInPlay: 48,
   });
