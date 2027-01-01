@@ -51,8 +51,11 @@ for (const [name, height] of [
     const board = page.getByTestId('board-view');
     const guide = page.getByTestId('turn-guide');
     const choice = guide.getByRole('button', { name });
-    await choice.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    await expect(board).not.toBeInViewport();
+    // The board can still be shrinking to the phone's width. Scroll again once it has settled.
+    await expect(async () => {
+      await choice.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await expect(board).not.toBeInViewport({ timeout: 250 });
+    }).toPass();
     await choice.click();
     await expect(guide.getByRole('heading')).toContainText('Player 2: place a ring');
     await expect(board.locator('button[data-x="5"][data-y="3"]')).toHaveAccessibleName(
@@ -255,6 +258,9 @@ test('a late resize leaves the reader where they scrolled after rotation', async
   await page.mouse.wheel(0, 80);
   await expect.poll(top).toBeCloseTo(before - 80, 0);
   const movement = await menu.evaluate(async (el) => {
+    // The browser may scroll along to hold a label still as its row shrinks.
+    // Only the guide's own scrolling counts here.
+    document.documentElement.style.overflowAnchor = 'none';
     const y = window.scrollY;
     el.style.removeProperty('min-height');
     // Let the resize observer run before checking for an unwanted scroll.
