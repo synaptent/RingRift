@@ -48,7 +48,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import suppress
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -501,76 +501,75 @@ def _run_canonical_history_check(
     stop_after_first_failure: bool,
 ) -> dict[str, Any]:
     """Inner implementation of canonical history check with optional limits."""
-    db = GameReplayDB(str(db_path))
+    with closing(GameReplayDB(str(db_path))) as db:
+        with db._get_conn() as conn:  # type: ignore[attr-defined]
+            rows = conn.execute("SELECT game_id FROM games").fetchall()
+            game_ids = [row["game_id"] for row in rows]
 
-    with db._get_conn() as conn:  # type: ignore[attr-defined]
-        rows = conn.execute("SELECT game_id FROM games").fetchall()
-        game_ids = [row["game_id"] for row in rows]
+        if max_games is not None and max_games >= 0:
+            game_ids = game_ids[:max_games]
 
-    if max_games is not None and max_games >= 0:
-        game_ids = game_ids[:max_games]
+        issues_by_game: dict[str, list[dict[str, Any]]] = {}
 
-    issues_by_game: dict[str, list[dict[str, Any]]] = {}
-
-    if game_ids:
-        print(
-            f"[generate_canonical_selfplay] Canonical history (trace replay) check: {len(game_ids)} game(s)",
-            file=sys.stderr,
-            flush=True,
-        )
-
-    games_checked = 0
-    for gid in game_ids:
-        # Missing states and unreadable moves also end a diagnostic sample.
-        if stop_after_first_failure and issues_by_game:
-            break
-        if games_checked and games_checked % 25 == 0:
+        if game_ids:
             print(
-                f"[generate_canonical_selfplay] Canonical history progress: {games_checked}/{len(game_ids)}",
+                f"[generate_canonical_selfplay] Canonical history (trace replay) check: {len(game_ids)} game(s)",
                 file=sys.stderr,
                 flush=True,
             )
-        games_checked += 1
-        state = db.get_initial_state(gid)
-        if state is None:
-            issues_by_game[gid] = [
-                {
-                    "move_number": -1,
-                    "phase_before": None,
-                    "move_type": None,
-                    "player": None,
-                    "reason": "missing_initial_state",
-                }
-            ]
-            continue
 
-        try:
-            moves = db.get_moves(gid)
-        except UnreadableMovesError as exc:
-            issues_by_game[gid] = [
-                {
-                    "move_number": -1,
-                    "phase_before": None,
-                    "move_type": None,
-                    "player": None,
-                    "reason": f"unreadable_moves: {exc}",
-                }
-            ]
-            continue
-        for move_idx, mv in enumerate(moves):
-            try:
-                state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
-            except Exception as exc:
+        games_checked = 0
+        for gid in game_ids:
+            # Missing states and unreadable moves also end a diagnostic sample.
+            if stop_after_first_failure and issues_by_game:
+                break
+            if games_checked and games_checked % 25 == 0:
+                print(
+                    f"[generate_canonical_selfplay] Canonical history progress: {games_checked}/{len(game_ids)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            games_checked += 1
+            state = db.get_initial_state(gid)
+            if state is None:
                 issues_by_game[gid] = [
                     {
-                        "move_number": move_idx,
-                        "phase_before": getattr(getattr(state, "current_phase", None), "value", None),
-                        "move_type": getattr(getattr(mv, "type", None), "value", str(getattr(mv, "type", ""))),
-                        "player": getattr(mv, "player", None),
-                        "reason": f"{type(exc).__name__}: {exc}",
+                        "move_number": -1,
+                        "phase_before": None,
+                        "move_type": None,
+                        "player": None,
+                        "reason": "missing_initial_state",
                     }
                 ]
-                break
+                continue
+
+            try:
+                moves = db.get_moves(gid)
+            except UnreadableMovesError as exc:
+                issues_by_game[gid] = [
+                    {
+                        "move_number": -1,
+                        "phase_before": None,
+                        "move_type": None,
+                        "player": None,
+                        "reason": f"unreadable_moves: {exc}",
+                    }
+                ]
+                continue
+            for move_idx, mv in enumerate(moves):
+                try:
+                    state = GameEngine.apply_move(state, mv, trace_mode=True, recorded_replay=True)
+                except Exception as exc:
+                    issues_by_game[gid] = [
+                        {
+                            "move_number": move_idx,
+                            "phase_before": getattr(getattr(state, "current_phase", None), "value", None),
+                            "move_type": getattr(getattr(mv, "type", None), "value", str(getattr(mv, "type", ""))),
+                            "player": getattr(mv, "player", None),
+                            "reason": f"{type(exc).__name__}: {exc}",
+                        }
+                    ]
+                    break
 
     non_canonical_games = len(issues_by_game)
 
@@ -602,48 +601,47 @@ def _run_canonical_config_check(
     stop_after_first_failure: bool,
 ) -> dict[str, Any]:
     """Inner implementation of canonical config check with optional limits."""
-    db = GameReplayDB(str(db_path))
+    with closing(GameReplayDB(str(db_path))) as db:
+        with db._get_conn() as conn:  # type: ignore[attr-defined]
+            rows = conn.execute("SELECT game_id FROM games").fetchall()
+            game_ids = [row["game_id"] for row in rows]
 
-    with db._get_conn() as conn:  # type: ignore[attr-defined]
-        rows = conn.execute("SELECT game_id FROM games").fetchall()
-        game_ids = [row["game_id"] for row in rows]
+        if max_games is not None and max_games >= 0:
+            game_ids = game_ids[:max_games]
 
-    if max_games is not None and max_games >= 0:
-        game_ids = game_ids[:max_games]
+        issues_by_game: dict[str, list[dict[str, Any]]] = {}
 
-    issues_by_game: dict[str, list[dict[str, Any]]] = {}
-
-    if game_ids:
-        print(
-            f"[generate_canonical_selfplay] Canonical config check: {len(game_ids)} game(s)",
-            file=sys.stderr,
-            flush=True,
-        )
-
-    games_checked = 0
-    for gid in game_ids:
-        if stop_after_first_failure and issues_by_game:
-            break
-        if games_checked and games_checked % 100 == 0:
+        if game_ids:
             print(
-                f"[generate_canonical_selfplay] Canonical config progress: {games_checked}/{len(game_ids)}",
+                f"[generate_canonical_selfplay] Canonical config check: {len(game_ids)} game(s)",
                 file=sys.stderr,
                 flush=True,
             )
 
-        games_checked += 1
-        report = validate_canonical_config_for_game(db, gid)
-        if report.is_canonical:
-            continue
+        games_checked = 0
+        for gid in game_ids:
+            if stop_after_first_failure and issues_by_game:
+                break
+            if games_checked and games_checked % 100 == 0:
+                print(
+                    f"[generate_canonical_selfplay] Canonical config progress: {games_checked}/{len(game_ids)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
-        issues_by_game[gid] = [
-            {
-                "reason": issue.reason,
-                "observed": issue.observed,
-                "expected": issue.expected,
-            }
-            for issue in report.issues[:25]
-        ]
+            games_checked += 1
+            report = validate_canonical_config_for_game(db, gid)
+            if report.is_canonical:
+                continue
+
+            issues_by_game[gid] = [
+                {
+                    "reason": issue.reason,
+                    "observed": issue.observed,
+                    "expected": issue.expected,
+                }
+                for issue in report.issues[:25]
+            ]
 
     non_canonical_games = len(issues_by_game)
 

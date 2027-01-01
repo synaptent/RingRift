@@ -311,15 +311,15 @@ def _validate_single_config(
 ) -> tuple[str, GateFailure | None]:
     """Validate a single game's config. Thread-safe - opens its own DB connection."""
     try:
-        db = GameReplayDB(str(db_path))
-        report = validate_canonical_config_for_game(db, game_id)
-        if not getattr(report, "is_canonical", False):
-            return game_id, GateFailure(
-                kind="config",
-                reason="non_canonical_config",
-                details={"issues": [asdict(issue) for issue in (report.issues or [])], "db_path": str(db_path)},
-            )
-        return game_id, None
+        with contextlib.closing(GameReplayDB(str(db_path))) as db:
+            report = validate_canonical_config_for_game(db, game_id)
+            if not getattr(report, "is_canonical", False):
+                return game_id, GateFailure(
+                    kind="config",
+                    reason="non_canonical_config",
+                    details={"issues": [asdict(issue) for issue in (report.issues or [])], "db_path": str(db_path)},
+                )
+            return game_id, None
     except Exception as exc:
         return game_id, GateFailure(
             kind="config",
@@ -353,23 +353,24 @@ def _extract_noncanonical_config_failures(
                 )
             return failures
 
-        for gid in game_id_list:
-            game_id = str(gid)
-            try:
-                report = validate_canonical_config_for_game(db, game_id)
-            except Exception as exc:
-                failures[game_id] = GateFailure(
-                    kind="config",
-                    reason="config_validation_error",
-                    details={"error": f"{type(exc).__name__}: {exc}", "db_path": str(db_path)},
-                )
-                continue
-            if not getattr(report, "is_canonical", False):
-                failures[game_id] = GateFailure(
-                    kind="config",
-                    reason="non_canonical_config",
-                    details={"issues": [asdict(issue) for issue in (report.issues or [])], "db_path": str(db_path)},
-                )
+        with contextlib.closing(db):
+            for gid in game_id_list:
+                game_id = str(gid)
+                try:
+                    report = validate_canonical_config_for_game(db, game_id)
+                except Exception as exc:
+                    failures[game_id] = GateFailure(
+                        kind="config",
+                        reason="config_validation_error",
+                        details={"error": f"{type(exc).__name__}: {exc}", "db_path": str(db_path)},
+                    )
+                    continue
+                if not getattr(report, "is_canonical", False):
+                    failures[game_id] = GateFailure(
+                        kind="config",
+                        reason="non_canonical_config",
+                        details={"issues": [asdict(issue) for issue in (report.issues or [])], "db_path": str(db_path)},
+                    )
         return failures
 
     # Parallel path - each worker opens its own DB connection
@@ -400,18 +401,18 @@ def _validate_single_history(
 ) -> tuple[str, GateFailure | None]:
     """Validate a single game's history. Thread-safe - opens its own DB connection."""
     try:
-        db = GameReplayDB(str(db_path))
-        report = validate_canonical_history_for_game(db, game_id)
-        if not getattr(report, "is_canonical", False):
-            return game_id, GateFailure(
-                kind="history",
-                reason="non_canonical_history",
-                details={
-                    "issues": [asdict(issue) for issue in (report.issues or [])],
-                    "db_path": str(db_path),
-                },
-            )
-        return game_id, None
+        with contextlib.closing(GameReplayDB(str(db_path))) as db:
+            report = validate_canonical_history_for_game(db, game_id)
+            if not getattr(report, "is_canonical", False):
+                return game_id, GateFailure(
+                    kind="history",
+                    reason="non_canonical_history",
+                    details={
+                        "issues": [asdict(issue) for issue in (report.issues or [])],
+                        "db_path": str(db_path),
+                    },
+                )
+            return game_id, None
     except Exception as exc:
         return game_id, GateFailure(
             kind="history",
@@ -445,27 +446,28 @@ def _extract_noncanonical_history_failures(
                 )
             return failures
 
-        for gid in game_id_list:
-            game_id = str(gid)
-            try:
-                report = validate_canonical_history_for_game(db, game_id)
-            except Exception as exc:
-                failures[game_id] = GateFailure(
-                    kind="history",
-                    reason="history_validation_error",
-                    details={"error": f"{type(exc).__name__}: {exc}", "db_path": str(db_path)},
-                )
-                continue
+        with contextlib.closing(db):
+            for gid in game_id_list:
+                game_id = str(gid)
+                try:
+                    report = validate_canonical_history_for_game(db, game_id)
+                except Exception as exc:
+                    failures[game_id] = GateFailure(
+                        kind="history",
+                        reason="history_validation_error",
+                        details={"error": f"{type(exc).__name__}: {exc}", "db_path": str(db_path)},
+                    )
+                    continue
 
-            if not getattr(report, "is_canonical", False):
-                failures[game_id] = GateFailure(
-                    kind="history",
-                    reason="non_canonical_history",
-                    details={
-                        "issues": [asdict(issue) for issue in (report.issues or [])],
-                        "db_path": str(db_path),
-                    },
-                )
+                if not getattr(report, "is_canonical", False):
+                    failures[game_id] = GateFailure(
+                        kind="history",
+                        reason="non_canonical_history",
+                        details={
+                            "issues": [asdict(issue) for issue in (report.issues or [])],
+                            "db_path": str(db_path),
+                        },
+                    )
         return failures
 
     # Parallel path - each worker opens its own DB connection
@@ -522,7 +524,8 @@ def _ensure_db_initialized(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     if db_path.exists() and db_path.stat().st_size > 0:
         return
-    GameReplayDB(str(db_path))
+    with contextlib.closing(GameReplayDB(str(db_path))):
+        pass
 
 
 def _table_exists(conn: sqlite3.Connection, db_name: str, table: str) -> bool:
