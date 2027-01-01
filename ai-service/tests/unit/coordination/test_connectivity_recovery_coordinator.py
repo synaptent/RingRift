@@ -726,7 +726,7 @@ class TestConnectivityRecoveryCoordinatorAsync:
 
     async def test_execute_ssh_command_timeout(self):
         """Returns False on SSH timeout."""
-        coordinator = create_connectivity_recovery_coordinator()
+        coordinator = create_connectivity_recovery_coordinator(RecoveryConfig(ssh_timeout_seconds=0.01))
 
         async def slow_communicate():
             await asyncio.sleep(100)
