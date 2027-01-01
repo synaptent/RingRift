@@ -50,16 +50,47 @@ test('a saved line debt takes one ring, not the entire cap', async ({ page }, in
   expect(errors).toEqual([]);
 });
 
-async function loadFiveMarkers(page: Page) {
+async function loadFiveMarkers(page: Page, stacks: 1 | 2 = 2) {
   const state = createTestGameState({ currentPlayer: 1, currentPhase: 'movement' });
   for (const x of [1, 2, 3, 4]) addMarker(state.board, { x, y: 1 }, 1);
   addStack(state.board, { x: 5, y: 1 }, 1, 2);
-  addStack(state.board, { x: 7, y: 0 }, 1, 3);
+  if (stacks === 2) addStack(state.board, { x: 7, y: 0 }, 1, 3);
   addStack(state.board, { x: 0, y: 0 }, 2, 2);
-  state.players[0].ringsInHand -= 5;
+  state.players[0].ringsInHand -= stacks === 2 ? 5 : 2;
   state.players[1].ringsInHand -= 2;
   await loadPosition(page, state);
 }
+
+test('choosing a line brings the board back for automatic payment and a free choice after Undo', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loadFiveMarkers(page, 1);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  const board = page.getByTestId('board-view');
+  const start = board.locator('button[data-x="5"][data-y="1"]');
+  const end = board.locator('button[data-x="5"][data-y="3"]');
+  const menu = page.getByRole('group', { name: 'Ways to take this line' });
+  const choose = async (name: string) => {
+    await expect(start).toHaveAccessibleName(/Stack height 2/);
+    await start.click();
+    await expect(end).toHaveClass(/valid-move-cell/);
+    await end.click();
+    const choice = menu.getByRole('button', { name });
+    await choice.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).not.toBeInViewport();
+    await choice.click();
+    // Inspect the landing before another board or toolbar click can scroll.
+    await expect(board).toBeInViewport({ ratio: 0.99 });
+  };
+  await choose('Take all 5 spaces for a ring');
+  await expect(end).toHaveAccessibleName(/Stack height 1, cap 1, player 1/);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await choose('Take 4 spaces for free (c7–f7)');
+  await expect(menu).toHaveCount(0);
+  await expect(end).toHaveAccessibleName(/Stack height 2, cap 2, player 1/);
+});
 
 test('turning upright keeps the whole-line price and both free choices in view', async ({
   page,

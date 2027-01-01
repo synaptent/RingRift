@@ -2275,13 +2275,12 @@ export const SandboxGameHost: React.FC = () => {
     const resolver = sandboxChoiceResolverRef.current;
     if (resolver) {
       // With segments, the id names a move that maps to one of the two rules options.
-      resolver({
-        choiceId: sandboxPendingChoice.id,
-        playerNumber: sandboxPendingChoice.playerNumber,
-        choiceType: sandboxPendingChoice.type,
-        selectedOption: optionId,
-      } as PlayerChoiceResponseFor<PlayerChoice>);
+      const { id: choiceId, playerNumber, type: choiceType } = sandboxPendingChoice;
+      const answer = { choiceId, playerNumber, choiceType, selectedOption: optionId };
+      resolver(answer as PlayerChoiceResponseFor<PlayerChoice>);
       sandboxChoiceResolverRef.current = null;
+      // A free range or a single payer has no stack picker to bring the board back.
+      revealLocalBoard(table.ref);
     }
     setSandboxPendingChoice(null);
     setSandboxStateVersion((v) => v + 1);
