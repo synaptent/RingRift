@@ -508,7 +508,7 @@ class TaskRegistry:
             sqlite3.Connection with Row factory enabled for dict-like access.
         """
         if not hasattr(self._local, 'conn') or self._local.conn is None:
-            conn = sqlite3.connect(str(self.db_path))
+            conn = sqlite3.connect(str(self.db_path), factory=sqlite3.Connection)
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
             with self._connections_lock:

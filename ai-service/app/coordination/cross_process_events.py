@@ -260,6 +260,7 @@ class CrossProcessEventQueue:
                         timeout=float(SQLITE_TIMEOUT * 2),  # 60s for cross-process events
                         isolation_level=None,  # Autocommit for better concurrency
                         check_same_thread=False,
+                        factory=sqlite3.Connection,
                     )
                     new_conn.row_factory = sqlite3.Row
                     # WAL mode for concurrent access
