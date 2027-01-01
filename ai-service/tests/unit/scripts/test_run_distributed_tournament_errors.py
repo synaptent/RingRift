@@ -232,7 +232,7 @@ def test_a_checkpoint_from_before_errors_were_counted_loads(monkeypatch, tmp_pat
     assert _errors(report) == (0, [0])
 
 
-def test_a_matchup_that_is_played_again_after_a_resume_starts_without_errors(monkeypatch, tmp_path, database):
+def test_a_crashed_game_that_succeeds_after_a_resume_is_no_error(monkeypatch, tmp_path, database):
     _crash(monkeypatch, "choosing a move", attempts=range(1, RETRIES + 1))
     checkpoint = tmp_path / "checkpoint.json"
     interrupted = _runner(tmp_path, checkpoint_path=str(checkpoint))
