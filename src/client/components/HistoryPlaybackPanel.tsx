@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type MouseEvent,
   type Ref,
   type RefObject,
 } from 'react';
@@ -52,6 +53,8 @@ export interface HistoryPlaybackPanelProps {
   hasSnapshots?: boolean;
   /** Finished games have no live position to return to. */
   reviewOnly?: boolean;
+  /** Show the board for a pointer jump to an endpoint or a tap on Play. */
+  onPointerJump?: () => void;
   /** A finished sidebar replay must still yield keyboard shortcuts to dialogs. */
   shortcutScope?: 'sidebar' | 'review';
   /** The adjacent move list can pause even when selecting the already highlighted row. */
@@ -79,12 +82,14 @@ export function HistoryPlaybackPanel({
   visible = true,
   hasSnapshots = true,
   reviewOnly = false,
+  onPointerJump,
   shortcutScope = reviewOnly ? 'review' : 'sidebar',
   pauseRef,
   historyRegionRef,
 }: HistoryPlaybackPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const scrubber = useRef<HTMLInputElement>(null);
+  const pointerJump = useRef(false);
   const restoreFocus = useRef<ReturnType<typeof captureFocusReturn>>(null);
 
   // The host can apply a seek later. Only move focus if the original control
@@ -114,7 +119,11 @@ export function HistoryPlaybackPanel({
     ) {
       restore(scrubber.current);
     }
-  }, [currentMoveIndex, isViewingHistory, totalMoves, visible, hasSnapshots]);
+    if (pointerJump.current) {
+      pointerJump.current = false;
+      onPointerJump?.();
+    }
+  }, [currentMoveIndex, isViewingHistory, totalMoves, visible, hasSnapshots, onPointerJump]);
 
   // The sandbox checks the requested frame after render. Remember the focused
   // control before a failed seek disables the whole timeline and its move list.
@@ -177,25 +186,33 @@ export function HistoryPlaybackPanel({
     );
   }, [isPlaying, canAdvance, currentMoveIndex, playbackSpeed]);
 
-  const handleStepBack = useCallback(() => {
-    if (currentMoveIndex > 0) {
-      if (!isViewingHistory) {
-        onEnterHistoryView();
+  const handleStepBack = useCallback(
+    (event?: MouseEvent) => {
+      if (currentMoveIndex > 0) {
+        pointerJump.current = !!event?.detail && currentMoveIndex === 1;
+        if (!isViewingHistory) {
+          onEnterHistoryView();
+        }
+        setIsPlaying(false);
+        onMoveIndexChange(currentMoveIndex - 1);
       }
-      setIsPlaying(false);
-      onMoveIndexChange(currentMoveIndex - 1);
-    }
-  }, [currentMoveIndex, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+    },
+    [currentMoveIndex, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
+  );
 
-  const handleStepForward = useCallback(() => {
-    if (currentMoveIndex < totalMoves) {
-      if (!isViewingHistory) {
-        onEnterHistoryView();
+  const handleStepForward = useCallback(
+    (event?: MouseEvent) => {
+      if (currentMoveIndex < totalMoves) {
+        pointerJump.current = !!event?.detail && currentMoveIndex === totalMoves - 1;
+        if (!isViewingHistory) {
+          onEnterHistoryView();
+        }
+        setIsPlaying(false);
+        onMoveIndexChange(currentMoveIndex + 1);
       }
-      setIsPlaying(false);
-      onMoveIndexChange(currentMoveIndex + 1);
-    }
-  }, [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+    },
+    [currentMoveIndex, totalMoves, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
+  );
 
   const handlePlayPause = useCallback(() => {
     if (!reviewOnly && currentMoveIndex >= totalMoves && isViewingHistory) {
@@ -221,20 +238,28 @@ export function HistoryPlaybackPanel({
   ]);
 
   const atStart = currentMoveIndex === 0 && isViewingHistory;
-  const handleJumpToStart = useCallback(() => {
-    if (atStart) return;
-    if (!isViewingHistory) {
-      onEnterHistoryView();
-    }
-    onMoveIndexChange(0);
-    setIsPlaying(false);
-  }, [atStart, isViewingHistory, onEnterHistoryView, onMoveIndexChange]);
+  const handleJumpToStart = useCallback(
+    (event?: MouseEvent) => {
+      if (atStart) return;
+      pointerJump.current = !!event?.detail;
+      if (!isViewingHistory) {
+        onEnterHistoryView();
+      }
+      onMoveIndexChange(0);
+      setIsPlaying(false);
+    },
+    [atStart, isViewingHistory, onEnterHistoryView, onMoveIndexChange]
+  );
 
-  const handleJumpToEnd = useCallback(() => {
-    // As with stepping and scrubbing, the host owns the transition back to live play.
-    onMoveIndexChange(totalMoves);
-    setIsPlaying(false);
-  }, [totalMoves, onMoveIndexChange]);
+  const handleJumpToEnd = useCallback(
+    (event?: MouseEvent) => {
+      pointerJump.current = !!event?.detail;
+      // As with stepping and scrubbing, the host owns the transition back to live play.
+      onMoveIndexChange(totalMoves);
+      setIsPlaying(false);
+    },
+    [totalMoves, onMoveIndexChange]
+  );
 
   const handleScrubberChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
@@ -356,7 +381,12 @@ export function HistoryPlaybackPanel({
         />
         <button
           type="button"
-          onClick={handlePlayPause}
+          onClick={(event) => {
+            // The player may have scrolled past the board to reach Play.
+            // Reveal it once, leaving scrolling during playback to the player.
+            if (event.detail && !isPlaying) onPointerJump?.();
+            handlePlayPause();
+          }}
           disabled={!hasSnapshots || (!reviewOnly && atEnd && isViewingHistory)}
           className="mx-1 grid h-12 w-12 place-items-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
@@ -440,7 +470,7 @@ function StepButton({
   label: string;
   keyName: string;
   path: string;
-  onClick: () => void;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   disabled: boolean;
 }) {
   return (

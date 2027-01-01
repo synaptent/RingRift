@@ -219,3 +219,46 @@ test.describe('Reading the result on a short phone', () => {
     });
   }
 });
+
+test.describe('Jumping to the last move on a short phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 480 } });
+  test('shows the ring on the top row after Jump to end', async ({ page }) => {
+    const start = new Date('2026-01-01T12:00:00Z');
+    await page.clock.setFixedTime(start);
+    await page.goto('/sandbox?preset=learn-basics');
+    const cell = 'button[data-x="0"][data-y="0"]';
+    await page.getByTestId('board-view').locator(cell).tap();
+    await expect(page.getByTestId('turn-guide')).toContainText('Now move');
+    await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+    await page.getByTestId('victory-modal').getByRole('button', { name: 'Review game' }).tap();
+    const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+    await page.evaluate(() => document.fonts.ready);
+    for (const [width, height, scale] of [
+      [320, 480, 100],
+      [568, 320, 100],
+      [320, 480, 200],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = size + '%';
+      }, scale);
+      await review.getByRole('button', { name: 'Jump to end' }).tap();
+      await expect(review.getByTestId('review-step')).toContainText('ran out of time');
+      // Intersection alone misses the sticky title covering the played ring.
+      const ring = review.locator(cell);
+      await expect(ring).toHaveAttribute('aria-label', /Stack height 1/);
+      await expect
+        .poll(
+          () =>
+            ring.evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            }),
+          { timeout: 2000 }
+        )
+        .toBe(true);
+      await review.getByRole('button', { name: 'Jump to start' }).tap();
+      await expect(review.getByTestId('review-step')).toContainText('before the first move');
+    }
+  });
+});

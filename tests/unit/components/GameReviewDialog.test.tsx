@@ -316,6 +316,29 @@ describe('recording review recovery', () => {
     expect(screen.getByLabelText('Move scrubber')).toHaveValue('2');
   });
 
+  it.each(['board', 'caption'])(
+    'pauses on a tap on the review %s without seeking',
+    async (area) => {
+      await act(async () => {
+        render(<GameReviewDialog load={async () => review} onBack={back} />);
+      });
+      const target =
+        area === 'board' ? screen.getByText('Marked: none') : screen.getByTestId('review-step');
+      fireEvent.click(screen.getByLabelText('Play'), { detail: 1 });
+      fireEvent.scroll(target);
+      fireEvent.click(target, { detail: 0 });
+      expect(screen.getByLabelText('Pause')).toBeEnabled();
+      fireEvent.click(target, { detail: 1 });
+      expect(screen.getByLabelText('Play')).toBeEnabled();
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByLabelText('Move scrubber')).toHaveValue('0');
+      expect(back).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByLabelText('Play'));
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByLabelText('Move scrubber')).toHaveValue('1');
+    }
+  );
+
   it('stops playback on an analysis jump even when its board is already shown', async () => {
     const opening = createTestGameState({ currentPlayer: 1 });
     const end = createTestGameState({ gameStatus: 'completed', winner: 2 });

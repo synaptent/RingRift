@@ -249,6 +249,22 @@ export function GameReviewDialog({
   const copyAttempt = useRef(0);
   const [downloadFailed, setDownloadFailed] = useState(false);
   const header = useRef<HTMLHeadingElement>(null);
+  const position = useRef<HTMLDivElement>(null);
+
+  function revealPosition() {
+    const frame = position.current;
+    const bar = header.current?.parentElement;
+    const dialog = frame?.closest<HTMLElement>('[role="dialog"]');
+    if (!frame || !bar || !dialog || !isInTopDialog(frame)) return;
+
+    // At large text sizes the title scrolls away. Leave it above the board.
+    const sticky = getComputedStyle(bar).position === 'sticky';
+    const top = frame.getBoundingClientRect().top - dialog.getBoundingClientRect().top;
+    if (top < (sticky ? bar.offsetHeight : 0)) {
+      dialog.scrollTop = sticky ? 0 : dialog.scrollTop + top;
+    }
+  }
+
   useEffect(() => {
     if (!load) {
       setResponse(null);
@@ -453,16 +469,16 @@ export function GameReviewDialog({
       className="@container group/review mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl transition-none"
     >
       {/* Let the browser scroll keyboard focus into view without the header covering it. */}
-      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3 group-has-focus-visible/review:static @max-[19rem]:static @max-[19rem]:flex-col @max-[19rem]:items-stretch @max-[19rem]:px-2">
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3 group-has-focus-visible/review:static @max-[23rem]:gap-1 @max-[23rem]:px-2 @max-[23rem]:py-1 @max-[19rem]:static @max-[19rem]:flex-col @max-[19rem]:items-stretch">
         <h2
           ref={header}
           id="review-title"
           tabIndex={-1}
-          className="text-2xl wrap-anywhere focus:outline-none"
+          className="text-2xl wrap-anywhere focus:outline-none @max-[23rem]:text-xl"
         >
           Game review
         </h2>
-        <div className="flex flex-wrap items-center gap-2 wrap-anywhere @min-[19rem]:flex-nowrap">
+        <div className="flex flex-wrap items-center gap-2 wrap-anywhere @min-[19rem]:flex-nowrap @max-[23rem]:gap-1 @max-[23rem]:[&>button]:px-2">
           {review && board && (
             <Button
               variant="secondary"
@@ -487,7 +503,7 @@ export function GameReviewDialog({
           </Button>
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-3 px-3 pb-4">
+      <div className="grid grid-cols-1 gap-3 px-3 pb-4 @max-[19rem]:px-[8px]">
         {issue ? (
           <div className="space-y-4 p-3">
             <p role="alert">{issue}</p>
@@ -506,32 +522,48 @@ export function GameReviewDialog({
           </p>
         ) : (
           <>
-            <div className="mx-auto flex justify-center w-full max-w-[min(43dvh,27rem)] overflow-clip">
-              <BoardView
-                traceMode="history"
-                boardType={board.type}
-                board={board}
-                squareRankFromBottom
-                showCoordinateLabels
-                showMovementGrid={false}
-                showLineOverlays={false}
-                showTerritoryRegionOverlays={false}
-                {...(decisionHighlights && { decisionHighlights })}
-              />
-            </div>
-            <p
-              role="status"
-              aria-atomic="true"
-              data-testid="review-step"
-              className="min-h-12 text-center text-base wrap-anywhere"
+            <div
+              className="grid grid-cols-1 gap-3"
+              role="presentation"
+              onClick={(event) => {
+                // Play can bring the board or caption under the player's finger.
+                // A second tap here should still pause, even between cells.
+                if (event.detail > 0) pausePlayback.current?.();
+              }}
             >
-              {last && describeStep(last, board, nameAtStep)}
-              {alternative && ` ${alternative}`}
-              {gain && ` Turn score: ${gain}`}
-              {ending ? `${last ? ' ' : ''}${ending}` : !last && 'The board before the first move.'}
-            </p>
+              <div
+                ref={position}
+                className="mx-auto flex justify-center w-full max-w-[min(43dvh,27rem)] overflow-clip"
+              >
+                <BoardView
+                  traceMode="history"
+                  boardType={board.type}
+                  board={board}
+                  squareRankFromBottom
+                  showCoordinateLabels
+                  showMovementGrid={false}
+                  showLineOverlays={false}
+                  showTerritoryRegionOverlays={false}
+                  {...(decisionHighlights && { decisionHighlights })}
+                />
+              </div>
+              <p
+                role="status"
+                aria-atomic="true"
+                data-testid="review-step"
+                className="min-h-12 text-center text-base wrap-anywhere"
+              >
+                {last && describeStep(last, board, nameAtStep)}
+                {alternative && ` ${alternative}`}
+                {gain && ` Turn score: ${gain}`}
+                {ending
+                  ? `${last ? ' ' : ''}${ending}`
+                  : !last && 'The board before the first move.'}
+              </p>
+            </div>
             <HistoryPlaybackPanel
               pauseRef={pausePlayback}
+              onPointerJump={revealPosition}
               reviewOnly
               isViewingHistory
               totalMoves={review.moves.length}
