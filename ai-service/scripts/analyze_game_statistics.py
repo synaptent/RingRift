@@ -65,6 +65,8 @@ AI_SERVICE_ROOT = Path(PROJECT_ROOT).resolve()
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from app.utils.file_utils import atomic_write
+
 # Optional canonical config imports (used only for drift detection). Keep this
 # script usable in partial environments / older checkouts.
 try:  # pragma: no cover
@@ -2525,13 +2527,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.format in ("markdown", "both"):
         md_report = generate_markdown_report(report)
         if args.output and args.format == "markdown":
-            with open(args.output, "w", encoding="utf-8") as f:
+            with atomic_write(args.output, mode="w", encoding="utf-8") as f:
                 f.write(md_report)
             if not args.quiet:
                 print(f"Markdown report written to {args.output}", file=sys.stderr)
         elif args.format == "both" and args.output:
             md_path = args.output.with_suffix(".md")
-            with open(md_path, "w", encoding="utf-8") as f:
+            with atomic_write(md_path, mode="w", encoding="utf-8") as f:
                 f.write(md_report)
             if not args.quiet:
                 print(f"Markdown report written to {md_path}", file=sys.stderr)
@@ -2542,7 +2544,7 @@ def main(argv: list[str] | None = None) -> int:
         json_report = generate_json_report(report)
         if args.output:
             json_path = args.output if args.format == "json" else args.output.with_suffix(".json")
-            with open(json_path, "w", encoding="utf-8") as f:
+            with atomic_write(json_path, mode="w", encoding="utf-8") as f:
                 json.dump(json_report, f, indent=2)
             if not args.quiet:
                 print(f"JSON report written to {json_path}", file=sys.stderr)

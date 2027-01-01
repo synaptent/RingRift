@@ -52,6 +52,7 @@ from app.models import (  # type: ignore
     GameState,
     Move,
 )
+from app.utils.file_utils import atomic_write  # type: ignore
 from app.utils.progress_reporter import ProgressReporter  # type: ignore
 
 DEFAULT_STATE_POOL = os.path.join("data", "eval_pools", "square8", "pool_v1.jsonl")
@@ -503,7 +504,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
+    with atomic_write(output_path, mode="w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, sort_keys=True)
 
     print("Diagnostic complete. Results written to " f"{output_path}")
