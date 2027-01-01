@@ -324,9 +324,10 @@ export function SandboxTurnGuide({
     [explain, engine, state]
   );
   let instruction = guide;
-  if (playing && showLastTurn && state.currentPhase === 'ring_placement') {
-    // The next player's clock is running, but the first press only finishes
-    // the previous move. The board shows placement targets once it settles.
+  const waitingForArea = playing && showLastTurn && state.currentPhase === 'territory_processing';
+  if (waitingForArea || (playing && showLastTurn && state.currentPhase === 'ring_placement')) {
+    // Board presses skip playback until the landing, region or payment
+    // targets are ready. Show the price and the choice to decline together.
     instruction = {
       ...guide,
       title: nameOf(state.currentPlayer),
@@ -366,7 +367,8 @@ export function SandboxTurnGuide({
     <TurnGuidePanel
       {...panel}
       jumpOffer={offerJump ? actions : null}
-      actions={offerJump ? null : actions}
+      actions={offerJump || waitingForArea ? null : actions}
+      onHelp={waitingForArea ? undefined : panel.onHelp}
       panelRef={panelRef}
       phase={state.currentPhase}
       guide={

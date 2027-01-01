@@ -261,3 +261,35 @@ it('waits for the previous move to finish before inviting the next player to pla
   expect(guide).toHaveTextContent('Press any marked space.');
   expect(guide).not.toHaveTextContent('skips the animation');
 });
+
+it.each([
+  ['You can claim an area', 'Press a marked area.', true],
+  ['Pay with a buried ring', 'Press a marked stack.', false],
+] as const)('waits for board targets before showing “%s”', (title, text, optional) => {
+  const state = createTestGameState({ currentPlayer: 1, currentPhase: 'territory_processing' });
+  const props = {
+    state,
+    engine: null,
+    nameOf: (seat: number) => `Player ${seat}`,
+    guide: { title, text, topic: 'territory' as const },
+    paused: false,
+    playing: true,
+    showLastTurn: true,
+    beginner: false,
+    actions: optional && <button>Leave it for now</button>,
+    onHelp: jest.fn(),
+  };
+  const { rerender } = render(<SandboxTurnGuide {...props} />);
+  const panel = screen.getByTestId('turn-guide');
+  expect(panel).toHaveTextContent('skips the animation');
+  expect(panel).not.toHaveTextContent(text);
+  expect(panel).not.toHaveTextContent('Leave it for now');
+  expect(panel).not.toHaveTextContent('How this works');
+
+  rerender(<SandboxTurnGuide {...props} playing={false} />);
+  expect(panel).toHaveTextContent(title);
+  expect(panel).toHaveTextContent(text);
+  expect(panel).not.toHaveTextContent('skips the animation');
+  expect(panel).toHaveTextContent('How this works');
+  if (optional) expect(panel).toHaveTextContent('Leave it for now');
+});
