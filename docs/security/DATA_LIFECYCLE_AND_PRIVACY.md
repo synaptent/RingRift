@@ -144,30 +144,30 @@ When a deletion request is accepted, the backend performs the following steps **
 1. **Mark account as deleted / inactive** ✅
    - Sets `isActive = false` on the [`User`](../../prisma/schema.prisma) row.
    - Sets `deletedAt` timestamp to the current time.
-   - Implementation: [`user.ts:980-995`](../../src/server/routes/user.ts)
+   - Implementation: [`deleteAccount()`](../../src/server/routes/user/deleteAccount.ts)
 
 2. **Revoke auth tokens and sessions** ✅
    - Increments `tokenVersion` so all existing JWTs become invalid.
    - Deletes all [`RefreshToken`](../../prisma/schema.prisma) rows for that user.
    - Clears `verificationToken`, `verificationTokenExpires`, `passwordResetToken`, `passwordResetExpires`.
-   - Implementation: [`user.ts:986-1001`](../../src/server/routes/user.ts)
+   - Implementation: [`deleteAccount()`](../../src/server/routes/user/deleteAccount.ts)
 
 3. **Anonymise PII in the account record** ✅
    - Replaces `email` with `deleted+<user-id>@example.invalid` via [`deletedAccountData()`](../../src/server/utils/deletedUsers.ts)
    - Replaces `username` with `DeletedPlayer_<last-8-chars-of-id>` via [`deletedAccountData()`](../../src/server/utils/deletedUsers.ts)
    - Frees the original email address and username for a new account
    - Preserves non-PII fields: `rating`, `gamesPlayed`, `gamesWon` for rating integrity.
-   - Implementation: [`user.ts:992-994`](../../src/server/routes/user.ts)
+   - Implementation: [`deleteAccount()`](../../src/server/routes/user/deleteAccount.ts)
 
 4. **Handle live sessions** ✅
    - Terminates active WebSocket connections via [`terminateUserSessions()`](../../src/server/websocket/server.ts)
    - Sends `ACCESS_DENIED` error to client before disconnecting.
-   - Implementation: [`user.ts:1009-1016`](../../src/server/routes/user.ts)
+   - Implementation: [`deleteAccount()`](../../src/server/routes/user/deleteAccount.ts)
 
 5. **Update user-facing projections** ✅
-   - Helper functions detect anonymized users: [`isDeletedUserUsername()`](../../src/server/routes/user.ts)
-   - Display formatting: [`getDisplayUsername()`](../../src/server/routes/user.ts) returns "Deleted Player" for anonymized users
-   - Constants: [`DELETED_USER_PREFIX`](../../src/server/routes/user.ts), [`DELETED_USER_DISPLAY_NAME`](../../src/server/routes/user.ts)
+   - Helper functions detect anonymized users: [`isDeletedUserUsername()`](../../src/server/utils/deletedUsers.ts)
+   - Display formatting: [`getDisplayUsername()`](../../src/server/utils/deletedUsers.ts) returns "Deleted Player" for anonymized users
+   - Constants: [`DELETED_USER_PREFIX`](../../src/server/utils/deletedUsers.ts), [`DELETED_USER_DISPLAY_NAME`](../../src/server/utils/deletedUsers.ts)
 
 **Checklist – S-05.E account deletion behaviour** ✅ ALL IMPLEMENTED
 
@@ -218,7 +218,7 @@ This section describes the data export feature that allows a user to retrieve th
 ### 5.2 Scope and privacy constraints ✅
 
 - The export **does not** include other users' email addresses, password hashes, or internal IDs.
-- Opponent usernames are included; deleted users appear as "Deleted Player" via [`getDisplayUsername()`](../../src/server/routes/user.ts).
+- Opponent usernames are included; deleted users appear as "Deleted Player" via [`getDisplayUsername()`](../../src/server/utils/deletedUsers.ts).
 - Move histories include all moves from games the user participated in, with `isUserMove` flag.
 - Sensitive fields explicitly excluded from export:
   - `passwordHash`, `tokenVersion`, `deletedAt`
@@ -227,7 +227,7 @@ This section describes the data export feature that allows a user to retrieve th
 
 ### 5.3 Implementation details ✅
 
-- Implementation: [`user.ts:1169-1346`](../../src/server/routes/user.ts)
+- Implementation: [`userDataExport()`](../../src/server/routes/user/dataExport.ts)
 - Uses Prisma queries to fetch user data and all games where user participated (as player1-4).
 - Transforms game data to include user-perspective result (win/loss/draw).
 - Sets `Content-Disposition: attachment` header for browser download.
@@ -237,7 +237,7 @@ This section describes the data export feature that allows a user to retrieve th
 - [x] Export endpoint requires authentication.
 - [x] Response includes account profile and a summary of games the user participated in.
 - [x] No other users' email addresses or password hashes are present.
-- [x] Deleted users appear as "Deleted Player" via [`getDisplayUsername()`](../../src/server/routes/user.ts).
+- [x] Deleted users appear as "Deleted Player" via [`getDisplayUsername()`](../../src/server/utils/deletedUsers.ts).
 - [x] Response formatted as downloadable JSON file.
 
 **Test Coverage:** [`tests/integration/dataLifecycle.test.ts`](../../tests/integration/dataLifecycle.test.ts) - Tests for export profile data, game history, and sensitive data exclusion.
@@ -263,8 +263,8 @@ The following tracks were completed in Pass 6 (2025-11-27).
 - **Status:** ✅ Complete (2025-11-27)
 - **Goal:** Ensure deleted users are anonymised in all game and rating-related outputs while preserving internal integrity.
 - **Implementation:**
-  - Helper functions: [`isDeletedUserUsername()`](../../src/server/routes/user.ts), [`getDisplayUsername()`](../../src/server/routes/user.ts)
-  - Constants: [`DELETED_USER_PREFIX`](../../src/server/routes/user.ts) = "DeletedPlayer\_", [`DELETED_USER_DISPLAY_NAME`](../../src/server/routes/user.ts) = "Deleted Player"
+  - Helper functions: [`isDeletedUserUsername()`](../../src/server/utils/deletedUsers.ts), [`getDisplayUsername()`](../../src/server/utils/deletedUsers.ts)
+  - Constants: [`DELETED_USER_PREFIX`](../../src/server/utils/deletedUsers.ts) = "DeletedPlayer\_", [`DELETED_USER_DISPLAY_NAME`](../../src/server/utils/deletedUsers.ts) = "Deleted Player"
   - Data export shows opponents as "Deleted Player" for anonymized users
 - **Tests:** [`tests/integration/dataLifecycle.test.ts`](../../tests/integration/dataLifecycle.test.ts) - Tests for game history with deleted players
 
