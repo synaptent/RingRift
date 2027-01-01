@@ -3,25 +3,11 @@
 from __future__ import annotations
 
 import json
-import math
 from types import SimpleNamespace
 
 import pytest
 
 from scripts import run_anchor_gauntlet as gauntlet
-
-
-def test_elo_diff_from_score_is_symmetric() -> None:
-    assert gauntlet._elo_diff_from_score(0.5) == pytest.approx(0.0)
-    assert gauntlet._elo_diff_from_score(0.75) == pytest.approx(190.8485, rel=1e-4)
-    assert gauntlet._elo_diff_from_score(0.25) == pytest.approx(-190.8485, rel=1e-4)
-
-
-def test_elo_diff_from_score_clamps_extreme_results() -> None:
-    assert math.isfinite(gauntlet._elo_diff_from_score(1.0))
-    assert gauntlet._elo_diff_from_score(1.0) == pytest.approx(
-        -gauntlet._elo_diff_from_score(0.0)
-    )
 
 
 def test_wilson_interval_bounds_score() -> None:
@@ -201,28 +187,6 @@ def test_legal_choice_ignores_ids_but_never_substitutes_a_random_move():
     assert gauntlet._matched_action(candidate.model_copy(update={"id":"other"}), [candidate]) is candidate
     with pytest.raises(ValueError, match="matching legal action"):
         gauntlet._matched_action(candidate.model_copy(update={"player":2}), [candidate])
-
-
-def test_elo_diff_from_score_multiplayer_baseline_and_monotonicity() -> None:
-    # Equal strength in N-player 1-vs-(N-1) play wins 1/N of games -> 0 Elo.
-    assert gauntlet._elo_diff_from_score(1.0 / 3.0, num_players=3) == pytest.approx(0.0, abs=1e-6)
-    assert gauntlet._elo_diff_from_score(0.25, num_players=4) == pytest.approx(0.0, abs=1e-6)
-
-    # Generalized Bradley-Terry: s_A / (s_A + (N - 1) * s_B) = p
-    # For N=4 and +400 Elo (s_A = 10 * s_B): p = 10 / 13.
-    assert gauntlet._elo_diff_from_score(10.0 / 13.0, num_players=4) == pytest.approx(400.0, abs=1e-4)
-    # For N=4 and p=0.5: (4 - 1) * (0.5 / 0.5) = 3 -> 400 * log10(3).
-    assert gauntlet._elo_diff_from_score(0.5, num_players=4) == pytest.approx(
-        400.0 * math.log10(3.0), rel=1e-6
-    )
-    # Monotonic around 1/N.
-    assert gauntlet._elo_diff_from_score(0.15, num_players=4) < 0.0
-    assert gauntlet._elo_diff_from_score(0.35, num_players=4) > 0.0
-    assert gauntlet._elo_diff_from_score(0.2, num_players=3) < 0.0
-    assert gauntlet._elo_diff_from_score(0.5, num_players=3) > 0.0
-
-    with pytest.raises(ValueError, match="num_players"):
-        gauntlet._elo_diff_from_score(0.5, num_players=1)
 
 
 def test_score_from_counts_multiplayer_draw_credit() -> None:

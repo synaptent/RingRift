@@ -36,6 +36,7 @@ from app.ai.serving_checkpoint import checkpoint_digest, checkpoint_permitted
 from app.ai.heuristic_ai import HeuristicAI
 from app.ai.random_ai import RandomAI
 from app.models import AIConfig, BoardType, GameStatus
+from app.training.elo_algorithms import elo_diff_from_score
 from scripts import minimal_alphazero_loop as loop
 
 logger = logging.getLogger("anchor_gauntlet")
@@ -83,32 +84,6 @@ def _score_from_counts(
     if games <= 0:
         return draw_share
     return (a_wins + draw_share * draws) / games
-
-
-def _elo_diff_from_score(
-    score: float,
-    *,
-    clamp: float = 0.01,
-    num_players: int = 2,
-) -> float:
-    """Convert 1-vs-(N-1) pairwise score into Elo difference.
-
-    Under the generalized Bradley-Terry / Plackett-Luce Elo model with 1 seat
-    of participant ``a`` against ``N - 1`` seats of participant ``b``:
-
-        p = s_a / (s_a + (N - 1) * s_b) = 1 / (1 + (N - 1) * 10^(-dElo / 400))
-        dElo = 400 * log10((N - 1) * p / (1 - p))
-
-    For ``num_players == 2`` this reduces identically to ``400 * log10(p / (1 - p))``.
-    For any ``N >= 2``, equal-strength players (``p == 1 / N``) map to ``0.0`` Elo.
-
-    Scores at exactly 0 or 1 are clamped for finite reporting; callers should
-    preserve the raw score alongside this value.
-    """
-    if num_players < 2:
-        raise ValueError(f"num_players must be >= 2, got {num_players}")
-    bounded = min(max(float(score), clamp), 1.0 - clamp)
-    return 400.0 * math.log10((num_players - 1) * bounded / (1.0 - bounded))
 
 
 def _wilson_interval(wins: float, games: int, *, z: float = 1.96) -> tuple[float, float]:
@@ -478,10 +453,10 @@ def run_pair(
         "draws": draws,
         "score": score,
         "score_wilson_95": [ci_low, ci_high],
-        "elo_diff_a_minus_b": _elo_diff_from_score(score, num_players=players),
+        "elo_diff_a_minus_b": elo_diff_from_score(score, num_players=players),
         "elo_diff_a_minus_b_ci_95": [
-            _elo_diff_from_score(lower, num_players=players),
-            _elo_diff_from_score(upper, num_players=players),
+            elo_diff_from_score(lower, num_players=players),
+            elo_diff_from_score(upper, num_players=players),
         ],
         "seat_outcomes": seat_outcomes,
         "elapsed_s": time.time() - start,
