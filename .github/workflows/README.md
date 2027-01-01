@@ -315,6 +315,12 @@ for every other job.
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
   every move does not. If the first 36 moves break a limit, 36 more are measured
   and decide; the first result then shows as a warning on the run.
+- `python-core` runs the top-level `ai-service` test files in three processes, beside
+  the comparison of the compiled turn search and the test that stops the AI service
+  during a move. Each of the five has its own copy of the checkout, `/tmp` and ports
+  (`scripts/run-isolated.sh`). The files are divided by name and every name has a
+  place, so new files are included automatically. A process that ends before pytest's
+  summary fails the job.
 - `python-unit` runs the `ai-service` tests that no other job covers, split across
   fourteen machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
   so new ones are included automatically, and runs each in its own process with an

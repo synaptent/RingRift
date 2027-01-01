@@ -172,6 +172,74 @@ def test_incomplete_or_different_coverage_is_not_merged(tmp_path: Path, second: 
     assert not output.exists()
 
 
+CORE_PROCESSES = {
+    "core-a-to-m": "tests/test_added.py",
+    "core-others": "tests/test_zadded.py",
+    "core-transfer": "tests/test_trusted.py",
+    "service-stop": "tests/integration/test_service_stop.py",
+    "turn-search": "tests/unit/ai/test_turn_guard.py",
+}
+
+
+def test_python_core_processes_share_out_every_file(tmp_path: Path) -> None:
+    step = _workflow("ci.yml")["jobs"]["python-core"]["steps"][-1]
+    names = {path.name for path in (ROOT / "ai-service" / "tests").glob("test_*.py")}
+    names |= {"test_t.py", "test_Upper.py", "test_1.py", "test__.py"}
+    _python_unit_tree(tmp_path, {})
+    for name in names:
+        (tmp_path / "ai-service/tests" / name).touch()
+    (tmp_path / "scripts/run-isolated.sh").write_text('#!/bin/sh\nprintf "ran %s\\n" "$@"\necho "1 passed"\n', encoding="utf-8")
+
+    result = _run_core_step(tmp_path, step)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(re.findall(r"^ran tests/(test_\S+)$", result.stdout, re.M)) == sorted(names)
+    groups = result.stdout.split("::endgroup::")[:-1]
+    assert sorted(re.search(r"::group::(\S+) ended", group)[1] for group in groups) == sorted(CORE_PROCESSES)
+    for group in groups:
+        if "::group::core-" in group:
+            assert "ran tests/test_" in group  # Without a file pytest would run the whole folder.
+            assert "ran -m\nran not slow and not integration and not gpu and not mcts\n" in group
+
+
+@pytest.mark.parametrize("process", CORE_PROCESSES)
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("def test_a(): assert False\n", "1 failed"),
+        ("import os\ndef test_a(): os._exit(0)\n", "ended before its summary"),
+        ("import os, signal\ndef test_a(): os.kill(os.getpid(), signal.SIGSEGV)\n", "(exit code 139)"),
+        (
+            "import pytest\ndef test_a(): pass\ndef test_b(): pytest.exit('x', returncode=0)\ndef test_c(): assert False\n",
+            "stopped before the last test",
+        ),
+    ],
+    ids=["failing test", "process ended", "crash", "run stopped"],
+)
+def test_python_core_step_fails_when_one_process_does(tmp_path: Path, process: str, source: str, message: str) -> None:
+    step = _workflow("ci.yml")["jobs"]["python-core"]["steps"][-1]
+    good = (
+        *(f"tests/test_{name}.py" for name in ("a", "tr", "z")),
+        *(f"tests/unit/ai/test_{name}.py" for name in ("fast_turn_search", "search_move_lists", "turn_guard")),
+        "tests/integration/test_service_stop.py",
+    )
+    _python_unit_tree(tmp_path, {})
+    for folder in ("unit/ai", "integration"):
+        (tmp_path / "ai-service/tests" / folder).mkdir()
+    for name in good:
+        (tmp_path / "ai-service" / name).write_text("def test_a(): pass\n", encoding="utf-8")
+
+    result = _run_core_step(tmp_path, step)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    (tmp_path / "ai-service" / CORE_PROCESSES[process]).write_text(source, encoding="utf-8")
+    result = _run_core_step(tmp_path, step)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert message in result.stdout
+    assert f"The tests in {process} failed or did not finish" in result.stdout
+    assert ("ended before its summary" in result.stdout) == (message == "ended before its summary")
+
+
 def _python_unit_tree(root: Path, files: dict[str, str], known: str = "") -> None:
     files = {f"tests/unit/{name}": source for name, source in files.items()} | {"tests/known_failures.txt": known}
     (root / "ai-service/tests/unit").mkdir(parents=True)
@@ -187,6 +255,15 @@ def _run_python_unit_part(root: Path, *arguments: str) -> subprocess.CompletedPr
     env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
     command = ["bash", str(root / PYTHON_UNIT_SCRIPT), *arguments]
     return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=env)
+
+
+def _run_core_step(root: Path, step: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS" and not k.startswith(("PYTEST_", "GIT_"))}
+    env |= step["env"] | {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"}
+    command = ["bash", "-e", "-c", step["run"]]
+    return subprocess.run(
+        command, cwd=root / step["working-directory"], capture_output=True, text=True, timeout=120, check=False, env=env
+    )
 
 
 def test_python_unit_part_without_files_fails(tmp_path: Path) -> None:

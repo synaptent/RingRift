@@ -623,20 +623,6 @@ jobs:
           python scripts/mine_chain_capture_puzzles.py --validate ../src/shared/puzzles/hex8_2p_chain_capture.json
           python -m pytest tests/unit/scripts/test_anchor_gauntlet.py tests/unit/training/test_val_split_by_game.py
 
-      # turn_search.cpp is a second copy of the rules. A rules change that misses it fails here.
-      - name: Compare the compiled turn search with GameEngine
-        working-directory: ai-service
-        env:
-          PYTHONPATH: .
-        run: |
-          python -m pytest tests/unit/ai/test_fast_turn_search.py tests/unit/ai/test_search_move_lists.py tests/unit/ai/test_turn_guard.py
-
-      - name: Stop the AI service during a move
-        working-directory: ai-service
-        env:
-          PYTHONPATH: .
-        run: python -m pytest tests/integration/test_service_stop.py
-
       # It takes four minutes, so it runs only when one of its programs changed.
       # Its limits are set by systemd, which needs a session of the user.
       - name: Run the small trial at its smallest size
@@ -689,12 +675,56 @@ jobs:
           fi
           python -m pytest tests/integration/test_games_to_network.py -rA --durations=0
 
-      - name: Run bounded Python core suite
+      # turn_search.cpp is a second copy of the rules. A rules change that misses it fails here.
+      # Much of the time in these tests is waiting, so five processes run side by side, each
+      # with its own copy of the checkout, /tmp and ports. Every top-level test file goes to
+      # exactly one of the three core processes, and so does a new one. The transfer tests
+      # have their own because they wait the most.
+      - name: Run bounded Python core suite, compare the compiled turn search with GameEngine and stop the AI service during a move
         working-directory: ai-service
         env:
           PYTHONPATH: .
         run: |
-          python -m pytest tests/test_*.py -m "not slow and not integration and not gpu and not mcts"
+          processes=()
+          logs=$(mktemp -d)
+          start() {
+            local name=$1
+            shift
+            ../scripts/run-isolated.sh python -m pytest -p no:cacheprovider "$@" > "$logs/$name.log" 2>&1 &
+            processes+=("$name=$!")
+          }
+          bounded="not slow and not integration and not gpu and not mcts"
+          start turn-search tests/unit/ai/test_fast_turn_search.py \
+            tests/unit/ai/test_search_move_lists.py tests/unit/ai/test_turn_guard.py
+          start service-stop tests/integration/test_service_stop.py
+          a_to_m=() transfer=() others=()
+          for file in tests/test_*.py; do
+            case $file in
+              tests/test_[a-m]*) a_to_m+=("$file") ;;
+              tests/test_tr*) transfer+=("$file") ;;
+              *) others+=("$file") ;;
+            esac
+          done
+          start core-a-to-m "${a_to_m[@]}" -m "$bounded"
+          start core-transfer "${transfer[@]}" -m "$bounded"
+          start core-others "${others[@]}" -m "$bounded"
+
+          failed=0
+          for process in "${processes[@]}"; do
+            name=${process%=*} status=0 result=passed
+            wait "${process#*=}" || status=$?
+            if [ "$status" != 0 ] || ! ../scripts/check-pytest-log.sh "$logs/$name.log"; then
+              result=failed
+            fi
+            echo "::group::$name ended with exit code $status"
+            cat "$logs/$name.log"
+            echo "::endgroup::"
+            if [ "$result" = failed ]; then
+              echo "::error::The tests in $name failed or did not finish (exit code $status)."
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   # Every other ai-service test file: tests/unit, rules, parity, gpu and integration.
   # The script finds them, so a new file is included automatically.
