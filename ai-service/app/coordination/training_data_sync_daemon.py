@@ -30,10 +30,16 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import shlex
+import stat
 import subprocess
+import tempfile
 import time
+import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,6 +81,44 @@ MIN_SIZE_IMPROVEMENT_RATIO = float(
 
 # Sync timeout in seconds
 SYNC_TIMEOUT = int(os.environ.get("RINGRIFT_DATA_SYNC_TIMEOUT", "1800"))  # 30 min
+
+
+async def _kill_and_reap(process: asyncio.subprocess.Process) -> None:
+    """Kill a subprocess and await exit so timed-out or cancelled transfers leave no zombies."""
+    with contextlib.suppress(ProcessLookupError, OSError):
+        process.kill()
+    with contextlib.suppress(OSError):
+        await process.wait()
+
+
+def _validate_and_promote_npz(staged_path: Path, local_path: Path) -> tuple[bool, int, str | None]:
+    """Validate staged NPZ ZIP integrity, fsync, preserve mode, and atomically replace."""
+    if not staged_path.is_file() or staged_path.stat().st_size == 0:
+        return False, 0, "Downloaded NPZ file is missing or empty"
+    try:
+        with zipfile.ZipFile(staged_path, "r") as zf:
+            if not zf.namelist() or zf.testzip() is not None:
+                return False, 0, "Downloaded NPZ failed ZIP integrity check"
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        RuntimeError,
+        NotImplementedError,
+        OSError,
+    ) as e:
+        return False, 0, f"Downloaded NPZ failed ZIP integrity check: {e}"
+    with contextlib.suppress(OSError), staged_path.open("rb") as f:
+        os.fsync(f.fileno())
+    try:
+        existing_mode = stat.S_IMODE(local_path.stat().st_mode)
+    except OSError:
+        existing_mode = None
+    if existing_mode is not None:
+        with contextlib.suppress(OSError):
+            os.chmod(staged_path, existing_mode)
+    os.replace(staged_path, local_path)
+    return True, local_path.stat().st_size, None
 
 
 @dataclass
@@ -204,58 +248,73 @@ async def sync_from_owc(
 
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Build rsync command
+        # Build rsync command (stage in sibling temp dir; never overwrite live .npz in place)
         ssh_key_path = Path(OWC_SSH_KEY).expanduser()
-        ssh_opts = f"ssh -i {ssh_key_path} -o ConnectTimeout=30"
-
+        ssh_opts = f"ssh -i {shlex.quote(str(ssh_key_path))} -o ConnectTimeout=30"
         remote_path = f"{OWC_USER}@{OWC_HOST}:{entry.path}"
-        cmd = [
-            "rsync",
-            "-avz",
-            "--partial",
-            "--inplace",
-            "-e", ssh_opts,
-            remote_path,
-            str(local_path),
-        ]
 
-        logger.info(f"Syncing {config_key} from OWC: {entry.path}")
-        logger.debug(f"Command: {' '.join(cmd)}")
+        with tempfile.TemporaryDirectory(
+            dir=local_path.parent, prefix=f".{local_path.name}."
+        ) as tmp_dir:
+            staged_path = Path(tmp_dir) / local_path.name
+            cmd = [
+                "rsync",
+                "-avz",
+                "-e", ssh_opts,
+                remote_path,
+                str(staged_path),
+            ]
 
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
+            logger.info(f"Syncing {config_key} from OWC: {entry.path}")
+            logger.debug(f"Command: {' '.join(cmd)}")
 
-        try:
-            _, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=timeout
-            )
-        except asyncio.TimeoutError:
-            process.kill()
-            return SyncResult(
-                config_key=config_key,
-                success=False,
-                source=DataSource.OWC,
-                source_path=entry.path,
-                error=f"Sync timed out after {timeout}s",
-                duration_seconds=time.time() - start_time,
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
             )
 
-        if process.returncode != 0:
-            error_msg = stderr.decode().strip() if stderr else "Unknown error"
-            return SyncResult(
-                config_key=config_key,
-                success=False,
-                source=DataSource.OWC,
-                source_path=entry.path,
-                error=f"rsync failed: {error_msg}",
-                duration_seconds=time.time() - start_time,
-            )
+            try:
+                _, stderr = await asyncio.wait_for(
+                    process.communicate(), timeout=timeout
+                )
+            except asyncio.TimeoutError:
+                await _kill_and_reap(process)
+                return SyncResult(
+                    config_key=config_key,
+                    success=False,
+                    source=DataSource.OWC,
+                    source_path=entry.path,
+                    error=f"Sync timed out after {timeout}s",
+                    duration_seconds=time.time() - start_time,
+                )
+            except asyncio.CancelledError:
+                await _kill_and_reap(process)
+                raise
 
-        # Get actual file size
-        bytes_transferred = local_path.stat().st_size if local_path.exists() else 0
+            if process.returncode != 0:
+                error_msg = stderr.decode().strip() if stderr else "Unknown error"
+                return SyncResult(
+                    config_key=config_key,
+                    success=False,
+                    source=DataSource.OWC,
+                    source_path=entry.path,
+                    error=f"rsync failed: {error_msg}",
+                    duration_seconds=time.time() - start_time,
+                )
+
+            ok, bytes_transferred, err = await asyncio.to_thread(
+                _validate_and_promote_npz, staged_path, local_path
+            )
+            if not ok:
+                return SyncResult(
+                    config_key=config_key,
+                    success=False,
+                    source=DataSource.OWC,
+                    source_path=entry.path,
+                    error=err,
+                    duration_seconds=time.time() - start_time,
+                )
 
         return SyncResult(
             config_key=config_key,
@@ -310,51 +369,68 @@ async def sync_from_s3(
         # Ensure parent directory exists
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Build aws s3 cp command
-        cmd = [
-            "aws", "s3", "cp",
-            entry.path,  # S3 URI
-            str(local_path),
-            "--only-show-errors",
-        ]
+        with tempfile.TemporaryDirectory(
+            dir=local_path.parent, prefix=f".{local_path.name}."
+        ) as tmp_dir:
+            staged_path = Path(tmp_dir) / local_path.name
+            # Build aws s3 cp command into private sibling staging dir
+            cmd = [
+                "aws", "s3", "cp",
+                entry.path,  # S3 URI
+                str(staged_path),
+                "--only-show-errors",
+            ]
 
-        logger.info(f"Syncing {config_key} from S3: {entry.path}")
-        logger.debug(f"Command: {' '.join(cmd)}")
+            logger.info(f"Syncing {config_key} from S3: {entry.path}")
+            logger.debug(f"Command: {' '.join(cmd)}")
 
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=timeout
-            )
-        except asyncio.TimeoutError:
-            process.kill()
-            return SyncResult(
-                config_key=config_key,
-                success=False,
-                source=DataSource.S3,
-                source_path=entry.path,
-                error=f"S3 sync timed out after {timeout}s",
-                duration_seconds=time.time() - start_time,
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
 
-        if process.returncode != 0:
-            error_msg = stderr.decode().strip() if stderr else "Unknown error"
-            return SyncResult(
-                config_key=config_key,
-                success=False,
-                source=DataSource.S3,
-                source_path=entry.path,
-                error=f"aws s3 cp failed: {error_msg}",
-                duration_seconds=time.time() - start_time,
-            )
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(), timeout=timeout
+                )
+            except asyncio.TimeoutError:
+                await _kill_and_reap(process)
+                return SyncResult(
+                    config_key=config_key,
+                    success=False,
+                    source=DataSource.S3,
+                    source_path=entry.path,
+                    error=f"S3 sync timed out after {timeout}s",
+                    duration_seconds=time.time() - start_time,
+                )
+            except asyncio.CancelledError:
+                await _kill_and_reap(process)
+                raise
 
-        # Get actual file size
-        bytes_transferred = local_path.stat().st_size if local_path.exists() else 0
+            if process.returncode != 0:
+                error_msg = stderr.decode().strip() if stderr else "Unknown error"
+                return SyncResult(
+                    config_key=config_key,
+                    success=False,
+                    source=DataSource.S3,
+                    source_path=entry.path,
+                    error=f"aws s3 cp failed: {error_msg}",
+                    duration_seconds=time.time() - start_time,
+                )
+
+            ok, bytes_transferred, err = await asyncio.to_thread(
+                _validate_and_promote_npz, staged_path, local_path
+            )
+            if not ok:
+                return SyncResult(
+                    config_key=config_key,
+                    success=False,
+                    source=DataSource.S3,
+                    source_path=entry.path,
+                    error=err,
+                    duration_seconds=time.time() - start_time,
+                )
 
         return SyncResult(
             config_key=config_key,
@@ -402,7 +478,26 @@ async def sync_training_data_for_config(
     """
     local_dir = local_dir or LOCAL_TRAINING_DIR
     config = config or TrainingDataSyncConfig.from_env()
-    local_path = local_dir / f"{config_key}.npz"
+    if (
+        not config_key
+        or "/" in config_key
+        or "\\" in config_key
+        or ".." in config_key
+        or config_key in (".", "..")
+    ):
+        return SyncResult(
+            config_key=config_key,
+            success=False,
+            error=f"Unsafe config_key: {config_key!r}",
+        )
+    filename = f"{config_key}.npz"
+    local_path = local_dir / filename
+    if local_path.parent.resolve() != local_dir.resolve() or local_path.name != filename:
+        return SyncResult(
+            config_key=config_key,
+            success=False,
+            error=f"Escaping target path for config_key: {config_key!r}",
+        )
 
     # Get manifest
     manifest = await get_training_data_manifest()
