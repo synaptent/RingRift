@@ -464,9 +464,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
+      # Docker's own builder puts the image straight into Docker. A separate Buildx
+      # builder would have to copy the 6 GB image over, which took about a minute.
       - name: Build ai-service Docker image (no push)
         uses: docker/build-push-action@v7
         with:
