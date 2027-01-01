@@ -144,8 +144,6 @@ export function SandboxTurnGuide({
   children,
   ...panel
 }: Props) {
-  // A human landing can still be animating when the next turn begins.
-  const panelRef = useLocalGuide(state, paused ? null : engine, guide.title, helpOpen);
   const explain = beginner && showLastTurn && !playing && !paused;
   const score = useMemo(
     () =>
@@ -166,6 +164,10 @@ export function SandboxTurnGuide({
       text: 'Pressing the board skips the animation. Then you can play.',
     };
   }
+
+  // The player may scroll while the landing is still on screen. Reveal
+  // the placement instruction when it actually replaces the player's name.
+  const panelRef = useLocalGuide(state, paused ? null : engine, instruction.title, helpOpen);
 
   let takeover: string | null = null;
   if (move) {

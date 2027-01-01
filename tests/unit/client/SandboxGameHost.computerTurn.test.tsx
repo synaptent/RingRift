@@ -152,15 +152,27 @@ describe('the turn after the computer', () => {
     expect(clock(1)).not.toBe(left);
   });
 
-  it.each(['board press', 'closing Controls'])(
-    'returns the turn beside the pinned board after %s',
-    async (end) => {
-      const { guide, game, wait } = await untilComputerMoved();
+  it.each([
+    { mover: 'computer', end: 'board press' },
+    { mover: 'computer', end: 'closing Controls' },
+    { mover: 'friend', end: 'board press' },
+    { mover: 'friend', end: 'animation ending' },
+  ])(
+    'returns the next instruction beside the pinned board ($mover, $end)',
+    async ({ mover, end }) => {
+      const page = mover === 'friend' ? await open('You and a friend') : await untilComputerMoved();
+      const { guide, game, wait } = page;
+      if (mover === 'friend') {
+        await page.press(3, 4);
+        await page.press(3, 2);
+        expect(guide()).toContain('skips the animation');
+        expect(page.view().validTargets).toEqual([]);
+      }
       const surface = screen.getByTestId('board-view');
       const board = surface.closest<HTMLElement>('.game-table-board');
       const panel = screen.getByTestId('turn-guide').closest<HTMLElement>('.game-table-guide');
       if (!board || !panel) throw new Error('Missing practice board or turn guide');
-      // Scrolling to read the computer's score leaves the board in place.
+      // Scrolling to read the score leaves the board in place.
       board.style.top = '24px';
       jest.spyOn(board, 'getBoundingClientRect').mockReturnValue({
         ...board.getBoundingClientRect(),
@@ -176,7 +188,9 @@ describe('the turn after the computer', () => {
       const moves = game().moveHistory.length;
       try {
         window.matchMedia = (query) => ({ ...media(query), matches: query.includes('landscape') });
-        if (end === 'board press') {
+        if (end === 'animation ending') {
+          await wait(6500);
+        } else if (end === 'board press') {
           fireEvent.pointerDown(surface);
         } else {
           fireEvent.keyDown(document.body, { key: '?' });
@@ -187,7 +201,8 @@ describe('the turn after the computer', () => {
           expect(scroll).not.toHaveBeenCalled();
           fireEvent.keyDown(close, { key: 'Escape' });
         }
-        expect(guide()).toContain('Your turn');
+        expect(guide()).toContain(mover === 'friend' ? 'Player 2: place a ring' : 'Your turn');
+        expect(page.view().validTargets.length).toBeGreaterThan(0);
         expect(game().moveHistory).toHaveLength(moves);
         expect(scroll).toHaveBeenCalledTimes(1);
         expect(scroll).toHaveBeenCalledWith({ top: -350, behavior: 'instant' });
