@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from app.db.game_replay import GameReplayDB
-from app.db.parity_validator import ParityValidationError
+from app.db.parity_validator import ParityDivergence, ParityValidationError
 from app.db.unified_recording import (
     cache_nnue_features_batch,
     cache_nnue_features_for_game,
@@ -139,8 +139,19 @@ def test_record_completed_game_with_parity_check_deletes_divergent_game_and_rera
     db = GameReplayDB(str(tmp_path / "parity_cleanup.db"), enforce_canonical_history=False)
     initial_state, final_state, moves = _play_short_real_game(num_moves=6)
 
-    def _raise_parity(*_args, **_kwargs):
-        raise ParityValidationError(None, message="parity divergence at move 2")
+    def _raise_parity(db_path_str: str, game_id: str, **_kwargs):
+        divergence = ParityDivergence(
+            game_id=game_id,
+            db_path=db_path_str,
+            diverged_at=2,
+            mismatch_kinds=["state_hash"],
+            mismatch_context="post_move",
+            total_moves_python=6,
+            total_moves_ts=6,
+            python_summary=None,
+            ts_summary=None,
+        )
+        raise ParityValidationError(divergence, message="parity divergence at move 2")
 
     monkeypatch.setattr("app.db.parity_validator.validate_game_parity", _raise_parity)
 
@@ -156,6 +167,54 @@ def test_record_completed_game_with_parity_check_deletes_divergent_game_and_rera
         )
 
     assert db.get_game_metadata("divergent-game-1") is None
+
+
+@pytest.mark.parametrize(
+    "case_name, mismatch_kinds, total_moves_ts",
+    [
+        ("ts_not_run", ["structure_error"], -1),
+        ("ts_no_moves", ["move_count"], 0),
+    ],
+)
+def test_record_completed_game_with_parity_check_keeps_game_when_ts_check_inconclusive(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_name: str,
+    mismatch_kinds: list[str],
+    total_moves_ts: int,
+) -> None:
+    db = GameReplayDB(str(tmp_path / f"parity_{case_name}.db"), enforce_canonical_history=False)
+    initial_state, final_state, moves = _play_short_real_game(num_moves=6)
+
+    def _raise_inconclusive(db_path_str: str, game_id: str, **_kwargs):
+        divergence = ParityDivergence(
+            game_id=game_id,
+            db_path=db_path_str,
+            diverged_at=-1 if total_moves_ts < 0 else 0,
+            mismatch_kinds=mismatch_kinds,
+            mismatch_context="ts_replay_error" if total_moves_ts < 0 else "global",
+            total_moves_python=6,
+            total_moves_ts=total_moves_ts,
+            python_summary=None,
+            ts_summary=None,
+        )
+        raise ParityValidationError(divergence, message=f"inconclusive: {case_name}")
+
+    monkeypatch.setattr("app.db.parity_validator.validate_game_parity", _raise_inconclusive)
+
+    game_id = f"keep-game-{case_name}"
+    with pytest.raises(ParityValidationError, match=case_name):
+        record_completed_game_with_parity_check(
+            db=db,
+            initial_state=initial_state,
+            final_state=final_state,
+            moves=moves,
+            game_id=game_id,
+            parity_mode="strict",
+            skip_quality_check=True,
+        )
+
+    assert db.get_game_metadata(game_id) is not None
 
 
 def test_cache_nnue_features_for_game_discards_partial_features_on_replay_failure(
