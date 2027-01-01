@@ -35,7 +35,7 @@ import hashlib
 import json
 import sqlite3
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -208,6 +208,17 @@ def get_readonly_db_connection() -> sqlite3.Connection:
     return conn
 
 
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    """Return True if the given table exists in the SQLite database."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        ).fetchone()
+        is not None
+    )
+
+
 def is_holdout_game(game_id: str, holdout_percent: int = DEFAULT_HOLDOUT_PERCENT) -> bool:
     """Deterministically decide if a game should be in holdout set.
 
@@ -273,91 +284,87 @@ def reserve_games_from_db(
             conn.execute("SELECT game_id FROM holdout_games").fetchall()
         }
 
-        pending_rows: list[tuple[Any, ...]] = []
-        for row in cursor:
-            game_id = row["game_id"]
+        with nullcontext() if dry_run else conn:
+            for row in cursor:
+                game_id = row["game_id"]
 
-            # Skip if already in holdout
-            if game_id in existing:
-                continue
+                # Skip if already in holdout
+                if game_id in existing:
+                    continue
 
-            # Check if should be holdout
-            if not is_holdout_game(game_id, holdout_percent):
-                continue
+                # Check if should be holdout
+                if not is_holdout_game(game_id, holdout_percent):
+                    continue
 
-            # Get position count and game data based on schema
-            num_positions = 0
-            game_data = None
+                # Get position count and game data based on schema
+                num_positions = 0
+                game_data = None
 
-            if has_game_state:
-                # Legacy schema
-                game_data = row["game_state"]
-                if game_data:
-                    try:
-                        state = json.loads(game_data)
-                        num_positions = len(state.get("moveHistory", []))
-                    except json.JSONDecodeError:
-                        pass
-            elif has_total_moves:
-                # v7 schema - use total_moves from games table
-                num_positions = row["total_moves"] or 0
+                if has_game_state:
+                    # Legacy schema
+                    game_data = row["game_state"]
+                    if game_data:
+                        try:
+                            state = json.loads(game_data)
+                            num_positions = len(state.get("moveHistory", []))
+                        except json.JSONDecodeError:
+                            pass
+                elif has_total_moves:
+                    # v7 schema - use total_moves from games table
+                    num_positions = row["total_moves"] or 0
 
-                # Reconstruct game_data from v7 tables for evaluation later
-                if has_game_moves and has_initial_state:
-                    try:
-                        # Get initial state
-                        init_row = game_conn.execute(
-                            "SELECT state_json FROM game_initial_state WHERE game_id = ?",
-                            (game_id,)
-                        ).fetchone()
+                    # Reconstruct game_data from v7 tables for evaluation later
+                    if has_game_moves and has_initial_state:
+                        try:
+                            # Get initial state
+                            init_row = game_conn.execute(
+                                "SELECT state_json FROM game_initial_state WHERE game_id = ?",
+                                (game_id,)
+                            ).fetchone()
 
-                        # Get moves
-                        moves_cursor = game_conn.execute(
-                            "SELECT move_json FROM game_moves WHERE game_id = ? ORDER BY move_index",
-                            (game_id,)
-                        )
-                        moves = [json.loads(m[0]) for m in moves_cursor]
+                            # Get moves
+                            moves_cursor = game_conn.execute(
+                                "SELECT move_json FROM game_moves WHERE game_id = ? ORDER BY move_index",
+                                (game_id,)
+                            )
+                            moves = [json.loads(m[0]) for m in moves_cursor]
 
-                        # Build game_data structure
-                        game_data = json.dumps({
-                            "initialState": json.loads(init_row[0]) if init_row else {},
-                            "moveHistory": moves,
-                            "board_type": row["board_type"],
-                            "num_players": row["num_players"],
-                        })
-                    except (json.JSONDecodeError, sqlite3.Error, KeyError, IndexError):
-                        # If reconstruction fails, still reserve but without game_data
-                        pass
+                            # Build game_data structure
+                            game_data = json.dumps({
+                                "initialState": json.loads(init_row[0]) if init_row else {},
+                                "moveHistory": moves,
+                                "board_type": row["board_type"],
+                                "num_players": row["num_players"],
+                            })
+                        except (json.JSONDecodeError, sqlite3.Error, KeyError, IndexError):
+                            # If reconstruction fails, still reserve but without game_data
+                            pass
 
-            holdout = HoldoutGame(
-                game_id=game_id,
-                board_type=row["board_type"],
-                num_players=row["num_players"],
-                source_file=str(db_path),
-                reserved_at=datetime.utcnow().isoformat(),
-                num_positions=num_positions,
-            )
+                holdout = HoldoutGame(
+                    game_id=game_id,
+                    board_type=row["board_type"],
+                    num_players=row["num_players"],
+                    source_file=str(db_path),
+                    reserved_at=datetime.utcnow().isoformat(),
+                    num_positions=num_positions,
+                )
 
-            if not dry_run:
-                pending_rows.append((
-                    holdout.game_id,
-                    holdout.board_type,
-                    holdout.num_players,
-                    holdout.source_file,
-                    holdout.reserved_at,
-                    holdout.num_positions,
-                    game_data,
-                ))
+                if not dry_run:
+                    conn.execute("""
+                        INSERT OR IGNORE INTO holdout_games
+                        (game_id, board_type, num_players, source_file, reserved_at, num_positions, game_data)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        holdout.game_id,
+                        holdout.board_type,
+                        holdout.num_players,
+                        holdout.source_file,
+                        holdout.reserved_at,
+                        holdout.num_positions,
+                        game_data,
+                    ))
 
-            reserved.append(holdout)
-
-        if not dry_run and pending_rows:
-            with conn:
-                conn.executemany("""
-                    INSERT OR IGNORE INTO holdout_games
-                    (game_id, board_type, num_players, source_file, reserved_at, num_positions, game_data)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, pending_rows)
+                reserved.append(holdout)
 
     return reserved
 
@@ -399,47 +406,49 @@ def get_holdout_stats() -> dict[str, Any]:
         return stats
 
     with closing(get_readonly_db_connection()) as conn:
-        # Total counts
-        row = conn.execute("""
-            SELECT COUNT(*), COALESCE(SUM(num_positions), 0)
-            FROM holdout_games
-        """).fetchone()
-        stats["total_games"] = row[0]
-        stats["total_positions"] = row[1]
+        if _table_exists(conn, "holdout_games"):
+            # Total counts
+            row = conn.execute("""
+                SELECT COUNT(*), COALESCE(SUM(num_positions), 0)
+                FROM holdout_games
+            """).fetchone()
+            stats["total_games"] = row[0]
+            stats["total_positions"] = row[1]
 
-        # By config
-        rows = conn.execute("""
-            SELECT board_type, num_players, COUNT(*), COALESCE(SUM(num_positions), 0)
-            FROM holdout_games
-            GROUP BY board_type, num_players
-        """).fetchall()
+            # By config
+            rows = conn.execute("""
+                SELECT board_type, num_players, COUNT(*), COALESCE(SUM(num_positions), 0)
+                FROM holdout_games
+                GROUP BY board_type, num_players
+            """).fetchall()
 
-        for row in rows:
-            key = f"{row[0]}_{row[1]}p"
-            stats["by_config"][key] = {
-                "games": row[2],
-                "positions": row[3],
-            }
+            for row in rows:
+                key = f"{row[0]}_{row[1]}p"
+                stats["by_config"][key] = {
+                    "games": row[2],
+                    "positions": row[3],
+                }
 
-        # Recent evaluations
-        rows = conn.execute("""
-            SELECT model_path, board_type, num_players, holdout_loss,
-                   holdout_accuracy, train_loss, overfit_gap, evaluated_at
-            FROM evaluations
-            ORDER BY evaluated_at DESC
-            LIMIT 10
-        """).fetchall()
+        if _table_exists(conn, "evaluations"):
+            # Recent evaluations
+            rows = conn.execute("""
+                SELECT model_path, board_type, num_players, holdout_loss,
+                       holdout_accuracy, train_loss, overfit_gap, evaluated_at
+                FROM evaluations
+                ORDER BY evaluated_at DESC
+                LIMIT 10
+            """).fetchall()
 
-        for row in rows:
-            stats["recent_evaluations"].append({
-                "model": Path(row[0]).name if row[0] else "unknown",
-                "config": f"{row[1]}_{row[2]}p",
-                "holdout_loss": row[3],
-                "holdout_accuracy": row[4],
-                "train_loss": row[5],
-                "overfit_gap": row[6],
-                "evaluated_at": row[7],
-            })
+            for row in rows:
+                stats["recent_evaluations"].append({
+                    "model": Path(row[0]).name if row[0] else "unknown",
+                    "config": f"{row[1]}_{row[2]}p",
+                    "holdout_loss": row[3],
+                    "holdout_accuracy": row[4],
+                    "train_loss": row[5],
+                    "overfit_gap": row[6],
+                    "evaluated_at": row[7],
+                })
 
     return stats
 
@@ -538,6 +547,8 @@ def extract_positions_for_config(
     if not HOLDOUT_DB_PATH.exists():
         return np.array([]), np.array([])
     with closing(get_readonly_db_connection()) as conn:
+        if not _table_exists(conn, "holdout_games"):
+            return np.array([]), np.array([])
         samples = _positions(conn, board_type, num_players, max_positions, stratified=False)["all"]
     return np.array([x for x, _ in samples]), np.array([y for _, y in samples])
 
@@ -694,6 +705,8 @@ def get_stratified_summary(board_type: str, num_players: int) -> dict[str, Any]:
         return summary
 
     with closing(get_readonly_db_connection()) as conn:
+        if not _table_exists(conn, "stratified_evaluations"):
+            return summary
         for phase in GAME_PHASES:
             row = conn.execute("""
                 SELECT loss, accuracy, num_samples, evaluated_at
@@ -727,6 +740,8 @@ def check_for_overfitting(threshold: float = OVERFIT_THRESHOLD) -> list[dict[str
         return overfit_models
 
     with closing(get_readonly_db_connection()) as conn:
+        if not _table_exists(conn, "evaluations"):
+            return overfit_models
         # Get most recent evaluation for each model/config
         rows = conn.execute("""
             SELECT model_path, board_type, num_players, holdout_loss,
