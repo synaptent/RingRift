@@ -57,7 +57,10 @@ def test_backup_databases_snapshots_wal_db_and_does_not_upload_raw_wal(
         return True, f"upload: {cmd[3]} to {cmd[4]}\n"
 
     try:
-        with patch.object(s3_backup, "run_command", side_effect=fake_run):
+        with (
+            patch.object(s3_backup, "list_s3_objects", return_value={}),
+            patch.object(s3_backup, "run_command", side_effect=fake_run),
+        ):
             stats = s3_backup.backup_databases(dry_run=False)
     finally:
         writer.close()
@@ -93,7 +96,10 @@ def test_backup_databases_fails_closed_on_zero_byte_db_beside_wal_and_low_temp_s
         calls.append(cmd)
         return True, ""
 
-    with patch.object(s3_backup, "run_command", side_effect=fake_run):
+    with (
+        patch.object(s3_backup, "list_s3_objects", return_value={}),
+        patch.object(s3_backup, "run_command", side_effect=fake_run),
+    ):
         stats = s3_backup.backup_databases(dry_run=False)
 
     assert calls == []
@@ -112,7 +118,10 @@ def test_backup_databases_fails_closed_on_zero_byte_db_beside_wal_and_low_temp_s
         lambda _path: _DiskUsage(total=1024 * 1024, used=1024 * 1024 - 1024, free=1024),
     )
     try:
-        with patch.object(s3_backup, "run_command", side_effect=fake_run):
+        with (
+            patch.object(s3_backup, "list_s3_objects", return_value={}),
+            patch.object(s3_backup, "run_command", side_effect=fake_run),
+        ):
             stats2 = s3_backup.backup_databases(dry_run=False)
     finally:
         writer.close()
@@ -178,9 +187,9 @@ async def test_s3_backup_daemon_reaps_subprocess_on_timeout_and_cancel() -> None
 
 
 @pytest.mark.asyncio
-async def test_s3_backup_daemon_requeues_promotions_when_all_retries_fail() -> None:
+async def test_s3_backup_daemon_requeues_promotions_and_backs_off_when_all_retries_fail() -> None:
     daemon = S3BackupDaemon(
-        S3BackupConfig(retry_count=2, retry_delay_seconds=0.01)
+        S3BackupConfig(debounce_seconds=60.0, retry_count=2, retry_delay_seconds=0.01)
     )
     promo = {"model_path": "/models/canonical_hex8_2p.pth", "timestamp": 100.0}
     daemon._pending_promotions = [promo]
@@ -191,3 +200,127 @@ async def test_s3_backup_daemon_requeues_promotions_when_all_retries_fail() -> N
 
     assert daemon._failed_backups == 1
     assert promo in daemon._pending_promotions
+    assert daemon._next_retry_after > 0
+
+    # Immediate next check_pending_backups cycle must wait for backoff cooldown
+    with patch.object(daemon, "_process_pending_backups", new=AsyncMock()) as mock_process:
+        await daemon._check_pending_backups()
+        mock_process.assert_not_awaited()
+
+
+def test_backup_databases_skips_unchanged_and_follows_linked_subfolders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(s3_backup, "AI_SERVICE_ROOT", tmp_path)
+    games_dir = tmp_path / "data" / "games"
+    games_dir.mkdir(parents=True)
+
+    # Unchanged DB in root
+    unchanged_db = games_dir / "unchanged.db"
+    with closing(sqlite3.connect(unchanged_db)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO games VALUES ('g1')")
+        conn.commit()
+
+    # Changed DB inside a symlinked subfolder
+    external_dir = tmp_path / "external_drive"
+    external_dir.mkdir()
+    linked_db = external_dir / "linked.db"
+    with closing(sqlite3.connect(linked_db)) as conn:
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO games VALUES ('g2')")
+        conn.commit()
+    (games_dir / "owc_link").symlink_to(external_dir)
+
+    remote_objects = {
+        "data/games/unchanged.db": {
+            "Key": "data/games/unchanged.db",
+            "Size": unchanged_db.stat().st_size,
+            "LastModified": "2099-01-01T00:00:00+00:00",
+        }
+    }
+    uploaded_keys: list[str] = []
+
+    def fake_run(cmd: list[str], dry_run: bool = False) -> tuple[bool, str]:
+        uploaded_keys.append(cmd[4])
+        return True, f"upload: {cmd[3]} to {cmd[4]}\n"
+
+    with (
+        patch.object(s3_backup, "list_s3_objects", return_value=remote_objects),
+        patch.object(s3_backup, "run_command", side_effect=fake_run),
+    ):
+        stats = s3_backup.backup_databases(dry_run=False)
+
+    assert stats == {"uploaded": 1, "deleted": 0, "failed": 0}
+    assert len(uploaded_keys) == 1
+    assert uploaded_keys[0].endswith("/data/games/owc_link/linked.db")
+
+
+def test_restore_from_s3_leaves_out_stale_sidecars_without_deleting_backup(
+    tmp_path: Path,
+) -> None:
+    restore_dir = tmp_path / "restored"
+    remote_objects = {
+        "data/games/canonical.db": {
+            "Key": "data/games/canonical.db",
+            "Size": 8192,
+            "LastModified": "2027-01-01T12:00:00+00:00",
+        },
+        "data/games/canonical.db-wal": {
+            "Key": "data/games/canonical.db-wal",
+            "Size": 4096,
+            "LastModified": "2026-12-31T12:00:00+00:00",
+        },
+        "data/games/canonical.db-shm": {
+            "Key": "data/games/canonical.db-shm",
+            "Size": 32768,
+            "LastModified": "2026-12-31T12:00:00+00:00",
+        },
+        "data/games/legacy_wal.db": {
+            "Key": "data/games/legacy_wal.db",
+            "Size": 4096,
+            "LastModified": "2026-12-01T00:00:00+00:00",
+        },
+        "data/games/legacy_wal.db-wal": {
+            "Key": "data/games/legacy_wal.db-wal",
+            "Size": 4096,
+            "LastModified": "2026-12-01T00:00:05+00:00",
+        },
+    }
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], dry_run: bool = False) -> tuple[bool, str]:
+        captured_cmds.append(cmd)
+        restore_dir.mkdir(parents=True, exist_ok=True)
+        # Simulate standalone DELETE-mode DB with a stale -wal that somehow arrived
+        standalone = restore_dir / "canonical.db"
+        with closing(sqlite3.connect(standalone)) as conn:
+            conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+            conn.execute("INSERT INTO games VALUES ('fresh')")
+            conn.commit()
+        (restore_dir / "canonical.db-wal").write_bytes(b"stale-wal-bytes")
+        # Simulate legacy WAL-mode DB + matching WAL sidecar that should be kept
+        legacy = restore_dir / "legacy_wal.db"
+        w = _make_wal_db(legacy, [("old", "p1")], [("wal_row", "p2")])
+        w.close()
+        (restore_dir / "legacy_wal.db-wal").write_bytes(b"legacy-matching-wal")
+        return True, "download: s3://b/data/games/canonical.db to canonical.db\n"
+
+    with (
+        patch.object(s3_backup, "list_s3_objects", return_value=remote_objects),
+        patch.object(s3_backup, "run_command", side_effect=fake_run),
+    ):
+        downloaded, _ = s3_backup.restore_from_s3("data/games", restore_dir)
+
+    assert downloaded == 1
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--delete" not in cmd
+    # Older sidecars beside newer canonical.db must be excluded; matching legacy_wal.db-wal must NOT
+    assert "--exclude" in cmd
+    assert "canonical.db-wal" in cmd
+    assert "canonical.db-shm" in cmd
+    assert "legacy_wal.db-wal" not in cmd
+    # Post-restore local prune removes mismatched -wal beside DELETE-mode canonical.db, keeps legacy
+    assert not (restore_dir / "canonical.db-wal").exists()
+    assert (restore_dir / "legacy_wal.db-wal").exists()

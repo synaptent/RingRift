@@ -19,12 +19,11 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -38,9 +37,13 @@ sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.utils.file_utils import atomic_write
-from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
-
-_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+from app.utils.sqlite_utils import (
+    SQLITE_SIDECAR_SUFFIXES,
+    has_nonempty_sqlite_journal,
+    open_readonly_sqlite,
+    sqlite_effective_mtime,
+    write_sqlite_snapshot_file,
+)
 
 # Paths to back up
 BACKUP_PATHS = {
@@ -93,7 +96,7 @@ def list_s3_objects(prefix: str) -> dict[str, dict]:
         "aws", "s3api", "list-objects-v2",
         "--bucket", S3_BUCKET,
         "--prefix", prefix,
-        "--query", "Contents[].{Key: Key, Size: Size, ETag: ETag}",
+        "--query", "Contents[].{Key: Key, Size: Size, ETag: ETag, LastModified: LastModified}",
         "--output", "json"
     ]
     success, output = run_command(cmd)
@@ -106,37 +109,85 @@ def list_s3_objects(prefix: str) -> dict[str, dict]:
     return {}
 
 
-def _has_nonempty_wal_or_journal(db_path: Path) -> bool:
-    if db_path.suffix.lower() != ".db":
-        return False
-    for suffix in ("-wal", "-journal"):
-        try:
-            if db_path.with_name(f"{db_path.name}{suffix}").stat().st_size > 0:
-                return True
-        except OSError:
-            pass
-    return False
+def _parse_s3_timestamp(value: object) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
-def _build_sqlite_snapshot(source: Path, destination: Path) -> None:
-    required_bytes = source.stat().st_size + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
-    for suffix in ("-wal", "-journal"):
+def _sqlite_journal_header_bytes(db_path: Path) -> bytes | None:
+    try:
+        with open(db_path, "rb") as f:
+            hdr = f.read(20)
+    except OSError:
+        return None
+    if len(hdr) >= 20 and hdr[:16] == b"SQLite format 3\x00":
+        return hdr[18:20]
+    return None
+
+
+def _is_wal_mode_db(db_path: Path) -> bool:
+    return _sqlite_journal_header_bytes(db_path) == b"\x02\x02"
+
+
+def _is_delete_mode_db(db_path: Path) -> bool:
+    return _sqlite_journal_header_bytes(db_path) == b"\x01\x01"
+
+
+def _iter_database_files(games_path: Path) -> list[tuple[Path, str]]:
+    """Walk *games_path* following symlinked subdirectories while guarding cycles."""
+    found: list[tuple[Path, str]] = []
+    visited_dirs: set[tuple[int, int]] = set()
+    for dirpath, dirnames, filenames in os.walk(games_path, followlinks=True):
+        dir_p = Path(dirpath)
         try:
-            required_bytes += source.with_name(f"{source.name}{suffix}").stat().st_size
+            st = dir_p.stat()
+            dir_id = (st.st_dev, st.st_ino)
         except OSError:
-            pass
-    free_bytes = shutil.disk_usage(destination.parent).free
-    if free_bytes < required_bytes:
-        raise OSError(
-            f"Insufficient temp space for snapshot of {source.name}: "
-            f"{free_bytes} bytes free, need at least {required_bytes}"
-        )
-    destination.touch(mode=0o600)
-    with (
-        closing(open_readonly_sqlite(source, recover_hot_journal=True)) as src_conn,
-        closing(sqlite3.connect(str(destination))) as dst_conn,
-    ):
-        write_sqlite_snapshot(src_conn, dst_conn)
+            dirnames[:] = []
+            continue
+        if dir_id in visited_dirs:
+            dirnames[:] = []
+            continue
+        visited_dirs.add(dir_id)
+
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            if dirname == "__pycache__":
+                continue
+            sub_p = dir_p / dirname
+            try:
+                sub_st = sub_p.stat()
+            except OSError:
+                continue
+            if (sub_st.st_dev, sub_st.st_ino) not in visited_dirs:
+                kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+
+        for filename in sorted(filenames):
+            if not filename.endswith(".db"):
+                continue
+            db_path = dir_p / filename
+            if not db_path.is_file():
+                continue
+            rel = db_path.relative_to(games_path).as_posix()
+            found.append((db_path, rel))
+
+    found.sort(key=lambda item: item[1])
+    return found
+
+
+def _expected_db_backup_size(db_path: Path, needs_snapshot: bool) -> int:
+    if not needs_snapshot:
+        return db_path.stat().st_size
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    logical_size = int(page_count) * int(page_size)
+    return logical_size if logical_size > 0 else db_path.stat().st_size
 
 
 def _sync_to_s3_with_status(
@@ -225,7 +276,7 @@ def backup_models(dry_run: bool = False) -> dict[str, int]:
 
 
 def backup_databases(dry_run: bool = False) -> dict[str, int]:
-    """Backup game databases to S3 using WAL-complete SQLite snapshots."""
+    """Backup changed game databases to S3 using WAL-complete SQLite snapshots."""
     print("\n=== Backing up Game Databases ===")
 
     games_path = AI_SERVICE_ROOT / "data" / "games"
@@ -233,22 +284,37 @@ def backup_databases(dry_run: bool = False) -> dict[str, int]:
         print(f"  No games directory found at {games_path}")
         return {"uploaded": 0, "deleted": 0, "failed": 0}
 
+    remote_objects = list_s3_objects("data/games/")
     stats = {"uploaded": 0, "deleted": 0, "failed": 0}
-    for db_path in sorted(games_path.rglob("*.db")):
-        if not db_path.is_file():
+
+    for db_path, rel in _iter_database_files(games_path):
+        s3_key = f"data/games/{rel}"
+        s3_uri = f"s3://{S3_BUCKET}/{s3_key}"
+        needs_snapshot = has_nonempty_sqlite_journal(db_path) or _is_wal_mode_db(db_path)
+
+        try:
+            local_mtime = sqlite_effective_mtime(db_path)
+            expected_size = _expected_db_backup_size(db_path, needs_snapshot)
+        except (sqlite3.Error, OSError) as e:
+            print(f"  Error inspecting {db_path.name} for S3 backup: {e}")
+            stats["failed"] += 1
             continue
-        rel = db_path.relative_to(games_path).as_posix()
-        s3_uri = f"s3://{S3_BUCKET}/data/games/{rel}"
+
+        remote = remote_objects.get(s3_key)
+        if remote is not None and remote.get("Size") == expected_size:
+            remote_ts = _parse_s3_timestamp(remote.get("LastModified"))
+            if remote_ts is not None and remote_ts >= local_mtime:
+                continue
 
         if dry_run:
             run_command(["aws", "s3", "cp", str(db_path), s3_uri, "--dryrun"], dry_run=True)
             continue
 
-        if _has_nonempty_wal_or_journal(db_path):
+        if needs_snapshot:
             try:
                 with tempfile.TemporaryDirectory(prefix="s3-backup-snap-") as tmp_dir:
                     snap_path = Path(tmp_dir) / db_path.name
-                    _build_sqlite_snapshot(db_path, snap_path)
+                    write_sqlite_snapshot_file(db_path, snap_path)
                     success, output = run_command(["aws", "s3", "cp", str(snap_path), s3_uri])
             except (sqlite3.Error, OSError) as e:
                 print(f"  Error snapshotting {db_path.name} for S3 backup: {e}")
@@ -313,23 +379,69 @@ def create_backup_manifest(dry_run: bool = False) -> None:
     print(f"\n  Manifest created: {manifest}")
 
 
+def _stale_s3_sidecar_excludes(s3_prefix: str, remote_objects: dict[str, dict]) -> list[str]:
+    """Return relative paths of old S3 SQLite sidecars older than their .db object."""
+    prefix_norm = s3_prefix.strip("/")
+    prefix_with_slash = f"{prefix_norm}/" if prefix_norm else ""
+    excludes: list[str] = []
+    for key, obj in remote_objects.items():
+        matched_suffix = next((s for s in SQLITE_SIDECAR_SUFFIXES if key.endswith(s)), None)
+        if matched_suffix is None:
+            continue
+        base_key = key[: -len(matched_suffix)]
+        if not base_key.endswith(".db"):
+            continue
+        base_obj = remote_objects.get(base_key)
+        if base_obj is None:
+            continue
+        base_ts = _parse_s3_timestamp(base_obj.get("LastModified"))
+        sidecar_ts = _parse_s3_timestamp(obj.get("LastModified"))
+        if base_ts is not None and sidecar_ts is not None and base_ts > sidecar_ts:
+            rel = key[len(prefix_with_slash) :] if key.startswith(prefix_with_slash) else key
+            excludes.append(rel)
+    excludes.sort()
+    return excludes
+
+
+def _prune_mismatched_restored_sidecars(local_path: Path) -> None:
+    """Remove locally restored -wal/-shm sidecars beside standalone DELETE-mode DB copies."""
+    if not local_path.exists():
+        return
+    for db_path in local_path.rglob("*.db"):
+        if not db_path.is_file():
+            continue
+        if _is_delete_mode_db(db_path):
+            for suffix in ("-wal", "-shm"):
+                with suppress(OSError):
+                    db_path.with_name(f"{db_path.name}{suffix}").unlink(missing_ok=True)
+
+
 def restore_from_s3(
     s3_prefix: str,
     local_path: Path,
     dry_run: bool = False
 ) -> tuple[int, str]:
-    """Restore files from S3 to local."""
+    """Restore files from S3 to local, leaving out stale SQLite sidecars."""
+    prefix_norm = s3_prefix.strip("/")
+    remote_objects = list_s3_objects(f"{prefix_norm}/" if prefix_norm else "")
+    stale_excludes = _stale_s3_sidecar_excludes(prefix_norm, remote_objects)
+
     cmd = [
         "aws", "s3", "sync",
-        f"s3://{S3_BUCKET}/{s3_prefix}/",
+        f"s3://{S3_BUCKET}/{prefix_norm}/",
         str(local_path),
     ]
+    for rel_sidecar in stale_excludes:
+        cmd.extend(["--exclude", rel_sidecar])
 
     if dry_run:
         cmd.append("--dryrun")
 
-    print(f"  Restoring s3://{S3_BUCKET}/{s3_prefix}/ -> {local_path}")
+    print(f"  Restoring s3://{S3_BUCKET}/{prefix_norm}/ -> {local_path}")
     _success, output = run_command(cmd)
+
+    if not dry_run:
+        _prune_mismatched_restored_sidecars(local_path)
 
     downloaded = output.count("download:")
     return downloaded, output
