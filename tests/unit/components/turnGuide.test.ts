@@ -3,6 +3,7 @@ import {
   describeChain,
   describeJumps,
   describePlacement,
+  recoverySkip,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
@@ -34,12 +35,49 @@ const picked = {
 };
 
 describe('describePlacement', () => {
+  it('keeps a legal skip without promising a slide when a marker is surrounded', () => {
+    const state = createTestGameState({ currentPlayer: 1, currentPhase: 'ring_placement' });
+    const { board } = state;
+    addMarker(board, { x: 0, y: 0 }, 1);
+    board.stacks.set('5,2', {
+      position: { x: 5, y: 2 },
+      controllingPlayer: 2,
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+    });
+    const place = { ...createTestMove(), type: 'place_ring' } as const;
+    const skip = { ...createTestMove(), type: 'skip_placement' } as const;
+    expect(recoverySkip(state, null)).toBeUndefined();
+    expect(recoverySkip(state, [place])).toBeUndefined();
+    expect(recoverySkip(state, [place, { ...skip, player: 2 }])).toBeUndefined();
+    expect(describePlacement(state, [place, skip]).canSlideInstead).toBe(true);
+    for (const [x, y] of [
+      [0, 1],
+      [1, 1],
+      [1, 0],
+    ] as const)
+      addMarker(board, { x, y }, 2);
+    expect(recoverySkip(state, [place, skip])).toBe(skip);
+    const input = describePlacement(state, [place, skip]);
+    expect(input.canSlideInstead).toBe(false);
+    expect(getTurnGuide({ ...base, ...input, optionalStep: 'placement' }).text).toContain(
+      'no marker move'
+    );
+    addStack(board, { x: 3, y: 4 }, 1);
+    expect(recoverySkip(state, [place, skip])).toBeUndefined();
+  });
+
   it('offers moving instead only with both a legal skip and a stack under your control', () => {
     const state = createTestGameState({ currentPlayer: 2, currentPhase: 'ring_placement' });
     const place = { type: 'place_ring' } as const;
     const skip = { type: 'skip_placement' } as const;
     addStack(state.board, { x: 2, y: 2 }, 1);
-    expect(describePlacement(state, [place, skip])).toEqual({ canPlace: true, canMoveNow: false });
+    expect(describePlacement(state, [place, skip])).toEqual({
+      canPlace: true,
+      canMoveNow: false,
+      canSlideInstead: false,
+    });
 
     addStack(state.board, { x: 4, y: 4 }, 2);
     expect(describePlacement(state, [place, { type: 'swap_sides' }]).canMoveNow).toBe(false);

@@ -65,7 +65,7 @@ import { Button } from '../components/ui/Button';
 import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
-import { turnAction } from '../components/sandbox/turnAction';
+import { boardSkip, turnAction } from '../components/sandbox/turnAction';
 import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
 import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
@@ -2181,21 +2181,20 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
-  const skipCapture =
-    sandboxGameState?.currentPhase === 'capture' &&
-    allValidMoves.find((m) => m.type === 'skip_capture');
-  const skipRecovery =
-    sandboxGameState?.currentPhase === 'movement' &&
-    allValidMoves.find((m) => m.type === 'skip_recovery');
-  const optionalStep: OptionalStep | null = !humanToAct
-    ? null
-    : skipCapture
+  const canSkipPlacement = !selected && !playback.playing && !activePendingChoice;
+  const skipMove = humanToAct
+    ? (boardSkip(sandboxGameState, allValidMoves, canSkipPlacement) ?? restoredTerritorySkip)
+    : undefined;
+  const optionalStep: OptionalStep | null =
+    skipMove?.type === 'skip_capture'
       ? 'capture'
-      : skipRecovery
+      : skipMove?.type === 'skip_recovery'
         ? 'recovery'
-        : canSkipTerritoryProcessing
-          ? 'territory'
-          : null;
+        : skipMove?.type === 'skip_placement'
+          ? 'placement'
+          : humanToAct && canSkipTerritoryProcessing
+            ? 'territory'
+            : null;
 
   const declineTerritory = () => {
     if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') return;
@@ -2230,14 +2229,13 @@ export const SandboxGameHost: React.FC = () => {
       returnToBoard();
       return;
     }
-    const skipMove = skipCapture || skipRecovery || restoredTerritorySkip;
     if (!sandboxEngine || !skipMove || declining.current === sandboxEngine) return;
     if (restoredTerritorySkip && sandboxChoiceResolverRef.current) return;
     declining.current = sandboxEngine;
     try {
       await sandboxEngine.applyCanonicalMove(skipMove as Move);
       if (declining.current !== sandboxEngine) return;
-      if (optionalStep === 'capture' || optionalStep === 'territory') returnToBoard();
+      if (optionalStep !== 'recovery') returnToBoard();
       setSandboxStateVersion((v) => v + 1);
       clearSandboxSelection();
       maybeRunSandboxAiIfNeeded();

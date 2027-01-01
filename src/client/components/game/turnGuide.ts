@@ -10,7 +10,11 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
-import { playerControlsAnyStack } from '../../../shared/engine/playerStateHelpers';
+import { hasAnyRecoveryMove } from '../../../shared/engine/aggregates/RecoveryAggregate';
+import {
+  isEligibleForRecovery,
+  playerControlsAnyStack,
+} from '../../../shared/engine/playerStateHelpers';
 import { storedKey } from '../../../shared/engine/positionKeys';
 import { isDeparture } from '../../../shared/engine/departures';
 import { groupLineDecisionOptions } from '../../../shared/engine/lineDecisionChoices';
@@ -20,10 +24,11 @@ import type { RingToLeave } from '../../hooks/useRingToLeave';
 import type { TeachingTopic } from '../TeachingOverlay';
 
 /** An optional step a player may turn down, in the order they can come up. */
-export type OptionalStep = 'capture' | 'territory' | 'recovery';
+export type OptionalStep = 'placement' | 'capture' | 'territory' | 'recovery';
 
 /** What to call the way out of each optional step. */
 export const DECLINE_LABEL: Record<OptionalStep, string> = {
+  placement: 'Skip placing',
   capture: "Don't jump",
   territory: 'Leave it for now',
   recovery: "Don't slide",
@@ -65,6 +70,8 @@ export interface TurnGuideInput {
   canPlace: boolean;
   /** The player may move without placing first. */
   canMoveNow: boolean;
+  /** A legal skip may lead to recovery even when no marker can slide. */
+  canSlideInstead?: boolean;
   /** The stack that is picked, with what it can do from here. */
   picked?: ({ height: number } & LandingOptions) | null | undefined;
   /** Pressing the picked stack again puts another ring on it. */
@@ -307,13 +314,23 @@ function forChoice(
   }
 }
 
+// Players with a stack can move it directly. Those with only buried rings
+// need an explicit way to skip into recovery while still holding rings (R110).
+export function recoverySkip(state: GameState, moves: readonly Move[] | null) {
+  if (state.currentPhase !== 'ring_placement' || !moves?.length) return;
+  const skip = moves.find((m) => m.type === 'skip_placement' && m.player === state.currentPlayer);
+  if (!skip || !moves.some((m) => m.type === 'place_ring' && m.player === state.currentPlayer))
+    return;
+  return isEligibleForRecovery(state, state.currentPlayer) ? skip : undefined;
+}
+
 export function describePlacement(state: GameState, moves: readonly Pick<Move, 'type'>[]) {
+  const skip = moves.some((move) => move.type === 'skip_placement');
+  const canMoveNow = skip && playerControlsAnyStack(state.board, state.currentPlayer);
   return {
     canPlace: moves.some((move) => move.type === 'place_ring'),
-    // Recovery also allows a skip with every ring buried (R110).
-    canMoveNow:
-      moves.some((move) => move.type === 'skip_placement') &&
-      playerControlsAnyStack(state.board, state.currentPlayer),
+    canMoveNow,
+    canSlideInstead: skip && !canMoveNow && hasAnyRecoveryMove(state, state.currentPlayer),
   };
 }
 
@@ -474,6 +491,18 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   }
 
   if (phase === 'ring_placement' && canPlace) {
+    if (optionalStep === 'placement') {
+      return {
+        title: opening(actor, 'place a ring'),
+        text: sentences(
+          marks ? 'Press a marked space.' : 'Choose where to place a ring.',
+          input.canSlideInstead
+            ? 'Or skip placing to slide a marker.'
+            : 'If you skip placing, there is no marker move.'
+        ),
+        topic: 'recovery_action',
+      };
+    }
     return canMoveNow
       ? {
           title: opening(actor, 'place a ring or move a stack'),

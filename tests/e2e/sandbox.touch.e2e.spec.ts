@@ -679,6 +679,38 @@ test.describe('First turn on a landscape phone', () => {
     await expect(instruction).toHaveText('Player 1: move 3 or more spaces');
   });
 
+  for (const [preset, n] of [
+    ['sq8-2h', 3],
+    ['hex8-2h', 0],
+  ] as const) {
+    test(`${preset} can skip placing to slide a marker after losing the only stack`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+      const heading = page.getByTestId('turn-guide').getByRole('heading');
+      const marker = cell(n, n + 1);
+      const stack = cell(n, n - 1);
+      await marker.tap();
+      await stack.tap();
+      await expect(heading).toContainText('Player 2: place a ring');
+      await stack.tap();
+      await stack.tap();
+      await cell(n + 2, n - 1).tap();
+
+      // The human still has rings in hand and can place or skip into recovery.
+      await expect(heading).toHaveText('Player 1: place a ring');
+      await page.getByRole('button', { name: 'Skip placing', exact: true }).tap();
+      await expect(heading).toHaveText('Player 1: slide a marker');
+      await marker.tap();
+      await expect(cell(n, n)).toHaveClass(/valid-move-cell/);
+      await cell(n, n).tap();
+      await expect(heading).toContainText('Player 2:');
+    });
+  }
+
   test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     await page.evaluate(() => {

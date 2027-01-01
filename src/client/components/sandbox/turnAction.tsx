@@ -1,8 +1,15 @@
 import type { MouseEvent, RefObject } from 'react';
 import { revealLocalBoard } from '../../hooks/useLineRewardVisibility';
 import { preventHeldEnter } from '../../utils/playbackShortcuts';
-import { DECLINE_LABEL, type OptionalStep } from '../game/turnGuide';
+import type { GameState, Move } from '../../../shared/types/game';
+import { recoverySkip, DECLINE_LABEL, type OptionalStep } from '../game/turnGuide';
 import { Button } from '../ui/Button';
+
+export function boardSkip(state: GameState, moves: readonly Move[], allowPlacementSkip: boolean) {
+  if (state.currentPhase === 'capture') return moves.find((m) => m.type === 'skip_capture');
+  if (state.currentPhase === 'movement') return moves.find((m) => m.type === 'skip_recovery');
+  return allowPlacementSkip ? recoverySkip(state, moves) : undefined;
+}
 
 interface TurnAction {
   step: OptionalStep | null;
@@ -17,6 +24,8 @@ export function turnAction({ step, decline, table, clear }: TurnAction) {
     return (
       <Button
         variant="outline"
+        key={step}
+        onKeyDown={preventHeldEnter}
         onClick={(event) => void decline(event)}
         data-optional-step={step}
         data-testid={`sandbox-skip-${step}-button`}

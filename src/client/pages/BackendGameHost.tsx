@@ -2,7 +2,7 @@ import { scoreEnding } from '../utils/scoreEnding';
 import { WaitingRoom } from '../components/backend/WaitingRoom';
 import { canOfferReview, loadOnlineReview } from '../services/gameReview';
 import { isFinalBoard } from '../services/GameConnection';
-import React, { useEffect, useLayoutEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { isInTopDialog } from '../components/ui/Dialog';
@@ -41,6 +41,7 @@ import {
   LAST_MOVE_GUIDE,
   endedByMove,
   whoIsMissing,
+  recoverySkip,
   type OptionalStep,
 } from '../components/game/turnGuide';
 import { type GameStateAnnouncementOptions } from '../components/ScreenReaderAnnouncer';
@@ -811,19 +812,6 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
     return hasSkip && hasOther;
   }, [validMoves, currentPhase]);
 
-  // Skip action handlers
-  const handleSkipCapture = useCallback(() => {
-    submitMove({ type: 'skip_capture', to: { x: 0, y: 0 } } as PartialMove);
-  }, [submitMove]);
-
-  const handleSkipRecovery = useCallback(() => {
-    submitMove({ type: 'skip_recovery', to: { x: 0, y: 0 } } as PartialMove);
-  }, [submitMove]);
-
-  const handleSkipTerritory = useCallback(() => {
-    submitMove({ type: 'skip_territory_processing', to: { x: 0, y: 0 } } as PartialMove);
-  }, [submitMove]);
-
   // A result can arrive before the first board or leave an older position visible.
   const retryFinalBoard = gameId === routeGameId &&
     isConnectionActive &&
@@ -1110,13 +1098,21 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
           ? 'territory'
           : canSkipRecovery
             ? 'recovery'
-            : null;
+            : !selected && !pendingRingPlacement && recoverySkip(gameState, validMoves)
+              ? 'placement'
+              : null;
   const declineOptionalStep = () => {
     if (pendingChoice?.type === 'region_order' && territorySkip) {
       respondToChoice(pendingChoice, territorySkip);
-    } else if (optionalStep === 'capture') handleSkipCapture();
-    else if (optionalStep === 'territory') handleSkipTerritory();
-    else if (optionalStep === 'recovery') handleSkipRecovery();
+    } else if (optionalStep) {
+      const type = {
+        placement: 'skip_placement',
+        capture: 'skip_capture',
+        territory: 'skip_territory_processing',
+        recovery: 'skip_recovery',
+      } as const;
+      submitMove({ type: type[optionalStep], to: { x: 0, y: 0 } } as PartialMove);
+    }
   };
 
   const canSwapColours =
@@ -1439,7 +1435,11 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
               onCancelPlacement={clearPendingRingPlacement}
               mustPay={!pendingChoice && decisionHighlights?.choiceKind === 'ring_elimination'}
               optionalStep={optionalStep}
-              onDecline={unlessHeld(declineOptionalStep)}
+              onDecline={unlessHeld(
+                optionalStep === 'placement'
+                  ? controlsPress.guardDismiss(declineOptionalStep)
+                  : declineOptionalStep
+              )}
               controlsOpen={showBoardControls}
               guardDismiss={controlsPress.guardDismiss}
               onSwapColours={
