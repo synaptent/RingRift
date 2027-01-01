@@ -21,13 +21,18 @@ Sync Mechanism:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
 
 # Dec 2025: Use consolidated handler utilities
 from scripts.p2p.handlers.base import BaseP2PHandler
@@ -41,6 +46,36 @@ logger = logging.getLogger(__name__)
 
 # Event bridge manager for safe event emission (Dec 2025 consolidation)
 _event_bridge = get_event_bridge()
+
+
+def _needs_sqlite_snapshot(db_path: Path) -> bool:
+    """Return True if *db_path* is a SQLite DB or has pending WAL/journal sidecars."""
+    for suffix in ("-wal", "-journal"):
+        sidecar = Path(f"{db_path}{suffix}")
+        try:
+            if sidecar.stat().st_size > 0:
+                return True
+        except OSError:
+            pass
+    try:
+        if db_path.stat().st_size < 100:
+            return False
+        with open(db_path, "rb") as f:
+            return f.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _read_sqlite_snapshot_bytes(db_path: Path) -> bytes:
+    """Build a standalone, WAL-complete, integrity-checked snapshot and return its bytes."""
+    with tempfile.TemporaryDirectory(prefix=f"ringrift_elo_{db_path.stem}_") as tmp_dir:
+        staged = Path(tmp_dir) / db_path.name
+        with (
+            closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as src_conn,
+            closing(sqlite3.connect(str(staged))) as dst_conn,
+        ):
+            write_sqlite_snapshot(src_conn, dst_conn)
+        return staged.read_bytes()
 
 
 class EloSyncHandlersMixin(BaseP2PHandler):
@@ -107,9 +142,11 @@ class EloSyncHandlersMixin(BaseP2PHandler):
             if not db_path.exists():
                 return self.error_response("Database not found", status=404)
 
-            # Read and return the database file
-            with open(db_path, 'rb') as f:
-                data = f.read()
+            if _needs_sqlite_snapshot(db_path):
+                data = await asyncio.to_thread(_read_sqlite_snapshot_bytes, db_path)
+            else:
+                with open(db_path, 'rb') as f:
+                    data = f.read()
 
             return web.Response(
                 body=data,
@@ -136,9 +173,11 @@ class EloSyncHandlersMixin(BaseP2PHandler):
             if not db_path.exists():
                 return self.error_response("elo_progress.db not found", status=404)
 
-            # Read and return the database file
-            with open(db_path, 'rb') as f:
-                data = f.read()
+            if _needs_sqlite_snapshot(db_path):
+                data = await asyncio.to_thread(_read_sqlite_snapshot_bytes, db_path)
+            else:
+                with open(db_path, 'rb') as f:
+                    data = f.read()
 
             return web.Response(
                 body=data,
