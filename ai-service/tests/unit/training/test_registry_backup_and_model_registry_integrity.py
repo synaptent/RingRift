@@ -122,6 +122,53 @@ def test_register_model_cleans_up_copied_storage_file_on_db_failure(tmp_path: Pa
 
         storage_file = reg.model_storage_dir / "hex8_policy" / "v1.pth"
         assert not storage_file.exists()
+        assert list((reg.model_storage_dir / "hex8_policy").glob("*.tmp")) == []
+    finally:
+        reg.close()
+
+
+def test_concurrent_same_version_registration_does_not_overwrite_or_delete_winner(
+    tmp_path: Path,
+) -> None:
+    """Two registrations reading the same next version: the failing second INSERT must
+    neither overwrite nor delete the first registration's published v1.pth file.
+    """
+    reg = ModelRegistry(registry_dir=tmp_path / "registry")
+    try:
+        winner_src = tmp_path / "winner.pth"
+        winner_bytes = b"WINNER_MODEL_WEIGHTS" * 32
+        winner_src.write_bytes(winner_bytes)
+
+        loser_src = tmp_path / "loser.pth"
+        loser_src.write_bytes(b"LOSER_MODEL_WEIGHTS" * 32)
+
+        # First registration wins version 1
+        model_id, version = reg.register_model(
+            name="Raced Model",
+            model_path=winner_src,
+            model_type=ModelType.POLICY_VALUE,
+            model_id="raced_model",
+        )
+        assert (model_id, version) == ("raced_model", 1)
+        published = reg.model_storage_dir / "raced_model" / "v1.pth"
+        assert published.read_bytes() == winner_bytes
+
+        # Second registration saw the same next version (1) before the first committed;
+        # its DB INSERT raises IntegrityError and must leave winner's v1.pth intact.
+        with (
+            patch.object(reg.db, "get_next_version", return_value=1),
+            pytest.raises(sqlite3.IntegrityError),
+        ):
+            reg.register_model(
+                name="Raced Model",
+                model_path=loser_src,
+                model_type=ModelType.POLICY_VALUE,
+                model_id="raced_model",
+            )
+
+        assert published.exists()
+        assert published.read_bytes() == winner_bytes
+        assert list((reg.model_storage_dir / "raced_model").glob("*.tmp")) == []
     finally:
         reg.close()
 

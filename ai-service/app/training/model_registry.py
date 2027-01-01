@@ -776,26 +776,46 @@ class ModelRegistry:
                 sha256.update(chunk)
         return sha256.hexdigest()
 
-    def _copy_to_storage(self, source_path: Path, model_id: str, version: int) -> Path:
-        """Copy model file to registry storage atomically."""
+    def _stage_to_storage(self, source_path: Path, model_id: str, version: int) -> tuple[Path, Path]:
+        """Stage a copy of *source_path* in registry storage without publishing it yet.
+
+        Returns ``(staged_temp_path, final_dest_path)``.
+        """
         dest_dir = self.model_storage_dir / model_id
         dest_dir.mkdir(parents=True, exist_ok=True)
 
         suffix = source_path.suffix or '.pt'
         dest_path = dest_dir / f"v{version}{suffix}"
         temp_path = dest_dir / f".v{version}{suffix}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-        replaced = False
+        staged_ok = False
         try:
             shutil.copy2(source_path, temp_path)
             with contextlib.suppress(OSError), open(temp_path, "rb") as f:
                 os.fsync(f.fileno())
-            existing_mode: int | None = None
-            with contextlib.suppress(OSError):
-                existing_mode = stat.S_IMODE(dest_path.stat().st_mode)
-            if existing_mode is not None:
+            staged_ok = True
+        finally:
+            if not staged_ok:
                 with contextlib.suppress(OSError):
-                    os.chmod(temp_path, existing_mode)
-            os.replace(temp_path, dest_path)
+                    temp_path.unlink(missing_ok=True)
+        return temp_path, dest_path
+
+    @staticmethod
+    def _promote_staged_file(temp_path: Path, dest_path: Path) -> None:
+        """Atomically promote *temp_path* to *dest_path*, preserving existing permissions."""
+        existing_mode: int | None = None
+        with contextlib.suppress(OSError):
+            existing_mode = stat.S_IMODE(dest_path.stat().st_mode)
+        if existing_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(temp_path, existing_mode)
+        os.replace(temp_path, dest_path)
+
+    def _copy_to_storage(self, source_path: Path, model_id: str, version: int) -> Path:
+        """Copy model file to registry storage atomically."""
+        temp_path, dest_path = self._stage_to_storage(source_path, model_id, version)
+        replaced = False
+        try:
+            self._promote_staged_file(temp_path, dest_path)
             replaced = True
         finally:
             if not replaced:
@@ -858,14 +878,12 @@ class ModelRegistry:
         file_hash = self._compute_file_hash(model_path)
         file_size = model_path.stat().st_size
 
-        # Copy to storage (track whether file is newly created so we can clean up on DB failure)
-        dest_suffix = model_path.suffix or '.pt'
-        expected_dest = self.model_storage_dir / model_id / f"v{version}{dest_suffix}"
-        existed_before = expected_dest.exists()
-        storage_path = self._copy_to_storage(model_path, model_id, version)
-
-        # Create version entry; remove newly copied storage file if DB write fails
-        version_created = False
+        # Stage copy to a unique sibling temp path first; publish to the final
+        # v{version} filename only AFTER the DB INSERT succeeds so a losing
+        # concurrent registration for the same (model_id, version) can neither
+        # overwrite nor delete the winner's file.
+        staged_path, storage_path = self._stage_to_storage(model_path, model_id, version)
+        promoted = False
         try:
             self.db.create_version(
                 model_id=model_id,
@@ -877,11 +895,12 @@ class ModelRegistry:
                 metrics=metrics or ModelMetrics(),
                 training_config=training_config or TrainingConfig()
             )
-            version_created = True
+            self._promote_staged_file(staged_path, storage_path)
+            promoted = True
         finally:
-            if not version_created and not existed_before:
+            if not promoted:
                 with contextlib.suppress(OSError):
-                    storage_path.unlink(missing_ok=True)
+                    staged_path.unlink(missing_ok=True)
 
         # Add tags
         if tags:
