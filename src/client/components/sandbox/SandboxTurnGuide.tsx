@@ -186,8 +186,9 @@ function useLocalGuide(
     let visibleBesideBoard = false;
     let visibility: IntersectionObserver | undefined;
     if (offer && typeof IntersectionObserver !== 'undefined') {
-      visibility = new IntersectionObserver(([entry]) => {
-        if (layout.matches) visibleBesideBoard = entry.isIntersecting;
+      visibility = new IntersectionObserver((entries) => {
+        // Two quick changes can arrive together, the latest one last.
+        if (layout.matches) visibleBesideBoard = entries[entries.length - 1].isIntersecting;
       });
       visibility.observe(offer);
     }

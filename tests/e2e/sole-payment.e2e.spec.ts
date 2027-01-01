@@ -270,6 +270,36 @@ test('turning upright recovers an offer pushed below the screen by the board', a
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
+test('turning upright recovers the offer when two visibility changes arrive together', async ({
+  page,
+}) => {
+  // A busy browser can report that the offer left and came back in one call.
+  await page.addInitScript(() => {
+    const Native = window.IntersectionObserver;
+    window.IntersectionObserver = class extends Native {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super((entries, observer) => {
+          const older = entries.map(({ target, isIntersecting }) => ({
+            target,
+            isIntersecting: !isIntersecting,
+          }));
+          callback([...(older as IntersectionObserverEntry[]), ...entries], observer);
+        }, options);
+      }
+    };
+  });
+  const { menu } = await openLandscapeMenu(page);
+  // Tall enough to push the offer off the screen wherever the page was scrolled.
+  await page.addStyleTag({
+    content: `@media (orientation: portrait) {
+      html { overflow-anchor: none }
+      .game-table-board { min-height: 200vh }
+    }`,
+  });
+  await page.setViewportSize({ width: 320, height: 480 });
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
 test('turning upright keeps the whole-line price and both free choices in view', async ({
   page,
 }) => {
