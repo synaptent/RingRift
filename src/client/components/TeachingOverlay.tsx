@@ -314,8 +314,8 @@ export function getTeachingContent(
   };
 }
 
-// A phone can keep the guide in place on rotation and move the whole
-// board above the screen. Only recover a board that was visible beside it.
+// A phone can keep the guide in place on rotation and push some or all
+// of the board above the screen. Only recover a board that was visible beside it.
 function visibleLocalBoard() {
   const board = document.querySelector<HTMLElement>('[data-local-game] .game-table-board');
   if (!board || getComputedStyle(board).position !== 'sticky') return null;
@@ -323,9 +323,18 @@ function visibleLocalBoard() {
   return top >= 0 && bottom <= window.innerHeight ? board : null;
 }
 
-function restoreLocalBoard(board: HTMLElement | null) {
+function restoreLocalBoard(sideBoard: HTMLElement | null) {
+  // Reaching Help can hide the areas to claim or the stacks that can pay.
+  // Check on close because the markings can appear while the card is open.
+  const board =
+    sideBoard ??
+    document
+      .querySelector(
+        '[data-local-game] :is(.decision-pulse-elimination, .decision-pulse-territory)'
+      )
+      ?.closest<HTMLElement>('.game-table-board');
   if (!board?.isConnected || getComputedStyle(board).position === 'sticky') return;
-  if (board.getBoundingClientRect().bottom > 0 || isSidebarPlaybackBlocked()) return;
+  if (board.getBoundingClientRect().top >= 0 || isSidebarPlaybackBlocked()) return;
   // Leave the page alone if the player has scrolled on to scores or tools.
   const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
   if (guide && guide.getBoundingClientRect().bottom > 0) {
@@ -540,7 +549,7 @@ export function TeachingOverlay({
         !isSidebarPlaybackBlocked()
       ) {
         focusRequest.opener.focus();
-      } else if (event?.detail) {
+      } else if (event?.detail && !focusRequest) {
         restoreLocalBoard(sideBoard.current);
       }
       onClose(event);

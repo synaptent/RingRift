@@ -439,7 +439,7 @@ class StandbyCoordinator(HandlerBase):
 
         try:
             # Lazy import aiohttp
-            if self._http_client is None:
+            if self._http_client is None or self._http_client.closed:
                 import aiohttp
 
                 self._http_client = aiohttp.ClientSession(

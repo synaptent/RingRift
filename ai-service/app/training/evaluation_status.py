@@ -40,6 +40,7 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import math
@@ -247,10 +248,14 @@ class EvaluationStatusTracker:
             try:
                 conn.execute("SELECT 1")
             except Exception:
+                with contextlib.suppress(Exception):
+                    conn.close()
                 conn = None
                 self._local.conn = None
         if conn is None:
-            new_conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+            new_conn = sqlite3.connect(
+                str(self.db_path), timeout=30.0, factory=sqlite3.Connection
+            )
             try:
                 new_conn.row_factory = sqlite3.Row
                 new_conn.execute("PRAGMA journal_mode=WAL")
@@ -670,23 +675,23 @@ class EvaluationStatusTracker:
         """
         conn = self._get_connection()
 
-        cursor = conn.execute(
-            """
-            UPDATE model_evaluation_status
-            SET status = ?, evaluation_error = ?
-            WHERE model_sha256 = ? AND board_type = ?
-              AND num_players = ? AND harness_type = ?
-            """,
-            (
-                new_status.value,
-                error_message,
-                model_sha256,
-                board_type,
-                num_players,
-                harness_type,
-            ),
-        )
-        conn.commit()
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE model_evaluation_status
+                SET status = ?, evaluation_error = ?
+                WHERE model_sha256 = ? AND board_type = ?
+                  AND num_players = ? AND harness_type = ?
+                """,
+                (
+                    new_status.value,
+                    error_message,
+                    model_sha256,
+                    board_type,
+                    num_players,
+                    harness_type,
+                ),
+            )
 
         if cursor.rowcount > 0:
             logger.debug(
@@ -731,28 +736,28 @@ class EvaluationStatusTracker:
         conn = self._get_connection()
         now = time.time()
 
-        cursor = conn.execute(
-            """
-            UPDATE model_evaluation_status
-            SET status = 'evaluated',
-                elo_rating = ?,
-                games_evaluated = games_evaluated + ?,
-                last_evaluated_at = ?,
-                evaluation_error = NULL
-            WHERE model_sha256 = ? AND board_type = ?
-              AND num_players = ? AND harness_type = ?
-            """,
-            (
-                elo_rating,
-                games_evaluated,
-                now,
-                model_sha256,
-                board_type,
-                num_players,
-                harness_type,
-            ),
-        )
-        conn.commit()
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE model_evaluation_status
+                SET status = 'evaluated',
+                    elo_rating = ?,
+                    games_evaluated = games_evaluated + ?,
+                    last_evaluated_at = ?,
+                    evaluation_error = NULL
+                WHERE model_sha256 = ? AND board_type = ?
+                  AND num_players = ? AND harness_type = ?
+                """,
+                (
+                    elo_rating,
+                    games_evaluated,
+                    now,
+                    model_sha256,
+                    board_type,
+                    num_players,
+                    harness_type,
+                ),
+            )
 
         if cursor.rowcount > 0:
             logger.info(
@@ -784,16 +789,16 @@ class EvaluationStatusTracker:
         threshold_time = time.time() - (max_age_days * 86400.0)
         conn = self._get_connection()
 
-        cursor = conn.execute(
-            """
-            UPDATE model_evaluation_status
-            SET status = 'stale'
-            WHERE status = 'evaluated'
-              AND last_evaluated_at < ?
-            """,
-            (threshold_time,),
-        )
-        conn.commit()
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE model_evaluation_status
+                SET status = 'stale'
+                WHERE status = 'evaluated'
+                  AND last_evaluated_at < ?
+                """,
+                (threshold_time,),
+            )
 
         if cursor.rowcount > 0:
             logger.info(f"Marked {cursor.rowcount} evaluations as stale")

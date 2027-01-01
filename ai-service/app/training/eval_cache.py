@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from app.utils.checksum_utils import compute_bytes_checksum
+from app.utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +154,7 @@ class EvalCache:
         """Persist cache to disk."""
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.cache_path, 'w') as f:
+            with atomic_write(self.cache_path) as f:
                 json.dump(self._cache, f, indent=2)
         except OSError as e:
             logger.warning(f"Failed to save eval cache to {self.cache_path}: {e}")

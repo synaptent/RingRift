@@ -642,83 +642,85 @@ class TrainingProtocolMixin:
         if config_key in self._lock_failure_counts:
             del self._lock_failure_counts[config_key]
 
-        # Emit lock acquired event for monitoring (December 2025 - Phase 14)
-        self._emit_training_event(
-            "lock_acquired",
-            job_id="pending",  # Job ID not yet assigned
-            board_type=board_type,
-            num_players=num_players,
-        )
-
+        committed = False
+        conn = None
         try:
-            if not self.can_start_training(board_type, num_players):
-                lock.release()
-                return None
-
-            conn = self._get_connection()
-            now = time.time()
-            job_id = f"{config_key}_{int(now)}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
-            safe_model_version = "" if model_version is None else str(model_version)
-
-            # Jan 6, 2026: P2 - Capture Elo before training starts
-            before_elo = self._get_current_elo(board_type, num_players)
-            serialized_metadata = json.dumps(metadata or {})
+            # Emit lock acquired event for monitoring (December 2025 - Phase 14)
+            self._emit_training_event(
+                "lock_acquired",
+                job_id="pending",  # Job ID not yet assigned
+                board_type=board_type,
+                num_players=num_players,
+            )
 
             try:
-                conn.execute(
-                    '''INSERT INTO training_jobs
-                       (job_id, board_type, num_players, node_name, node_ip, pid,
-                        started_at, last_heartbeat, status, model_version, before_elo, metadata)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)''',
-                    (
-                        job_id, board_type, num_players,
-                        self._node_name, self._node_ip, os.getpid(),
-                        now, now, safe_model_version, before_elo,
-                        serialized_metadata,
+                conn = self._get_connection()
+                if not self.can_start_training(board_type, num_players):
+                    return None
+
+                now = time.time()
+                job_id = f"{config_key}_{int(now)}_{os.getpid()}_{uuid.uuid4().hex[:6]}"
+                safe_model_version = "" if model_version is None else str(model_version)
+
+                # Jan 6, 2026: P2 - Capture Elo before training starts
+                before_elo = self._get_current_elo(board_type, num_players)
+                serialized_metadata = json.dumps(metadata or {})
+
+                try:
+                    conn.execute(
+                        '''INSERT INTO training_jobs
+                           (job_id, board_type, num_players, node_name, node_ip, pid,
+                            started_at, last_heartbeat, status, model_version, before_elo, metadata)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)''',
+                        (
+                            job_id, board_type, num_players,
+                            self._node_name, self._node_ip, os.getpid(),
+                            now, now, safe_model_version, before_elo,
+                            serialized_metadata,
+                        )
                     )
-                )
-                conn.commit()
-                logger.info(f"Started training job {job_id} on {self._node_name}")
+                    conn.commit()
+                    committed = True
+                    logger.info(f"Started training job {job_id} on {self._node_name}")
 
-                # Emit TRAINING_STARTED event (December 2025)
-                self._emit_training_event(
-                    "started",
-                    job_id=job_id,
-                    board_type=board_type,
-                    num_players=num_players,
-                    model_version=safe_model_version,
-                )
+                    # Emit TRAINING_STARTED event (December 2025)
+                    self._emit_training_event(
+                        "started",
+                        job_id=job_id,
+                        board_type=board_type,
+                        num_players=num_players,
+                        model_version=safe_model_version,
+                    )
 
-                return job_id
+                    return job_id
 
-            except sqlite3.IntegrityError:
-                # The failed INSERT leaves an implicit transaction (and the
-                # write lock) open; end it so other writers are not blocked.
-                conn.rollback()
-                # Race condition - another node started training
-                logger.warning(f"Race condition: {config_key} training started elsewhere")
-                lock.release()
+                except sqlite3.IntegrityError:
+                    # The failed INSERT leaves an implicit transaction (and the
+                    # write lock) open; end it so other writers are not blocked.
+                    conn.rollback()
+                    # Race condition - another node started training
+                    logger.warning(f"Race condition: {config_key} training started elsewhere")
+                    return None
+
+            except (sqlite3.DatabaseError, sqlite3.OperationalError) as e:
+                # Dec 29, 2025: Narrowed from bare Exception
+                # Database errors (connection, corruption, etc.)
+                logger.error(f"Database error starting training: {e}")
                 return None
-
-        except (sqlite3.DatabaseError, sqlite3.OperationalError) as e:
-            # Dec 29, 2025: Narrowed from bare Exception
-            # Database errors (connection, corruption, etc.)
-            logger.error(f"Database error starting training: {e}")
-            # Do not leave a transaction (and write lock) open.
-            with contextlib.suppress(sqlite3.Error):
-                self._get_connection().rollback()
-            lock.release()
-            return None
-        except (AttributeError, TypeError, ValueError) as e:
-            # Programming/serialization errors - release lock and re-raise
-            logger.critical(f"Training coordinator bug: {e}")
-            lock.release()
-            raise
-        except (OSError, RuntimeError) as e:
-            # System/runtime errors
-            logger.error(f"System error starting training: {e}")
-            lock.release()
-            return None
+            except (AttributeError, TypeError, ValueError) as e:
+                # Programming/serialization errors - release lock and re-raise
+                logger.critical(f"Training coordinator bug: {e}")
+                raise
+            except (OSError, RuntimeError) as e:
+                # System/runtime errors
+                logger.error(f"System error starting training: {e}")
+                return None
+        finally:
+            if not committed:
+                if conn is not None:
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.rollback()
+                lock.release()
 
     def update_progress(
         self,
@@ -764,13 +766,13 @@ class TrainingProtocolMixin:
         params.append(job_id)
         params.append(os.getpid())
 
-        cursor = conn.execute(
-            f'''UPDATE training_jobs
-                SET {', '.join(updates)}
-                WHERE job_id = ? AND pid = ?''',
-            params
-        )
-        conn.commit()
+        with conn:
+            cursor = conn.execute(
+                f'''UPDATE training_jobs
+                    SET {', '.join(updates)}
+                    WHERE job_id = ? AND pid = ?''',
+                params
+            )
         return cursor.rowcount > 0
 
     def complete_training(
@@ -809,27 +811,25 @@ class TrainingProtocolMixin:
         if resolved_elo is None:
             resolved_elo = job["current_elo"]
 
-        # Archive to history
+        # Archive to history and remove from active jobs atomically
         # Jan 6, 2026: P2 - Include before_elo for Elo delta tracking
-        conn.execute(
-            '''INSERT INTO training_history
-               (job_id, board_type, num_players, node_name, started_at,
-                completed_at, status, final_val_loss, final_elo,
-                epochs_completed, before_elo, metadata)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-            (
-                job_id, job["board_type"], job["num_players"],
-                job["node_name"], job["started_at"], now, status,
-                resolved_val_loss,
-                resolved_elo,
-                job["epochs_completed"], job["before_elo"],
-                job["metadata"]
+        with conn:
+            conn.execute(
+                '''INSERT INTO training_history
+                   (job_id, board_type, num_players, node_name, started_at,
+                    completed_at, status, final_val_loss, final_elo,
+                    epochs_completed, before_elo, metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (
+                    job_id, job["board_type"], job["num_players"],
+                    job["node_name"], job["started_at"], now, status,
+                    resolved_val_loss,
+                    resolved_elo,
+                    job["epochs_completed"], job["before_elo"],
+                    job["metadata"]
+                )
             )
-        )
-
-        # Remove from active jobs
-        conn.execute("DELETE FROM training_jobs WHERE job_id = ?", (job_id,))
-        conn.commit()
+            conn.execute("DELETE FROM training_jobs WHERE job_id = ?", (job_id,))
 
         # Release distributed lock
         config_key = f"{job['board_type']}_{job['num_players']}p"
@@ -1227,11 +1227,11 @@ class TrainingProtocolMixin:
         old_elo = row["final_elo"]
 
         # Update the final_elo
-        conn.execute(
-            "UPDATE training_history SET final_elo = ? WHERE history_id = ?",
-            (valid_elo, history_id)
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                "UPDATE training_history SET final_elo = ? WHERE history_id = ?",
+                (valid_elo, history_id)
+            )
 
         logger.info(
             f"[TrainingCoordinator] Updated final_elo for {board_type}_{num_players}p "
@@ -1258,37 +1258,37 @@ class TrainingProtocolMixin:
         )
         stale_jobs = cursor.fetchall()
 
-        for job in stale_jobs:
-            logger.warning(
-                f"Cleaning up stale training job {job['job_id']} "
-                f"from {job['node_name']}"
-            )
-            # Archive with stale status, preserving progress telemetry
-            conn.execute(
-                '''INSERT INTO training_history
-                   (job_id, board_type, num_players, node_name, started_at,
-                    completed_at, status, final_val_loss, before_elo, final_elo,
-                    epochs_completed, metadata)
-                   VALUES (?, ?, ?, ?, ?, ?, 'stale', ?, ?, ?, ?, ?)''',
-                (
-                    job["job_id"], job["board_type"], job["num_players"],
-                    job["node_name"], job["started_at"], now,
-                    job["best_val_loss"], job["before_elo"], job["current_elo"],
-                    job["epochs_completed"], job["metadata"] or "{}",
-                )
-            )
-            conn.execute(
-                "DELETE FROM training_jobs WHERE job_id = ?",
-                (job["job_id"],)
-            )
-
-            # Release the distributed lock
-            config_key = f"{job['board_type']}_{job['num_players']}p"
-            lock = _create_distributed_lock(f"training:{config_key}")
-            lock.release()
-
         if stale_jobs:
-            conn.commit()
+            with conn:
+                for job in stale_jobs:
+                    logger.warning(
+                        f"Cleaning up stale training job {job['job_id']} "
+                        f"from {job['node_name']}"
+                    )
+                    # Archive with stale status, preserving progress telemetry
+                    conn.execute(
+                        '''INSERT INTO training_history
+                           (job_id, board_type, num_players, node_name, started_at,
+                            completed_at, status, final_val_loss, before_elo, final_elo,
+                            epochs_completed, metadata)
+                           VALUES (?, ?, ?, ?, ?, ?, 'stale', ?, ?, ?, ?, ?)''',
+                        (
+                            job["job_id"], job["board_type"], job["num_players"],
+                            job["node_name"], job["started_at"], now,
+                            job["best_val_loss"], job["before_elo"], job["current_elo"],
+                            job["epochs_completed"], job["metadata"] or "{}",
+                        )
+                    )
+                    conn.execute(
+                        "DELETE FROM training_jobs WHERE job_id = ?",
+                        (job["job_id"],)
+                    )
+
+            # Release distributed locks only after the DB state commits
+            for job in stale_jobs:
+                config_key = f"{job['board_type']}_{job['num_players']}p"
+                lock = _create_distributed_lock(f"training:{config_key}")
+                lock.release()
         return len(stale_jobs)
 
     def get_status(self) -> dict[str, Any]:

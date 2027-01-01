@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.quality.types import ValidationResult
 from app.quality.validators.base import PathValidator, ValidatorConfig
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 __all__ = [
     "DatabaseValidator",
@@ -90,33 +92,31 @@ class DatabaseValidator(PathValidator):
         result = ValidationResult(is_valid=True)
 
         try:
-            conn = sqlite3.connect(str(path))
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(path)) as conn:
+                cursor = conn.cursor()
 
-            # Check tables exist
-            table_errors = self._check_tables(cursor)
-            for error in table_errors:
-                result.add_error(error)
-
-            if result.is_valid:
-                # Check schema
-                schema_errors = self._check_schema(cursor)
-                for error in schema_errors:
+                # Check tables exist
+                table_errors = self._check_tables(cursor)
+                for error in table_errors:
                     result.add_error(error)
 
-            if result.is_valid:
-                # Check data integrity
-                integrity_errors, warnings = self._check_integrity(cursor)
-                for error in integrity_errors:
-                    result.add_error(error)
-                for warning in warnings:
-                    result.add_warning(warning)
+                if result.is_valid:
+                    # Check schema
+                    schema_errors = self._check_schema(cursor)
+                    for error in schema_errors:
+                        result.add_error(error)
 
-            # Get metadata
-            if result.is_valid:
-                result.metadata.update(self._get_metadata(cursor))
+                if result.is_valid:
+                    # Check data integrity
+                    integrity_errors, warnings = self._check_integrity(cursor)
+                    for error in integrity_errors:
+                        result.add_error(error)
+                    for warning in warnings:
+                        result.add_warning(warning)
 
-            conn.close()
+                # Get metadata
+                if result.is_valid:
+                    result.metadata.update(self._get_metadata(cursor))
 
         except sqlite3.Error as e:
             result.add_error(f"SQLite error: {e}")
@@ -263,40 +263,39 @@ class DatabaseValidator(PathValidator):
             return stats
 
         try:
-            conn = sqlite3.connect(str(path))
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(path)) as conn:
+                cursor = conn.cursor()
 
-            # Basic counts
-            cursor.execute("SELECT COUNT(*) FROM games")
-            stats["game_count"] = cursor.fetchone()[0]
+                # Basic counts
+                cursor.execute("SELECT COUNT(*) FROM games")
+                stats["game_count"] = cursor.fetchone()[0]
 
-            cursor.execute("SELECT COUNT(*) FROM moves")
-            stats["move_count"] = cursor.fetchone()[0]
+                cursor.execute("SELECT COUNT(*) FROM moves")
+                stats["move_count"] = cursor.fetchone()[0]
 
-            # Config distribution
-            cursor.execute("""
-                SELECT board_type, num_players, COUNT(*) as count
-                FROM games
-                GROUP BY board_type, num_players
-                ORDER BY count DESC
-            """)
-            stats["config_distribution"] = [
-                {"board_type": row[0], "num_players": row[1], "count": row[2]}
-                for row in cursor.fetchall()
-            ]
+                # Config distribution
+                cursor.execute("""
+                    SELECT board_type, num_players, COUNT(*) as count
+                    FROM games
+                    GROUP BY board_type, num_players
+                    ORDER BY count DESC
+                """)
+                stats["config_distribution"] = [
+                    {"board_type": row[0], "num_players": row[1], "count": row[2]}
+                    for row in cursor.fetchall()
+                ]
 
-            # Winner distribution
-            cursor.execute("""
-                SELECT winner, COUNT(*) as count
-                FROM games
-                GROUP BY winner
-            """)
-            stats["winner_distribution"] = {
-                row[0]: row[1] for row in cursor.fetchall()
-            }
+                # Winner distribution
+                cursor.execute("""
+                    SELECT winner, COUNT(*) as count
+                    FROM games
+                    GROUP BY winner
+                """)
+                stats["winner_distribution"] = {
+                    row[0]: row[1] for row in cursor.fetchall()
+                }
 
-            stats["valid"] = True
-            conn.close()
+                stats["valid"] = True
 
         except Exception as e:
             stats["error"] = str(e)

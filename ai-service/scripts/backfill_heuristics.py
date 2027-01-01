@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -145,51 +146,50 @@ def backfill_game(
     moves_processed = 0
     moves_skipped = 0
 
-    db = GameReplayDB(db_path)
+    with contextlib.closing(GameReplayDB(db_path)) as db:
+        # Get moves without heuristics
+        missing_moves = set(get_moves_without_heuristics(db, game_id))
 
-    # Get moves without heuristics
-    missing_moves = set(get_moves_without_heuristics(db, game_id))
+        if not missing_moves:
+            return game_id, 0, 0, 0.0
 
-    if not missing_moves:
-        return game_id, 0, 0, 0.0
+        # Get game data using batch methods
+        initial_states = db.get_initial_states_batch([game_id])
+        moves_map = db.get_moves_batch([game_id])
 
-    # Get game data using batch methods
-    initial_states = db.get_initial_states_batch([game_id])
-    moves_map = db.get_moves_batch([game_id])
+        initial_state = initial_states.get(game_id)
+        moves = moves_map.get(game_id, [])
 
-    initial_state = initial_states.get(game_id)
-    moves = moves_map.get(game_id, [])
+        if initial_state is None:
+            logger.warning(f"Game {game_id} has no initial state")
+            return game_id, 0, 0, 0.0
 
-    if initial_state is None:
-        logger.warning(f"Game {game_id} has no initial state")
-        return game_id, 0, 0, 0.0
+        # Replay game and compute heuristics for missing moves
+        state = initial_state
+        for move_num, move in enumerate(moves):
+            if move_num in missing_moves:
+                try:
+                    # Compute heuristics for state before move
+                    features = extract_heuristics_for_state(
+                        state, state.current_player, full_heuristics
+                    )
 
-    # Replay game and compute heuristics for missing moves
-    state = initial_state
-    for move_num, move in enumerate(moves):
-        if move_num in missing_moves:
-            try:
-                # Compute heuristics for state before move
-                features = extract_heuristics_for_state(
-                    state, state.current_player, full_heuristics
-                )
+                    if not dry_run:
+                        db.store_move_heuristics(game_id, move_num, features)
 
-                if not dry_run:
-                    db.store_move_heuristics(game_id, move_num, features)
-
-                moves_processed += 1
-            except Exception as e:
-                logger.debug(f"Failed to compute heuristics for {game_id} move {move_num}: {e}")
+                    moves_processed += 1
+                except Exception as e:
+                    logger.debug(f"Failed to compute heuristics for {game_id} move {move_num}: {e}")
+                    moves_skipped += 1
+            else:
                 moves_skipped += 1
-        else:
-            moves_skipped += 1
 
-        # Apply move to get next state
-        try:
-            state = GameEngine.apply_move(state, move)
-        except Exception as e:
-            logger.debug(f"Failed to apply move {move_num} in {game_id}: {e}")
-            break
+            # Apply move to get next state
+            try:
+                state = GameEngine.apply_move(state, move)
+            except Exception as e:
+                logger.debug(f"Failed to apply move {move_num} in {game_id}: {e}")
+                break
 
     duration = time.time() - start_time
     return game_id, moves_processed, moves_skipped, duration
@@ -214,10 +214,9 @@ def backfill_database(
     Returns:
         Dict with stats: total_games, total_moves, duration_seconds
     """
-    db = GameReplayDB(db_path)
-
-    # Get games needing backfill
-    games_needing_backfill = get_games_needing_backfill(db)
+    with contextlib.closing(GameReplayDB(db_path)) as db:
+        # Get games needing backfill
+        games_needing_backfill = get_games_needing_backfill(db)
 
     if not games_needing_backfill:
         logger.info(f"No games need backfilling in {db_path}")

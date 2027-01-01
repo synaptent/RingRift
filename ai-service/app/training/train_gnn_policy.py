@@ -63,20 +63,18 @@ class GraphPolicyDataset(Dataset):
         action_space_size: int = 6158,
     ):
         refuse_if_version_gets_lost(npz_path)
-        data = safe_load_npz(npz_path)
-
-        self.features = data["features"]  # (N, C, H, W)
-        self.globals = data["globals"]    # (N, G)
-        self.values = data["values"]      # (N,)
+        with safe_load_npz(npz_path) as data:
+            self.features = data["features"]  # (N, C, H, W)
+            self.globals = data["globals"]    # (N, G)
+            self.values = data["values"]      # (N,)
+            # Convert sparse policy to dense
+            policy_indices = data["policy_indices"]
+            policy_values = data["policy_values"]
         self.board_type = board_type
 
         # Infer board size
         self.board_size = self.features.shape[-1]
         self.is_hex = board_type in ("hex8", "hexagonal")
-
-        # Convert sparse policy to dense
-        policy_indices = data["policy_indices"]
-        policy_values = data["policy_values"]
 
         self.action_space_size = action_space_size
         self.policy_targets = []
@@ -341,14 +339,15 @@ def main():
     refuse_unchecked_files([args.data_path], args.allow_unchecked_games)
     logger.info(f"Loading data from {args.data_path}")
 
-    data = safe_load_npz(args.data_path)
-    board_size = int(data["board_size"])
+    with safe_load_npz(args.data_path) as data:
+        board_size = int(data["board_size"])
+        global_feature_dim = data["globals"].shape[1]
 
-    # Infer action space size
-    max_idx = 0
-    for idx_arr in data["policy_indices"]:
-        if len(idx_arr) > 0:
-            max_idx = max(max_idx, max(idx_arr))
+        # Infer action space size
+        max_idx = 0
+        for idx_arr in data["policy_indices"]:
+            if len(idx_arr) > 0:
+                max_idx = max(max_idx, max(idx_arr))
     action_space_size = max_idx + 1
     logger.info(f"Inferred action space size: {action_space_size}")
 
@@ -390,7 +389,7 @@ def main():
         num_layers=args.num_layers,
         conv_type=args.conv_type,
         action_space_size=action_space_size,
-        global_feature_dim=data["globals"].shape[1],
+        global_feature_dim=global_feature_dim,
     ).to(args.device)
 
     n_params = sum(p.numel() for p in model.parameters())

@@ -118,6 +118,23 @@ describe('RematchService', () => {
       );
     });
 
+    it('scopes a recoverable rematch to the authenticated requester', async () => {
+      const attemptId = '0303e160-dead-4cf3-a8dc-34a56bec38cf';
+      mockPrisma.game.findUnique.mockResolvedValue(mockGame);
+      mockPrisma.rematchRequest.create.mockResolvedValue(mockRequest);
+      for (const requester of ['user-1', 'user-2']) {
+        await service.createRematchRequest('game-1', requester, attemptId);
+        expect(mockPrisma.rematchRequest.create).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              id: `${requester}:${attemptId}`,
+              requesterId: requester,
+            }),
+          })
+        );
+      }
+    });
+
     it('should reject if pending request already exists', async () => {
       mockPrisma.game.findUnique.mockResolvedValue(mockGame);
       mockPrisma.rematchRequest.create.mockRejectedValueOnce({ code: 'P2002' });

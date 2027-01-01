@@ -8,8 +8,10 @@ import React, {
   useState,
 } from 'react';
 import { toast } from 'react-hot-toast';
+import { v4 as uuid } from 'uuid';
 import { GameIdParamSchema } from '../../shared/validation/schemas';
 import { edgesOf } from '../../shared/engine/joinedEdges';
+import { rematchIdForAttempt } from '../../shared/validation/websocketSchemas';
 import { isValidPosition } from '../../shared/engine/validators/utils';
 import {
   reportClientError,
@@ -802,7 +804,16 @@ export function GameProvider({
             // invitation after the room disappeared or access was denied.
             disconnect();
           }
-          if (err.event === 'rematch_request') finishRematchRequest();
+          if (err.event === 'rematch_request') {
+            // A manual retry can overtake a slow failure from the first request.
+            if (
+              err.rematchRequestId !== undefined &&
+              err.rematchRequestId !== rematchRequestId.current
+            ) {
+              return;
+            }
+            finishRematchRequest();
+          }
           if (err.event === 'rematch_respond') {
             // The previous vote can fail after another invitation has arrived.
             const current = activeRematch.current;
@@ -1017,10 +1028,11 @@ export function GameProvider({
           return;
         }
 
-        // An answer can beat the offer lookup on rejoin. Retire that ID even if
-        // a different offer is on screen, without changing the visible decision.
+        // A retry can precede the old answer on rejoin. Keep a missed acceptance
+        // available, but never let another invitation's decline end the retry.
         retiredRematches.current.add(requestId);
         if (rematchRequestId.current === requestId) rematchRequestId.current = undefined;
+        else if (rematchRequestId.current && !nextGame) return;
         if (activeRematch.current !== null && activeRematch.current.offer.id !== requestId) return;
         // A late expiry or decline of the old offer does not confirm a new request.
         if (!activeRematch.current || nextGame !== undefined) finishRematchRequest();
@@ -1330,7 +1342,14 @@ export function GameProvider({
     setRematchRequestStatus('requesting');
     let sent = false;
     try {
-      sent = connection.requestRematch();
+      // Remember a lookup key only. Never replay the request on reconnect.
+      // A broadcast, including one from an older server, supplies the actual ID.
+      const requester = requestedGame.current.viewerId;
+      const attemptId = requester ? uuid() : undefined;
+      sent = connection.requestRematch(attemptId);
+      if (sent && requester && attemptId && rematchWait.current === timer) {
+        rematchRequestId.current = rematchIdForAttempt(requester, attemptId);
+      }
     } finally {
       if (!sent && rematchWait.current === timer) finishRematchRequest();
     }

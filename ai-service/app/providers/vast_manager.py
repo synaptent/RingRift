@@ -10,6 +10,7 @@ Requires: vastai CLI installed and configured
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from app.providers.base import (
     ProviderInstance,
     ProviderManager,
 )
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +129,7 @@ class VastManager(ProviderManager):
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                await asyncio.wait_for(proc.communicate(), timeout=5)
+                await communicate_or_kill(proc, timeout=5)
                 if proc.returncode == 0:
                     self._vastai_cmd = path
                     return path
@@ -162,7 +164,7 @@ class VastManager(ProviderManager):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+            stdout, stderr = await communicate_or_kill(proc, timeout=30)
 
             if proc.returncode != 0:
                 logger.error(f"vastai error: {stderr.decode()}")
@@ -192,7 +194,7 @@ class VastManager(ProviderManager):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            stdout, stderr = await communicate_or_kill(proc, timeout=timeout)
 
             if proc.returncode != 0:
                 logger.error(f"vastai action error: {stderr.decode()}")
@@ -306,10 +308,7 @@ class VastManager(ProviderManager):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=timeout,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=timeout)
             return proc.returncode or 0, stdout.decode(), stderr.decode()
         except asyncio.TimeoutError:
             return -1, "", f"SSH timeout after {timeout}s"
@@ -468,7 +467,7 @@ print(total)
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+            stdout, stderr = await communicate_or_kill(proc, timeout=30)
 
             if proc.returncode != 0:
                 logger.error(f"Search failed: {stderr.decode()}")
@@ -535,7 +534,7 @@ print(total)
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+            stdout, stderr = await communicate_or_kill(proc, timeout=60)
 
             if proc.returncode != 0:
                 logger.error(f"Launch failed: {stderr.decode()}")
@@ -669,14 +668,13 @@ sleep 2 && pgrep -f generate_data | head -1
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                await asyncio.wait_for(proc.communicate(), timeout=60)
+                await communicate_or_kill(proc, timeout=60)
 
                 if proc.returncode == 0 and os.path.exists(local_path):
                     # Count games
                     try:
-                        conn = sqlite3.connect(local_path)
-                        count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-                        conn.close()
+                        with contextlib.closing(sqlite3.connect(local_path)) as conn:
+                            count = conn.execute("SELECT COUNT(*) FROM games").fetchone()[0]
                         total_games += count
                     except (sqlite3.Error, OSError):
                         pass
@@ -721,7 +719,7 @@ sleep 2 && pgrep -f generate_data | head -1
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+            stdout, stderr = await communicate_or_kill(proc, timeout=60)
 
             if proc.returncode != 0:
                 logger.error(f"Create autoscaler failed: {stderr.decode()}")

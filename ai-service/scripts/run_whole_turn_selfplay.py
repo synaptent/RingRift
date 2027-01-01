@@ -21,6 +21,7 @@ train on these games before it does.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import random
 import sys
@@ -176,38 +177,39 @@ def run(
         raise RuntimeError("The compiled turn search is missing or switched off (app/ai/native/build.py)")
     if (create_initial_state(board, 2).rules_options or {}).get("swapRuleEnabled"):
         raise RuntimeError("The swap rule is on (RINGRIFT_TRAINING_ENABLE_SWAP_RULE), but the search never decides a swap")
-    limit, database = CpuLimit(cpu_seconds), GameReplayDB(str(output))
+    limit = CpuLimit(cpu_seconds)
     started, saved, discarded, stopped = 0, 0, Counter(), None
-    while started < games and stopped is None and limit.used() < cpu_seconds:
-        index, started = started, started + 1
-        game_id = str(uuid.uuid4())
-        game_seed = random.Random(f"{seed}:{index}").getrandbits(31)
-        first = first_position(board, game_id, game_seed)
-        try:
-            last, moves, about = play_game(first, game_seed, opening_turns, think_ms, limit)
-            problem = replay_problem(first, moves, last.winner)
-            if problem is not None:
-                raise DoesNotReplay(problem)
-        except OutOfTime:
-            discarded["CPU limit"] += 1
-        except TooLong:
-            discarded[f"not over after {RECORDING_MAX_MOVES} steps"] += 1
-        except NotCovered:
-            discarded["position not covered"] += 1
-            if fts.get_core() is None:
-                stopped = "the turn search switched itself off: it differs from the rules engine"
-        except DoesNotReplay as error:
-            discarded["failed replay check"] += 1
-            stopped = f"game {index} of seed {seed} does not replay: {error}"
-        else:
-            about |= {"source": SOURCE, "seed": seed, "game_index": index, **program_version()}
-            # The writer has a check of its own. It refuses, for example, games of less than 5 steps.
-            if record_completed_game(
-                database, first, last, moves, metadata=about, game_id=game_id, store_history_entries=False
-            ):
-                saved += 1
+    with contextlib.closing(GameReplayDB(str(output))) as database:
+        while started < games and stopped is None and limit.used() < cpu_seconds:
+            index, started = started, started + 1
+            game_id = str(uuid.uuid4())
+            game_seed = random.Random(f"{seed}:{index}").getrandbits(31)
+            first = first_position(board, game_id, game_seed)
+            try:
+                last, moves, about = play_game(first, game_seed, opening_turns, think_ms, limit)
+                problem = replay_problem(first, moves, last.winner)
+                if problem is not None:
+                    raise DoesNotReplay(problem)
+            except OutOfTime:
+                discarded["CPU limit"] += 1
+            except TooLong:
+                discarded[f"not over after {RECORDING_MAX_MOVES} steps"] += 1
+            except NotCovered:
+                discarded["position not covered"] += 1
+                if fts.get_core() is None:
+                    stopped = "the turn search switched itself off: it differs from the rules engine"
+            except DoesNotReplay as error:
+                discarded["failed replay check"] += 1
+                stopped = f"game {index} of seed {seed} does not replay: {error}"
             else:
-                discarded["refused by the writer"] += 1
+                about |= {"source": SOURCE, "seed": seed, "game_index": index, **program_version()}
+                # The writer has a check of its own. It refuses, for example, games of less than 5 steps.
+                if record_completed_game(
+                    database, first, last, moves, metadata=about, game_id=game_id, store_history_entries=False
+                ):
+                    saved += 1
+                else:
+                    discarded["refused by the writer"] += 1
     counts = {"started": started, "saved": saved, "discarded": dict(discarded), "cpu_seconds": round(limit.used(), 1)}
     return counts if stopped is None else counts | {"stopped": stopped}
 

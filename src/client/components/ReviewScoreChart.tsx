@@ -91,7 +91,15 @@ export function ReviewScoreChart({
               key={`${at}-${colour}`}
               type="button"
               className="block min-h-11 text-left underline underline-offset-4"
-              onClick={() => onSeek(at)}
+              onClick={(event) => {
+                // A tap can leave the scoring position above the viewport. Keep
+                // keyboard users with the focused gain instead.
+                if (event.detail > 0) {
+                  const dialog = event.currentTarget.closest<HTMLElement>('[role="dialog"]');
+                  if (dialog) dialog.scrollTop = 0;
+                }
+                onSeek(at);
+              }}
             >
               Step {at} · Colour {colour} +{amount}
             </button>

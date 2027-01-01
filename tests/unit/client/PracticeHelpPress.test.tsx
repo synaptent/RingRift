@@ -240,3 +240,42 @@ it('does not divert Enter to Play again after a repeated tap on See the board', 
     clock.mockRestore();
   }
 });
+
+it.each([
+  ['Land here', 'Undo'],
+  ['Undo', 'Land here'],
+  ['Undo', 'Reset'],
+])('keeps a touch on %s from activating %s after scrolling', (from, to) => {
+  const act = jest.fn();
+  function Game() {
+    const { guard } = usePressGuard();
+    return (
+      <>
+        <header className="game-top-bar" {...guard}>
+          <button onClick={act}>
+            <span>Undo</span>
+          </button>
+          <button onClick={act}>Reset</button>
+        </header>
+        <main {...guard}>
+          <button onClick={act}>Land here</button>
+        </main>
+      </>
+    );
+  }
+  render(<Game />);
+  const origin = screen.getByText(from);
+  const target = screen.getByText(to);
+  fireEvent.pointerDown(origin, { pointerType: 'touch' });
+  fireEvent.touchStart(origin);
+  fireEvent.touchEnd(origin);
+  const canFocus = fireEvent.mouseDown(target, { button: 0 });
+  fireEvent.click(target, { detail: 1 });
+  expect(act).not.toHaveBeenCalled();
+  expect(canFocus).toBe(false);
+
+  fireEvent.click(target, { detail: 0 });
+  expect(act).toHaveBeenCalledTimes(1);
+  tap(target, 2000);
+  expect(act).toHaveBeenCalledTimes(2);
+});

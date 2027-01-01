@@ -164,16 +164,22 @@ class EphemeralDataGuard:
     def _get_connection(self) -> sqlite3.Connection:
         """Get thread-local database connection."""
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 str(self.db_path),
                 timeout=30,  # Dec 2025: Increased from 10s for ephemeral host resilience
-                check_same_thread=False
+                check_same_thread=False,
+                factory=sqlite3.Connection,
             )
-            self._local.conn.row_factory = sqlite3.Row
-            # Dec 2025: Enable WAL mode for better crash recovery on ephemeral hosts
-            # WAL mode survives power loss better than DELETE journal mode
-            self._local.conn.execute("PRAGMA journal_mode=WAL")
-            self._local.conn.execute("PRAGMA synchronous=NORMAL")  # Balance durability/speed
+            try:
+                conn.row_factory = sqlite3.Row
+                # Dec 2025: Enable WAL mode for better crash recovery on ephemeral hosts
+                # WAL mode survives power loss better than DELETE journal mode
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")  # Balance durability/speed
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
         return self._local.conn
 
     def _init_db(self) -> None:
@@ -247,24 +253,22 @@ class EphemeralDataGuard:
     def _save_checkpoint(self, checkpoint: HostCheckpoint) -> None:
         """Save a single checkpoint to database."""
         conn = self._get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT OR REPLACE INTO host_checkpoints
-            (host, is_ephemeral, last_checkpoint_time, last_heartbeat_time,
-             games_generated, games_synced, last_game_id, checkpoint_data)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            checkpoint.host,
-            1 if checkpoint.is_ephemeral else 0,
-            checkpoint.last_checkpoint_time,
-            checkpoint.last_heartbeat_time,
-            checkpoint.games_generated,
-            checkpoint.games_synced,
-            checkpoint.last_game_id,
-            json.dumps(checkpoint.checkpoint_data),
-        ))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO host_checkpoints
+                (host, is_ephemeral, last_checkpoint_time, last_heartbeat_time,
+                 games_generated, games_synced, last_game_id, checkpoint_data)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                checkpoint.host,
+                1 if checkpoint.is_ephemeral else 0,
+                checkpoint.last_checkpoint_time,
+                checkpoint.last_heartbeat_time,
+                checkpoint.games_generated,
+                checkpoint.games_synced,
+                checkpoint.last_game_id,
+                json.dumps(checkpoint.checkpoint_data),
+            ))
 
     # =========================================================================
     # Checkpoint Management
@@ -373,19 +377,19 @@ class EphemeralDataGuard:
 
         try:
             # Record in evacuation history
-            cursor.execute("""
-                INSERT INTO evacuation_history
-                (host, triggered_at, games_at_risk, games_recovered, completed_at, success)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                host,
-                time.time(),
-                files_failed + files_skipped,  # At risk = failed + skipped
-                files_synced,
-                time.time(),
-                1 if files_failed == 0 and files_skipped == 0 else 0,
-            ))
-            conn.commit()
+            with conn:
+                cursor.execute("""
+                    INSERT INTO evacuation_history
+                    (host, triggered_at, games_at_risk, games_recovered, completed_at, success)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    host,
+                    time.time(),
+                    files_failed + files_skipped,  # At risk = failed + skipped
+                    files_synced,
+                    time.time(),
+                    1 if files_failed == 0 and files_skipped == 0 else 0,
+                ))
 
             # Log outcome
             if files_failed == 0 and files_skipped == 0:
@@ -441,12 +445,12 @@ class EphemeralDataGuard:
         conn = self._get_connection()
         now = time.time()
 
-        conn.execute("""
-            INSERT OR REPLACE INTO write_through_queue
-            (game_id, host, priority, created_at, data_path, synced, synced_at)
-            VALUES (?, ?, ?, ?, ?, 0, 0)
-        """, (game_id, host, priority, now, data_path))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO write_through_queue
+                (game_id, host, priority, created_at, data_path, synced, synced_at)
+                VALUES (?, ?, ?, ?, ?, 0, 0)
+            """, (game_id, host, priority, now, data_path))
 
         logger.info(f"[EphemeralGuard] Queued write-through for game {game_id} from {host}")
 
@@ -476,12 +480,12 @@ class EphemeralDataGuard:
     def mark_write_through_complete(self, game_id: str) -> None:
         """Mark a write-through as completed."""
         conn = self._get_connection()
-        conn.execute("""
-            UPDATE write_through_queue
-            SET synced = 1, synced_at = ?
-            WHERE game_id = ?
-        """, (time.time(), game_id))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                UPDATE write_through_queue
+                SET synced = 1, synced_at = ?
+                WHERE game_id = ?
+            """, (time.time(), game_id))
 
     # =========================================================================
     # Evacuation Management
@@ -510,12 +514,12 @@ class EphemeralDataGuard:
         checkpoint = self._checkpoints.get(host)
         games_at_risk = checkpoint.unsynced_games if checkpoint else 0
 
-        cursor = conn.execute("""
-            INSERT INTO evacuation_history
-            (host, triggered_at, games_at_risk)
-            VALUES (?, ?, ?)
-        """, (host, now, games_at_risk))
-        conn.commit()
+        with conn:
+            cursor = conn.execute("""
+                INSERT INTO evacuation_history
+                (host, triggered_at, games_at_risk)
+                VALUES (?, ?, ?)
+            """, (host, now, games_at_risk))
 
         evacuation_id = cursor.lastrowid
         logger.warning(f"[EphemeralGuard] Evacuation requested for {host}: {games_at_risk} games at risk (id={evacuation_id})")
@@ -530,12 +534,12 @@ class EphemeralDataGuard:
     ) -> None:
         """Record evacuation completion."""
         conn = self._get_connection()
-        conn.execute("""
-            UPDATE evacuation_history
-            SET completed_at = ?, games_recovered = ?, success = ?
-            WHERE evacuation_id = ?
-        """, (time.time(), games_recovered, 1 if success else 0, evacuation_id))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                UPDATE evacuation_history
+                SET completed_at = ?, games_recovered = ?, success = ?
+                WHERE evacuation_id = ?
+            """, (time.time(), games_recovered, 1 if success else 0, evacuation_id))
 
         logger.info(f"[EphemeralGuard] Evacuation {evacuation_id} completed: {games_recovered} games recovered, success={success}")
 

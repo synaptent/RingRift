@@ -1472,13 +1472,14 @@ class P2POrchestrator(
             env = os.environ.copy()
             env["PYTHONPATH"] = self._get_ai_service_path()
 
-            subprocess.Popen(
-                cmd,
-                stdout=open(f"{run_dir}/training.log", "w"),
-                stderr=subprocess.STDOUT,
-                env=env,
-                cwd=self._get_ai_service_path(),
-            )
+            with open(f"{run_dir}/training.log", "w") as log_file:
+                subprocess.Popen(
+                    cmd,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    cwd=self._get_ai_service_path(),
+                )
             logger.info(f"Started auto-training job in {run_dir}")
             self.self_info.training_jobs += 1
 
@@ -2546,40 +2547,38 @@ class P2POrchestrator(
             """Run blocking UDP discovery in thread pool to avoid blocking event loop."""
             discovered = []
             try:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                sock.settimeout(1.0)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                    sock.settimeout(1.0)
 
-                # Broadcast our presence
-                message = json.dumps({
-                    "type": "p2p_discovery",
-                    "node_id": self.node_id,
-                    "host": self.self_info.host,
-                    "port": self.port,
-                }).encode()
+                    # Broadcast our presence
+                    message = json.dumps({
+                        "type": "p2p_discovery",
+                        "node_id": self.node_id,
+                        "host": self.self_info.host,
+                        "port": self.port,
+                    }).encode()
 
-                with contextlib.suppress(OSError):
-                    sock.sendto(message, ("<broadcast>", DISCOVERY_PORT))
+                    with contextlib.suppress(OSError):
+                        sock.sendto(message, ("<broadcast>", DISCOVERY_PORT))
 
-                # Listen for responses with iteration limit
-                receive_count = 0
-                try:
-                    while receive_count < MAX_RECEIVE_ITERATIONS:
-                        data, _addr = sock.recvfrom(1024)
-                        receive_count += 1
-                        try:
-                            msg = json.loads(data.decode())
-                            if msg.get("type") == "p2p_discovery" and msg.get("node_id") != self.node_id:
-                                discovered.append(msg)
-                        except (json.JSONDecodeError, UnicodeDecodeError):
-                            continue
-                except TimeoutError:
-                    pass
+                    # Listen for responses with iteration limit
+                    receive_count = 0
+                    try:
+                        while receive_count < MAX_RECEIVE_ITERATIONS:
+                            data, _addr = sock.recvfrom(1024)
+                            receive_count += 1
+                            try:
+                                msg = json.loads(data.decode())
+                                if msg.get("type") == "p2p_discovery" and msg.get("node_id") != self.node_id:
+                                    discovered.append(msg)
+                            except (json.JSONDecodeError, UnicodeDecodeError):
+                                continue
+                    except TimeoutError:
+                        pass
 
-                if receive_count >= MAX_RECEIVE_ITERATIONS:
-                    logger.warning(f"[UdpDiscovery] Hit max receive limit ({MAX_RECEIVE_ITERATIONS})")
-
-                sock.close()
+                    if receive_count >= MAX_RECEIVE_ITERATIONS:
+                        logger.warning(f"[UdpDiscovery] Hit max receive limit ({MAX_RECEIVE_ITERATIONS})")
             except OSError as e:
                 logger.debug(f"[UdpDiscovery] Socket error: {e}")
             return discovered

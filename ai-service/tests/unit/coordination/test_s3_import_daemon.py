@@ -720,25 +720,33 @@ class TestEventSubscriptions:
 
     @pytest.mark.asyncio
     async def test_on_recovery_requested(self, mock_aws_credentials):
-        """Test recovery request handler."""
+        """Test recovery request handler delegates to import_for_recovery."""
         daemon = S3ImportDaemon()
 
         async def mock_recovery():
             return {"success": True, "files_imported": 5}
 
-        with patch.object(daemon, "import_for_recovery", side_effect=mock_recovery):
+        with patch.object(
+            daemon, "import_for_recovery", side_effect=mock_recovery
+        ) as mock_method:
             await daemon._on_recovery_requested({})
+
+        mock_method.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_on_bootstrap_requested(self, mock_aws_credentials):
-        """Test bootstrap request handler."""
+        """Test bootstrap request handler delegates to import_missing_configs."""
         daemon = S3ImportDaemon()
 
         async def mock_import():
             return {"success": True, "imported": ["hex8_2p"]}
 
-        with patch.object(daemon, "import_missing_configs", side_effect=mock_import):
+        with patch.object(
+            daemon, "import_missing_configs", side_effect=mock_import
+        ) as mock_method:
             await daemon._on_bootstrap_requested({})
+
+        mock_method.assert_awaited_once()
 
 
 # ============================================================================

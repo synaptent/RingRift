@@ -603,8 +603,10 @@ class TestEventSubscriptionMixin:
 
         mock_unsubscribe = MagicMock(side_effect=KeyError("not found"))
         with patch("app.coordination.event_router.unsubscribe", mock_unsubscribe):
-            # Should not raise
             await mixin._unsubscribe_from_events()
+
+        mock_unsubscribe.assert_called_once_with("EVENT_A", handler)
+        assert mixin._subscription_ids == []
 
 
 # =============================================================================
@@ -688,19 +690,27 @@ class TestLifecycleMixinEdgeCases:
     @pytest.mark.asyncio
     async def test_shutdown_timeout(self):
         """Test shutdown with slow loop."""
+        cleanup_cancelled = False
 
         class SlowComponent(LifecycleMixin):
             async def _run_loop(self) -> None:
+                nonlocal cleanup_cancelled
                 while not self._should_stop():
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.05)
                 # Simulate slow cleanup
-                await asyncio.sleep(2.0)
+                try:
+                    await asyncio.sleep(2.0)
+                except asyncio.CancelledError:
+                    cleanup_cancelled = True
+                    raise
 
-        component = SlowComponent(shutdown_timeout=0.5)
+        component = SlowComponent(shutdown_timeout=0.2)
         await component.start()
 
-        # Should complete within timeout (loop is cancelled)
-        await asyncio.wait_for(component.stop(), timeout=1.0)
+        # Should cancel the hung cleanup and transition to STOPPED
+        await asyncio.wait_for(component.stop(), timeout=10.0)
+        assert cleanup_cancelled is True
+        assert component.lifecycle_state == LifecycleState.STOPPED
 
     @pytest.mark.asyncio
     async def test_error_in_cycle(self):

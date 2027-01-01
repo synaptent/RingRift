@@ -22,6 +22,7 @@
 import type { BoardState, Move, PendingDecision, Position } from '../../shared/engine';
 import { positionToString, isCaptureMove } from '../../shared/engine';
 import type {
+  GameState,
   PlayerChoice,
   PlayerChoiceResponse,
   RingEliminationChoice,
@@ -54,6 +55,45 @@ function generateChoiceId(prefix: string): string {
 }
 
 /**
+ * Reloading between moves restores the legal actions but has no pending
+ * request. Describe them for the board and guide without creating a resolver.
+ */
+export function restoredBoardChoice(
+  state: GameState,
+  payments: Move[],
+  regions: Move[]
+): PlayerChoice | null {
+  const player = state.currentPlayer;
+  const context = { gameId: state.id, board: state.board };
+  const displayId = (kind: string) => `restored-${kind}`;
+  if (state.currentPhase === 'line_processing' && payments.length) {
+    return mapPendingDecisionToPlayerChoice(
+      {
+        type: 'line_elimination_required',
+        player,
+        options: payments,
+        context: { description: 'Pay for your line' },
+      },
+      context,
+      displayId
+    );
+  }
+  if (state.currentPhase === 'territory_processing' && !payments.length && regions.length) {
+    return mapPendingDecisionToPlayerChoice(
+      {
+        type: 'region_order',
+        player,
+        options: regions,
+        context: { description: 'Choose an area' },
+      },
+      context,
+      displayId
+    );
+  }
+  return null;
+}
+
+/**
  * Map a PendingDecision from the orchestrator to a PlayerChoice for the UI.
  *
  * This is a pure function that converts orchestrator decision format to the
@@ -61,7 +101,8 @@ function generateChoiceId(prefix: string): string {
  */
 export function mapPendingDecisionToPlayerChoice(
   decision: PendingDecision,
-  context: DecisionMappingContext
+  context: DecisionMappingContext,
+  idFor = generateChoiceId
 ): PlayerChoice {
   const decisionType = decision.type;
   const options = decision.options;
@@ -102,7 +143,7 @@ export function mapPendingDecisionToPlayerChoice(
       }
 
       const choice: RingEliminationChoice = {
-        id: generateChoiceId('ring-elimination'),
+        id: idFor('ring-elimination'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'ring_elimination',
@@ -138,7 +179,7 @@ export function mapPendingDecisionToPlayerChoice(
 
     case 'line_order': {
       const choice: LineOrderChoice = {
-        id: generateChoiceId('line-order'),
+        id: idFor('line-order'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'line_order',
@@ -154,7 +195,7 @@ export function mapPendingDecisionToPlayerChoice(
 
     case 'line_reward': {
       const choice: LineRewardChoice = {
-        id: generateChoiceId('line-reward'),
+        id: idFor('line-reward'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'line_reward_option',
@@ -180,7 +221,7 @@ export function mapPendingDecisionToPlayerChoice(
 
     case 'region_order': {
       const choice: RegionOrderChoice = {
-        id: generateChoiceId('region-order'),
+        id: idFor('region-order'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'region_order',
@@ -217,7 +258,7 @@ export function mapPendingDecisionToPlayerChoice(
       // Filter to only capture moves for type-safe access to captureTarget
       const captureMoves = options.filter(isCaptureMove);
       const choice: CaptureDirectionChoice = {
-        id: generateChoiceId('capture'),
+        id: idFor('capture'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'capture_direction',
@@ -240,7 +281,7 @@ export function mapPendingDecisionToPlayerChoice(
       );
 
       const lineEliminationChoice: RingEliminationChoice = {
-        id: generateChoiceId('line-elimination'),
+        id: idFor('line-elimination'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'ring_elimination',
@@ -279,7 +320,7 @@ export function mapPendingDecisionToPlayerChoice(
       // Maps to capture_direction choice (same as initial capture_direction)
       const chainCaptureMoves = options.filter(isCaptureMove);
       const chainCaptureChoice: CaptureDirectionChoice = {
-        id: generateChoiceId('chain-capture'),
+        id: idFor('chain-capture'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'capture_direction',
@@ -297,7 +338,7 @@ export function mapPendingDecisionToPlayerChoice(
     default:
       // Generic fallback - use line_order as default
       return {
-        id: generateChoiceId('decision'),
+        id: idFor('decision'),
         gameId: context.gameId,
         playerNumber: decision.player,
         type: 'line_order',

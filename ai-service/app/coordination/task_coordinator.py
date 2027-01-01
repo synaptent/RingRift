@@ -508,7 +508,7 @@ class TaskRegistry:
             sqlite3.Connection with Row factory enabled for dict-like access.
         """
         if not hasattr(self._local, 'conn') or self._local.conn is None:
-            conn = sqlite3.connect(str(self.db_path))
+            conn = sqlite3.connect(str(self.db_path), factory=sqlite3.Connection)
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
             with self._connections_lock:
@@ -565,34 +565,34 @@ class TaskRegistry:
 
     def register_task(self, task: TaskInfo) -> None:
         """Register a new task."""
-        self.conn.execute("""
-            INSERT OR REPLACE INTO tasks
-            (task_id, task_type, node_id, started_at, pid, status, metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            task.task_id,
-            task.task_type.value,
-            task.node_id,
-            task.started_at,
-            task.pid,
-            task.status,
-            json.dumps(task.metadata),
-            datetime.now().isoformat()
-        ))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                INSERT OR REPLACE INTO tasks
+                (task_id, task_type, node_id, started_at, pid, status, metadata_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                task.task_id,
+                task.task_type.value,
+                task.node_id,
+                task.started_at,
+                task.pid,
+                task.status,
+                json.dumps(task.metadata),
+                datetime.now().isoformat()
+            ))
 
     def unregister_task(self, task_id: str) -> None:
         """Remove a task from registry."""
-        self.conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
 
     def update_task_status(self, task_id: str, status: str) -> None:
         """Update task status."""
-        self.conn.execute(
-            "UPDATE tasks SET status = ? WHERE task_id = ?",
-            (status, task_id)
-        )
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE tasks SET status = ? WHERE task_id = ?",
+                (status, task_id)
+            )
 
     def get_task(self, task_id: str) -> TaskInfo | None:
         """Get a task by ID."""
@@ -657,11 +657,11 @@ class TaskRegistry:
         reason: str = ""
     ) -> None:
         """Log a spawn attempt for auditing."""
-        self.conn.execute("""
-            INSERT INTO spawn_log (task_type, node_id, spawned_at, allowed, reason)
-            VALUES (?, ?, ?, ?, ?)
-        """, (task_type.value, node_id, time.time(), int(allowed), reason))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO spawn_log (task_type, node_id, spawned_at, allowed, reason)
+                VALUES (?, ?, ?, ?, ?)
+            """, (task_type.value, node_id, time.time(), int(allowed), reason))
 
     def get_spawn_count(self, minutes: int = 1) -> int:
         """Get spawn count in recent minutes."""
@@ -682,20 +682,20 @@ class TaskRegistry:
         ):
             return 0
         cutoff = time.time() - (max_age_hours * 3600)
-        cursor = self.conn.execute(
-            "DELETE FROM tasks WHERE started_at < ?", (cutoff,)
-        )
-        count = cursor.rowcount
-        self.conn.commit()
+        with self.conn:
+            cursor = self.conn.execute(
+                "DELETE FROM tasks WHERE started_at < ?", (cutoff,)
+            )
+            count = cursor.rowcount
         return count
 
     def set_state(self, key: str, value: str) -> None:
         """Set coordinator state."""
-        self.conn.execute("""
-            INSERT OR REPLACE INTO coordinator_state (key, value, updated_at)
-            VALUES (?, ?, ?)
-        """, (key, value, datetime.now().isoformat()))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                INSERT OR REPLACE INTO coordinator_state (key, value, updated_at)
+                VALUES (?, ?, ?)
+            """, (key, value, datetime.now().isoformat()))
 
     def get_state(self, key: str) -> str | None:
         """Get coordinator state."""
@@ -754,14 +754,14 @@ class TaskRegistry:
 
     def update_heartbeat(self, task_id: str) -> None:
         """Update task heartbeat timestamp."""
-        self.conn.execute("""
-            UPDATE tasks SET metadata_json = json_set(
-                COALESCE(metadata_json, '{}'),
-                '$.last_heartbeat',
-                ?
-            ) WHERE task_id = ?
-        """, (time.time(), task_id))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                UPDATE tasks SET metadata_json = json_set(
+                    COALESCE(metadata_json, '{}'),
+                    '$.last_heartbeat',
+                    ?
+                ) WHERE task_id = ?
+            """, (time.time(), task_id))
 
     def get_orphaned_tasks(self, timeout_seconds: float = 300.0) -> list[TaskInfo]:
         """Get tasks that haven't sent heartbeat within timeout.

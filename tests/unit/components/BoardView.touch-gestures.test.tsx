@@ -183,7 +183,7 @@ describe('BoardView Touch Gestures', () => {
   });
 
   describe.each(['square8', 'hex8'] as const)('%s touch gestures', (boardType) => {
-    function setup() {
+    function setup(onClearSelection?: () => void) {
       const press = jest.fn();
       const doubleClick = jest.fn();
       const menu = jest.fn();
@@ -196,6 +196,7 @@ describe('BoardView Touch Gestures', () => {
             type: boardType,
             size: boardType === 'hex8' ? 9 : 8,
           }}
+          onClearSelection={onClearSelection}
           onCellLongPress={press}
           onCellDoubleClick={doubleClick}
           onCellContextMenu={menu}
@@ -220,6 +221,48 @@ describe('BoardView Touch Gestures', () => {
       }
       fireEvent(cell, event);
     }
+
+    it('does not place on a different cell when the board moves under a released tap', () => {
+      const { cell, other, click, doubleClick } = setup();
+      fireEvent.touchEnd(cell);
+      nativeTouch(other, 'click');
+      nativeTouch(other, 'dblclick');
+      expect(click).not.toHaveBeenCalled();
+      expect(doubleClick).not.toHaveBeenCalled();
+
+      // A retry at the original spot must not take the two-ring shortcut.
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(doubleClick).not.toHaveBeenCalled();
+
+      fireEvent(other, createTouchEvent('touchstart', other));
+      fireEvent.touchEnd(other);
+      nativeTouch(other, 'click');
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps mouse and keyboard input after a tap, even on a different cell', () => {
+      const { cell, other, click } = setup();
+      fireEvent.touchEnd(cell);
+      fireEvent.click(other, { detail: 1 });
+      fireEvent.click(other, { detail: 0 });
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a cancelled tap off a different cell until a new touch begins', () => {
+      const { cell, other, click } = setup();
+      fireEvent.touchEnd(cell);
+      fireEvent.blur(window);
+      nativeTouch(other, 'click');
+      expect(click).not.toHaveBeenCalled();
+
+      fireEvent(other, createTouchEvent('touchstart', other));
+      fireEvent.touchEnd(other);
+      nativeTouch(other, 'click');
+      expect(click).toHaveBeenCalledTimes(1);
+    });
 
     const interruptions: [string, (cell: Element, other: Element) => void][] = [
       ['touch cancellation', (cell) => fireEvent.touchCancel(cell)],
@@ -431,6 +474,22 @@ describe('BoardView Touch Gestures', () => {
         expect(click).toHaveBeenCalledTimes(undo ? 2 : 1);
       }
     );
+
+    it('starts a fresh tap after Escape clears a stack without a placement preview', () => {
+      const clear = jest.fn();
+      const { cell, click, doubleClick } = setup(clear);
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      fireEvent.keyDown(cell, { key: 'Escape' });
+      expect(clear).toHaveBeenCalledTimes(1);
+
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      nativeTouch(cell, 'dblclick');
+      expect(doubleClick).not.toHaveBeenCalled();
+      expect(click).toHaveBeenCalledTimes(2);
+    });
 
     it('handles a double tap once even with a late native double click', () => {
       const { cell, click, doubleClick } = setup();

@@ -125,31 +125,37 @@ class EventFallbackQueue:
             self.config.db_path.parent.mkdir(parents=True, exist_ok=True)
 
             # Open connection and create schema
-            self._conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 str(self.config.db_path),
                 check_same_thread=False,
                 timeout=10.0,
+                factory=sqlite3.Connection,
             )
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
 
-            self._conn.execute("""
-                CREATE TABLE IF NOT EXISTS queued_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    event_type TEXT NOT NULL,
-                    payload TEXT NOT NULL,
-                    source TEXT,
-                    queued_at REAL NOT NULL,
-                    synced_at REAL,
-                    sync_attempts INTEGER DEFAULT 0
-                )
-            """)
-            self._conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_queued_events_synced
-                ON queued_events (synced_at)
-            """)
-            self._conn.commit()
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS queued_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type TEXT NOT NULL,
+                        payload TEXT NOT NULL,
+                        source TEXT,
+                        queued_at REAL NOT NULL,
+                        synced_at REAL,
+                        sync_attempts INTEGER DEFAULT 0
+                    )
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_queued_events_synced
+                    ON queued_events (synced_at)
+                """)
+                conn.commit()
+            except BaseException:
+                conn.close()
+                raise
 
+            self._conn = conn
             self._initialized = True
             logger.info(f"EventFallbackQueue initialized: {self.config.db_path}")
 

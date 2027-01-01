@@ -259,6 +259,41 @@ it.each(['choose again', 'close', 'keep browsing'])(
   }
 );
 
+it('does not land a stack with the second press on Load', async () => {
+  const { engine, open } = await saveDuringMovement();
+  await open();
+  const user = userEvent.setup({ delay: null });
+  const clock = jest.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(1000);
+  await user.click(screen.getByRole('button', { name: 'Load' }));
+  await screen.findByRole('button', { name: 'Reset' });
+  // On a landscape phone the newly loaded board can be under the button.
+  clock.mockReturnValue(1050);
+  await user.click(getSquareCell(3, 2));
+  expect(engine().getGameState().board.stacks.has('3,4')).toBe(true);
+  clock.mockReturnValue(1450);
+  await user.click(getSquareCell(3, 2));
+  expect(engine().getGameState().board.stacks.has('3,2')).toBe(true);
+});
+
+it('only starts a saved position once on a double press of Reset', async () => {
+  const { engine, open, choose } = await saveDuringMovement();
+  await open();
+  await choose();
+  const loaded = engine();
+  const user = userEvent.setup({ delay: null });
+  const clock = jest.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(1000);
+  const reset = () => screen.getByRole('button', { name: 'Reset' });
+  await user.click(reset());
+  const first = engine();
+  expect(first).not.toBe(loaded);
+  clock.mockReturnValue(1050);
+  await user.click(reset());
+  expect(engine() === first).toBe(true);
+  clock.mockReturnValue(1450);
+  await user.click(reset());
+  expect(engine()).not.toBe(first);
+});
+
 it('restores an older save without an opening and drops Reset on a fresh rematch', async () => {
   const { engine, bytes, open, choose, homeAndBack, finishOnTime } =
     await saveDuringMovement('learn-basics');

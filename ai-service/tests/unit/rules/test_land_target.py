@@ -70,7 +70,7 @@ def test_hex8_has_its_own_number_in_new_games(players, spaces, before):
     cells = [f"{x},{y},{-x - y}" for x in range(-4, 5) for y in range(max(-4, -4 - x), min(4, 4 - x) + 1)]
     for own in (spaces - 1, spaces):  # player 2 owns them, and the others together own more
         land = [2] * own + [1] * 14 + [3] * 10
-        state.board.collapsed_spaces = dict(zip(cells, land))
+        state.board.collapsed_spaces = dict(zip(cells, land, strict=False))
         assert territory_winner(state) == (2 if own == spaces else None)
 
 

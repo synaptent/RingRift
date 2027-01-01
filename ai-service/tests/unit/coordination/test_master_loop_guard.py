@@ -131,18 +131,22 @@ class TestEnsureMasterLoopRunning:
         with patch(
             "app.coordination.master_loop_guard.is_master_loop_running",
             return_value=True,
-        ):
-            # Should not raise
-            ensure_master_loop_running()
+        ) as mock_running:
+            result = ensure_master_loop_running()
+
+        assert result is None
+        mock_running.assert_called_once()
 
     def test_does_not_raise_when_require_for_automation_is_false(self):
         """Test does not raise when require_for_automation is False."""
         with patch(
             "app.coordination.master_loop_guard.is_master_loop_running",
             return_value=False,
-        ):
-            # Should not raise even if not running
-            ensure_master_loop_running(require_for_automation=False)
+        ) as mock_running:
+            result = ensure_master_loop_running(require_for_automation=False)
+
+        assert result is None
+        mock_running.assert_not_called()
 
     def test_includes_operation_name_in_error(self):
         """Test error message includes operation name."""

@@ -166,14 +166,14 @@ def restart_local_p2p():
                 "--peers", f"{P2P_LEADER_IP}:{P2P_PORT}"
             ]
 
-            log_file = open("/tmp/p2p_restart.log", "a")
-            subprocess.Popen(
-                cmd,
-                stdout=log_file,
-                stderr=log_file,
-                cwd=str(Path(__file__).parent.parent),
-                start_new_session=True
-            )
+            with open("/tmp/p2p_restart.log", "a") as log_file:
+                subprocess.Popen(
+                    cmd,
+                    stdout=log_file,
+                    stderr=log_file,
+                    cwd=str(Path(__file__).parent.parent),
+                    start_new_session=True,
+                )
             log("Local P2P restart initiated", "ACTION")
             return True
     except Exception as e:

@@ -242,7 +242,8 @@ class SlackWorkQueueNotifier:
                 data=payload,
                 headers={"Content-Type": "application/json"},
             )
-            urllib.request.urlopen(req, timeout=10)
+            with urllib.request.urlopen(req, timeout=10):
+                pass
             return True
         except (OSError, TimeoutError, ValueError) as e:
             # URLError inherits from OSError; ValueError for malformed URLs

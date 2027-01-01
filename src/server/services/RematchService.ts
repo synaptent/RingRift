@@ -1,4 +1,5 @@
 import type { RematchRequest as PrismaRematchRequest, RematchRequestStatus } from '@prisma/client';
+import { rematchIdForAttempt } from '../../shared/validation/websocketSchemas';
 import { getDatabaseClient, type TransactionClient } from '../database/connection';
 import { getDisplayUsername } from '../routes/user';
 import { logger } from '../utils/logger';
@@ -61,7 +62,11 @@ export class RematchService {
    * @param requesterId - The ID of the player requesting rematch
    * @returns The created rematch request or error
    */
-  async createRematchRequest(gameId: string, requesterId: string): Promise<CreateRematchResult> {
+  async createRematchRequest(
+    gameId: string,
+    requesterId: string,
+    attemptId?: string
+  ): Promise<CreateRematchResult> {
     if (!gameId?.trim() || !requesterId?.trim()) {
       return { success: false, error: 'Game ID and requester ID are required' };
     }
@@ -114,6 +119,7 @@ export class RematchService {
       const expiresAt = new Date(now.getTime() + REMATCH_TIMEOUT_MS);
       const request = await prisma.rematchRequest.create({
         data: {
+          ...(attemptId && { id: rematchIdForAttempt(requesterId, attemptId) }),
           gameId,
           requesterId,
           status: 'pending',

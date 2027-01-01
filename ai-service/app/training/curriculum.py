@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.utils.file_utils import atomic_write
+
 logger = logging.getLogger(__name__)
 
 # What the GPU simulator can play, by the name it is asked for. Without
@@ -167,7 +169,7 @@ class CurriculumController:
             "history": self.history,
         }
         self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.checkpoint_path, "w") as f:
+        with atomic_write(self.checkpoint_path) as f:
             json.dump(checkpoint, f, indent=2)
 
     def _load_checkpoint(self):

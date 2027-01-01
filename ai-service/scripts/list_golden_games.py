@@ -25,6 +25,7 @@ Usage (from ai-service/):
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -51,8 +52,7 @@ def main() -> None:
 
     rows = []
     for db_path in db_paths:
-        db = GameReplayDB(str(db_path))
-        with db._get_conn() as conn:
+        with contextlib.closing(GameReplayDB(str(db_path))) as db, db._get_conn() as conn:
             games = conn.execute(
                 """
                 SELECT game_id,

@@ -3,13 +3,14 @@
 Tests the Raft consensus integration mixin for P2P cluster coordination.
 """
 
+import asyncio
 import sys
 import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -113,6 +114,7 @@ def _restore_consensus_test_modules(previous: dict[str, object]) -> None:
 
 _previous_consensus_modules = _install_consensus_test_modules()
 try:
+    import scripts.p2p.consensus_mixin as consensus_mixin_module
     from scripts.p2p.consensus_mixin import (
         CONSENSUS_MODE,
         PYSYNCOBJ_AVAILABLE,
@@ -120,7 +122,6 @@ try:
         ConsensusMixin,
         get_work_queue,
     )
-    import scripts.p2p.consensus_mixin as consensus_mixin_module
 finally:
     _restore_consensus_test_modules(_previous_consensus_modules)
 
@@ -180,10 +181,9 @@ class TestGetWorkQueue:
     def test_returns_none_when_import_fails(self):
         """Test that None is returned when work queue import fails."""
         with patch.dict("sys.modules", {"scripts.p2p.handlers.work_queue": None}):
-            # Re-import to test the fallback
             result = get_work_queue()
-            # Result may be a queue object or None depending on imports
-            # Just verify it doesn't crash
+
+        assert result is None
 
 
 class TestConsensusMixinInitialization:
@@ -221,6 +221,7 @@ class TestInitRaftConsensus:
         result = consensus._init_raft_consensus()
 
         # Should initialize attributes even if Raft is disabled
+        assert result is False
         assert hasattr(consensus, "_raft_initialized")
         assert hasattr(consensus, "_raft_work_queue")
         assert hasattr(consensus, "_raft_init_error")
@@ -770,34 +771,76 @@ class TestConsensusHealthCheck:
 class TestEmitRaftLeaderEvent:
     """Test _emit_raft_leader_event method."""
 
-    def test_emits_leader_elected_event_without_crashing(self):
-        """Test that emitting leader elected event doesn't crash."""
+    @pytest.mark.asyncio
+    async def test_emits_leader_elected_event_without_crashing(self):
+        """Test that emitting leader elected event publishes RAFT_LEADER_ELECTED."""
         consensus = TestableConsensusMixin()
+        mock_router = MagicMock()
+        mock_router.publish = AsyncMock()
 
-        # Should not raise - method handles errors gracefully
-        consensus._emit_raft_leader_event(is_leader=True)
+        with patch("app.coordination.event_router.get_router", return_value=mock_router):
+            consensus._emit_raft_leader_event(is_leader=True)
+            await asyncio.sleep(0)
 
-    def test_emits_leader_lost_event_without_crashing(self):
-        """Test that emitting leader lost event doesn't crash."""
+        mock_router.publish.assert_awaited_once()
+        args, kwargs = mock_router.publish.await_args
+        assert args == ("RAFT_LEADER_ELECTED",)
+        assert kwargs["payload"]["node_id"] == "test-node-1"
+        assert kwargs["payload"]["is_leader"] is True
+        assert kwargs["payload"]["consensus_mode"] == CONSENSUS_MODE
+        assert kwargs["source"] == "consensus_mixin"
+
+    @pytest.mark.asyncio
+    async def test_emits_leader_lost_event_without_crashing(self):
+        """Test that emitting leader lost event publishes RAFT_LEADER_LOST."""
         consensus = TestableConsensusMixin()
+        mock_router = MagicMock()
+        mock_router.publish = AsyncMock()
 
-        # Should not raise
-        consensus._emit_raft_leader_event(is_leader=False)
+        with patch("app.coordination.event_router.get_router", return_value=mock_router):
+            consensus._emit_raft_leader_event(is_leader=False)
+            await asyncio.sleep(0)
+
+        mock_router.publish.assert_awaited_once()
+        args, kwargs = mock_router.publish.await_args
+        assert args == ("RAFT_LEADER_LOST",)
+        assert kwargs["payload"]["node_id"] == "test-node-1"
+        assert kwargs["payload"]["is_leader"] is False
+        assert kwargs["source"] == "consensus_mixin"
 
     def test_handles_missing_event_router(self):
-        """Test that missing event router is handled gracefully."""
+        """Test that missing event router or None router returns cleanly without scheduling."""
         consensus = TestableConsensusMixin()
 
-        # Even if event router is not available, should not raise
-        consensus._emit_raft_leader_event(is_leader=True)
+        with patch.dict("sys.modules", {"app.coordination.event_router": None}):
+            assert consensus._emit_raft_leader_event(is_leader=True) is None
 
-    def test_works_with_different_node_ids(self):
-        """Test that method works with different node IDs."""
+        with patch("app.coordination.event_router.get_router", return_value=None) as mock_get_router, \
+             patch("app.core.async_context.fire_and_forget") as mock_fire:
+            assert consensus._emit_raft_leader_event(is_leader=True) is None
+
+        mock_get_router.assert_called_once()
+        mock_fire.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_works_with_different_node_ids(self):
+        """Test that published leader events include the configured node_id."""
         consensus = TestableConsensusMixin(node_id="leader-node-123")
+        mock_router = MagicMock()
+        mock_router.publish = AsyncMock()
 
-        # Should not raise
-        consensus._emit_raft_leader_event(is_leader=True)
-        consensus._emit_raft_leader_event(is_leader=False)
+        with patch("app.coordination.event_router.get_router", return_value=mock_router):
+            consensus._emit_raft_leader_event(is_leader=True)
+            consensus._emit_raft_leader_event(is_leader=False)
+            await asyncio.sleep(0)
+
+        assert mock_router.publish.await_count == 2
+        first_args, first_kwargs = mock_router.publish.await_args_list[0]
+        second_args, second_kwargs = mock_router.publish.await_args_list[1]
+        assert first_args == ("RAFT_LEADER_ELECTED",)
+        assert first_kwargs["payload"]["node_id"] == "leader-node-123"
+        assert second_args == ("RAFT_LEADER_LOST",)
+        assert second_kwargs["payload"]["node_id"] == "leader-node-123"
 
 
 class TestModuleExports:

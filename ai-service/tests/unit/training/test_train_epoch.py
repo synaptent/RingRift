@@ -442,8 +442,13 @@ class TestStepSchedulers:
 
     def test_no_schedulers(self, epoch_context):
         """Test with no schedulers configured."""
-        # Should not raise
+        initial_lr = epoch_context.optimizer.param_groups[0]["lr"]
+
         step_schedulers(epoch_context, val_loss=0.5, epoch=0)
+
+        assert epoch_context.epoch_scheduler is None
+        assert epoch_context.plateau_scheduler is None
+        assert epoch_context.optimizer.param_groups[0]["lr"] == initial_lr
 
     def test_epoch_scheduler(self, epoch_context):
         """Test with epoch scheduler."""
@@ -462,6 +467,7 @@ class TestStepSchedulers:
 
     def test_plateau_scheduler(self, epoch_context):
         """Test with plateau scheduler."""
+        initial_lr = epoch_context.optimizer.param_groups[0]["lr"]
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             epoch_context.optimizer, mode="min", patience=2
         )
@@ -472,7 +478,9 @@ class TestStepSchedulers:
         step_schedulers(epoch_context, val_loss=0.4, epoch=1)
         step_schedulers(epoch_context, val_loss=0.3, epoch=2)
 
-        # No error should occur
+        assert scheduler.best == pytest.approx(0.3)
+        assert scheduler.num_bad_epochs == 0
+        assert epoch_context.optimizer.param_groups[0]["lr"] == initial_lr
 
 
 # =============================================================================

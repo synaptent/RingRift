@@ -96,7 +96,14 @@ export type PlayerChoiceResponsePayload = z.infer<typeof PlayerChoiceResponsePay
  */
 export const RematchRequestPayloadSchema = z.object({
   gameId: z.string().min(1),
+  attemptId: z.string().uuid().optional(),
 });
+
+// The requester may reconnect before receiving the invitation. The server
+// supplies the authenticated account, so two players cannot pick the same ID.
+export function rematchIdForAttempt(requesterId: string, attemptId: string): string {
+  return `${requesterId}:${attemptId}`;
+}
 
 export type RematchRequestPayload = z.infer<typeof RematchRequestPayloadSchema>;
 

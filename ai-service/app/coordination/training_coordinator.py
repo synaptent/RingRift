@@ -266,15 +266,21 @@ class TrainingCoordinator(TrainingProtocolMixin):
     def _get_connection(self) -> sqlite3.Connection:
         """Get thread-local database connection."""
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=float(SQLITE_TIMEOUT),
-                check_same_thread=False
+                check_same_thread=False,
+                factory=sqlite3.Connection,
             )
-            self._local.conn.row_factory = sqlite3.Row
-            self._local.conn.execute('PRAGMA journal_mode=WAL')
-            self._local.conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
-            self._local.conn.execute('PRAGMA synchronous=NORMAL')
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}')
+                conn.execute('PRAGMA synchronous=NORMAL')
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
         return self._local.conn
 
     def _init_db(self) -> None:
@@ -992,13 +998,13 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         # Mark job as paused in database
         conn = self._get_connection()
-        conn.execute(
-            '''UPDATE training_jobs
-               SET status = 'paused', metadata = json_set(metadata, '$.pause_reason', ?)
-               WHERE job_id = ? AND status = 'running' ''',
-            (reason, job.job_id)
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                '''UPDATE training_jobs
+                   SET status = 'paused', metadata = json_set(metadata, '$.pause_reason', ?)
+                   WHERE job_id = ? AND status = 'running' ''',
+                (reason, job.job_id)
+            )
 
         logger.warning(
             f"[TrainingCoordinator] Paused training job {job.job_id} for {config_key}: {reason}"
@@ -1042,13 +1048,13 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         job_id = row["job_id"]
         # Mark job as running again
-        update_cursor = conn.execute(
-            """UPDATE training_jobs
-               SET status = 'running', metadata = json_set(metadata, '$.resumed_at', ?)
-               WHERE job_id = ? AND status = 'paused' """,
-            (time.time(), job_id),
-        )
-        conn.commit()
+        with conn:
+            update_cursor = conn.execute(
+                """UPDATE training_jobs
+                   SET status = 'running', metadata = json_set(metadata, '$.resumed_at', ?)
+                   WHERE job_id = ? AND status = 'paused' """,
+                (time.time(), job_id),
+            )
         if update_cursor.rowcount <= 0:
             return False
 

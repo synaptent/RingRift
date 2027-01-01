@@ -74,7 +74,7 @@ export interface WebSocketErrorPayload {
    * (e.g. 'join_game', 'player_move').
    */
   event?: string;
-  /** Identifies a failed rematch reply. Older servers omit this field. */
+  /** Identifies a failed rematch request or reply when the server knows the ID. */
   rematchRequestId?: string;
   message: string;
 }
@@ -443,6 +443,7 @@ export interface RematchResponsePayload {
  */
 export interface RematchRequestClientPayload {
   gameId: string;
+  attemptId?: string;
 }
 
 /**

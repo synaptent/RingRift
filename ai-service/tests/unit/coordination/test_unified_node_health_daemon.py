@@ -356,12 +356,11 @@ class TestDaemonLifecycle:
         """Test run() sets _running flag."""
         daemon = daemon_for_lifecycle
 
-        # Create a task that stops after first cycle
-        async def stop_after_cycle():
-            await asyncio.sleep(0.05)
+        async def stop_after_run_cycle():
             daemon._running = False
 
-        asyncio.create_task(stop_after_cycle())
+        daemon._run_cycle = AsyncMock(side_effect=stop_after_run_cycle)
+
         await daemon.run()
 
         # Should have been set to True initially (HandlerBase uses _stats.started_at)

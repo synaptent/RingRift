@@ -192,8 +192,10 @@ class LocalFileStorage(StorageBackend):
 
     def close(self) -> None:
         """Close the file."""
-        self.flush()
-        self._file.close()
+        try:
+            self.flush()
+        finally:
+            self._file.close()
         logger.info(f"LocalFileStorage: Closed {self._path} with {self._samples_written} samples ({self._bytes_written} bytes)")
 
     def __enter__(self) -> "LocalFileStorage":

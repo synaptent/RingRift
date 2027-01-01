@@ -32,7 +32,7 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generator
@@ -285,6 +285,7 @@ class DataManifest:
                     self.db_path,
                     check_same_thread=False,
                     timeout=30.0,
+                    factory=sqlite3.Connection,
                 )
                 try:
                     # Enable WAL mode for better concurrent read performance
@@ -294,7 +295,13 @@ class DataManifest:
                     conn.close()
                     raise
                 self._conn = conn
-            yield self._conn
+            try:
+                yield self._conn
+            except BaseException:
+                if self._conn is not None and self._conn.in_transaction:
+                    with suppress(sqlite3.Error):
+                        self._conn.rollback()
+                raise
 
     def close(self) -> None:
         """Close the persistent connection."""

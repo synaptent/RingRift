@@ -119,7 +119,9 @@ class GauntletResultsDB:
     def _get_conn(self):
         """Get a thread-local database connection."""
         if not hasattr(self._local, "conn"):
-            self._local.conn = sqlite3.connect(str(self.db_path))
+            self._local.conn = sqlite3.connect(
+                str(self.db_path), factory=sqlite3.Connection
+            )
             self._local.conn.row_factory = sqlite3.Row
         yield self._local.conn
 
@@ -200,7 +202,7 @@ class GauntletResultsDB:
         ts = timestamp or time.time()
         metadata_json = json.dumps(metadata) if metadata else None
 
-        with self._get_conn() as conn:
+        with self._get_conn() as conn, conn:
             # Insert match
             conn.execute("""
                 INSERT INTO gauntlet_matches
@@ -225,8 +227,6 @@ class GauntletResultsDB:
                     last_updated = excluded.last_updated
             """, (model_id, board_type, num_players, opponent,
                   wins + losses + draws, wins, losses, draws, ts))
-
-            conn.commit()
 
         logger.debug(f"Stored gauntlet result: {model_id} vs {opponent} = {wins}/{losses}/{draws}")
         return match_id

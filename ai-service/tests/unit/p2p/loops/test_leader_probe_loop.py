@@ -7,6 +7,8 @@ split-brain detection, and backup candidate management.
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
 import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -182,8 +184,11 @@ class TestProbeExecution:
         orchestrator = create_mock_orchestrator(leader_id=None)
         loop = LeaderProbeLoop(orchestrator)
 
-        # This should not raise and should return early
-        await loop._run_once()
+        with patch.object(loop, "_probe_leader", new_callable=AsyncMock) as mock_probe:
+            await loop._run_once()
+
+        mock_probe.assert_not_awaited()
+        assert loop._consecutive_failures == 0
 
     @pytest.mark.asyncio
     async def test_run_once_increments_cycle_counter(self) -> None:
@@ -876,26 +881,35 @@ class TestEventEmission:
         assert payload["data"] == "value"
         assert "timestamp" in payload
 
-    def test_emit_event_handles_import_error(self) -> None:
-        """Test that event emission handles missing module gracefully."""
+    def test_emit_event_handles_import_error(self, caplog) -> None:
+        """Test that event emission catches ImportError and logs at debug level."""
         orchestrator = create_mock_orchestrator()
         loop = LeaderProbeLoop(orchestrator)
 
-        with patch(
-            "app.coordination.event_emission_helpers.safe_emit_event",
-            side_effect=Exception("Test error"),
+        with (
+            caplog.at_level(logging.DEBUG, logger="scripts.p2p.loops.leader_probe_loop"),
+            patch.dict(sys.modules, {"app.coordination.event_emission_helpers": None}),
         ):
-            # Should not raise
             loop._emit_event("TEST_EVENT", {"data": "value"})
 
-    def test_emit_event_graceful_on_exception(self) -> None:
-        """Test that event emission catches and logs exceptions."""
+        assert "Failed to emit event TEST_EVENT:" in caplog.text
+
+    def test_emit_event_graceful_on_exception(self, caplog) -> None:
+        """Test that event emission catches runtime exceptions and logs at debug level."""
         orchestrator = create_mock_orchestrator()
         loop = LeaderProbeLoop(orchestrator)
 
-        # The _emit_event method has try/except, so it should handle any errors
-        # Just verify it doesn't raise
-        loop._emit_event("TEST_EVENT", {"data": "value"})
+        with (
+            caplog.at_level(logging.DEBUG, logger="scripts.p2p.loops.leader_probe_loop"),
+            patch(
+                "app.coordination.event_emission_helpers.safe_emit_event",
+                side_effect=RuntimeError("Test error"),
+            ) as mock_emit,
+        ):
+            loop._emit_event("TEST_EVENT", {"data": "value"})
+
+        mock_emit.assert_called_once()
+        assert "Failed to emit event TEST_EVENT: Test error" in caplog.text
 
 
 # =============================================================================

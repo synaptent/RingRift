@@ -12,6 +12,7 @@ import {
 } from '../../../shared/types/game';
 import { storedKey } from '../../../shared/engine/positionKeys';
 import { isDeparture } from '../../../shared/engine/departures';
+import { groupLineDecisionOptions } from '../../../shared/engine/lineDecisionChoices';
 import { formatPosition, formatWay } from '../../../shared/engine/notation';
 import { claimCostsLastStack } from '../../utils/lastStack';
 import type { RingToLeave } from '../../hooks/useRingToLeave';
@@ -44,6 +45,8 @@ export const endedByMove = (reason: string | undefined) =>
 
 export interface TurnGuideInput {
   linePaymentWaived?: boolean;
+  /** A loaded position has legal line moves but no pending prompt. */
+  restoredLineMoves?: Move[];
   phase: GamePhase;
   actor: {
     name: string;
@@ -242,7 +245,7 @@ function forPayment(
 }
 
 function forChoice(
-  choice: PlayerChoice,
+  choice: PlayerChoice | { type: 'line_order' | 'line_reward_option' },
   optional: boolean,
   {
     claimReason,
@@ -353,6 +356,12 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     };
   }
   if (phase === 'line_processing') {
+    if (input.restoredLineMoves && input.restoredLineMoves.length > 1) {
+      // Several free ranges can belong to just one long line.
+      const groups = groupLineDecisionOptions(input.restoredLineMoves);
+      const type = groups.length > 1 ? 'line_order' : 'line_reward_option';
+      return forChoice({ type }, false, input);
+    }
     return {
       title: 'You made a line',
       text: 'It becomes your territory.',

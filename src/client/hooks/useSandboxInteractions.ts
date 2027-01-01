@@ -20,7 +20,12 @@
  */
 
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
-import type { Position, PlayerChoice, PlayerChoiceResponseFor } from '../../shared/types/game';
+import type {
+  Move,
+  Position,
+  PlayerChoice,
+  PlayerChoiceResponseFor,
+} from '../../shared/types/game';
 import { positionsEqual, positionToString } from '../../shared/types/game';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
@@ -73,6 +78,8 @@ export function useSandboxInteractions({
     activeEngine.current = sandboxEngine;
     return () => {
       activeEngine.current = null;
+      // A pending payment must not block the next board's preview timer.
+      applyingPayment.current = null;
     };
   }, [sandboxEngine]);
 
@@ -257,7 +264,7 @@ export function useSandboxInteractions({
     if (handleDecisionClick(pos)) return;
 
     const engine = sandboxEngine;
-    if (!engine) return;
+    if (!engine || activeEngine.current !== engine) return;
 
     const stateBefore = engine.getGameState();
     const current = stateBefore.players.find(
@@ -380,156 +387,79 @@ export function useSandboxInteractions({
       return;
     }
 
-    // Movement phase - auto-apply no_movement_action when no valid moves exist
-    // RR-FIX-2026-01-12: Handle stuck movement phase for human players.
-    // When a player has no movements, captures, or recovery options, we must
-    // apply a no_movement_action move to progress to line_processing.
-    // This eventually leads to forced_elimination if the player has no actions all turn.
+    // A saved position can advance without a waiting choice resolver. Loading a
+    // new board while it advances must not start the previous computer again.
+    const play = async (move: Move, payment?: PlayerChoice) => {
+      if (payment) applyingPayment.current = payment;
+      try {
+        await engine.applyCanonicalMove(move);
+        if (activeEngine.current !== engine) return;
+        if (payment) setSandboxPendingChoice((pending) => (pending === payment ? null : pending));
+        bumpSandboxTurn();
+        maybeRunSandboxAiIfNeeded();
+      } finally {
+        if (payment && applyingPayment.current === payment) applyingPayment.current = null;
+      }
+    };
+
     if (phaseBefore === 'movement') {
-      const validMoves = engine.getValidMoves(stateBefore.currentPlayer);
-
-      // RR-FIX-2026-01-12: Also handle when getValidMoves returns [no_movement_action]
-      // instead of an empty array. This happens when the player has no stacks.
-      const hasOnlyNoMovementAction =
-        validMoves.length === 1 && validMoves[0].type === 'no_movement_action';
-
-      if (validMoves.length === 0 || hasOnlyNoMovementAction) {
+      const moves = engine.getValidMoves(stateBefore.currentPlayer);
+      // Record the required empty step even if the engine returned no moves.
+      if (!moves.length || (moves.length === 1 && moves[0].type === 'no_movement_action')) {
         window.clearTimeout(timer.current);
-        // No valid moves in movement phase - apply no_movement_action
-        const noMovementAction = hasOnlyNoMovementAction
-          ? validMoves[0]
-          : {
-              id: `no-movement-${stateBefore.moveHistory.length + 1}`,
-              type: 'no_movement_action' as const,
-              player: stateBefore.currentPlayer,
-              to: { x: 0, y: 0 },
-              timestamp: new Date(),
-              thinkTime: 0,
-              moveNumber: stateBefore.moveHistory.length + 1,
-            };
-        void (async () => {
-          await engine.applyCanonicalMove(noMovementAction);
-          bumpSandboxTurn();
-          setSandboxStateVersion((v) => v + 1);
-          maybeRunSandboxAiIfNeeded();
-        })();
-        return;
-      }
-
-      // Fall through to normal click handling if there are valid moves
-    }
-
-    // Territory processing phase - auto-apply no_territory_action when no regions to process
-    // RR-FIX-2025-01-10: Handle stuck territory_processing phase for human players
-    if (phaseBefore === 'territory_processing') {
-      // The engine can request a choice before React renders the question.
-      // Never bypass that request with a second, direct territory move.
-      if (choiceResolverRef.current && !sandboxPendingChoice) return;
-
-      const validMoves = engine.getValidMoves(stateBefore.currentPlayer);
-
-      // Check if the only valid move is no_territory_action (no regions to process)
-      const hasOnlyNoTerritoryAction =
-        validMoves.length === 1 && validMoves[0].type === 'no_territory_action';
-
-      if (hasOnlyNoTerritoryAction) {
-        // Auto-apply the no_territory_action move to advance the game
-        void (async () => {
-          await engine.applyCanonicalMove(validMoves[0]);
-          bumpSandboxTurn();
-          setSandboxStateVersion((v) => v + 1);
-          maybeRunSandboxAiIfNeeded();
-        })();
-        return;
-      }
-
-      // Check for elimination moves - let player click on their stacks
-      const eliminationMoves = validMoves.filter((m) => m.type === 'eliminate_rings_from_stack');
-      if (eliminationMoves.length > 0) {
-        const matchingElim = eliminationMoves.find((m) => m.to && positionsEqual(m.to, pos));
-        if (matchingElim) {
-          window.clearTimeout(paymentTimer.current);
-          const payment =
-            sandboxPendingChoice?.type === 'ring_elimination' ? sandboxPendingChoice : null;
-          applyingPayment.current = payment;
-          void (async () => {
-            try {
-              await engine.applyCanonicalMove(matchingElim);
-              if (payment) {
-                setSandboxPendingChoice((pending) => (pending === payment ? null : pending));
-              }
-              bumpSandboxTurn();
-              setSandboxStateVersion((v) => v + 1);
-              maybeRunSandboxAiIfNeeded();
-            } finally {
-              if (applyingPayment.current === payment) applyingPayment.current = null;
-            }
-          })();
-          return;
-        }
-        // Click wasn't on an elimination target - don't process further
-        return;
-      }
-
-      // Even a lone region is optional. Clicking a stack or an unrelated
-      // square must not commit the player to paying for that region.
-      const regions = validMoves.filter((move) => move.type === 'choose_territory_option');
-      if (regions.length > 0) {
-        const claim = regions.find((move) =>
-          move.disconnectedRegions?.[0]?.spaces.some((space) => positionsEqual(space, pos))
+        void play(
+          moves[0] ?? {
+            id: `no-movement-${stateBefore.moveHistory.length + 1}`,
+            type: 'no_movement_action',
+            player: stateBefore.currentPlayer,
+            to: { x: 0, y: 0 },
+            timestamp: new Date(),
+            thinkTime: 0,
+            moveNumber: stateBefore.moveHistory.length + 1,
+          }
         );
-        if (!claim) return;
-        setValidTargets([]);
-        void (async () => {
-          await engine.applyCanonicalMove(claim);
-          if (activeEngine.current !== engine) return;
-          bumpSandboxTurn();
-          setSandboxStateVersion((v) => v + 1);
-          maybeRunSandboxAiIfNeeded();
-        })();
         return;
       }
     }
 
-    // Line processing phase - auto-apply no_line_action when no lines to process
-    // RR-FIX-2025-01-10: Handle stuck line_processing phase for human players
-    if (phaseBefore === 'line_processing') {
-      const validMoves = engine.getValidMoves(stateBefore.currentPlayer);
+    if (phaseBefore === 'line_processing' || phaseBefore === 'territory_processing') {
+      const territory = phaseBefore === 'territory_processing';
+      // The engine can request a choice before React renders the question.
+      if (territory && choiceResolverRef.current && !sandboxPendingChoice) return;
 
-      // Check if the only valid move is no_line_action (no lines to process)
-      const hasOnlyNoLineAction =
-        validMoves.length === 1 && validMoves[0].type === 'no_line_action';
-
-      if (hasOnlyNoLineAction) {
-        // Auto-apply the no_line_action move to advance the game
-        void (async () => {
-          await engine.applyCanonicalMove(validMoves[0]);
-          bumpSandboxTurn();
-          setSandboxStateVersion((v) => v + 1);
-          maybeRunSandboxAiIfNeeded();
-        })();
+      const moves = engine.getValidMoves(stateBefore.currentPlayer);
+      const empty = territory ? 'no_territory_action' : 'no_line_action';
+      if (moves.length === 1 && moves[0].type === empty) {
+        void play(moves[0]);
         return;
       }
 
-      // Check for elimination moves - let player click on their stacks
-      const eliminationMoves = validMoves.filter((m) => m.type === 'eliminate_rings_from_stack');
-      if (eliminationMoves.length > 0) {
-        const matchingElim = eliminationMoves.find((m) => m.to && positionsEqual(m.to, pos));
-        if (matchingElim) {
-          window.clearTimeout(paymentTimer.current);
-          void (async () => {
-            await engine.applyCanonicalMove(matchingElim);
-            bumpSandboxTurn();
-            setSandboxStateVersion((v) => v + 1);
-            maybeRunSandboxAiIfNeeded();
-          })();
+      const payments = moves.filter((move) => move.type === 'eliminate_rings_from_stack');
+      if (payments.length) {
+        const chosen = payments.find((move) => move.to && positionsEqual(move.to, pos));
+        if (!chosen) return;
+        window.clearTimeout(paymentTimer.current);
+        const prompt =
+          territory && sandboxPendingChoice?.type === 'ring_elimination'
+            ? sandboxPendingChoice
+            : undefined;
+        void play(chosen, prompt);
+        return;
+      }
+
+      if (territory) {
+        // Even a lone region is optional. Only a click inside it commits to payment.
+        const regions = moves.filter((move) => move.type === 'choose_territory_option');
+        if (regions.length) {
+          const claim = regions.find((move) =>
+            move.disconnectedRegions?.[0]?.spaces.some((space) => positionsEqual(space, pos))
+          );
+          if (!claim) return;
+          setValidTargets([]);
+          void play(claim);
           return;
         }
-        // Click wasn't on an elimination target - don't process further
-        return;
       }
-
-      // Fall through to normal handling if there are line choices
     }
 
     const isTarget = validTargets.some((t) => positionsEqual(t, pos));

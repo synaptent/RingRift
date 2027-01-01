@@ -164,10 +164,9 @@ def check_tcp_connectivity(address: str, timeout: float = 2.0) -> bool:
             return False
 
         # Create socket and attempt connection
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        result = sock.connect_ex((host, port))
-        sock.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            result = sock.connect_ex((host, port))
         return result == 0
 
     except (socket.error, socket.timeout, ValueError, OSError):
@@ -885,10 +884,9 @@ class PeerRecoveryLoop(BaseLoop):
                 return False
 
             # Create socket and attempt connection
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            result = sock.connect_ex((host, port))
-            sock.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                result = sock.connect_ex((host, port))
             return result == 0
 
         except (socket.error, socket.timeout, ValueError, OSError):

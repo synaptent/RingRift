@@ -27,17 +27,23 @@ class TestUnifiedDataValidatorImports:
         assert ValidationType is not None
 
     def test_import_legacy_reexports(self):
-        """Test that legacy re-exports are available."""
+        """Test that legacy re-exports are exposed on the module."""
+        from app.training import unified_data_validator as module
         from app.training.unified_data_validator import (
             DataValidator,
             DataValidatorConfig,
             validate_npz_file,
         )
-        # These may be None if original module not available
-        # but they should be importable
+
+        assert hasattr(module, "DataValidator")
+        assert hasattr(module, "DataValidatorConfig")
+        assert hasattr(module, "validate_npz_file")
+        assert DataValidator is None or callable(DataValidator)
+        assert DataValidatorConfig is None or callable(DataValidatorConfig)
+        assert validate_npz_file is None or callable(validate_npz_file)
 
     def test_import_territory_reexports(self):
-        """Test territory validation re-exports."""
+        """Test territory validation re-exports are callable."""
         try:
             from app.training.unified_data_validator import (
                 validate_territory_dataset_file,
@@ -46,8 +52,11 @@ class TestUnifiedDataValidatorImports:
         except ImportError:
             pytest.skip("Territory validation not available")
 
+        assert callable(validate_territory_dataset_file)
+        assert callable(validate_territory_example)
+
     def test_import_parity_reexports(self):
-        """Test parity validation re-exports."""
+        """Test parity validation re-exports expose expected types and callable."""
         try:
             from app.training.unified_data_validator import (
                 ParityDivergence,
@@ -57,6 +66,11 @@ class TestUnifiedDataValidatorImports:
             )
         except ImportError:
             pytest.skip("Parity validation not available")
+
+        assert ParityDivergence is not None
+        assert ParityMode is not None
+        assert issubclass(ParityValidationError, Exception)
+        assert callable(validate_parity)
 
 
 class TestValidationType:

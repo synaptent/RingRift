@@ -82,7 +82,7 @@ class LambdaChecker(StateChecker):
 
     async def _get_session(self) -> Any:
         """Get or create aiohttp session."""
-        if self._http_session is None:
+        if self._http_session is None or self._http_session.closed:
             try:
                 import aiohttp
                 self._http_session = aiohttp.ClientSession(

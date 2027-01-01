@@ -2183,6 +2183,115 @@ describe('rematches on a retained result', () => {
     expect(answered).toHaveBeenCalledTimes(1);
   });
 
+  describe('a signed player asking for a rematch', () => {
+    const viewerId = 'returning-player';
+
+    beforeEach(() => {
+      localStorage.setItem('token', 'test.' + btoa(JSON.stringify({ userId: viewerId })) + '.sig');
+    });
+    afterEach(() => localStorage.removeItem('token'));
+
+    function askFromResult() {
+      const { socket, join } = transport();
+      const requested = jest.fn();
+      socket.on('rematch_request', requested);
+      const { result } = renderHook(
+        () => ({ shell: useBackendConnectionShell(gameId), room: useGame() }),
+        { wrapper: ({ children }) => <GameProvider viewerId={viewerId}>{children}</GameProvider> }
+      );
+      const reconnect = () =>
+        act(() => {
+          socket.connected = false;
+          socket.emit('disconnect', 'transport close');
+          socket.connected = true;
+          socket.emit('connect');
+        });
+      act(() => {
+        socket.emit('connect');
+        socket.emit('game_state', final);
+      });
+      expect(join).toHaveBeenLastCalledWith({ gameId });
+      const ask = () => {
+        const index = requested.mock.calls.length;
+        act(() => result.current.room.requestRematch());
+        expect(requested).toHaveBeenCalledTimes(index + 1);
+        const { attemptId } = requested.mock.calls[index][0];
+        expect(attemptId).toEqual(expect.any(String));
+        return `${viewerId}:${attemptId}`;
+      };
+      const requestId = ask();
+      return { socket, join, result, requested, reconnect, ask, requestId };
+    }
+
+    it('recovers an acceptance even when the invitation never arrived', () => {
+      const { socket, join, result, requested, reconnect, requestId } = askFromResult();
+      reconnect();
+      expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: requestId });
+      const newGameId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      act(() => {
+        socket.emit('game_state', final);
+        socket.emit('rematch_response', { gameId, requestId, status: 'accepted', newGameId });
+      });
+      expect(result.current.room.rematchGameId).toBe(newGameId);
+      reconnect();
+      expect(join).toHaveBeenLastCalledWith({ gameId });
+      expect(requested).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a retry pending when the server rejects the first attempt late', () => {
+      const { socket, result, requested, ask, requestId } = askFromResult();
+      tick(30000);
+      const retry = ask();
+      const reject = (id: string) =>
+        act(() => {
+          socket.emit('error', {
+            type: 'error',
+            event: 'rematch_request',
+            code: 'INVALID_PAYLOAD',
+            message: 'Could not create a rematch',
+            rematchRequestId: id,
+          });
+        });
+
+      reject(requestId);
+      expect(result.current.room.rematchRequestStatus).toBe('requesting');
+      expect(toast.error).not.toHaveBeenCalled();
+      act(() => result.current.room.requestRematch());
+      expect(requested).toHaveBeenCalledTimes(2);
+
+      reject(retry);
+      expect(result.current.room.rematchRequestStatus).toBeNull();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps waiting for a retry if the previous invitation is declined during rejoin', () => {
+      const { socket, result, requested, reconnect, ask, requestId } = askFromResult();
+      act(() => {
+        socket.emit('rematch_requested', { ...offer(), id: requestId, requesterId: viewerId });
+      });
+      reconnect();
+      // The board arrives before the server finishes restoring the old offer.
+      act(() => {
+        socket.emit('game_state', final);
+      });
+      const retry = ask();
+      expect(retry).not.toBe(requestId);
+      const decline = (id: string) =>
+        act(() => {
+          socket.emit('rematch_response', { gameId, requestId: id, status: 'declined' });
+        });
+      decline(requestId);
+      expect(result.current.room.rematchRequestStatus).toBe('requesting');
+      expect(result.current.room.rematchLastStatus).toBeNull();
+      tick(30000);
+      expect(result.current.room.rematchRequestStatus).toBe('unconfirmed');
+      decline(retry);
+      expect(result.current.room.rematchRequestStatus).toBeNull();
+      expect(result.current.room.rematchLastStatus).toBe('declined');
+      expect(requested).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('retires an unconfirmed rematch on disconnect without replaying it after return', () => {
     const { socket, result, requested, loseAndReturn } = finishedRoom();
     act(() => result.current.room.requestRematch());

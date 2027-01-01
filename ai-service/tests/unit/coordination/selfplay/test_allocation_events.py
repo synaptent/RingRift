@@ -3,26 +3,33 @@
 January 2026: Tests for the extracted allocation event functions.
 """
 
-import pytest
+import logging
+import sys
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 
 class TestEmitAllocationUpdated:
     """Tests for emit_allocation_updated function."""
 
-    def test_handles_publish_errors_gracefully(self):
-        """Test router publish failures are swallowed."""
+    def test_handles_publish_errors_gracefully(self, caplog):
+        """Test router publish failures are caught and logged at debug level."""
         from app.coordination.selfplay.allocation_events import emit_allocation_updated
 
-        with patch(
-            "app.coordination.event_router.publish_sync",
-            side_effect=RuntimeError("test error"),
-        ):
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.selfplay.allocation_events"), \
+             patch(
+                 "app.coordination.event_router.publish_sync",
+                 side_effect=RuntimeError("test error"),
+             ) as mock_publish:
             emit_allocation_updated(
                 allocation={"hex8_2p": {"node1": 100}},
                 total_games=100,
                 trigger="allocate_batch",
             )
+
+        mock_publish.assert_called_once()
+        assert "Failed to emit allocation update: test error" in caplog.text
 
     def test_emits_event_with_allocation_dict(self):
         """Test emits event with allocation dictionary."""
@@ -94,38 +101,45 @@ class TestEmitAllocationUpdated:
         assert payload["exploration_boost"] == 0.15
         assert payload["curriculum_weight"] == 1.2
 
-    def test_handles_exception_gracefully(self):
-        """Test handles exceptions without raising."""
+    def test_handles_exception_gracefully(self, caplog):
+        """Test priority lookup attribute errors are caught before publish without raising."""
         from app.coordination.selfplay.allocation_events import emit_allocation_updated
 
-        with patch(
-            "app.coordination.event_router.publish_sync",
-            side_effect=RuntimeError("test error"),
-        ):
-            # Should not raise
+        mock_publish = MagicMock()
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.selfplay.allocation_events"), \
+             patch("app.coordination.event_router.publish_sync", mock_publish):
             emit_allocation_updated(
-                allocation={"hex8_2p": {"node1": 100}},
-                total_games=100,
-                trigger="allocate_batch",
+                allocation=None,
+                total_games=50,
+                trigger="exploration_boost",
+                config_key="hex8_2p",
+                config_priorities={"hex8_2p": object()},
             )
+
+        mock_publish.assert_not_called()
+        assert "Failed to emit allocation update:" in caplog.text
 
 
 class TestEmitStarvationAlert:
     """Tests for emit_starvation_alert function."""
 
-    def test_handles_publish_errors_gracefully(self):
-        """Test router publish failures are swallowed."""
+    def test_handles_publish_errors_gracefully(self, caplog):
+        """Test router publish failures are caught and logged at debug level."""
         from app.coordination.selfplay.allocation_events import emit_starvation_alert
 
-        with patch(
-            "app.coordination.event_router.publish_sync",
-            side_effect=RuntimeError("test error"),
-        ):
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.selfplay.allocation_events"), \
+             patch(
+                 "app.coordination.event_router.publish_sync",
+                 side_effect=RuntimeError("test error"),
+             ) as mock_publish:
             emit_starvation_alert(
                 config_key="hex8_4p",
                 game_count=15,
                 tier="ULTRA",
             )
+
+        mock_publish.assert_called_once()
+        assert "Failed to emit starvation alert: test error" in caplog.text
 
     def test_emits_event_with_starvation_details(self):
         """Test emits event with starvation details."""
@@ -154,37 +168,42 @@ class TestEmitStarvationAlert:
         assert "timestamp" in payload
         assert mock_publish.call_args.kwargs["source"] == "allocation_events"
 
-    def test_handles_exception_gracefully(self):
-        """Test handles exceptions without raising."""
+    def test_handles_exception_gracefully(self, caplog):
+        """Test ImportError when event_router is unavailable returns quietly without error logging."""
         from app.coordination.selfplay.allocation_events import emit_starvation_alert
 
-        with patch(
-            "app.coordination.event_router.publish_sync",
-            side_effect=RuntimeError("test error"),
-        ):
-            emit_starvation_alert(
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.selfplay.allocation_events"), \
+             patch.dict(sys.modules, {"app.coordination.event_router": None}):
+            result = emit_starvation_alert(
                 config_key="hex8_4p",
                 game_count=15,
                 tier="ULTRA",
             )
 
+        assert result is None
+        assert "Failed to emit starvation alert" not in caplog.text
+
 
 class TestEmitIdleNodeWorkInjected:
     """Tests for emit_idle_node_work_injected function."""
 
-    def test_handles_publish_errors_gracefully(self):
-        """Test router publish failures are swallowed."""
+    def test_handles_publish_errors_gracefully(self, caplog):
+        """Test router publish failures are caught and logged at debug level."""
         from app.coordination.selfplay.allocation_events import emit_idle_node_work_injected
 
-        with patch(
-            "app.coordination.event_router.publish_sync",
-            side_effect=RuntimeError("test error"),
-        ):
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.selfplay.allocation_events"), \
+             patch(
+                 "app.coordination.event_router.publish_sync",
+                 side_effect=RuntimeError("test error"),
+             ) as mock_publish:
             emit_idle_node_work_injected(
                 node_id="worker-1",
                 config_key="hex8_2p",
                 games=100,
             )
+
+        mock_publish.assert_called_once()
+        assert "Failed to emit idle work injection: test error" in caplog.text
 
     def test_emits_event_with_injection_details(self):
         """Test emits event with work injection details."""
@@ -244,8 +263,8 @@ class TestModuleExports:
         """Test functions can be imported from package."""
         from app.coordination.selfplay import (
             emit_allocation_updated,
-            emit_starvation_alert,
             emit_idle_node_work_injected,
+            emit_starvation_alert,
         )
 
         # All imports should be callable
@@ -257,8 +276,8 @@ class TestModuleExports:
         """Test all functions have docstrings."""
         from app.coordination.selfplay.allocation_events import (
             emit_allocation_updated,
-            emit_starvation_alert,
             emit_idle_node_work_injected,
+            emit_starvation_alert,
         )
 
         assert emit_allocation_updated.__doc__ is not None

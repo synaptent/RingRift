@@ -459,8 +459,10 @@ def main():
     if args.json:
         # One-shot status output
         loop = asyncio.new_event_loop()
-        status = loop.run_until_complete(get_cluster_keepalive_status())
-        loop.close()
+        try:
+            status = loop.run_until_complete(get_cluster_keepalive_status())
+        finally:
+            loop.close()
         print(json.dumps(status.to_dict(), indent=2))
     else:
         # Run server

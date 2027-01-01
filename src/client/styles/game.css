@@ -65,13 +65,102 @@
   }
 }
 
+@media (width < 35rem) {
+  /* At large text sizes let Undo share the board name's row. This
+     leaves room for Change setup on one line and keeps 44px buttons. */
+  .game-top-bar:has(~ [data-local-game]):not(:has([aria-modal='true'])) {
+    /* Older browsers can confine the fixed settings dialog to a container. */
+    container: local-bar / inline-size;
+    min-height: 56px;
+    column-gap: 4px;
+    /* Preserve the normal gutters when the title has room. */
+    padding-inline: 12px;
+    justify-content: end;
+
+    @media (width < 25rem) {
+      padding-inline: 4px;
+    }
+  }
+
+  @container local-bar (width < 17rem) {
+    .game-top-bar > div:last-child {
+      display: contents;
+    }
+
+    /* Reset can wrap the board title above Change setup. */
+    .game-top-bar h1 {
+      font-size: 0.75rem;
+      line-height: 1;
+    }
+
+    .game-top-bar > div > button {
+      --spacing-6: min(1.5rem, 32px);
+      width: auto;
+      line-height: 1;
+    }
+  }
+
+  [data-local-game] {
+    container: local-table / inline-size;
+  }
+
+  /* Tighten spacing only when enlarged text leaves too little room.
+     Keep the usual 10px row gap and clock height at normal size. */
+  @container local-table (width <= 17.5rem) {
+    .game-table {
+      --guide-y: 4px;
+    }
+
+    .game-table:has(.game-table-guide h2) [data-turn-clock] {
+      line-height: 1;
+    }
+  }
+
+  /* Leave both lines of the instruction in view under a wrapped title. */
+  @container local-table (width <= 12.5rem) {
+    .game-table {
+      --guide-y: 2px;
+    }
+  }
+
+  /* On wider phones, tighten only the local game's enlarged guide. */
+  @media (width >= 22rem) {
+    @container local-table (width <= 17.5rem) {
+      html[data-look]:not([data-look='tabletop'])
+        .game-table:has([data-turn-clock])
+        .game-table-guide {
+        padding-block-start: var(--guide-y);
+      }
+
+      html[data-look]:not([data-look='tabletop']) [data-turn-clock] {
+        top: var(--guide-y);
+      }
+    }
+  }
+
+  /* Use a separate clock row when a side clock would leave the
+     first action only a few words per line. Keep the board stationary. */
+  @container local-guide (width < 13rem) {
+    /* The guide measures the reply just before the human clock restarts.
+       Reserve its row even in that frame so the last line stays visible. */
+    .game-table:has(.player-panel [role='timer'])
+      .game-table-guide
+      :is([data-phase='ring_placement'], [data-phase='movement'])
+      h2:first-child {
+      margin-inline-end: 0;
+      /* Leave headroom when the heading grows taller than the clock. */
+      padding-top: calc(max(1rem, 1em) + 4px);
+    }
+  }
+}
+
 @media (width < 22rem) {
   html[data-look]:not([data-look='tabletop']) .game-table:has([data-turn-clock]) .game-table-guide {
-    padding: 0.25rem 0.375rem;
+    padding: var(--guide-y, 0.25rem) 0.375rem 0.25rem;
   }
 
   html[data-look]:not([data-look='tabletop']) [data-turn-clock] {
-    top: 0.25rem;
+    top: var(--guide-y, 0.25rem);
     right: 0.375rem;
   }
 }
@@ -90,7 +179,7 @@
 
   [data-local-game] .game-table {
     grid-template-areas: 'board' 'guide' 'others' 'near' 'tools';
-    row-gap: 10px;
+    row-gap: var(--guide-y, 10px);
   }
 
   /* The clock already sits above the heading when space is tight.
@@ -103,6 +192,7 @@
   }
 
   /* At double text size the clock gets a line of its own. */
+  [data-local-game] .game-table:has([data-phase='capture']) [data-turn-clock],
   [data-local-game] .game-table:has(h2 + fieldset[aria-live='off']) [data-turn-clock] {
     line-height: 1;
   }
@@ -111,8 +201,17 @@
      could hide the top rows of legal landings. Keep the label and
      buttons together. The accessible name remains "Rings to place". */
   @container local-guide (width < 16rem) {
+    .game-table-guide [data-phase='capture'] [role='status'],
     .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
       row-gap: 4px;
+    }
+
+    /* At double text size the choice to decline a jump can fall below
+       the screen or wrap onto a second line in Lattice. */
+    .game-table-guide [data-phase='capture'] h2 + div button {
+      padding-inline: 4px;
+      min-height: 44px;
+      line-height: 1;
     }
 
     .game-table-guide fieldset[aria-live='off'] {
@@ -141,13 +240,76 @@
   }
 
   @container local-guide (width < 10rem) {
+    .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2,
     .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       padding-top: calc(1rem + 4px);
     }
   }
 
+  /* A long hint can push Clear off a short phone or a guide narrowed
+     by large text. Share the heading and hint rows with the parent so
+     the same button can sit between them without losing keyboard focus.
+     Use the small viewport so hiding the address bar won't move it. */
+  @supports (grid-template-rows: subgrid) {
+    @container local-guide (width < 12rem) or (width > calc(100svh - 16rem)) {
+      .game-table-guide [data-phase]:has([data-clear-selection]) {
+        grid-template-columns: minmax(0, 1fr);
+        row-gap: 4px;
+
+        & > [role='status'] {
+          grid-area: 1 / 1 / 4;
+          grid-template-rows: subgrid;
+          row-gap: inherit;
+        }
+
+        & h2 {
+          font-size: 1rem;
+          line-height: 1;
+        }
+
+        /* On the narrowest guides the clock already has its own row. */
+        @container local-guide (width < 10rem) {
+          row-gap: 0;
+
+          & h2 {
+            padding-top: 1.25rem;
+          }
+        }
+
+        & h2 + div {
+          grid-row: 3;
+        }
+
+        & > div:has(> [data-clear-selection]) {
+          display: contents;
+        }
+
+        & [data-clear-selection] {
+          grid-area: 2 / 1;
+          justify-self: stretch;
+          padding: 2px 4px;
+          min-height: 44px;
+          line-height: 1;
+          font-size: clamp(0.8rem, 10cqi, 1rem);
+        }
+      }
+    }
+  }
+
   [data-local-game] .game-table-others {
     grid-area: others;
+  }
+}
+
+/* A loaded position adds Reset. Keep the normal gutters on short
+   landscape phones so Help stays on the same row as the other controls. */
+@media (35rem <= width < 40rem) and (orientation: landscape) {
+  .game-top-bar:has(~ [data-local-game]) {
+    padding-inline: 12px;
+  }
+
+  .game-top-bar:has(~ [data-local-game]) > div:last-child {
+    column-gap: 4px;
   }
 }
 
@@ -193,8 +355,8 @@
      Keep those choices beside the board when large text narrows the guide.
      Allow 3.5rem for the label plus three 44px buttons and three 8px gaps. */
   @container local-guide (calc(3.5rem + 156px) <= width < 16rem) {
-    /* A move from an occupied stack names the player but has no ring buttons. */
-    .game-table-guide [data-phase='movement'] h2,
+    /* The next turn can offer both placing a ring and moving a stack. */
+    .game-table-guide :is([data-phase='ring_placement'], [data-phase='movement']) h2,
     .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       font-size: clamp(1rem, 10cqi, 1.6rem);
       line-height: 1;
