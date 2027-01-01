@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BoardType } from '../../shared/types/game';
 import {
   ONBOARDING_COPY,
@@ -38,7 +38,7 @@ const ONBOARDING_TOPIC = 'onboarding';
  */
 function StepIndicator({ currentStep, totalSteps }: { currentStep: number; totalSteps: number }) {
   return (
-    <div className="flex justify-center gap-2 mt-4">
+    <div className="flex justify-center gap-2">
       {Array.from({ length: totalSteps }, (_, i) => (
         <div
           key={i}
@@ -207,6 +207,8 @@ const STEPS: Array<(props: StepProps) => React.ReactElement> = [
 export function OnboardingModal({ isOpen, onClose, onStartTutorial }: OnboardingModalProps) {
   const [currentStep, setCurrentStep] = useState(0);
   const primaryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const lessonRef = useRef<HTMLDivElement>(null);
 
   const isLastStep = currentStep === STEPS.length - 1;
   const isFirstStep = currentStep === 0;
@@ -287,12 +289,34 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
     }
   }, [isOpen]);
 
+  // Keep the scroll region mounted for keyboard readers. Only the content changes.
+  useLayoutEffect(() => {
+    if (lessonRef.current) lessonRef.current.scrollTop = 0;
+  }, [currentStep]);
+
+  const changeStep = useCallback((step: number) => {
+    // Move focus before a concept button disappears or Back becomes disabled.
+    const lesson = lessonRef.current;
+    if (lesson?.contains(document.activeElement)) {
+      lesson.focus({ preventScroll: true });
+    } else if (step === 0 && document.activeElement === backRef.current) {
+      primaryButtonRef.current?.focus();
+    }
+    setCurrentStep(step);
+  }, []);
+
   // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isOpen || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
 
       if (e.key === 'Enter') {
+        // Back can transfer focus to Next, which in turn becomes Start.
+        // Stop both native button activation and the lesson shortcut on repeats.
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
         // Do not hijack Enter when focus is on an interactive control (button/link/input);
         // otherwise pressing Enter on Skip/Back/Next double-fires or overrides the button.
         const target = e.target;
@@ -306,18 +330,19 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
 
       if (e.key === 'ArrowRight' || e.key === 'Enter') {
         if (isLastStep) {
-          onStartTutorial();
+          // Holding the arrow turns the pages. Starting the game needs a new press.
+          if (!e.repeat) onStartTutorial();
         } else {
-          setCurrentStep((s) => Math.min(s + 1, STEPS.length - 1));
+          changeStep(currentStep + 1);
         }
       } else if (e.key === 'ArrowLeft' && !isFirstStep) {
-        setCurrentStep((s) => Math.max(s - 1, 0));
+        changeStep(currentStep - 1);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isLastStep, isFirstStep, onStartTutorial]);
+  }, [isOpen, isLastStep, isFirstStep, currentStep, changeStep, onStartTutorial]);
 
   const handleVictoryConceptClick = (conceptId: string) => {
     const boardType = ONBOARDING_BOARD_TYPE;
@@ -359,35 +384,44 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
       labelledBy="onboarding-title"
       initialFocusRef={primaryButtonRef}
       backdropClassName="bg-black/70 backdrop-blur-sm"
-      className="bg-slate-900 border border-slate-700 rounded-xl shadow-2xl max-w-xl w-full mx-4 p-6 relative overflow-hidden"
+      className="@container mx-[min(4vw,1rem)] flex max-h-[94dvh] w-full min-w-0 max-w-xl flex-col gap-[min(2dvh,1rem)] overflow-y-auto overscroll-contain rounded-xl border border-slate-700 bg-slate-900 p-[min(4vw,3dvh,1.5rem)] shadow-2xl wrap-anywhere"
     >
       <h2 id="onboarding-title" className="sr-only">
         RingRift onboarding
       </h2>
 
-      {/* Skip button */}
-      <button
-        onClick={onClose}
-        className="absolute top-4 right-4 text-slate-400 hover:text-slate-200 text-sm transition-colors"
-        aria-label="Skip introduction"
-      >
-        Skip
-      </button>
-
-      {/* Content */}
-      <div className="min-h-[280px] flex flex-col justify-center py-4">
-        <CurrentStepComponent onVictoryConceptClick={handleVictoryConceptClick} />
+      <div className="flex shrink-0 items-center justify-between">
+        <StepIndicator currentStep={currentStep} totalSteps={STEPS.length} />
+        <button
+          onClick={onClose}
+          className="min-h-[44px] min-w-[44px] text-slate-400 hover:text-slate-200 text-sm transition-colors"
+          aria-label="Skip introduction"
+        >
+          Skip
+        </button>
       </div>
 
-      {/* Step indicator */}
-      <StepIndicator currentStep={currentStep} totalSteps={STEPS.length} />
+      {/* Only the lesson scrolls. A new step starts at the top, including on Back. */}
+      <div
+        ref={lessonRef}
+        role="region"
+        aria-labelledby="onboarding-title"
+        tabIndex={0}
+        className="min-h-0 overflow-y-auto overscroll-contain p-[4px] @max-[18rem]:[&_h2]:text-lg @max-[18rem]:[&_h2]:leading-tight @max-[15rem]:[&_svg]:hidden [@media(max-height:420px)]:[&>div>svg]:hidden"
+      >
+        <CurrentStepComponent onVictoryConceptClick={handleVictoryConceptClick} />
+        <p className="text-center text-xs text-slate-500 mt-4">
+          Use arrow keys to navigate, Enter to continue
+        </p>
+      </div>
 
       {/* Navigation buttons */}
-      <div className="flex justify-between items-center mt-6">
+      <div className="flex shrink-0 justify-between items-center gap-2 @max-[12rem]:flex-col @max-[12rem]:items-stretch [&>button]:min-h-[44px] [&>button]:px-[min(3vw,1rem)] [&>button]:py-[min(2dvh,0.5rem)] [&>button]:leading-tight">
         <button
-          onClick={() => setCurrentStep((s) => Math.max(s - 1, 0))}
+          ref={backRef}
+          onClick={() => changeStep(currentStep - 1)}
           disabled={isFirstStep}
-          className={`px-4 py-2 rounded-lg font-medium transition-all duration-200 ${
+          className={`shrink-0 rounded-lg font-medium transition-colors duration-200 ${
             isFirstStep
               ? 'text-slate-600 cursor-not-allowed'
               : 'text-slate-300 hover:text-slate-100 hover:bg-slate-800'
@@ -396,29 +430,14 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
           Back
         </button>
 
-        {isLastStep ? (
-          <button
-            ref={primaryButtonRef}
-            onClick={onStartTutorial}
-            className="px-6 py-2.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold transition-all duration-200 hover:scale-105 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-slate-900"
-          >
-            Start the guided game
-          </button>
-        ) : (
-          <button
-            ref={primaryButtonRef}
-            onClick={() => setCurrentStep((s) => Math.min(s + 1, STEPS.length - 1))}
-            className="px-6 py-2.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold transition-all duration-200 hover:scale-105 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-slate-900"
-          >
-            Next
-          </button>
-        )}
+        <button
+          ref={primaryButtonRef}
+          onClick={isLastStep ? onStartTutorial : () => changeStep(currentStep + 1)}
+          className="bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-slate-900"
+        >
+          {isLastStep ? 'Start the guided game' : 'Next'}
+        </button>
       </div>
-
-      {/* Keyboard hint */}
-      <p className="text-center text-xs text-slate-500 mt-4">
-        Use arrow keys to navigate, Enter to continue
-      </p>
     </Dialog>
   );
 }
