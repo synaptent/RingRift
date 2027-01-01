@@ -361,23 +361,23 @@ export const BoardView: React.FC<BoardViewProps> = ({
     latestLongPress.current(pos);
   };
 
-  // After release only suppress events identified as touch, never a new mouse or key action.
   const followsHandledTouch = (e: React.MouseEvent, key: string) => {
     const event = e.nativeEvent as MouseEvent & {
       pointerType?: string;
       sourceCapabilities?: { firesTouchEvents?: boolean };
     };
-    // Touchend decides which taps belong together. A browser can still
-    // synthesize a dblclick across Escape or a separate mouse click.
+    if (event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents) return false;
     const ts = touchStateRef.current;
-    return (
-      (ts.handledKey === key || (e.type === 'dblclick' && ts.lastTapKey === key)) &&
-      (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents === true)
-    );
+    // A layout shift can send the click to a different cell. Let the player retry.
+    if (!ts.activeKey && ts.origin && positionToString(ts.origin.pos) !== key) {
+      ts.lastTapKey = null;
+      return true;
+    }
+    // An interrupted or handled press stays retired until the next touchstart.
+    return ts.handledKey !== null || (e.type === 'dblclick' && ts.lastTapKey === key);
   };
 
-  // Native events can arrive after an interrupted touch. Keep its cell
-  // until the next touch, including across focus and game changes.
+  // Keep an interrupted cell until the next touch, even across focus and game changes.
   const cancelTouchGesture = useCallback(() => {
     const ts = touchStateRef.current;
     if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
