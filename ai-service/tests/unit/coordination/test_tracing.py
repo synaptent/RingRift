@@ -482,12 +482,15 @@ class TestEventIntegration:
         assert "trace_id" not in event.payload
 
     def test_inject_non_dict_payload(self):
-        """Test inject handles non-dict payload gracefully."""
+        """Test inject handles non-dict payload without mutating it."""
         event = MagicMock()
         event.payload = "string payload"
 
         with new_trace("test"):
-            inject_trace_into_event(event)  # Should not raise
+            inject_trace_into_event(event)
+
+        assert event.payload == "string payload"
+        assert extract_trace_from_event(event) is None
 
     def test_extract_trace_from_event(self):
         """Test extracting trace_id from event payload."""

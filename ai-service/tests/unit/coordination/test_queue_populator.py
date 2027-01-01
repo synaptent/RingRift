@@ -540,8 +540,12 @@ class TestQueuePopulatorMethods:
     def test_update_target_elo_unknown_config(self, mock_scale, mock_load):
         """Test update_target_elo with unknown config is silently ignored."""
         populator = QueuePopulator()
-        # Should not raise
+        known_configs = set(populator._targets.keys())
+
         populator.update_target_elo("unknown", 5, 1700.0, "model_123")
+
+        assert "unknown_5p" not in populator._targets
+        assert set(populator._targets.keys()) == known_configs
 
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._load_existing_elo")
     @patch("app.coordination.unified_queue_populator.UnifiedQueuePopulator._scale_queue_depth_to_cluster")

@@ -218,12 +218,16 @@ class TestUnevaluatedModelScannerDaemon:
 
     @pytest.mark.asyncio
     async def test_run_cycle_disabled(self):
-        """run_cycle does nothing when disabled."""
+        """run_cycle skips scanning when disabled."""
         reset_unevaluated_model_scanner_daemon()
         config = UnevaluatedModelScannerConfig(enabled=False)
         daemon = UnevaluatedModelScannerDaemon(config)
-        # Should complete without error
-        await daemon._run_cycle()
+
+        with patch.object(daemon, "_scan_local_models", new_callable=AsyncMock) as mock_scan:
+            await daemon._run_cycle()
+
+        mock_scan.assert_not_awaited()
+        assert daemon._stats.models_found == 0
 
     def test_health_check_returns_result(self, daemon):
         """health_check returns HealthCheckResult."""
