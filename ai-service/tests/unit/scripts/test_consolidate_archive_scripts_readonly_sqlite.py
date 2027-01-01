@@ -33,7 +33,8 @@ def _install_tracker(monkeypatch: pytest.MonkeyPatch, *modules: Any) -> list[_Tr
     real_connect = sqlite3.connect
 
     def _tracking_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
-        kwargs.setdefault("factory", _TrackingConnection)
+        if kwargs.get("factory") in (None, sqlite3.Connection):
+            kwargs["factory"] = _TrackingConnection
         conn = real_connect(*args, **kwargs)
         assert isinstance(conn, _TrackingConnection)
         opened.append(conn)
