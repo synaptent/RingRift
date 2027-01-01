@@ -1,9 +1,9 @@
 # RingRift Privacy Policy
 
-**Last Updated:** 2026-12-26
+**Last Updated:** 2027-01-01
 **Effective Date:** 2025-12-11
 
-> **Note:** This is a placeholder document for an open-source, limited-scale project.
+> **Note:** This document is for an open-source, limited-scale project.
 > If RingRift grows significantly or targets EU users, professional legal review for
 > GDPR compliance is recommended.
 
@@ -26,6 +26,7 @@ We are committed to protecting your privacy and being transparent about our data
 | **Email address** | Account creation, password reset, important notifications | Yes      |
 | **Username**      | Display name in games and leaderboards                    | Yes      |
 | **Password**      | Account security (stored as secure hash, never plaintext) | Yes      |
+| **Chat messages** | Chat during a game, stored with the game                  | No       |
 
 ### 2.2 Information Collected Automatically
 
@@ -120,6 +121,7 @@ No system is 100% secure. While we take reasonable precautions, we cannot guaran
 | Account information    | Until you delete your account                                            |
 | Unconfirmed accounts   | 7 days after the confirmation email, then deleted                        |
 | Finished games         | Indefinite; after you delete your account they name you "Deleted Player" |
+| Chat messages          | Until you delete your account                                            |
 | Server logs (IP, etc.) | Until newer entries replace them                                         |
 | Anonymized game data   | Indefinite                                                               |
 
@@ -230,11 +232,11 @@ We believe in transparency and welcome security researchers to review our code.
 
 ## Summary
 
-| Question              | Answer                        |
-| --------------------- | ----------------------------- |
-| Do you sell my data?  | **No**                        |
-| What do you collect?  | Email, username, game history |
-| Can I delete my data? | **Yes**, on your profile page |
-| Can I export my data? | **Yes**, ask us by email      |
-| Do you use tracking?  | **No** third-party tracking   |
-| Is my password safe?  | **Yes**, hashed with bcrypt   |
+| Question              | Answer                                       |
+| --------------------- | -------------------------------------------- |
+| Do you sell my data?  | **No**                                       |
+| What do you collect?  | Email, username, game history, chat messages |
+| Can I delete my data? | **Yes**, on your profile page                |
+| Can I export my data? | **Yes**, ask us by email                     |
+| Do you use tracking?  | **No** third-party tracking                  |
+| Is my password safe?  | **Yes**, hashed with bcrypt                  |
