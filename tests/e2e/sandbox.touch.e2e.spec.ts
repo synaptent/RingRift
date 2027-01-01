@@ -415,8 +415,26 @@ test.describe('First turn on a landscape phone', () => {
       await target.tap();
       await expect(decline).toHaveCount(0);
 
-      // After the landing, both ways to begin the next turn must fit
+      // The jump took Player 1's only stack. The next turn must fit
       // without sliding a different cell under a second tap.
+      const title = guide.getByRole('heading');
+      await expect(title).toHaveText('Player 1: place a ring');
+      await expect(title).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
+    });
+
+    test(`${preset} fits both ways to begin a turn after declining a jump on a short phone`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 480 });
+      await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+      const { board, guide, before } = await offerJump(page);
+      const decline = guide.getByRole('button', { name: "Don't jump" });
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await decline.tap();
+
+      // Player 1 still has a stack, so the longer heading has to fit.
       const title = guide.getByRole('heading');
       await expect(title).toHaveText('Player 1: place a ring or move a stack');
       await expect(title).toBeInViewport({ ratio: 1 });
