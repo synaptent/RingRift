@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import stat
 import tempfile
+import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -45,6 +47,30 @@ def prepare_staged_file(
         return
     with contextlib.suppress(OSError):
         os.chmod(staged_path, target_mode)
+
+
+def atomic_copy_file(src: str | Path, dst: str | Path, *, sync: bool = True) -> None:
+    """Copy a file via sibling staging, fsync, mode preservation, and atomic replace."""
+    src_path, dst_path = Path(src), Path(dst)
+    if dst_path.exists() and os.path.samefile(src_path, dst_path):
+        return
+    with atomic_output_path(dst_path) as staged:
+        shutil.copy2(src_path, staged)
+        prepare_staged_file(staged, dst_path, sync=sync)
+
+
+def atomic_symlink(target: str | Path, link_path: str | Path) -> None:
+    """Create or update a symlink atomically without removing any live link first."""
+    dst = Path(link_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_link = dst.parent / f".{dst.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        tmp_link.symlink_to(target)
+        os.replace(tmp_link, dst)
+    finally:
+        if tmp_link.is_symlink() or tmp_link.exists():
+            with contextlib.suppress(OSError):
+                tmp_link.unlink()
 
 
 @contextmanager
@@ -291,7 +317,9 @@ def get_file_mtime(path: str | Path) -> float:
 
 
 __all__ = [
+    "atomic_copy_file",
     "atomic_output_path",
+    "atomic_symlink",
     "atomic_write",
     "backup_file",
     "ensure_file_dir",
