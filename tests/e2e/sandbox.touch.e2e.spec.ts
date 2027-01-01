@@ -336,6 +336,18 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell).toHaveAttribute('aria-pressed', 'true');
   });
 
+  async function readJumpHelp(page: Page) {
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await help.tap();
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+    await close.tap();
+    await expect(close).toBeHidden();
+    // Check before another tap can scroll the missing choice into view.
+    await expect(page.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('turn-guide').getByRole('heading')).toBeInViewport({ ratio: 1 });
+  }
+
   // Reading the explanation beside the pinned board can leave all the
   // marked landings above the viewport when the board moves above the guide.
   async function readJumpAndRotate(page: Page) {
@@ -412,6 +424,22 @@ test.describe('First turn on a landscape phone', () => {
       expect(await board.boundingBox()).toEqual(before);
     });
 
+    test(`${preset} brings both jump choices back after closing help`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 480 });
+      const { board, guide } = await offerJump(page);
+      const decline = guide.getByRole('button', { name: "Don't jump" });
+      await expect(decline).toBeVisible();
+      await readJumpHelp(page);
+      await expect(decline).toBeInViewport({ ratio: 1 });
+
+      await page.setViewportSize({ width: 667, height: 375 });
+      await readJumpHelp(page);
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await expect(board.getByRole('button', { name: /Capture landing/ }).first()).toBeInViewport({
+        ratio: 1,
+      });
+    });
+
     test(`${preset} shows the choice to decline a jump beside the pinned board`, async ({
       page,
     }) => {
@@ -480,6 +508,9 @@ test.describe('First turn on a landscape phone', () => {
     await readJumpAndRotate(page);
     await expect(decline).toHaveCount(0);
     await expect(cell(6, 0)).toHaveAccessibleName(/capture landing/i);
+    await readJumpHelp(page);
+    await expect(heading).toHaveText('Keep jumping');
+    await expect(decline).toHaveCount(0);
     await expect(cell(6, 0)).toBeInViewport({ ratio: 1 });
   });
 

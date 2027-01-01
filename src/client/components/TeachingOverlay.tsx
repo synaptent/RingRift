@@ -303,20 +303,30 @@ function visibleLocalBoard() {
 }
 
 function restoreLocalBoard(sideBoard: HTMLElement | null) {
-  // Reaching Help can hide the areas to claim or the stacks that can pay.
-  // Check on close because the markings can appear while the card is open.
+  // A jump, area or payment can appear while the help card is open.
   const board =
     sideBoard ??
     document
       .querySelector(
-        '[data-local-game] :is(.decision-pulse-elimination, .decision-pulse-territory)'
+        '[data-local-game] :is(.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory)'
       )
       ?.closest<HTMLElement>('.game-table-board');
-  if (!board?.isConnected || getComputedStyle(board).position === 'sticky') return;
-  if (board.getBoundingClientRect().top >= 0 || isSidebarPlaybackBlocked()) return;
+  if (!board?.isConnected || isSidebarPlaybackBlocked()) return;
   // Leave the page alone if the player has scrolled on to scores or tools.
   const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
-  if (guide && guide.getBoundingClientRect().bottom > 0) {
+  if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
+
+  if (getComputedStyle(board).position === 'sticky') {
+    // Sideways, the landings stay pinned but the choice to decline a jump
+    // or the instruction to keep jumping can scroll out of sight.
+    if (
+      window.matchMedia('(width < 64rem)').matches &&
+      guide.getBoundingClientRect().top < 0 &&
+      board.querySelector('.decision-pulse-capture')
+    ) {
+      guide.scrollIntoView({ block: 'start', behavior: 'instant' });
+    }
+  } else if (board.getBoundingClientRect().top < 0) {
     board.scrollIntoView({ block: 'start', behavior: 'instant' });
   }
 }
