@@ -861,6 +861,7 @@ const ScenarioCard: React.FC<ScenarioCardProps> = ({
           </button>
         )}
         <button
+          data-game-start=""
           onClick={load}
           aria-describedby={context}
           className="min-h-11 sm:min-h-9 px-3 py-1 text-sm rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition-colors"
