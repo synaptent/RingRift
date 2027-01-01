@@ -42,7 +42,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -63,7 +63,13 @@ from app.distributed.aria2_transport import (
     data_server_headers,
     is_safe_relative_path,
 )
-from app.utils.sqlite_utils import open_readonly_sqlite
+from app.utils.sqlite_utils import (
+    SQLITE_SIDECAR_SUFFIXES,
+    backup_sqlite,
+    has_sqlite_sidecar,
+    open_readonly_sqlite,
+    write_sqlite_snapshot,
+)
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("aria2_data_sync")
@@ -240,12 +246,12 @@ def build_local_inventory() -> NodeDataInventory:
                 continue
             seen_game_names.add(db_file.name)
             try:
-                stat = db_file.stat()
+                size_bytes, mtime = _sqlite_effective_size_and_mtime(db_file)
                 inventory.add_file(DataFile(
                     name=db_file.name,
                     path=f"games/{db_file.name}",
-                    size_bytes=stat.st_size,
-                    mtime=stat.st_mtime,
+                    size_bytes=size_bytes,
+                    mtime=mtime,
                     category="games",
                 ))
             except OSError:
@@ -271,12 +277,15 @@ def build_local_inventory() -> NodeDataInventory:
     # Scan ELO databases
     for elo_db in ELO_DB_PATHS:
         if elo_db.exists():
-            stat = elo_db.stat()
+            try:
+                size_bytes, mtime = _sqlite_effective_size_and_mtime(elo_db)
+            except OSError:
+                continue
             inventory.add_file(DataFile(
                 name=elo_db.name,
                 path=f"elo/{elo_db.name}",
-                size_bytes=stat.st_size,
-                mtime=stat.st_mtime,
+                size_bytes=size_bytes,
+                mtime=mtime,
                 category="elo",
             ))
             break
@@ -312,6 +321,132 @@ def count_games_in_db(db_path: Path) -> int:
 # ============================================
 # HTTP Server for Data Serving
 # ============================================
+
+_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+
+
+class _InsufficientSnapshotSpaceError(OSError):
+    """Raised when the temp directory lacks headroom for a SQLite snapshot."""
+
+
+def _sidecar_size_and_mtime_ns(db_path: Path, suffix: str) -> tuple[int, float, int]:
+    try:
+        st = db_path.with_name(f"{db_path.name}{suffix}").stat()
+        return st.st_size, st.st_mtime, st.st_mtime_ns
+    except OSError:
+        return 0, 0.0, 0
+
+
+def _has_nonempty_wal_or_journal(db_path: Path) -> bool:
+    if db_path.suffix.lower() != ".db":
+        return False
+    wal_size, _, _ = _sidecar_size_and_mtime_ns(db_path, "-wal")
+    if wal_size > 0:
+        return True
+    journal_size, _, _ = _sidecar_size_and_mtime_ns(db_path, "-journal")
+    return journal_size > 0
+
+
+def _sqlite_cache_signature(path: Path, stat: os.stat_result) -> tuple[Any, ...]:
+    if path.suffix.lower() != ".db":
+        return (stat.st_size, stat.st_mtime_ns)
+    wal_size, _, wal_mtime_ns = _sidecar_size_and_mtime_ns(path, "-wal")
+    journal_size, _, journal_mtime_ns = _sidecar_size_and_mtime_ns(path, "-journal")
+    return (stat.st_size, stat.st_mtime_ns, wal_size, wal_mtime_ns, journal_size, journal_mtime_ns)
+
+
+def _sqlite_effective_size_and_mtime(db_path: Path) -> tuple[int, float]:
+    """Return the byte size and mtime of the database as served over HTTP.
+
+    When a non-empty -wal or -journal sidecar is present, serve_file sends a
+    WAL-complete snapshot whose exact byte size is ``page_count * page_size``
+    and whose modification time reflects the newest sidecar commit.
+    """
+    stat = db_path.stat()
+    if not _has_nonempty_wal_or_journal(db_path):
+        return stat.st_size, stat.st_mtime
+
+    wal_size, wal_mtime, _ = _sidecar_size_and_mtime_ns(db_path, "-wal")
+    journal_size, journal_mtime, _ = _sidecar_size_and_mtime_ns(db_path, "-journal")
+    effective_mtime = max(stat.st_mtime, wal_mtime if wal_size > 0 else 0.0, journal_mtime if journal_size > 0 else 0.0)
+    try:
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        logical_size = int(page_count) * int(page_size)
+        if logical_size > 0:
+            return logical_size, effective_mtime
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        pass
+    return stat.st_size, effective_mtime
+
+
+@contextmanager
+def _snapshot_sqlite_for_serving(db_path: Path):
+    """Materialize a standalone, integrity-checked SQLite snapshot in a temp dir."""
+    db_size = db_path.stat().st_size
+    wal_size, _, _ = _sidecar_size_and_mtime_ns(db_path, "-wal")
+    journal_size, _, _ = _sidecar_size_and_mtime_ns(db_path, "-journal")
+    required_bytes = db_size + wal_size + journal_size + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
+
+    tmp_root = tempfile.gettempdir()
+    free_bytes = shutil.disk_usage(tmp_root).free
+    if free_bytes < required_bytes:
+        raise _InsufficientSnapshotSpaceError(
+            f"Insufficient temp space for snapshot of {db_path.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="aria2-sqlite-snap-") as tmp_dir:
+        snap_path = Path(tmp_dir) / db_path.name
+        snap_path.touch(mode=0o600)
+        with (
+            closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as src,
+            closing(sqlite3.connect(snap_path)) as dst,
+        ):
+            write_sqlite_snapshot(src, dst)
+        yield snap_path
+
+
+def _cleanup_sqlite_sidecars(path: Path) -> None:
+    if path.suffix.lower() != ".db":
+        return
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        with suppress(OSError):
+            path.with_name(f"{path.name}{suffix}").unlink(missing_ok=True)
+
+
+def _preserve_replaced_target(target: Path, older_base: Path) -> Path:
+    """Preserve an existing file under a unique backup path without moving target."""
+    if target.suffix.lower() == ".db" and _has_nonempty_wal_or_journal(target):
+        return backup_sqlite(target, older_base)
+
+    is_db = target.suffix.lower() == ".db"
+    for attempt in range(1000):
+        candidate = older_base if attempt == 0 else Path(f"{older_base}_{attempt}")
+        if is_db and has_sqlite_sidecar(candidate):
+            continue
+        try:
+            os.link(target, candidate)
+            return candidate
+        except FileExistsError:
+            continue
+        except OSError:
+            # Fallback when hard links are unsupported on this filesystem.
+            try:
+                with open(target, "rb") as src, open(candidate, "xb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except FileExistsError:
+                continue
+            except BaseException:
+                with suppress(OSError):
+                    candidate.unlink(missing_ok=True)
+                raise
+            with suppress(OSError):
+                shutil.copystat(target, candidate)
+            return candidate
+    raise FileExistsError(f"No free backup name for {older_base}")
+
 
 def find_data_file(path: str) -> Path | None:
     """Return the real location of a file the data server may send, or None.
@@ -376,6 +511,28 @@ class DataHTTPHandler(ClusterTokenHandler):
         if filepath is None:
             self.send_error(404)
             return
+        if _has_nonempty_wal_or_journal(filepath):
+            headers_sent = False
+            try:
+                with _snapshot_sqlite_for_serving(filepath) as snap_path, open(snap_path, "rb") as f:
+                    size = os.fstat(f.fileno()).st_size
+                    headers_sent = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    shutil.copyfileobj(f, self.wfile)
+            except _InsufficientSnapshotSpaceError as e:
+                logger.warning(f"Cannot snapshot {filepath.name} for serving: {e}")
+                self.send_error(507)
+            except (sqlite3.Error, OSError) as e:
+                if headers_sent:
+                    self.close_connection = True
+                    logger.debug(f"Client disconnected while streaming {filepath.name}: {e}")
+                else:
+                    logger.warning(f"Failed to snapshot SQLite file {filepath.name}: {e}")
+                    self.send_error(500)
+            return
         try:
             f = open(filepath, "rb")  # noqa: SIM115 - closed by the with below
         except OSError:
@@ -389,7 +546,7 @@ class DataHTTPHandler(ClusterTokenHandler):
             shutil.copyfileobj(f, self.wfile)
 
     # Checksum cache to avoid recomputing for frequently requested files
-    _checksum_cache: dict[str, tuple[str, int, float]] = {}
+    _checksum_cache: dict[str, tuple[str, int, tuple[Any, ...]]] = {}
 
     def send_checksum(self, filepath: str):
         """Send checksum and size for a file (pre-transfer verification).
@@ -418,23 +575,25 @@ class DataHTTPHandler(ClusterTokenHandler):
 
         try:
             stat = target_path.stat()
-            file_size = stat.st_size
-            file_mtime = stat.st_mtime
+            signature = _sqlite_cache_signature(target_path, stat)
 
             # Check cache
             cache_key = str(target_path)
             cached = False
-            if cache_key in DataHTTPHandler._checksum_cache:
-                cached_checksum, cached_size, cached_mtime = DataHTTPHandler._checksum_cache[cache_key]
-                if cached_size == file_size and cached_mtime == file_mtime:
-                    checksum = cached_checksum
-                    cached = True
+            cached_entry = DataHTTPHandler._checksum_cache.get(cache_key)
+            if cached_entry is not None and cached_entry[2] == signature:
+                checksum, file_size, _ = cached_entry
+                cached = True
 
             if not cached:
-                # Compute checksum
-                checksum = self._compute_file_checksum(target_path)
-                # Cache it
-                DataHTTPHandler._checksum_cache[cache_key] = (checksum, file_size, file_mtime)
+                if _has_nonempty_wal_or_journal(target_path):
+                    with _snapshot_sqlite_for_serving(target_path) as snap_path:
+                        file_size = snap_path.stat().st_size
+                        checksum = self._compute_file_checksum(snap_path)
+                else:
+                    file_size = stat.st_size
+                    checksum = self._compute_file_checksum(target_path)
+                DataHTTPHandler._checksum_cache[cache_key] = (checksum, file_size, signature)
 
             response = {
                 "checksum": checksum,
@@ -449,6 +608,9 @@ class DataHTTPHandler(ClusterTokenHandler):
             self.end_headers()
             self.wfile.write(json.dumps(response).encode())
 
+        except _InsufficientSnapshotSpaceError as e:
+            logger.warning(f"Cannot snapshot {target_path.name} for checksum: {e}")
+            self.send_error(507)
         except Exception as e:
             logger.debug(f"Error computing checksum: {e}")
             self.send_error(500)
@@ -888,12 +1050,25 @@ def store_download(copy: Path, target: Path) -> bool:
     if not copy.is_file() or Path(f"{copy}.aria2").exists():
         logger.error(f"Not or only partly downloaded: {target}")
         return False
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists():
-        older = target.with_name(f"{target.name}.replaced-{datetime.now():%Y%m%d-%H%M%S}")
-        target.rename(older)
+    older: Path | None = None
+    replaced = False
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            older_base = target.with_name(f"{target.name}.replaced-{datetime.now():%Y%m%d-%H%M%S}")
+            older = _preserve_replaced_target(target, older_base)
+        copy.replace(target)
+        replaced = True
+    except (sqlite3.Error, OSError) as e:
+        logger.error(f"Failed to store download for {target}: {e}")
+        return False
+    finally:
+        if not replaced and older is not None:
+            with suppress(OSError):
+                older.unlink(missing_ok=True)
+    _cleanup_sqlite_sidecars(target)
+    if older is not None:
         logger.info(f"The earlier {target.name} is now {older}")
-    copy.replace(target)
     return True
 
 
