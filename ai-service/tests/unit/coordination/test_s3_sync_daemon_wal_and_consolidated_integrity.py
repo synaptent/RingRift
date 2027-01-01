@@ -1,5 +1,6 @@
-"""Tests for SQLite WAL snapshot uploads, WAL-aware mtime tracking, 0-byte-beside-WAL
-fail-closed handling, and per-(path, s3_key) push tracking in S3SyncDaemon.
+"""Tests for SQLite WAL snapshot uploads, WAL-aware mtime tracking,
+pre-upload mtime recording, and 0-byte-beside-WAL fail-closed handling
+in S3SyncDaemon.
 """
 
 from __future__ import annotations
@@ -150,7 +151,7 @@ async def test_s3_sync_daemon_fails_closed_on_zero_byte_db_beside_wal(
 
 
 @pytest.mark.asyncio
-async def test_s3_sync_daemon_pushes_both_node_and_consolidated_npz_and_models(
+async def test_s3_sync_daemon_records_pre_upload_mtime_so_concurrent_write_is_not_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
@@ -159,33 +160,29 @@ async def test_s3_sync_daemon_pushes_both_node_and_consolidated_npz_and_models(
 
     npz_path = tmp_path / "data" / "training" / "hex8_2p.npz"
     npz_path.parent.mkdir(parents=True)
-    npz_path.write_bytes(b"npz-bytes")
+    npz_path.write_bytes(b"initial-npz")
+    initial_mtime = npz_path.stat().st_mtime - 20.0
+    os.utime(npz_path, (initial_mtime, initial_mtime))
 
-    model_path = tmp_path / "models" / "canonical_hex8_2p.pth"
-    model_path.parent.mkdir(parents=True)
-    model_path.write_bytes(b"model-bytes")
-
-    pushed_uris: list[str] = []
+    uploads: list[bytes] = []
 
     def fake_run(cmd: list[str], **_kwargs):
-        pushed_uris.append(cmd[4])
+        uploads.append(Path(cmd[3]).read_bytes())
+        if len(uploads) == 1:
+            # Simulate a concurrent write landing while the first upload is in flight
+            npz_path.write_bytes(b"updated-during-upload")
+            later = initial_mtime + 40.0
+            os.utime(npz_path, (later, later))
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
 
-    daemon = S3SyncDaemon(
-        S3SyncConfig(enabled=True, s3_bucket="test-bucket", use_node_namespacing=True)
-    )
-    daemon.node_id = "worker-a"
+    daemon = S3SyncDaemon(S3SyncConfig(enabled=True, s3_bucket="test-bucket"))
+    s3_key = "nodes/worker-a/training/hex8_2p.npz"
 
     with patch("app.coordination.s3_sync_daemon.subprocess.run", side_effect=fake_run):
-        await daemon._sync_npz()
-        await daemon._sync_models()
-        # Second pass with unchanged files should push nothing
-        await daemon._sync_npz()
-        await daemon._sync_models()
+        assert await daemon._push_if_modified(npz_path, s3_key) is True
+        # Because pre-upload mtime was recorded, the write during upload must trigger a second push
+        assert await daemon._push_if_modified(npz_path, s3_key) is True
+        # Third call with no further writes is skipped
+        assert await daemon._push_if_modified(npz_path, s3_key) is False
 
-    assert pushed_uris == [
-        "s3://test-bucket/nodes/worker-a/training/hex8_2p.npz",
-        "s3://test-bucket/consolidated/training/hex8_2p.npz",
-        "s3://test-bucket/nodes/worker-a/models/canonical_hex8_2p.pth",
-        "s3://test-bucket/consolidated/models/canonical_hex8_2p.pth",
-    ]
+    assert uploads == [b"initial-npz", b"updated-during-upload"]

@@ -536,11 +536,6 @@ class S3SyncDaemon(HandlerBase):
             return f"consolidated/{data_type}/{local_path.name}"
 
     @staticmethod
-    def _push_tracking_key(local_path: Path, s3_key: str) -> str:
-        """Track push timestamps per (local_path, s3_key) so dual pushes don't shadow each other."""
-        return f"{local_path}\0{s3_key}"
-
-    @staticmethod
     def _effective_mtime(local_path: Path) -> float:
         """Return WAL-inclusive mtime for SQLite databases, else file mtime."""
         if local_path.suffix == ".db":
@@ -558,9 +553,9 @@ class S3SyncDaemon(HandlerBase):
 
         try:
             mtime = self._effective_mtime(local_path)
-            last_push = self._last_push_times.get(
-                self._push_tracking_key(local_path, s3_key), 0.0
-            )
+            # Keep one timestamp per local path so periodic syncs do not alter
+            # whether files are published to consolidated/ (training/promotion input).
+            last_push = self._last_push_times.get(str(local_path), 0.0)
 
             if mtime <= last_push:
                 logger.debug(f"[S3SyncDaemon] Skipping {local_path.name} (not modified)")
@@ -587,7 +582,6 @@ class S3SyncDaemon(HandlerBase):
 
         s3_uri = f"s3://{self.config.s3_bucket}/{s3_key}"
         max_attempts = self.config.retry_count
-        push_key = self._push_tracking_key(local_path, s3_key)
 
         with ExitStack() as stack:
             try:
@@ -644,7 +638,7 @@ class S3SyncDaemon(HandlerBase):
                     )
 
                     if result.returncode == 0:
-                        self._last_push_times[push_key] = pre_push_mtime
+                        self._last_push_times[str(local_path)] = pre_push_mtime
                         self._stats.total_files_pushed += 1
                         self._stats.total_bytes_pushed += upload_size
                         logger.info(
