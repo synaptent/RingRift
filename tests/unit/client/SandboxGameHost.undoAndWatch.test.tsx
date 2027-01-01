@@ -389,6 +389,51 @@ describe('sandbox undo', () => {
     expect(game.moves()).toEqual([]);
   });
 
+  it('clears a stack picked by touch without undoing either player’s move', async () => {
+    jest.useFakeTimers();
+    try {
+      const finishMotion = () =>
+        act(async () => {
+          await jest.advanceTimersByTimeAsync(5500);
+        });
+      const game = await open('You and a friend');
+      const stack = { x: 3, y: 2 };
+      const other = { x: 7, y: 7 };
+      const clear = () => screen.queryByRole('button', { name: 'Clear selection' });
+      await game.press({ x: 3, y: 4 });
+      expect(clear()).toBeNull();
+      await game.press(stack);
+      expect(clear()).toBeNull();
+
+      // A first press on the other player's stack has not placed a ring.
+      await finishMotion();
+      const history = game.moves();
+      await game.press(stack);
+      expect(game.view().selectedPosition).toEqual(stack);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+      expect(game.moves()).toEqual(history);
+      expect(game.view().selectedPosition).toBeUndefined();
+      expect(clear()).toBeNull();
+      await game.press({ x: 7, y: 6 });
+      expect(clear()).toBeNull();
+      await game.press(other);
+
+      // A player can also change their mind about moving their own stack.
+      await finishMotion();
+      const round = game.moves();
+      await game.press(stack);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+      expect(game.moves()).toEqual(round);
+      expect(game.view().selectedPosition).toBeUndefined();
+      await game.press(stack);
+      await game.press(stack);
+      expect(game.moves()).toEqual([...round, 'place_ring']);
+      expect(clear()).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('keeps the required stack selected if tapped again after Undo', async () => {
     const game = await open('You and a friend');
     const stack = { x: 3, y: 2 };
