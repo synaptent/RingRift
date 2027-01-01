@@ -166,3 +166,60 @@ class TestSyncMutexRollback:
             assert conn.in_transaction is False
         finally:
             conn.close()
+
+
+class TestKeptConnectionsSurviveAutoClosingConnectPatch:
+    """Kept thread-local connections must survive consecutive writes under _AutoClosingConnection."""
+
+    def test_two_writes_in_a_row_survive_auto_closing_connect_patch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_connect = sqlite3.connect
+
+        class _AutoClosingConnection(sqlite3.Connection):
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                try:
+                    return super().__exit__(exc_type, exc_val, exc_tb)
+                finally:
+                    self.close()
+
+        def _patched_connect(*args, **kwargs):
+            kwargs.setdefault("factory", _AutoClosingConnection)
+            return real_connect(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", _patched_connect)
+
+        # 1. TransactionIsolation
+        iso = TransactionIsolation(
+            db_path=tmp_path / "txn_auto_close.db",
+            backup_dir=tmp_path / "backups_ac",
+            wal_dir=tmp_path / "wal_ac",
+        )
+        try:
+            txn_1 = iso.begin_transaction("host-1", "host-2", "games")
+            txn_2 = iso.begin_transaction("host-1", "host-3", "games")
+            assert txn_1 != txn_2
+            assert (
+                iso._get_conn()
+                .execute("SELECT COUNT(*) FROM transactions")
+                .fetchone()[0]
+                == 2
+            )
+        finally:
+            iso._get_conn().close()
+
+        # 2. SyncMutex
+        mutex = SyncMutex(db_path=tmp_path / "locks_auto_close.db")
+        try:
+            assert mutex.acquire("host-1", operation="rsync", timeout=60.0) is True
+            assert mutex.release("host-1") is True
+            assert mutex.acquire("host-2", operation="rsync", timeout=60.0) is True
+            assert mutex.release("host-2") is True
+            assert (
+                mutex._get_connection()
+                .execute("SELECT COUNT(*) FROM sync_locks")
+                .fetchone()[0]
+                == 0
+            )
+        finally:
+            mutex._get_connection().close()

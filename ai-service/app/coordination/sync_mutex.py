@@ -136,6 +136,7 @@ class SyncMutex:
                 str(self.db_path),
                 timeout=float(SQLITE_TIMEOUT),
                 check_same_thread=False,
+                factory=sqlite3.Connection,
             )
             try:
                 conn.row_factory = sqlite3.Row
