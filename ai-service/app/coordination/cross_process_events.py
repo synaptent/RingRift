@@ -448,14 +448,31 @@ class CrossProcessEventQueue:
         conn.commit()
         return subscriber_id
 
+    @contextlib.contextmanager
+    def _transaction(self, conn: sqlite3.Connection):
+        """Run multi-statement writes atomically on autocommit connections."""
+        if conn.isolation_level is None:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    with contextlib.suppress(sqlite3.Error):
+                        conn.execute("ROLLBACK")
+                raise
+        else:
+            with conn:
+                yield
+
     def unsubscribe(self, subscriber_id: str) -> None:
         """Remove a subscriber together with its acks."""
         if self._readonly_mode:
             return
         conn = self._get_connection()
-        conn.execute('DELETE FROM subscribers WHERE subscriber_id = ?', (subscriber_id,))
-        conn.execute('DELETE FROM acks WHERE subscriber_id = ?', (subscriber_id,))
-        conn.commit()
+        with self._transaction(conn):
+            conn.execute('DELETE FROM subscribers WHERE subscriber_id = ?', (subscriber_id,))
+            conn.execute('DELETE FROM acks WHERE subscriber_id = ?', (subscriber_id,))
 
     def newest_event_id(self) -> int:
         """Get the ID of the newest event, or 0 if there is none."""
@@ -632,40 +649,42 @@ class CrossProcessEventQueue:
         """
         conn = self._get_connection()
 
-        # Delete old events
+        # Delete old events, dead subscribers, and orphaned acks atomically.
         cutoff_time = time.time() - (self.retention_hours * 3600)
-        cursor = conn.execute('DELETE FROM events WHERE created_at < ?', (cutoff_time,))
-        events_deleted = cursor.rowcount
-
-        # Bound event volume as well as age. A high-rate storm can keep enough
-        # recent events to fill coordinator disks before 24h retention expires.
-        if self.max_events > 0:
-            cursor = conn.execute(
-                '''
-                DELETE FROM events
-                WHERE event_id IN (
-                    SELECT event_id
-                    FROM events
-                    ORDER BY event_id DESC
-                    LIMIT -1 OFFSET ?
-                )
-                ''',
-                (self.max_events,),
-            )
-            events_deleted += cursor.rowcount
-
-        # Delete dead subscribers
         subscriber_cutoff = time.time() - SUBSCRIBER_TIMEOUT_SECONDS
-        cursor = conn.execute('DELETE FROM subscribers WHERE last_poll_at < ?', (subscriber_cutoff,))
-        subscribers_deleted = cursor.rowcount
+        with self._transaction(conn):
+            cursor = conn.execute('DELETE FROM events WHERE created_at < ?', (cutoff_time,))
+            events_deleted = cursor.rowcount
 
-        # Delete orphaned acks (events that no longer exist)
-        cursor = conn.execute('''
-            DELETE FROM acks WHERE event_id NOT IN (SELECT event_id FROM events)
-        ''')
-        acks_deleted = cursor.rowcount
+            # Bound event volume as well as age. A high-rate storm can keep enough
+            # recent events to fill coordinator disks before 24h retention expires.
+            if self.max_events > 0:
+                cursor = conn.execute(
+                    '''
+                    DELETE FROM events
+                    WHERE event_id IN (
+                        SELECT event_id
+                        FROM events
+                        ORDER BY event_id DESC
+                        LIMIT -1 OFFSET ?
+                    )
+                    ''',
+                    (self.max_events,),
+                )
+                events_deleted += cursor.rowcount
 
-        conn.commit()
+            # Delete dead subscribers
+            cursor = conn.execute(
+                'DELETE FROM subscribers WHERE last_poll_at < ?', (subscriber_cutoff,)
+            )
+            subscribers_deleted = cursor.rowcount
+
+            # Delete orphaned acks (events that no longer exist)
+            cursor = conn.execute('''
+                DELETE FROM acks WHERE event_id NOT IN (SELECT event_id FROM events)
+            ''')
+            acks_deleted = cursor.rowcount
+
         self._checkpoint_wal(conn)
         return events_deleted, subscribers_deleted, acks_deleted
 
