@@ -678,24 +678,35 @@ class TestValidateTrainingData:
 class TestPrometheusMetrics:
     """Tests for Prometheus metrics recording."""
 
-    def test_record_validation_metrics_no_prometheus(self):
-        """Handle missing Prometheus gracefully."""
+    def test_record_validation_metrics_no_prometheus(self, monkeypatch):
+        """Handle missing Prometheus gracefully without touching metrics."""
+        from unittest.mock import MagicMock
+
         from app.training import data_validation
+
+        mock_runs = MagicMock()
+        monkeypatch.setattr(data_validation, "HAS_METRICS", False)
+        monkeypatch.setattr(data_validation, "VALIDATION_RUNS", mock_runs, raising=False)
 
         result = ValidationResult(valid=True, total_samples=100)
+        assert data_validation.record_validation_metrics(result) is None
+        mock_runs.labels.assert_not_called()
 
-        # Should not raise even if Prometheus not available
-        data_validation.record_validation_metrics(result)
+    def test_record_deduplication_metrics_no_prometheus(self, monkeypatch):
+        """Handle missing Prometheus gracefully without touching metrics."""
+        from unittest.mock import MagicMock
 
-    def test_record_deduplication_metrics_no_prometheus(self):
-        """Handle missing Prometheus gracefully."""
         from app.training import data_validation
+
+        mock_rate = MagicMock()
+        monkeypatch.setattr(data_validation, "HAS_METRICS", False)
+        monkeypatch.setattr(data_validation, "DUPLICATE_RATE", mock_rate, raising=False)
 
         dedup = GameDeduplicator()
         dedup.is_duplicate(["a", "b"])
 
-        # Should not raise even if Prometheus not available
-        data_validation.record_deduplication_metrics(dedup)
+        assert data_validation.record_deduplication_metrics(dedup) is None
+        mock_rate.set.assert_not_called()
 
 
 # =============================================================================
