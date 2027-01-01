@@ -52,9 +52,12 @@ export function useRematchPress(start: () => void, playing: boolean) {
     const down = (event: globalThis.PointerEvent) => {
       const action = button(event);
       blocked = action && repeats(tablePress ?? last.current, event) ? action : null;
-      // A burst of taps can reach a newly exposed choice. Keep measuring
-      // from the original press until a fresh one arrives.
-      if (blocked) return;
+      if (blocked) {
+        // Keep the first timestamp through the whole burst. Play again
+        // sits inside the board guard, which would also clear it on press.
+        event.stopPropagation();
+        return;
+      }
       tablePress = null;
       // Let the board's own guard handle taps after dismissing a choice.
       if (!playing || action) last.current = null;

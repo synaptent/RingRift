@@ -211,16 +211,18 @@ it.each(['Keep playing', 'backdrop'])('does not place a ring by tapping %s twice
 it('does not divert Enter to Play again after a repeated tap on See the board', async () => {
   const start = jest.fn();
   function Result() {
-    const { playAgain } = useRematchPress(start, false);
+    const { playAgain, guard } = useRematchPress(start, false);
     const [open, setOpen] = useState(true);
     return open ? (
       <button key="board" data-rematch-choice="" onClick={() => setOpen(false)}>
         See the board
       </button>
     ) : (
-      <button key="play" data-rematch-choice="" onClick={playAgain}>
-        Play again
-      </button>
+      <main data-local-game="" {...guard}>
+        <button data-rematch-choice="" onClick={playAgain}>
+          Play again
+        </button>
+      </main>
     );
   }
 
