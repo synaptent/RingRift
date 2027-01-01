@@ -512,6 +512,18 @@ test.describe('First turn on a landscape phone', () => {
     await expect(heading).toHaveText('Keep jumping');
     await expect(decline).toHaveCount(0);
     await expect(cell(6, 0)).toBeInViewport({ ratio: 1 });
+
+    // Undo is at the very top. On a short phone the clock and the
+    // compulsory instruction must fit below the board without a scroll.
+    await page.setViewportSize({ width: 320, height: 480 });
+    await cell(6, 0).tap();
+    await expect(heading).toContainText('Player 1');
+    await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(heading).toHaveText('Keep jumping');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(decline).toHaveCount(0);
   });
 
   test('keeps the board after reading the computer reply and choosing two rings', async ({
