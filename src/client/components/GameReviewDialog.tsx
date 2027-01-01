@@ -185,12 +185,12 @@ function describeEnding(
     lpsRoundsRequired: gameState.lpsRoundsRequired ?? gameState.rulesOptions?.lpsRoundsRequired,
   });
   const result = `${text.title}. ${text.reason}`;
-  if (text.decidedBy !== 'points' || !review.stateAt || !step) return result;
+  if (!text.decidedBy || !review.stateAt || !step) return result;
   if (gameState.moveHistory?.length !== step) return result;
   const last = review.moves[step - 1];
   const recorded = gameState.moveHistory[step - 1];
   if (recorded?.player !== last.player || recorded.type !== last.type) return result;
-  const turn = winningTurnText(gameState, review.stateAt);
+  const turn = winningTurnText(gameState, review.stateAt, text.decidedBy);
   return turn ? `${result} ${turn}` : result;
 }
 
