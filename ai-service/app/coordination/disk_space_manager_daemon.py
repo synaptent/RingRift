@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -917,6 +918,28 @@ class DiskSpaceManagerDaemon(HandlerBase):
                 file.unlink()
         return size
 
+    def _active_model_symlink_targets(self) -> set[Path]:
+        """Return resolved paths targeted by active canonical/best model symlinks."""
+        targets: set[Path] = set()
+        models_path = self._root_path / "models"
+        if models_path.exists():
+            for pattern in ("canonical_*.pth", "ringrift_best_*.pth"):
+                for link in models_path.glob(pattern):
+                    if link.is_symlink():
+                        try:
+                            targets.add(link.resolve())
+                        except OSError:
+                            continue
+        checkpoints_path = self._root_path / self.config.checkpoints_dir
+        if checkpoints_path.exists():
+            for link in checkpoints_path.glob("**/best*.pth"):
+                if link.is_symlink():
+                    try:
+                        targets.add(link.resolve())
+                    except OSError:
+                        continue
+        return targets
+
     def _cleanup_old_checkpoints(self) -> int:
         """Remove old model checkpoints, keeping N newest per config."""
         bytes_freed = 0
@@ -924,9 +947,18 @@ class DiskSpaceManagerDaemon(HandlerBase):
         if not checkpoints_path.exists():
             return 0
 
+        active_targets = self._active_model_symlink_targets()
+
         # Group checkpoints by config pattern
         checkpoint_groups: dict[str, list[Path]] = {}
         for pth_file in checkpoints_path.glob("**/*.pth"):
+            if pth_file.is_symlink() or _is_protected_file(pth_file):
+                continue
+            try:
+                if pth_file.resolve() in active_targets:
+                    continue
+            except OSError:
+                continue
             # Extract config from filename (e.g., "hex8_2p_v5_epoch10.pth" -> "hex8_2p")
             name = pth_file.stem
             parsed = parse_config_key(name)
@@ -986,23 +1018,26 @@ class DiskSpaceManagerDaemon(HandlerBase):
         bytes_freed = 0
         files_deleted = 0
 
+        active_targets = self._active_model_symlink_targets()
+
         # Collect all candidate files with metadata
         candidates: list[tuple[Path, float, str]] = []  # (path, mtime, config_key)
         for pth_file in models_path.glob("candidate_*.pth"):
             if pth_file.is_symlink():
                 continue
             try:
+                if pth_file.resolve() in active_targets:
+                    continue
                 stat = pth_file.stat()
-                # Parse config from filename: candidate_<board>_<n>p_<hash>.pth
-                name = pth_file.stem  # candidate_hex8_2p_abc123
-                parts = name.split("_")
-                if len(parts) >= 3:
-                    # Reconstruct config_key from parts between 'candidate' and hash
-                    # e.g. candidate_hex8_2p_abc123 -> hex8_2p
-                    # e.g. candidate_square19_4p_def456 -> square19_4p
-                    config_key = "_".join(parts[1:-1])  # drop 'candidate' prefix and hash suffix
+                # Parse config from filename (e.g. candidate_hex8_2p.pth or
+                # candidate_hex8_2p_abc123.pth -> hex8_2p).
+                name = pth_file.stem
+                parsed = parse_config_key(name)
+                if parsed:
+                    config_key = f"{parsed.board_type}_{parsed.num_players}p"
                 else:
-                    config_key = "unknown"
+                    parts = name.split("_")
+                    config_key = "_".join(parts[1:-1]) if len(parts) >= 3 else "unknown"
                 candidates.append((pth_file, stat.st_mtime, config_key))
             except OSError:
                 continue
@@ -1215,6 +1250,7 @@ class DiskSpaceManagerDaemon(HandlerBase):
             candidate_files.extend(training_path.glob("*.npz"))
 
         # Model files (non-canonical, non-best)
+        active_targets = self._active_model_symlink_targets()
         models_path = self._root_path / "models"
         if models_path.exists():
             for pth_file in models_path.glob("*.pth"):
@@ -1233,6 +1269,11 @@ class DiskSpaceManagerDaemon(HandlerBase):
                     except OSError:
                         continue
                 if pth_file.is_symlink():
+                    continue
+                try:
+                    if pth_file.resolve() in active_targets:
+                        continue
+                except OSError:
                     continue
                 candidate_files.append(pth_file)
 
@@ -1283,6 +1324,13 @@ class DiskSpaceManagerDaemon(HandlerBase):
         bucket = "ringrift-models-20251214"
         path = Path(file_path)
         file_name = path.name
+        try:
+            local_size = path.stat().st_size
+        except OSError as e:
+            logger.debug(f"[{self.name}] Cannot stat {file_name} for S3 verification: {e}")
+            return False
+        if local_size <= 0:
+            return False
 
         # Determine S3 key based on file type
         if file_name.endswith(".npz"):
@@ -1305,7 +1353,25 @@ class DiskSpaceManagerDaemon(HandlerBase):
                 timeout=30,
             )
             if result.returncode == 0:
-                logger.debug(f"[{self.name}] Verified in S3: s3://{bucket}/{key}")
+                try:
+                    metadata = json.loads(result.stdout or "")
+                except (ValueError, TypeError) as e:
+                    logger.warning(
+                        f"[{self.name}] Unparseable S3 head-object output for {file_name}: {e}"
+                    )
+                    return False
+                content_length = metadata.get("ContentLength") if isinstance(metadata, dict) else None
+                if (
+                    not isinstance(content_length, int)
+                    or isinstance(content_length, bool)
+                    or content_length != local_size
+                ):
+                    logger.warning(
+                        f"[{self.name}] S3 size mismatch for {file_name}: "
+                        f"remote={content_length}, local={local_size}; keeping local copy"
+                    )
+                    return False
+                logger.debug(f"[{self.name}] Verified in S3: s3://{bucket}/{key} ({local_size}B)")
                 return True
             logger.debug(
                 f"[{self.name}] Not in S3: s3://{bucket}/{key} "
