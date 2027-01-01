@@ -627,7 +627,7 @@ class TestAutoPromotionParityFixes:
         assert dest.exists()
         assert dest.read_bytes() == b"weights-v1"
         assert len(replace_calls) == 1
-        assert replace_calls[0][1] == dest
+        assert replace_calls[0][1].resolve() == dest.resolve()
 
         # Promoting the canonical file in-place must NOT fail with SameFileError
         same_promoted = await engine._execute_promotion(
