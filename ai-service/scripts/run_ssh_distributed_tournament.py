@@ -911,6 +911,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, sort_keys=True)
     logger.info(f"Report saved: {report_path}")
+    if report["summary"]["games_without_result"]:
+        logger.warning(
+            f"{report['summary']['games_without_result']} scheduled games have no result. The report names them")
 
     return 0
 

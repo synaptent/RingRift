@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from concurrent.futures import TimeoutError as FuturesTimeoutError
 from types import SimpleNamespace
 
 import pytest
@@ -257,14 +256,10 @@ def test_games_missing_after_a_timeout_are_no_errors(monkeypatch, tmp_path):
             released.wait(timeout=30)
         raise RuntimeError("made up")
 
-    def time_out(_futures, timeout):
-        assert hangs.wait(timeout=30)
-        raise FuturesTimeoutError
-
     monkeypatch.setattr(tournament, "run_single_game", play)
-    monkeypatch.setattr(tournament, "as_completed", time_out)
     try:
-        report = _runner(tmp_path, games=3).run()
+        report = _runner(tmp_path, games=3, tournament_timeout=3).run()
+        assert hangs.is_set()
     finally:
         released.set()
         workers[0].join(timeout=30)  # It may not go on to play real games once the patches are gone
@@ -313,3 +308,37 @@ def test_the_combined_result_of_several_computers_has_all_errors_and_seeds(monke
     combined = tournament.TournamentState.from_dict(json.loads((tmp_path / "tournament_test.json").read_text()))
     assert combined.errors == {"D1_vs_D2": 2, "D1_vs_D3": 1}
     assert combined.matchup_seeds == {"D1_vs_D2": 7, "D1_vs_D3": 8}
+
+
+def test_the_combined_report_names_the_games_without_a_result(monkeypatch, tmp_path):
+    """One matchup lacks a game, and one never gets through."""
+    def result(tier_a, tier_b, number):
+        return {
+            "tier_a": tier_a, "tier_b": tier_b, "winner": 1, "game_length": 10, "duration_sec": 1, "worker": "",
+            "game_id": f"{tier_a}{tier_b}{number}", "timestamp": "", "seed": number, "game_index": number}
+
+    def run(command, timeout):
+        return SimpleNamespace(returncode=int("D2,D3" in command), stdout="", stderr="")
+
+    def scp_from(remote, local, timeout):
+        tiers = remote.rsplit("/", 1)[1].removesuffix(".checkpoint.json").split("_vs_")
+        with open(local, "w") as f:
+            json.dump({
+                "tournament_id": "", "started_at": "", "board_type": "square8", "games_per_matchup": 3, "tiers": tiers,
+                "matches": [result(*tiers, number) for number in range(3) if (*tiers, number) != ("D1", "D3", 1)]}, f)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    warnings = []
+    monkeypatch.setattr(ssh_tournament.logger, "warning", warnings.append)
+    monkeypatch.setattr(ssh_tournament, "SSHExecutor", lambda _host: SimpleNamespace(run=run, scp_from=scp_from))
+    monkeypatch.setattr(
+        ssh_tournament, "load_remote_hosts", lambda _config: {"made-up": HostConfig("made-up", "made-up.invalid")})
+
+    assert ssh_tournament.main([
+        "--tiers", "D1-D3", "--games-per-matchup", "3", "--run-id", "test", "--retries", "1",
+        "--output-root", str(tmp_path)]) == 0
+
+    report = json.loads((tmp_path / "report_test.json").read_text())
+    assert [pair["games_without_result"] for pair in report["matchup_stats"]] == [[], [1], [0, 1, 2]]
+    assert report["summary"]["games_without_result"] == 4
+    assert any("4 scheduled games have no result" in message for message in warnings)

@@ -40,7 +40,7 @@ import sys
 import time
 import uuid
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -107,7 +107,9 @@ from scripts.lib.resilience import exponential_backoff_delay
 logger = setup_script_logging("run_distributed_tournament")
 
 # Timeout handling constants
-DEFAULT_MATCHUP_TIMEOUT = 600  # 10 minutes per matchup
+DEFAULT_MATCHUP_TIMEOUT = 600  # 10 minutes
+STUCK_AFTER_LIMITS = 3  # A matchup is stuck after this many matchup timeouts without a finished game
+STUCK_CHECK_INTERVAL = 1  # Seconds
 DEFAULT_TOURNAMENT_TIMEOUT = 7200  # 2 hours for entire tournament
 HEARTBEAT_INTERVAL = 60  # Log progress every 60 seconds
 
@@ -929,6 +931,7 @@ class DistributedTournament:
         self.training_records: list[dict[str, Any]] = []
         self._resumed = False
         self._failed_exports = 0
+        self._game_started: dict[tuple[str, str], float] = {}  # Start of the current game, by matchup
         self._results_lock = threading.RLock()  # For the state, its checkpoint and the training export
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1148,6 +1151,7 @@ class DistributedTournament:
                 matchup, hash((tier_a, tier_b, self.state.base_seed, self.board_type.value)) & 0xFFFFFFFF)
 
         for game_idx in games:
+            self._game_started[tier_a, tier_b] = time.monotonic()
             if game_idx % 2 == 0:
                 actual_a, actual_b = tier_a, tier_b
             else:
@@ -1241,7 +1245,6 @@ class DistributedTournament:
         # Heartbeat tracking for stuck detection
         last_completion_time = time.time()
         completed = 0
-        matchups_timed_out = 0
         heartbeat_stop = threading.Event()
 
         def heartbeat_thread():
@@ -1259,8 +1262,6 @@ class DistributedTournament:
                     f"{since_last:.0f}s since last completion, "
                     f"timeout in {remaining_timeout:.0f}s"
                 )
-                if since_last > self.matchup_timeout:
-                    logger.warning(f"No matchup completed in {since_last:.0f}s (timeout: {self.matchup_timeout}s)")
 
         heartbeat = threading.Thread(target=heartbeat_thread, daemon=True)
         heartbeat.start()
@@ -1281,56 +1282,66 @@ class DistributedTournament:
 
             pending_futures = set(futures.keys())
             tournament_deadline = start_time + self.tournament_timeout
+            stuck_after = STUCK_AFTER_LIMITS * self.matchup_timeout
+            stuck: set[tuple[str, str]] = set()
 
             while pending_futures:
-                # Calculate remaining time
-                remaining_time = tournament_deadline - time.time()
-                if remaining_time <= 0:
+                now = time.time()
+                if now >= tournament_deadline:
                     timed_out = True
                     logger.error(f"Tournament timeout ({self.tournament_timeout}s) exceeded")
-                    for f in pending_futures:
-                        f.cancel()
                     break
 
-                try:
-                    done_iter = as_completed(pending_futures, timeout=min(self.matchup_timeout, remaining_time))
-                    for future in done_iter:
-                        pending_futures.discard(future)
-                        last_completion_time = time.time()
-                        tier_a, tier_b = futures[future]
+                clock = time.monotonic()  # Stands still while the computer sleeps, as the games do
+                stuck_before = stuck
+                stuck = {
+                    futures[f] for f in pending_futures
+                    if not f.done() and clock - self._game_started.get(futures[f], clock) >= stuck_after
+                }
+                for tier_a, tier_b in stuck - stuck_before:
+                    logger.warning(
+                        f"{tier_a} vs {tier_b} is stuck: no game finished for {STUCK_AFTER_LIMITS} times "
+                        f"the matchup timeout ({STUCK_AFTER_LIMITS} x {self.matchup_timeout}s)"
+                    )
+                if len(stuck) == min(self.max_workers, len(pending_futures)):
+                    timed_out = True
+                    logger.error("Every busy worker is stuck, so no other game can be played")
+                    break
 
-                        try:
-                            results = future.result(timeout=5)
-                            if (tier_a, tier_b) not in self.state.completed_matchups:
-                                self.state.completed_matchups.append((tier_a, tier_b))
-                            completed += 1
+                done, pending_futures = wait(
+                    pending_futures,
+                    timeout=min(STUCK_CHECK_INTERVAL, tournament_deadline - now),
+                    return_when=FIRST_COMPLETED,
+                )
+                for future in done:
+                    last_completion_time = time.time()
+                    tier_a, tier_b = futures[future]
 
-                            wins_a = sum(1 for r in results if r.winner == 1)
-                            wins_b = sum(1 for r in results if r.winner == 2)
-                            draws = sum(1 for r in results if r.winner is None)
-                            logger.info(
-                                f"Completed {completed}/{total_matchups}: "
-                                f"{tier_a} vs {tier_b} = {wins_a}-{wins_b}-{draws}, "
-                                f"{self.state.errors.get(_matchup_key(tier_a, tier_b), 0)} errors"
-                            )
+                    try:
+                        results = future.result()
+                        if (tier_a, tier_b) not in self.state.completed_matchups:
+                            self.state.completed_matchups.append((tier_a, tier_b))
+                        completed += 1
 
-                        except Exception as e:
-                            logger.error(f"Matchup {tier_a} vs {tier_b} failed: {e}")
-                            if self.fail_fast:
-                                raise
+                        wins_a = sum(1 for r in results if r.winner == 1)
+                        wins_b = sum(1 for r in results if r.winner == 2)
+                        draws = sum(1 for r in results if r.winner is None)
+                        logger.info(
+                            f"Completed {completed}/{total_matchups}: "
+                            f"{tier_a} vs {tier_b} = {wins_a}-{wins_b}-{draws}, "
+                            f"{self.state.errors.get(_matchup_key(tier_a, tier_b), 0)} errors"
+                        )
 
-                except (TimeoutError, FuturesTimeoutError):
-                    matchups_timed_out += 1
-                    logger.warning(f"Matchup batch timed out after {self.matchup_timeout}s ({matchups_timed_out} timeouts)")
-                    if matchups_timed_out >= 3:
-                        timed_out = True
-                        logger.warning(f"{matchups_timed_out} timeouts - cancelling stuck futures")
-                        for f in list(pending_futures)[:self.max_workers]:
-                            f.cancel()
-                            pending_futures.discard(f)
+                    except Exception as e:
+                        logger.error(f"Matchup {tier_a} vs {tier_b} failed: {e}")
+                        if self.fail_fast:
+                            raise
 
             if pending_futures:
-                logger.warning(f"{len(pending_futures)} matchups did not complete (cancelled/timed out)")
+                logger.warning(
+                    f"{len(pending_futures)} matchups did not complete. Busy workers still finish theirs: "
+                    "the report can lack those games, but the checkpoint gets them. A resume plays the rest"
+                )
 
         finally:
             executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
@@ -1354,6 +1365,11 @@ class DistributedTournament:
         with open(report_path, "w") as f:
             json.dump(report, f, indent=2)
         logger.info(f"Report saved: {report_path}")
+        if report["summary"]["games_without_result"]:
+            logger.warning(
+                f"{report['summary']['games_without_result']} scheduled games have no result. "
+                "The report names them, and a resume plays those that are still missing then"
+            )
 
         if self._failed_exports:
             raise RuntimeError(
@@ -1497,6 +1513,7 @@ class DistributedTournament:
                     confidence=self.confidence,
                 )
                 games = matchup_results.get((tier_a, tier_b), [])
+                finished = {g.game_index for g in games}
                 avg_len = (
                     sum(g.game_length for g in games) / len(games)
                     if games
@@ -1515,6 +1532,7 @@ class DistributedTournament:
                         "wins_b": wins_b,
                         "draws": draws,
                         "errors": errors.get(_matchup_key(tier_a, tier_b), 0),
+                        "games_without_result": [n for n in range(self.games_per_matchup) if n not in finished],
                         "decisive_games": decisive,
                         "decisive_win_rate_b": round(win_rate_b, 4),
                         "decisive_wilson_ci_b": [ci_low, ci_high],
@@ -1564,6 +1582,7 @@ class DistributedTournament:
             "summary": {
                 "total_games": total_games,
                 "errors": sum(errors.values()),
+                "games_without_result": sum(len(pair["games_without_result"]) for pair in matchup_stats),
                 "total_matchups": len(self.all_matchups),
                 "avg_game_length": round(avg_game_length, 1),
                 "avg_game_duration_sec": round(avg_game_duration, 3),
@@ -1723,7 +1742,10 @@ def parse_args() -> argparse.Namespace:
         "--matchup-timeout",
         type=int,
         default=DEFAULT_MATCHUP_TIMEOUT,
-        help=f"Timeout per matchup in seconds (default: {DEFAULT_MATCHUP_TIMEOUT})",
+        help=(
+            f"Seconds (default: {DEFAULT_MATCHUP_TIMEOUT}). A matchup counts as stuck after three times as long "
+            "without a finished game. One that keeps finishing games is never ended by this limit."
+        ),
     )
     parser.add_argument(
         "--tournament-timeout",
@@ -1967,6 +1989,7 @@ def main() -> None:
     print("=" * 60)
     print(f"\nTotal games: {report['summary']['total_games']}")
     print(f"Errors (crashed games, not counted above): {report['summary']['errors']}")
+    print(f"Scheduled games without a result: {report['summary']['games_without_result']}")
     print(f"Duration: {report['duration_sec']:.1f} seconds")
     print("\nRANKINGS BY ELO:")
     print("-" * 50)
