@@ -33,6 +33,7 @@ which isn't a pass.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import random
@@ -488,7 +489,7 @@ def measure_games(
     recheck: int = 0, game_file: Path | None = None,
 ) -> dict[str, Any]:
     """Measure every game of a database, also those that the training export would leave out."""
-    judge, games = Judge(cpu_seconds, check_seconds), GameReplayDB(str(database), read_only_snapshot=True)
+    judge = Judge(cpu_seconds, check_seconds)
     measured, problems, stopped = GamesReport(judge), Counter(), None
     connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
     try:
@@ -498,33 +499,34 @@ def measure_games(
     if len(ids) > started:
         raise RuntimeError(f"{len(ids)} games stored, but only {started} started")
     rechecked = None
-    try:
-        for game_id in ids:
-            judge.check()
-            row = games.get_game_metadata(game_id)
-            try:
-                first, moves = games.get_initial_state(game_id, allow_default=False), games.get_moves(game_id)
-            except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
-                problems["unreadable"] += 1
-                continue
-            if first is None:
-                problems["no first position"] += 1
-                continue
-            first = with_right_board_size(first)
-            if first.board.type != board or len(first.players) != 2:
-                raise RuntimeError(f"Game {game_id} isn't a two-player game on {board.value}")
-            problem = stored_game_problem(database, game_id, first, moves)
-            if problem is not None:
-                problems[problem] += 1
-                continue
-            try:
-                measured.add(first, moves, json.loads(row["metadata_json"] or "{}"))
-            except ValueError as error:
-                problems[f"unreadable marks: {error}"] += 1
-        if recheck:
-            rechecked = measured.recheck(recheck, random.Random(0))
-    except OutOfTime:
-        stopped = "CPU limit"
+    with contextlib.closing(GameReplayDB(str(database), read_only_snapshot=True)) as games:
+        try:
+            for game_id in ids:
+                judge.check()
+                row = games.get_game_metadata(game_id)
+                try:
+                    first, moves = games.get_initial_state(game_id, allow_default=False), games.get_moves(game_id)
+                except (ValueError, TypeError, KeyError, OSError, EOFError, zlib.error):
+                    problems["unreadable"] += 1
+                    continue
+                if first is None:
+                    problems["no first position"] += 1
+                    continue
+                first = with_right_board_size(first)
+                if first.board.type != board or len(first.players) != 2:
+                    raise RuntimeError(f"Game {game_id} isn't a two-player game on {board.value}")
+                problem = stored_game_problem(database, game_id, first, moves)
+                if problem is not None:
+                    problems[problem] += 1
+                    continue
+                try:
+                    measured.add(first, moves, json.loads(row["metadata_json"] or "{}"))
+                except ValueError as error:
+                    problems[f"unreadable marks: {error}"] += 1
+            if recheck:
+                rechecked = measured.recheck(recheck, random.Random(0))
+        except OutOfTime:
+            stopped = "CPU limit"
 
     usable = len(measured.lengths)
     in_file = None
