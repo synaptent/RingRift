@@ -160,6 +160,9 @@ function useLocalGuide(
   // Turning upright can keep a long reply or hint in view but lose the
   // board beside it, including a marked area or a choice of payment stacks.
   const scoring = phase === 'line_processing' || phase === 'territory_processing';
+  // Choosing between lines changes the instruction and mounts the reward
+  // menu without leaving line processing. Observe the new prompt on that step.
+  const linePrompt = phase === 'line_processing' ? title : null;
   const choosing =
     !!engine &&
     human &&
@@ -175,9 +178,10 @@ function useLocalGuide(
     const layout = window.matchMedia(SIDE_BY_SIDE);
     // The board can push an offer entirely below the screen on rotation.
     // Only follow that offer if it was in view beside the board.
-    const offer = scoring
-      ? panel.current?.closest('.game-table-guide')?.querySelector('[data-line-reward]')
-      : null;
+    const offer =
+      linePrompt !== null
+        ? panel.current?.closest('.game-table-guide')?.querySelector('[data-line-reward]')
+        : null;
     let visibleBesideBoard = false;
     let visibility: IntersectionObserver | undefined;
     if (offer && typeof IntersectionObserver !== 'undefined') {
@@ -267,7 +271,12 @@ function useLocalGuide(
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (layout.matches) return;
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(restore);
+        frame = requestAnimationFrame(() => {
+          // At large text the menu can already fit while its heading is
+          // still wrapping. Measure below the final heading before scrolling.
+          if (offer) frame = requestAnimationFrame(restore);
+          else restore();
+        });
       });
     };
     layout.addEventListener('change', rotate);
@@ -277,7 +286,7 @@ function useLocalGuide(
       resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [choosing, scoring]);
+  }, [choosing, scoring, linePrompt]);
   return panel;
 }
 
