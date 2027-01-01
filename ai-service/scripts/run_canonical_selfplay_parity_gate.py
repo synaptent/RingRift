@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -62,6 +63,12 @@ THEORETICAL_MAX_MOVES: dict[BoardType, dict[int, int]] = {
     BoardType.HEX8: {2: 600, 3: 900, 4: 1400},
     BoardType.HEXAGONAL: {2: 3600, 3: 4200, 4: 4800},
 }
+
+
+def _normalize_board_type(board_type: str) -> str:
+    """Normalize board-type aliases (e.g. 'hex' -> 'hexagonal')."""
+    normalized = board_type.strip().lower()
+    return "hexagonal" if normalized == "hex" else normalized
 
 
 def get_theoretical_max_moves(board_type: BoardType, num_players: int) -> int:
@@ -203,6 +210,13 @@ def _start_heartbeat(
     stage_label: str,
 ) -> _HeartbeatHandle:
     """Periodically update the summary JSON so long-running stages are observable."""
+    if (
+        isinstance(heartbeat_seconds, bool)
+        or not isinstance(heartbeat_seconds, (int, float))
+        or not math.isfinite(heartbeat_seconds)
+        or heartbeat_seconds <= 0
+    ):
+        raise ValueError(f"heartbeat_seconds must be a finite positive number, got {heartbeat_seconds!r}")
     stop_event = threading.Event()
     started = time.monotonic()
 
@@ -220,7 +234,15 @@ def _start_heartbeat(
                 payload["heartbeat"].update(_try_read_db_counts(db_path))
             if stop_event.is_set():
                 break
-            _write_json(summary_path, payload)
+            try:
+                _write_json(summary_path, payload)
+            except OSError as exc:
+                print(
+                    f"[parity-gate] heartbeat write failed for {summary_path}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
             print(
                 f"[parity-gate] heartbeat: stage={stage_label} "
                 f"elapsed={payload['heartbeat']['elapsed_sec']}s "
@@ -248,6 +270,7 @@ def run_selfplay_soak(
     soak_timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Run a small Python self-play soak and record games to db_path."""
+    board_type = _normalize_board_type(board_type)
     logs_dir = AI_SERVICE_ROOT / "logs" / "selfplay"
     logs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -416,6 +439,8 @@ def run_parity_check(
         "PYTHONPATH": str(AI_SERVICE_ROOT),
         "PYTHONUNBUFFERED": "1",
     }
+    if board_type is not None:
+        board_type = _normalize_board_type(board_type)
     if board_type in {"square19", "hexagonal"}:
         env_overrides.setdefault("RINGRIFT_USE_FAST_TERRITORY", "false")
         if "RINGRIFT_USE_MAKE_UNMAKE" not in os.environ:
@@ -616,33 +641,40 @@ def main() -> None:
         "parity_timeout_seconds": parsed.parity_timeout_seconds,
         "heartbeat_seconds": parsed.heartbeat_seconds,
     }
+    normalized_board = _normalize_board_type(parsed.board)
+    parsed_engine_mode = getattr(parsed, "engine_mode", "mixed") or "mixed"
     if HAS_SELFPLAY_CONFIG and SelfplayConfig is not None:
         selfplay_config = SelfplayConfig(
-            board_type=parsed.board,
+            board_type=normalized_board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             seed=parsed.seed,
             difficulty_band=parsed.difficulty_band,
+            engine_mode=parsed_engine_mode,
             hosts=parsed.hosts,
             source="run_canonical_selfplay_parity_gate.py",
             extra_options=extra_options,
         )
     else:
         selfplay_config = SimpleNamespace(
-            board_type=parsed.board,
+            board_type=normalized_board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             seed=parsed.seed,
             difficulty_band=parsed.difficulty_band,
+            engine_mode=parsed_engine_mode,
             hosts=parsed.hosts,
             extra_options=extra_options,
         )
 
+    effective_engine_mode = getattr(selfplay_config.engine_mode, "value", selfplay_config.engine_mode)
+
     # Create backward-compatible args object (uses board_type for legacy code)
     args = type("Args", (), {
-        "board_type": selfplay_config.board_type,
+        "board_type": _normalize_board_type(selfplay_config.board_type),
         "num_games": selfplay_config.num_games,
         "difficulty_band": selfplay_config.difficulty_band,
+        "engine_mode": effective_engine_mode,
         "num_players": selfplay_config.num_players,
         "db": selfplay_config.extra_options["db"],
         "seed": selfplay_config.seed,
