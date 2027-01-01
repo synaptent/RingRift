@@ -851,13 +851,14 @@ class DataPipelineManager:
                             "--output-db",
                             str(jsonl_db_path),
                         ]
-                        proc = subprocess.Popen(
-                            cmd,
-                            env=env,
-                            stdout=open("/tmp/jsonl_aggregate.log", "w"),
-                            stderr=subprocess.STDOUT,
-                            cwd=str(Path(self._get_ai_service_path())),
-                        )
+                        with open("/tmp/jsonl_aggregate.log", "w") as log_file:
+                            proc = subprocess.Popen(
+                                cmd,
+                                env=env,
+                                stdout=log_file,
+                                stderr=subprocess.STDOUT,
+                                cwd=str(Path(self._get_ai_service_path())),
+                            )
                         logger.info(f"Started JSONL aggregation (PID: {proc.pid})")
                         # Reset flag after ~10 minutes
                         asyncio.get_running_loop().call_later(
@@ -961,13 +962,14 @@ class DataPipelineManager:
                                     "--max-games",
                                     "5000",
                                 ]
-                                subprocess.Popen(
-                                    cmd,
-                                    env=env,
-                                    stdout=open("/tmp/npz_export.log", "w"),
-                                    stderr=subprocess.STDOUT,
-                                    cwd=str(Path(self._get_ai_service_path())),
-                                )
+                                with open("/tmp/npz_export.log", "w") as log_file:
+                                    subprocess.Popen(
+                                        cmd,
+                                        env=env,
+                                        stdout=log_file,
+                                        stderr=subprocess.STDOUT,
+                                        cwd=str(Path(self._get_ai_service_path())),
+                                    )
 
                         # Reset flag after 30 minutes (export is slow)
                         asyncio.get_running_loop().call_later(

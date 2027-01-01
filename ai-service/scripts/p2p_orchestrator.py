@@ -1472,13 +1472,14 @@ class P2POrchestrator(
             env = os.environ.copy()
             env["PYTHONPATH"] = self._get_ai_service_path()
 
-            subprocess.Popen(
-                cmd,
-                stdout=open(f"{run_dir}/training.log", "w"),
-                stderr=subprocess.STDOUT,
-                env=env,
-                cwd=self._get_ai_service_path(),
-            )
+            with open(f"{run_dir}/training.log", "w") as log_file:
+                subprocess.Popen(
+                    cmd,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    cwd=self._get_ai_service_path(),
+                )
             logger.info(f"Started auto-training job in {run_dir}")
             self.self_info.training_jobs += 1
 

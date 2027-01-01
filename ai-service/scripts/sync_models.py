@@ -1368,6 +1368,8 @@ def main():
             lock_fd.write(str(os.getpid()))
             lock_fd.flush()
         except OSError:
+            if lock_fd is not None:
+                lock_fd.close()
             logger.warning("Another sync_models instance is already running, exiting")
             return 0  # Exit gracefully, not an error
 
