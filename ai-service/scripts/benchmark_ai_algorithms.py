@@ -40,6 +40,7 @@ from app.ai.factory import AIFactory
 from app.game_engine import GameEngine
 from app.models import AIConfig, AIType, BoardType, GameState, GameStatus
 from app.training.initial_state import create_initial_state
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -372,7 +373,7 @@ def save_results(
         ],
     }
 
-    with open(output_path, "w") as f:
+    with atomic_write(output_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     return output_path

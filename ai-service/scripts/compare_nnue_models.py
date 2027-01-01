@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.ai.nnue import RingRiftNNUE, extract_features_from_mutable
 from app.models import BoardType
 from app.rules import MutableGameState, create_game_state, get_rules_engine
+from app.utils.file_utils import atomic_write
 from app.utils.torch_utils import safe_load_checkpoint
 
 
@@ -327,7 +328,7 @@ def main():
 
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        with open(args.output, "w") as f:
+        with atomic_write(args.output, "w", encoding="utf-8") as f:
             json.dump(results, f, indent=2)
         print(f"\nResults saved to: {args.output}")
 

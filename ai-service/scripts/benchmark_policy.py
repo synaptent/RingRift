@@ -52,6 +52,7 @@ from app.ai.nnue_policy import (
 )
 from app.models import BoardType, GameState, Move
 from app.rules.default_engine import DefaultRulesEngine
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Unified logging setup
@@ -578,7 +579,7 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     report_path = os.path.join(run_dir, "policy_benchmark_report.json")
-    with open(report_path, "w") as f:
+    with atomic_write(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, default=str)
     logger.info(f"Saved report to {report_path}")
 
