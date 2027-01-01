@@ -1411,7 +1411,7 @@ class P2PBackend(OrchestratorBackend):
 
     async def _get_session(self):
         """Get or create aiohttp session."""
-        if self._session is None:
+        if self._session is None or self._session.closed:
             import aiohttp
             # Use 30s default timeout to prevent hanging on unresponsive P2P nodes
             timeout = aiohttp.ClientTimeout(total=30)
