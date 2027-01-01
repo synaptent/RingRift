@@ -120,7 +120,7 @@ async def test_verify_checksum_quotes_spaces_and_works_on_macos_or_linux(
 
 
 @pytest.mark.asyncio
-async def test_transfer_rsync_quotes_ssh_key_with_spaces_and_uses_protect_args(
+async def test_transfer_rsync_quotes_ssh_key_with_spaces_and_omits_s_flag(
     tmp_path: Path,
 ) -> None:
     key_with_space = tmp_path / "my keys" / "id cluster"
@@ -144,6 +144,7 @@ async def test_transfer_rsync_quotes_ssh_key_with_spaces_and_uses_protect_args(
 
     assert res.success is True
     argv = captured_cmds[0]
-    assert "-s" in argv
+    assert "-s" not in argv
+    assert "--protect-args" not in argv
     e_idx = argv.index("-e")
     assert f"'{key_with_space}'" in argv[e_idx + 1]

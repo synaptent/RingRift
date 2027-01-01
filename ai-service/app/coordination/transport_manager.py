@@ -470,7 +470,6 @@ class TransportManager:
         cmd = [
             "rsync",
             "-avz",
-            "-s",
             "--progress",
             f"--bwlimit={self.config.rsync_bandwidth_limit // 1024}k",
             "-e",
