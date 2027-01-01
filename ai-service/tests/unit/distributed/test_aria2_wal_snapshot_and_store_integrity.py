@@ -248,12 +248,86 @@ def test_store_download_preserves_target_on_replace_failure_and_avoids_same_seco
         return real_replace(self, dest)
 
     monkeypatch.setattr(Path, "replace", failing_replace)
-    with pytest.raises(OSError, match="simulated replace failure"):
-        aria2_data_sync.store_download(copy3, target)
+    assert aria2_data_sync.store_download(copy3, target) is False
 
     assert target.exists()
     assert target.read_bytes() == b"version-3"
     assert len(list(tmp_path.glob("model.pth.replaced-*"))) == 2
+
+
+def test_store_download_batch_continues_past_damaged_middle_db(tmp_path: Path) -> None:
+    """A single damaged/empty old DB beside -wal must return False without aborting the batch."""
+    dl_dir = tmp_path / "downloads"
+    dl_dir.mkdir()
+    dest_dir = tmp_path / "dest"
+    dest_dir.mkdir()
+
+    # File 1: normal file replacement
+    copy1 = dl_dir / "first.npz"
+    copy1.write_bytes(b"first-new")
+    target1 = dest_dir / "first.npz"
+    target1.write_bytes(b"first-old")
+
+    # File 2 (middle): 0-byte DB beside non-empty -wal (backup_sqlite refuses it)
+    copy2 = dl_dir / "middle.db"
+    _make_standalone_db(copy2, [("incoming", "p1")])
+    target2 = dest_dir / "middle.db"
+    target2.write_bytes(b"")
+    wal2 = dest_dir / "middle.db-wal"
+    wal2_bytes = b"untouched-wal-bytes" * 16
+    wal2.write_bytes(wal2_bytes)
+
+    # File 3: normal file after the bad middle file
+    copy3 = dl_dir / "third.npz"
+    copy3.write_bytes(b"third-new")
+    target3 = dest_dir / "third.npz"
+
+    batch = [(copy1, target1), (copy2, target2), (copy3, target3)]
+    stored = sum(aria2_data_sync.store_download(src, dst) for src, dst in batch)
+
+    assert stored == 2
+    assert target1.read_bytes() == b"first-new"
+    assert target2.read_bytes() == b""
+    assert wal2.read_bytes() == wal2_bytes
+    assert target3.read_bytes() == b"third-new"
+
+
+def test_serve_file_does_not_call_send_error_after_200_headers_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """If the client hangs up mid-stream after 200 headers, close the connection without send_error."""
+    games_dir = tmp_path / "games"
+    games_dir.mkdir()
+    db_path = games_dir / "live.db"
+    writer = _make_wal_db_with_uncheckpointed_rows(
+        db_path,
+        base_rows=[("g1", "p1")],
+        wal_rows=[("g2", "p2")],
+    )
+    monkeypatch.setattr(aria2_data_sync, "GAMES_DIRS", [games_dir])
+
+    class _DisconnectWriter:
+        def write(self, _data: bytes) -> int:
+            raise BrokenPipeError("client disconnected")
+
+    handler = aria2_data_sync.DataHTTPHandler.__new__(aria2_data_sync.DataHTTPHandler)
+    handler.close_connection = False
+    handler.wfile = _DisconnectWriter()
+    responses: list[int] = []
+    errors: list[int] = []
+    handler.send_response = lambda code, *_args, **_kwargs: responses.append(code)
+    handler.send_header = lambda *_args, **_kwargs: None
+    handler.end_headers = lambda: None
+    handler.send_error = lambda code, *_args, **_kwargs: errors.append(code)
+
+    try:
+        handler.serve_file("games/live.db")
+    finally:
+        writer.close()
+
+    assert responses == [200]
+    assert errors == []
+    assert handler.close_connection is True
 
 
 def test_store_download_snapshots_wal_backup_and_clears_stale_sidecars_on_db_target(

@@ -512,20 +512,26 @@ class DataHTTPHandler(ClusterTokenHandler):
             self.send_error(404)
             return
         if _has_nonempty_wal_or_journal(filepath):
+            headers_sent = False
             try:
-                with _snapshot_sqlite_for_serving(filepath) as snap_path:
-                    with open(snap_path, "rb") as f:
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/octet-stream")
-                        self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
-                        self.end_headers()
-                        shutil.copyfileobj(f, self.wfile)
+                with _snapshot_sqlite_for_serving(filepath) as snap_path, open(snap_path, "rb") as f:
+                    size = os.fstat(f.fileno()).st_size
+                    headers_sent = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    shutil.copyfileobj(f, self.wfile)
             except _InsufficientSnapshotSpaceError as e:
                 logger.warning(f"Cannot snapshot {filepath.name} for serving: {e}")
                 self.send_error(507)
             except (sqlite3.Error, OSError) as e:
-                logger.warning(f"Failed to snapshot SQLite file {filepath.name}: {e}")
-                self.send_error(500)
+                if headers_sent:
+                    self.close_connection = True
+                    logger.debug(f"Client disconnected while streaming {filepath.name}: {e}")
+                else:
+                    logger.warning(f"Failed to snapshot SQLite file {filepath.name}: {e}")
+                    self.send_error(500)
             return
         try:
             f = open(filepath, "rb")  # noqa: SIM115 - closed by the with below
@@ -1044,15 +1050,18 @@ def store_download(copy: Path, target: Path) -> bool:
     if not copy.is_file() or Path(f"{copy}.aria2").exists():
         logger.error(f"Not or only partly downloaded: {target}")
         return False
-    target.parent.mkdir(parents=True, exist_ok=True)
     older: Path | None = None
-    if target.exists():
-        older_base = target.with_name(f"{target.name}.replaced-{datetime.now():%Y%m%d-%H%M%S}")
-        older = _preserve_replaced_target(target, older_base)
     replaced = False
     try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            older_base = target.with_name(f"{target.name}.replaced-{datetime.now():%Y%m%d-%H%M%S}")
+            older = _preserve_replaced_target(target, older_base)
         copy.replace(target)
         replaced = True
+    except (sqlite3.Error, OSError) as e:
+        logger.error(f"Failed to store download for {target}: {e}")
+        return False
     finally:
         if not replaced and older is not None:
             with suppress(OSError):
