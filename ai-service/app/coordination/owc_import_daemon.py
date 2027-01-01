@@ -37,11 +37,10 @@ import os
 import shlex
 import shutil
 import socket
-import sqlite3
 import subprocess
 import tempfile
 import time
-from contextlib import closing, suppress
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,7 +56,10 @@ from app.coordination.sync_policy import (
 )
 from app.core.ssh import SSHClient, SSHConfig, SSHResult
 from app.config.coordination_defaults import build_ssh_options
-from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    write_sqlite_snapshot_file,
+)
 
 
 def _is_running_on_owc_host(owc_host: str) -> bool:
@@ -367,7 +369,7 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
         """
 
         success, output = await self._run_ssh_command(
-            f"sqlite3 '{full_path}' \"{query}\""
+            f"sqlite3 {shlex.quote(full_path)} {shlex.quote(query.strip())}"
         )
 
         if not success:
@@ -392,8 +394,6 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
         Dec 30, 2025: Added local mode support - uses shutil.copy when
         running on OWC host, rsync over SSH when remote.
         """
-        import shutil
-
         self.config.staging_dir.mkdir(parents=True, exist_ok=True)
 
         local_name = rel_path.replace("/", "_")
@@ -427,19 +427,9 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
                     return None
 
                 def _copy_local_db(src: Path, dst: Path) -> None:
-                    wal_path = Path(f"{src}-wal")
-                    has_wal = wal_path.exists() and wal_path.stat().st_size > 0
-                    if has_wal and src.stat().st_size > 0:
-                        try:
-                            with (
-                                closing(open_readonly_sqlite(src)) as src_conn,
-                                closing(sqlite3.connect(str(dst))) as dst_conn,
-                            ):
-                                write_sqlite_snapshot(src_conn, dst_conn)
-                            return
-                        except (sqlite3.Error, OSError):
-                            with suppress(OSError):
-                                dst.unlink(missing_ok=True)
+                    if has_nonempty_sqlite_journal(src):
+                        write_sqlite_snapshot_file(src, dst)
+                        return
                     shutil.copy2(src, dst)
 
                 with tempfile.TemporaryDirectory(
@@ -501,13 +491,15 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
                         proc.communicate(),
                         timeout=self.config.rsync_timeout,
                     )
-                except asyncio.TimeoutError:
+                except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
                     with suppress(ProcessLookupError, OSError):
                         proc.kill()
-                    with suppress(Exception):
+                    with suppress(OSError, ProcessLookupError, asyncio.CancelledError):
                         wait_result = proc.wait()
                         if inspect.isawaitable(wait_result):
                             await wait_result
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
                     logger.warning(f"[OWCImport] Rsync timed out for {rel_path}")
                     return None
 
