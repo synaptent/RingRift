@@ -330,7 +330,8 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
 
       if (e.key === 'ArrowRight' || e.key === 'Enter') {
         if (isLastStep) {
-          onStartTutorial();
+          // Holding the arrow turns the pages. Starting the game needs a new press.
+          if (!e.repeat) onStartTutorial();
         } else {
           changeStep(currentStep + 1);
         }

@@ -13,6 +13,13 @@ test('changing lessons keeps the keyboard in the introduction', async ({ page })
   const next = intro.getByRole('button', { name: 'Next' });
   const back = intro.getByRole('button', { name: 'Back' });
   const scrollTop = () => lesson.evaluate((el) => el.scrollTop);
+  // End can get lost while the browser still scrolls for PageDown.
+  const pageDownDone = () =>
+    lesson.evaluate(async (el) => {
+      const top = el.scrollTop;
+      for (let i = 0; i < 5; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      return top > 0 && el.scrollTop === top;
+    });
   // The hint is visible before End finishes scrolling. Heights round to CSS pixels.
   const atBottom = () =>
     lesson.evaluate(async (el) => {
@@ -33,7 +40,7 @@ test('changing lessons keeps the keyboard in the introduction', async ({ page })
   await expect(lesson.getByText('How a turn goes')).toBeInViewport({ ratio: 1 });
   await expect(lesson).toBeFocused();
   await page.keyboard.press('PageDown');
-  await expect.poll(scrollTop).toBeGreaterThan(0);
+  await expect.poll(pageDownDone).toBe(true);
   await page.keyboard.press('End');
   await expect.poll(atBottom).toBe(true);
   await expect(lesson.getByText(/Use arrow keys to navigate/)).toBeInViewport({ ratio: 1 });
@@ -59,6 +66,23 @@ test('changing lessons keeps the keyboard in the introduction', async ({ page })
   await holdEnter();
   await expect(intro.getByRole('button', { name: 'Start the guided game' })).toBeFocused();
   await page.keyboard.press('Enter');
+  await expect(page.getByTestId('turn-guide')).toContainText('Your turn: place a ring');
+});
+
+test('holding the right arrow turns the pages but does not start the game', async ({ page }) => {
+  await goToSandbox(page);
+  await page.getByRole('button', { name: 'See the rules first' }).click();
+  const intro = page.getByRole('dialog', { name: 'RingRift onboarding' });
+  const start = intro.getByRole('button', { name: 'Start the guided game' });
+  await expect(intro.getByRole('button', { name: 'Next' })).toBeFocused();
+
+  for (let i = 0; i < 8; i++) await page.keyboard.down('ArrowRight');
+  await page.keyboard.up('ArrowRight');
+  await expect(start).toBeFocused();
+  await expect(intro.getByRole('heading', { name: 'Ready to play' })).toBeVisible();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(intro).toBeHidden();
   await expect(page.getByTestId('turn-guide')).toContainText('Your turn: place a ring');
 });
 
