@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { formatPosition } from '../../shared/engine/notation';
 import {
   positionsEqual,
@@ -43,6 +43,21 @@ export function RecoveryLineChoiceDialog({
     const button = first.getBoundingClientRect();
     if (button.top >= frame.top && button.bottom <= frame.bottom) initialFocus.current = first;
   }, [choices, firstRef]);
+
+  useEffect(() => {
+    const dialog = titleRef.current?.closest('[role="dialog"]');
+    if (!dialog || typeof ResizeObserver === 'undefined') return;
+    // The dialog can finish resizing after the window does. Keep the
+    // keyboard choice in sight without moving someone reading by touch.
+    const size = new ResizeObserver(() => {
+      const button = document.activeElement;
+      if (button?.matches('button:focus-visible') && dialog.contains(button)) {
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+    });
+    size.observe(dialog);
+    return () => size.disconnect();
+  }, [choices?.length]);
 
   if (!choices?.length) return null;
   const coord = (pos: Position) => formatPosition(pos, { boardType, squareRankFromBottom: true });
