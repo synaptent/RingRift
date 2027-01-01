@@ -209,7 +209,7 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
             return []
 
     async def _download_file(self, s3_key: str, local_path: Path) -> bool:
-        """Download a file from S3.
+        """Download a file from S3 via private sibling staging and atomic install.
 
         Args:
             s3_key: S3 object key
@@ -218,72 +218,64 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
         Returns:
             True if download succeeded
         """
-        if local_path.exists():
-            # Beside the old file, which stays if the download is damaged or lacks games
-            with tempfile.TemporaryDirectory(dir=local_path.parent, prefix=f".{local_path.name}.") as folder:
-                copy = Path(folder, local_path.name)
-                if not await self._download_file(s3_key, copy):
-                    return False
-                size = copy.stat().st_size
-                try:
-                    if local_path.name.endswith(".db"):
-                        await install_download(copy, local_path)
-                    else:
-                        copy.replace(local_path)
-                except INSTALL_ERRORS as e:
-                    logger.warning(f"[S3Import] Kept {local_path}: {e}")
-                    self._import_stats.import_errors += 1
-                    self._import_stats.total_files_imported -= 1
-                    self._import_stats.total_bytes_imported -= size
-                    del self._imported_files[s3_key]
-                    return False
-            self._imported_files[s3_key] = str(local_path)
-            return True
-
         try:
             local_path.parent.mkdir(parents=True, exist_ok=True)
-
             s3_uri = f"s3://{self.config.bucket}/{s3_key}"
 
-            result = await asyncio.to_thread(
-                subprocess.run,
-                [
-                    AWS_CLI, "s3", "cp",
-                    s3_uri,
-                    str(local_path),
-                    "--region", self.config.region,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=self.config.download_timeout,
-            )
+            with tempfile.TemporaryDirectory(
+                dir=local_path.parent,
+                prefix=f".{local_path.name}.",
+            ) as folder:
+                staged = Path(folder, local_path.name)
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        AWS_CLI, "s3", "cp",
+                        s3_uri,
+                        str(staged),
+                        "--region", self.config.region,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=self.config.download_timeout,
+                )
 
-            if result.returncode == 0:
-                file_size = local_path.stat().st_size
+                if result.returncode != 0 or not staged.is_file():
+                    logger.warning(f"[S3Import] Download failed: {result.stderr}")
+                    self._import_stats.import_errors += 1
+                    return False
 
-                # Validate downloaded file using ImportDaemonMixin
-                validation = await self._validate_import(local_path)
+                file_size = staged.stat().st_size
+
+                # Validate downloaded file using ImportDaemonMixin before publishing
+                validation = await self._validate_import(staged)
                 if not validation.valid:
                     logger.warning(
                         f"[S3Import] Downloaded file failed validation: "
                         f"{validation.error}"
                     )
                     self._import_stats.import_errors += 1
-                    local_path.unlink(missing_ok=True)
                     return False
 
-                self._imported_files[s3_key] = str(local_path)
-                self._import_stats.total_files_imported += 1
-                self._import_stats.total_bytes_imported += file_size
-                logger.info(
-                    f"[S3Import] Downloaded {s3_key} "
-                    f"({file_size / (1024*1024):.1f} MB, validated)"
-                )
-                return True
-            else:
-                logger.warning(f"[S3Import] Download failed: {result.stderr}")
-                self._import_stats.import_errors += 1
-                return False
+                if local_path.exists() and local_path.name.endswith(".db"):
+                    try:
+                        await install_download(staged, local_path)
+                    except INSTALL_ERRORS as e:
+                        logger.warning(f"[S3Import] Kept {local_path}: {e}")
+                        self._import_stats.import_errors += 1
+                        return False
+                elif not await self._atomic_replace(staged, local_path):
+                    self._import_stats.import_errors += 1
+                    return False
+
+            self._imported_files[s3_key] = str(local_path)
+            self._import_stats.total_files_imported += 1
+            self._import_stats.total_bytes_imported += file_size
+            logger.info(
+                f"[S3Import] Downloaded {s3_key} "
+                f"({file_size / (1024*1024):.1f} MB, validated)"
+            )
+            return True
 
         except subprocess.TimeoutExpired:
             logger.warning(f"[S3Import] Download timed out for {s3_key}")
@@ -357,12 +349,14 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
         # Import canonical databases
         if data_type in ("all", "games"):
             for s3_key, info in self._s3_inventory.items():
-                if not s3_key.startswith(self.config.s3_games_prefix):
+                if not s3_key.startswith(self.config.s3_games_prefix) or s3_key.endswith("/"):
                     continue
                 if config_key and config_key not in s3_key:
                     continue
 
                 filename = os.path.basename(s3_key)
+                if not filename or filename in (".", ".."):
+                    continue
                 local_path = self._base_path / self.config.local_games_dir / filename
 
                 if local_path.exists() and not force:
@@ -377,12 +371,14 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
         # Import training NPZ files
         if data_type in ("all", "training"):
             for s3_key, info in self._s3_inventory.items():
-                if not s3_key.startswith(self.config.s3_training_prefix):
+                if not s3_key.startswith(self.config.s3_training_prefix) or s3_key.endswith("/"):
                     continue
                 if config_key and config_key not in s3_key:
                     continue
 
                 filename = os.path.basename(s3_key)
+                if not filename or filename in (".", ".."):
+                    continue
                 local_path = self._base_path / self.config.local_training_dir / filename
 
                 if local_path.exists() and not force:
@@ -397,12 +393,14 @@ class S3ImportDaemon(HandlerBase, ImportDaemonMixin):
         # Import models
         if data_type in ("all", "models"):
             for s3_key, info in self._s3_inventory.items():
-                if not s3_key.startswith(self.config.s3_models_prefix):
+                if not s3_key.startswith(self.config.s3_models_prefix) or s3_key.endswith("/"):
                     continue
                 if config_key and config_key not in s3_key:
                     continue
 
                 filename = os.path.basename(s3_key)
+                if not filename or filename in (".", ".."):
+                    continue
                 local_path = self._base_path / self.config.local_models_dir / filename
 
                 if local_path.exists() and not force:
