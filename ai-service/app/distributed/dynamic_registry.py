@@ -235,7 +235,9 @@ class DynamicHostRegistry:
                     }
                 }
 
-            with open(self._state_file, "w") as f:
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(self._state_file) as f:
                 json.dump(data, f, indent=2)
         except (OSError, json.JSONDecodeError, TypeError) as e:
             logger.warning(f"Failed to save registry state: {e}")

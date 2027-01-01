@@ -987,7 +987,9 @@ class SyncPlanner(EventSubscriptionMixin):
                 "saved_at": time.time(),
                 "manifest": manifest.to_dict() if hasattr(manifest, "to_dict") else {},
             }
-            with open(cache_path, "w") as f:
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(cache_path) as f:
                 json.dump(cache_data, f)
             logger.debug(f"Saved manifest cache to {cache_path}")
             return True
