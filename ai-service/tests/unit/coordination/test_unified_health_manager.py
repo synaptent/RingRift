@@ -944,7 +944,7 @@ class TestGlobalFunctions:
         manager = wire_health_events()
 
         assert manager is not None
-        assert manager._subscribed or True  # May not subscribe if event_router unavailable
+        assert manager._subscribed is True
 
     def test_is_component_healthy(self, reset_singleton):
         """Test is_component_healthy function."""
