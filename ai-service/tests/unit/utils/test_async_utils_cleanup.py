@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
+import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +18,7 @@ from app.utils.async_utils import (
     async_sqlite_executemany,
     async_subprocess_run,
     async_subprocess_shell,
+    communicate_or_kill,
 )
 
 
@@ -111,3 +115,85 @@ async def test_async_subprocess_run_handles_process_lookup_error_on_timeout() ->
 
     proc.kill.assert_called_once()
     proc.wait.assert_awaited_once()
+
+
+def _is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+async def _start(code: str) -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        sys.executable, "-c", code, stdin=-1, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+
+
+@pytest.mark.asyncio
+async def test_communicate_or_kill_returns_the_output() -> None:
+    proc = await _start("import sys; print(sys.stdin.read()); print('note', file=sys.stderr)")
+    assert await communicate_or_kill(proc, b"hello", timeout=30.0) == (b"hello\n", b"note\n")
+    assert proc.returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_communicate_or_kill_ends_the_process_after_the_timeout() -> None:
+    proc = await _start("import time; time.sleep(60)")
+    with pytest.raises(asyncio.TimeoutError):
+        await communicate_or_kill(proc, timeout=0.05)
+    assert proc.returncode is not None
+    assert not _is_running(proc.pid)
+
+
+@pytest.mark.asyncio
+async def test_communicate_or_kill_ends_the_process_when_cancelled() -> None:
+    proc = await _start("import time; time.sleep(60)")
+    task = asyncio.create_task(communicate_or_kill(proc, timeout=60.0))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not _is_running(proc.pid)
+
+
+@pytest.mark.asyncio
+async def test_a_grandchild_with_the_pipe_does_not_extend_the_timeout(monkeypatch) -> None:
+    """Process.wait() also waits for the pipes, so a shell pipeline used to block until its last command ended."""
+    monkeypatch.setattr("app.utils.async_utils._REAP_TIMEOUT_SECONDS", 0.1)
+    started = time.monotonic()
+    with pytest.raises(SubprocessTimeoutError):
+        await async_subprocess_shell("sleep 15 & sleep 16; true", timeout=0.1)
+    assert time.monotonic() - started < 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["ssh helper", "provider", "connectivity recovery"])
+async def test_ssh_that_does_not_answer_is_ended(monkeypatch, caller) -> None:
+    from app.coordination.connectivity_recovery_coordinator import (
+        RecoveryConfig,
+        create_connectivity_recovery_coordinator,
+    )
+    from app.providers.vast_manager import VastManager
+    from scripts.lib.ssh import run_ssh_command_async
+
+    started = []
+    real_exec = asyncio.create_subprocess_exec
+
+    async def no_answer(*_command, **options):
+        started.append(await real_exec(sys.executable, "-c", "import time; time.sleep(60)", **options))
+        return started[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", no_answer)
+    if caller == "ssh helper":
+        assert await run_ssh_command_async(["ssh", "host"], "true", timeout=0.05) == (False, "SSH timeout")
+    elif caller == "provider":
+        instance = MagicMock(ip_address="192.0.2.1", ssh_port=22, ssh_user="root", ssh_host="192.0.2.1")
+        code, _, _ = await VastManager().run_ssh_command(instance, "true", timeout=0.05)
+        assert code != 0
+    else:
+        recovery = create_connectivity_recovery_coordinator(RecoveryConfig(ssh_timeout_seconds=0.05))
+        assert await recovery._execute_ssh_command("host", 22, "root", None, "true") is False
+    assert started
+    assert not any(_is_running(proc.pid) for proc in started)
