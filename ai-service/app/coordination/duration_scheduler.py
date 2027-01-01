@@ -301,19 +301,18 @@ class DurationScheduler:
         conn = self._get_connection()
         duration = completed_at - started_at
 
-        conn.execute(
-            '''INSERT INTO duration_history
-               (task_type, config, host, started_at, completed_at, duration_seconds, success, metadata)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-            (task_type, config, host, started_at, completed_at, duration,
-             1 if success else 0, json.dumps(metadata or {}))
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                '''INSERT INTO duration_history
+                   (task_type, config, host, started_at, completed_at, duration_seconds, success, metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                (task_type, config, host, started_at, completed_at, duration,
+                 1 if success else 0, json.dumps(metadata or {}))
+            )
 
-        # Also remove from running tasks
-        conn.execute('DELETE FROM running_tasks WHERE task_type = ? AND host = ? AND started_at = ?',
-                     (task_type, host, started_at))
-        conn.commit()
+            # Also remove from running tasks
+            conn.execute('DELETE FROM running_tasks WHERE task_type = ? AND host = ? AND started_at = ?',
+                         (task_type, host, started_at))
 
     def register_running(
         self,
@@ -348,13 +347,13 @@ class DurationScheduler:
 
         expected_end = now + expected_duration
 
-        conn.execute(
-            '''INSERT OR REPLACE INTO running_tasks
-               (task_id, task_type, host, started_at, expected_end, pid, metadata)
-               VALUES (?, ?, ?, ?, ?, ?, ?)''',
-            (task_id, task_type, host, now, expected_end, pid, json.dumps(metadata or {}))
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                '''INSERT OR REPLACE INTO running_tasks
+                   (task_id, task_type, host, started_at, expected_end, pid, metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                (task_id, task_type, host, now, expected_end, pid, json.dumps(metadata or {}))
+            )
 
     def unregister_running(self, task_id: str) -> bool:
         """Unregister a running task.
@@ -363,8 +362,8 @@ class DurationScheduler:
             True if task was found and removed
         """
         conn = self._get_connection()
-        cursor = conn.execute('DELETE FROM running_tasks WHERE task_id = ?', (task_id,))
-        conn.commit()
+        with conn:
+            cursor = conn.execute('DELETE FROM running_tasks WHERE task_id = ?', (task_id,))
         return cursor.rowcount > 0
 
     def get_host_availability(self, host: str, task_type: str = "") -> tuple[bool, float]:
@@ -545,8 +544,8 @@ class DurationScheduler:
     def cancel_scheduled(self, task_id: str) -> bool:
         """Cancel a scheduled task."""
         conn = self._get_connection()
-        cursor = conn.execute('DELETE FROM scheduled_tasks WHERE task_id = ?', (task_id,))
-        conn.commit()
+        with conn:
+            cursor = conn.execute('DELETE FROM scheduled_tasks WHERE task_id = ?', (task_id,))
         return cursor.rowcount > 0
 
     def get_duration_stats(self, task_type: str | None = None) -> dict[str, Any]:
@@ -598,8 +597,8 @@ class DurationScheduler:
         """Clean up old duration records."""
         conn = self._get_connection()
         cutoff = time.time() - (max_age_days * 86400)
-        cursor = conn.execute('DELETE FROM duration_history WHERE started_at < ?', (cutoff,))
-        conn.commit()
+        with conn:
+            cursor = conn.execute('DELETE FROM duration_history WHERE started_at < ?', (cutoff,))
         return cursor.rowcount
 
     def close(self) -> None:
