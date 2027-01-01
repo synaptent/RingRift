@@ -290,6 +290,40 @@
   /* Let a jump, area offer or the next instruction wrap under
      the clock. Scrolling can put another cell under the same finger. */
   @media (height < 32rem) {
+    /* A shared phone adds the seat to the movement heading. Leave space
+     for the ring buttons without moving the cells under the finger. */
+    @container local-table (width <= 20rem) {
+      .game-table:has([data-turn-clock])
+        .game-table-guide:has([data-phase='movement'] h2 + fieldset[aria-live='off']) {
+        margin-inline: -0.625rem;
+      }
+
+      [data-local-game]
+        .game-table:has([data-phase='movement'] h2 + fieldset[aria-live='off'])
+        [data-turn-clock] {
+        right: -0.25rem;
+        font-size: clamp(16px, 0.875rem, 7.5vw);
+      }
+
+      .game-table:has(.player-panel [role='timer'])
+        .game-table-guide
+        [data-phase='movement']
+        h2:first-child:has(+ fieldset[aria-live='off']) {
+        text-wrap: pretty;
+        padding-top: 0;
+        margin-inline-end: 0;
+        font-size: clamp(18px, 0.875rem, 7.5vw);
+        line-height: 1;
+
+        &::before {
+          content: '';
+          float: right;
+          width: 3.5em;
+          height: 1em;
+        }
+      }
+    }
+
     @container local-table (width <= 11rem) {
       /* The next player's instruction is measured before paint. Even
          a reduced-motion transition can leave the jump size in place. */
