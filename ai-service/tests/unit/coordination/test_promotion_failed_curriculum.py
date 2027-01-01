@@ -322,8 +322,12 @@ class TestFailureCountManagement:
         assert watcher.get_failure_counts() == {"square8_4p": 2}
 
     def test_reset_nonexistent_count(self, watcher):
-        """Test resetting count for config without failures."""
+        """Test resetting count for config without failures preserves other counts."""
+        watcher.set_state("hex8_2p:failure_count", 3)
+
         watcher.reset_failure_count("nonexistent_config")
+
+        assert watcher.get_failure_counts() == {"hex8_2p": 3}
 
 
 # =============================================================================

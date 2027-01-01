@@ -483,9 +483,9 @@ class TestValidateRegistryOrRaise:
     """Test validate_registry_or_raise function (December 2025)."""
 
     def test_does_not_raise_on_valid_registry(self):
-        """Test that validate_registry_or_raise does not raise on valid registry."""
-        # This should not raise since our registry is valid
-        validate_registry_or_raise()
+        """Test that validate_registry_or_raise succeeds on valid registry."""
+        assert len(DAEMON_REGISTRY) > 0
+        assert validate_registry_or_raise() is None
 
     def test_returns_none_on_success(self):
         """Test that validate_registry_or_raise returns None on success."""

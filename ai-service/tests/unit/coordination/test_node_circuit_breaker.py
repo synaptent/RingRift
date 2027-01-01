@@ -191,7 +191,7 @@ class TestNodeCircuitBreaker:
         breaker.record_failure("test-node")
         assert breaker.can_check("test-node") is False
 
-    def test_half_open_after_recovery_timeout(self):
+    def test_half_open_after_recovery_timeout(self, manual_clock):
         """Test circuit transitions to half-open after timeout."""
         config = NodeCircuitConfig(failure_threshold=1, recovery_timeout=0.1)
         breaker = NodeCircuitBreaker(config=config)
@@ -200,28 +200,28 @@ class TestNodeCircuitBreaker:
         assert breaker.get_state("test-node") == NodeCircuitState.OPEN
 
         # Wait for recovery timeout
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         # Should transition to half-open
         assert breaker.get_state("test-node") == NodeCircuitState.HALF_OPEN
 
-    def test_half_open_allows_check(self):
+    def test_half_open_allows_check(self, manual_clock):
         """Test half-open circuit allows checks."""
         config = NodeCircuitConfig(failure_threshold=1, recovery_timeout=0.1)
         breaker = NodeCircuitBreaker(config=config)
 
         breaker.record_failure("test-node")
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         assert breaker.can_check("test-node") is True
 
-    def test_half_open_closes_on_success(self):
+    def test_half_open_closes_on_success(self, manual_clock):
         """Test half-open circuit closes on success."""
         config = NodeCircuitConfig(failure_threshold=1, recovery_timeout=0.1)
         breaker = NodeCircuitBreaker(config=config)
 
         breaker.record_failure("test-node")
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         # Should be half-open
         assert breaker.get_state("test-node") == NodeCircuitState.HALF_OPEN
@@ -229,13 +229,13 @@ class TestNodeCircuitBreaker:
         breaker.record_success("test-node")
         assert breaker.get_state("test-node") == NodeCircuitState.CLOSED
 
-    def test_half_open_reopens_on_failure(self):
+    def test_half_open_reopens_on_failure(self, manual_clock):
         """Test half-open circuit reopens on failure."""
         config = NodeCircuitConfig(failure_threshold=1, recovery_timeout=0.1)
         breaker = NodeCircuitBreaker(config=config)
 
         breaker.record_failure("test-node")
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         # Verify we're in half-open state before recording failure
         assert breaker.get_state("test-node") == NodeCircuitState.HALF_OPEN
@@ -347,8 +347,14 @@ class TestNodeCircuitBreaker:
         callback = MagicMock(side_effect=Exception("Callback error"))
         breaker = NodeCircuitBreaker(config=config, on_state_change=callback)
 
-        # Should not raise despite callback error
         breaker.record_failure("test-node")
+
+        callback.assert_called_once_with(
+            "test-node",
+            NodeCircuitState.CLOSED,
+            NodeCircuitState.OPEN,
+        )
+        assert breaker.get_state("test-node") == NodeCircuitState.OPEN
 
 
 class TestNodeCircuitBreakerRegistry:

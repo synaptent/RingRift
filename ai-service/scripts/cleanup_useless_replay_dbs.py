@@ -43,6 +43,7 @@ from pathlib import Path
 
 from app.db.game_replay import GameReplayDB
 from app.db.replay_validation import closed_snapshot_path
+from app.utils.file_utils import atomic_write
 from scripts.lib.paths import REPO_ROOT
 
 
@@ -310,7 +311,7 @@ def main() -> None:
             "total_databases": len(db_paths),
             "databases": per_db_summaries,
         }
-        with open(args.summary_json, "w", encoding="utf-8") as f:
+        with atomic_write(args.summary_json, mode="w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2, sort_keys=True)
 
 

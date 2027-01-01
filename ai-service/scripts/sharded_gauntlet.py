@@ -31,6 +31,7 @@ from app.ai.random_ai import RandomAI
 from app.ai.heuristic_ai import HeuristicAI
 from app.rules import get_rules_engine, create_game_state
 from app.models import BoardType, GamePhase, AIConfig
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -283,8 +284,7 @@ def main():
 
     if args.output:
         output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w") as f:
+        with atomic_write(output_path, mode="w", encoding="utf-8") as f:
             json.dump(results, f, indent=2)
         print(f"Results written to: {output_path}")
 

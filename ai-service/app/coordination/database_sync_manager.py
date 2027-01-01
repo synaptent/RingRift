@@ -333,8 +333,10 @@ class DatabaseSyncManager(SyncManagerBase):
         """Save database-specific state to persistent storage."""
         try:
             if self.state_path:
+                from app.utils.file_utils import atomic_write
+
                 self.state_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(self.state_path, "w") as f:
+                with atomic_write(self.state_path) as f:
                     json.dump(self._db_state.to_dict(), f, indent=2)
         except (OSError, TypeError) as e:
             # OSError for file operations, TypeError if to_dict returns non-serializable data

@@ -302,8 +302,13 @@ class TestNodeAvailabilityCache:
         callback = MagicMock(side_effect=RuntimeError("Callback error"))
         cache.on_unavailable(callback)
 
-        # Should not raise despite callback error
         cache.mark_unavailable("test-node", AvailabilityReason.SSH_FAILED, "test")
+
+        callback.assert_called_once()
+        assert cache.is_available("test-node") is False
+        entry = cache.get_entry("test-node")
+        assert entry is not None
+        assert entry.reason == AvailabilityReason.SSH_FAILED
 
     @pytest.mark.asyncio
     async def test_on_node_dead_event_dict(self):

@@ -396,8 +396,15 @@ class TestCoordinatorRegistry:
         assert get_coordinator("test") is None
 
     def test_unregister_nonexistent(self):
-        """Should handle unregistering nonexistent coordinator."""
-        unregister_coordinator("nonexistent")  # Should not raise
+        """Should handle unregistering nonexistent coordinator without removing others."""
+        existing = MagicMock()
+        existing.name = "existing"
+        register_coordinator(existing)
+
+        unregister_coordinator("nonexistent")
+
+        assert get_coordinator("existing") is existing
+        assert get_coordinator("nonexistent") is None
 
     def test_get_registered_coordinators(self):
         """Should return all registered coordinators."""

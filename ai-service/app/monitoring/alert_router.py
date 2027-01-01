@@ -325,7 +325,9 @@ class AlertRouter:
                 "hourly_count": self._hourly_count,
                 "hour_start": self._hour_start,
             }
-            with open(STATE_FILE, "w") as f:
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(STATE_FILE) as f:
                 json.dump(data, f)
         except Exception as e:
             logger.warning(f"Failed to save alert state: {e}")

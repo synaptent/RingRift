@@ -83,57 +83,30 @@ class TestConcurrentTransferLimits:
     """Tests for concurrent transfer limiting."""
 
     def test_concurrent_limit_enforced(self, manager):
-        """Test that concurrent transfer limit is enforced."""
-        import time
-
-        allocations = []
-
-        # Request up to limit (default is 3) - use different hosts to test limit
-        # The allocation_id uses int(time.time()) so requests in same second collide
-        # Instead, we test by using unique hosts first, then single host to hit limit
+        """Test that one host gets no more than its limit, whatever other hosts hold."""
         for i in range(3):
-            # Use unique timestamp suffix via different host
-            alloc = manager.request(f"single-host-{i}", 100)
-            if alloc.granted:
-                allocations.append(alloc)
+            assert manager.request(f"single-host-{i}", 100).granted
 
-        # Wait for next second to ensure unique allocation ID
-        time.sleep(1.1)
-
-        # Now test that a single host with 3 existing allocations gets denied
-        # Create 3 allocations for the same host, waiting between each
         host_allocations = []
-        for i in range(3):
-            if i > 0:
-                time.sleep(1.1)  # Wait for unique timestamp
+        for _ in range(3):
             alloc = manager.request("limit-test-host", 100)
             if alloc.granted:
                 host_allocations.append(alloc)
 
-        # After 3 allocations to same host, the next should be denied
-        time.sleep(1.1)
         denied = manager.request("limit-test-host", 100)
         assert denied.granted is False
         assert "Max concurrent" in denied.reason or "Insufficient bandwidth" in denied.reason
 
-        # Cleanup
-        for alloc in allocations + host_allocations:
-            manager.release(alloc.allocation_id)
+        ids = {alloc.allocation_id for alloc in host_allocations}
+        assert len(ids) == len(host_allocations)
 
     def test_release_frees_slot(self, manager):
         """Test that releasing frees a transfer slot."""
-        import time
-
-        # Test simpler: allocate one, release it, verify we can allocate again
         alloc1 = manager.request("test-host", 100)
         assert alloc1.granted is True
 
-        # Release it
         released = manager.release(alloc1.allocation_id)
         assert released is True
-
-        # Wait to ensure unique ID
-        time.sleep(1.1)
 
         # Should be able to allocate again
         alloc2 = manager.request("test-host", 100)

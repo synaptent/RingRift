@@ -332,9 +332,13 @@ class TestAsyncExecutor:
 
     @pytest.mark.asyncio
     async def test_wait_all_empty(self, executor: AsyncExecutor) -> None:
-        """Test wait_all with no tasks."""
+        """Test wait_all with no tasks completes immediately with zero pending/completed."""
         await executor.start()
-        await executor.wait_all()  # Should not hang
+        result = await asyncio.wait_for(executor.wait_all(), timeout=10.0)
+
+        assert result is None
+        assert executor.get_pending_count() == 0
+        assert executor._total_completed == 0
         await executor.shutdown()
 
     @pytest.mark.asyncio

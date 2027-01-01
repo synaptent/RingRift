@@ -178,19 +178,19 @@ class TestSchedulerMetricsCollector:
         collector = SchedulerMetricsCollector()
         assert collector.get_last_allocation_time() is None
 
-    def test_pruning_old_entries(self):
+    def test_pruning_old_entries(self, manual_clock):
         """Test old entries are pruned."""
         collector = SchedulerMetricsCollector(window_seconds=1.0)
 
         collector.record_allocation(50)
-        time.sleep(1.1)
+        manual_clock.advance(1.1)
         collector.record_allocation(30)
 
         # After pruning, only recent allocation should remain
         assert collector.get_games_in_window() == 30
         assert len(collector._allocation_history) == 1
 
-    def test_window_setter_prunes_entries(self):
+    def test_window_setter_prunes_entries(self, manual_clock):
         """Test changing window prunes old entries."""
         collector = SchedulerMetricsCollector(window_seconds=3600.0)
         collector.record_allocation(50)
@@ -199,7 +199,7 @@ class TestSchedulerMetricsCollector:
         collector.window_seconds = 0.001
 
         # Old entry should be pruned
-        time.sleep(0.01)
+        manual_clock.advance(0.01)
         assert collector.get_games_in_window() == 0
 
     def test_get_metrics(self):
@@ -377,7 +377,7 @@ class TestMetricsIntegration:
         assert metrics["games_allocated_total"] == 1000
         assert metrics["allocation_events_total"] == 101
 
-    def test_metrics_accuracy_over_time(self):
+    def test_metrics_accuracy_over_time(self, manual_clock):
         """Test metrics remain accurate over time."""
         collector = SchedulerMetricsCollector(window_seconds=1.0)
 
@@ -385,7 +385,7 @@ class TestMetricsIntegration:
         collector.record_allocation(100)
 
         # Wait for window to expire
-        time.sleep(1.1)
+        manual_clock.advance(1.1)
 
         # Second batch
         collector.record_allocation(50)

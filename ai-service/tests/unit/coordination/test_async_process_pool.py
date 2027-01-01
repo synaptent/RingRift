@@ -569,8 +569,10 @@ class TestAsyncProcessPoolTermination:
         mock_proc = MagicMock()
         mock_proc.terminate = MagicMock(side_effect=ProcessLookupError())
 
-        # Should not raise
-        await pool._terminate_process(mock_proc, ["test"])
+        result = await pool._terminate_process(mock_proc, ["test"])
+
+        assert result is None
+        mock_proc.terminate.assert_called_once()
 
 
 # =============================================================================

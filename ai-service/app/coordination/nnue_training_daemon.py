@@ -204,8 +204,10 @@ class NNUETrainingDaemon(HandlerBase):
         """Persist state to disk."""
         try:
             import json
+            from app.utils.file_utils import atomic_write
+
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self._state_path, "w") as f:
+            with atomic_write(self._state_path) as f:
                 json.dump(self._state.to_dict(), f, indent=2)
         except OSError as e:
             logger.error(f"NNUETrainingDaemon: Could not save state: {e}")

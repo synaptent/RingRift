@@ -851,7 +851,9 @@ class SelfplayUploadDaemon(HandlerBase):
             }
 
             def _write_state() -> None:
-                with open(self._state_path, "w") as f:
+                from app.utils.file_utils import atomic_write
+
+                with atomic_write(self._state_path) as f:
                     json.dump(state, f, indent=2)
 
             await asyncio.to_thread(_write_state)
