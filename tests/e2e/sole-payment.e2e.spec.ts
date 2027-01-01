@@ -140,6 +140,15 @@ test.describe('Leaving a corner unclaimed on a phone', () => {
         );
         await expect(board).not.toBeInViewport();
         await expect(leave).toBeInViewport({ ratio: 1 });
+        // The guard ignores a repeat within 300 ms. Taking the first tap can last
+        // longer on a busy machine, so let the page see both taps at the same time.
+        await page.evaluate(() => {
+          const now = performance.now();
+          Object.defineProperty(window.Event.prototype, 'timeStamp', {
+            configurable: true,
+            get: () => now,
+          });
+        });
         await page.touchscreen.tap(x, y);
         await page.touchscreen.tap(x, y);
         await expect(guide.getByRole('heading')).toContainText('Player 2: place a ring');
