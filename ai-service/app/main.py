@@ -24,7 +24,7 @@ from pathlib import Path
 from collections.abc import Coroutine
 from typing import Annotated, Any, TypedDict, TypeVar
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
@@ -336,6 +336,7 @@ async def lifespan(app: FastAPI):
     yield  # App runs here
 
     pruning.cancel()
+    await asyncio.gather(pruning, return_exceptions=True)
 
     # Shutdown
     logger.info("RingRift AI Service shutting down")
@@ -360,22 +361,19 @@ async def lifespan(app: FastAPI):
                 logger.info(f"Coordinator shutdown: {sum(1 for v in results.values() if v)}/{len(results)} succeeded")
         except Exception as e:
             logger.error(f"Error during coordinator shutdown: {e}")
-    if HAS_MODEL_CACHE:
-        try:
-            _clear_model_cache()
-            logger.info("Model cache cleared")
-        except Exception as e:
-            logger.warning(f"Error clearing model cache: {e}")
-    try:
-        _close_replay_db()
-    except Exception as e:
-        logger.warning(f"Error closing replay database: {e}")
-    if HAS_DB_UTILS:
-        try:
-            _close_db_connections()
-            logger.info("Database connections closed")
-        except Exception as e:
-            logger.warning(f"Error closing database connections: {e}")
+    for label, step, log_done in (
+        ("AI instance cache", _clear_ai_cache, False),
+        ("model cache", _clear_model_cache if HAS_MODEL_CACHE else None, True),
+        ("replay database", _close_replay_db, False),
+        ("database connections", _close_db_connections if HAS_DB_UTILS else None, True),
+    ):
+        if step is not None:
+            try:
+                step()
+                if log_done:
+                    logger.info("%s closed/cleared", label.capitalize())
+            except Exception as e:
+                logger.warning(f"Error cleaning up {label}: {e}")
 
     logger.info("RingRift AI Service shutdown complete")
 
@@ -562,6 +560,16 @@ def _put_cached_ai(key: str, ai: Any, seat: tuple[str, int] | None = None) -> No
         _prune_ai_cache(now)
         ai_instances[key] = CachedAIInstance(ai=ai, created_at=now, last_access=now, seat=seat)
         AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+
+
+def _evict_slot_cache(slot: MoveSlot) -> None:
+    """Evict this slot's cached AI instances and defer tree teardown until its workers exit."""
+    with _ai_cache_lock:
+        evicted = [entry for key in slot.cache_keys if (entry := ai_instances.pop(key, None)) is not None]
+        AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+    slot.cache_keys.clear()
+    for entry in evicted:
+        slot.defer_release(entry.ai, release_player)
 
 
 def _clear_ai_cache() -> int:
@@ -1555,12 +1563,8 @@ async def get_ai_move(request: MoveRequest, response: Response):
     finally:
         try:
             if not reusable:
-                # A cancelled or degraded instance can carry an incomplete tree
-                # or a detached network. Let the next retry load a clean instance.
-                with _ai_cache_lock:
-                    for key in slot.cache_keys:
-                        ai_instances.pop(key, None)
-                    AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+                # Evict cancelled or degraded instances and tear down trees once workers exit.
+                _evict_slot_cache(slot)
         finally:
             slot.close()
 
@@ -1638,12 +1642,8 @@ async def _prepare_vote(
             return voters
     except Exception:
         logger.warning("Optional ensemble construction failed", exc_info=True)
-    # No vote started. Discard incomplete trees and use the original advertised
-    # tier, with the full budget, exactly as when no extras are configured.
-    with _ai_cache_lock:
-        for key in slot.cache_keys:
-            ai_instances.pop(key, None)
-        AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+    # No vote started. Discard incomplete trees and fall back to the full single-model budget.
+    _evict_slot_cache(slot)
     return []
 
 
@@ -2981,7 +2981,6 @@ async def get_model_versions():
     - Automatic cache invalidation when new models are promoted
     """
     import hashlib
-    from pathlib import Path
 
     models_dir = Path(__file__).parent.parent / "models"
 
@@ -3014,15 +3013,12 @@ async def get_model_versions():
 
 
 @app.get("/ai/model_freshness")
-async def ai_model_freshness(stale_threshold_hours: float = 72.0):
+async def ai_model_freshness(stale_threshold_hours: float = Query(72.0, gt=0.0, allow_inf_nan=False)):
     """Return per-config canonical model age for freshness monitoring.
 
     Enables operators to quickly see which production models need updating.
     Used by sync_models_to_production.py to determine which models to rsync.
     """
-    from datetime import datetime, timezone
-    from pathlib import Path
-
     models_dir = Path(__file__).parent.parent / "models"
     configs = [
         "hex8_2p", "hex8_3p", "hex8_4p",
@@ -3075,7 +3071,7 @@ async def ai_reload_models(x_admin_key: str | None = Header(None)):
     Call after syncing fresh models to pick up new weights without restart.
     Requires ADMIN_API_KEY if set.
     """
-    if ADMIN_API_KEY and x_admin_key != ADMIN_API_KEY:
+    if ADMIN_API_KEY and (not x_admin_key or not secrets.compare_digest(x_admin_key, ADMIN_API_KEY)):
         raise HTTPException(status_code=403, detail="Invalid admin key")
     from .ai.nnue import clear_reload_model_caches
     clear_reload_model_caches(_clear_model_cache if HAS_MODEL_CACHE else None)
@@ -3170,6 +3166,7 @@ def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
         if previous and time.monotonic() - previous[0] < (600 if previous[1] else 30):
             return previous[1]
         passed = False
+        ai = None
         try:
             nnue = tier.ai_type == AIType.MINIMAX
             config = AIConfig(
@@ -3201,6 +3198,9 @@ def verify_checkpoint(path: Path, digest: str, tier: LadderTierConfig) -> bool:
         except Exception:
             logger.warning("AI tier probe failed for %s/%sp/D%s", tier.board_type.value,
                            tier.num_players, tier.difficulty, exc_info=True)
+        finally:
+            if ai is not None:
+                release_player(ai)
         if len(_probe_cache) >= 256:
             _probe_cache.pop(next(iter(_probe_cache)))
         _probe_cache[key] = time.monotonic(), passed
