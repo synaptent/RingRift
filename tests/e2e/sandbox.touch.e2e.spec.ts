@@ -342,6 +342,46 @@ test.describe('First turn on a landscape phone', () => {
     });
   }
 
+  test('keeps the next jump instruction beside the board after reading further down', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    const guide = page.getByTestId('turn-guide');
+    const heading = guide.getByRole('heading');
+    const decline = guide.getByRole('button', { name: "Don't jump" });
+    const move = async (x: number, from: number, to: number) => {
+      await expect(cell(x, from)).toHaveClass(/valid-move-cell/);
+      await cell(x, from).tap();
+      await expect(cell(x, to)).toHaveClass(/valid-move-cell/);
+      await cell(x, to).tap();
+    };
+
+    // Player 2 can jump from a8 over c8, then must jump over f8.
+    await move(2, 3, 0);
+    await move(7, 6, 7);
+    await move(5, 3, 0);
+    await decline.tap();
+    await move(0, 3, 0);
+    await expect(heading).toHaveText('You can jump a stack');
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(heading).not.toBeInViewport();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+    await cell(3, 0).tap();
+    await expect(heading).toHaveText('Keep jumping');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    await expect(decline).toHaveCount(0);
+    expect(await board.boundingBox()).toEqual(start);
+  });
+
   test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     await page.evaluate(() => {
