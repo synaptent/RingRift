@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CHECKER_PATH = ROOT / "scripts" / "check_github_workflows.py"
 REGISTRY_PATH = ROOT / "docs" / "data" / "workflow_policy_registry.json"
 PYTHON_UNIT_SCRIPT = "scripts/run-python-unit-tests.sh"
+PYTHON_TEST_SCRIPTS = (PYTHON_UNIT_SCRIPT, "scripts/run-isolated.sh", "scripts/check-pytest-log.sh")
 
 
 def _load_checker() -> Any:
@@ -176,7 +178,8 @@ def _python_unit_tree(root: Path, files: dict[str, str], known: str = "") -> Non
     for name, text in files.items():
         (root / "ai-service" / name).write_text(text, encoding="utf-8")
     (root / "scripts").mkdir()
-    (root / PYTHON_UNIT_SCRIPT).write_bytes((ROOT / PYTHON_UNIT_SCRIPT).read_bytes())
+    for script in PYTHON_TEST_SCRIPTS:
+        shutil.copy(ROOT / script, root / script)
 
 
 def _run_python_unit_part(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:

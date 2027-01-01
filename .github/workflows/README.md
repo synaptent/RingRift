@@ -316,7 +316,7 @@ for every other job.
   every move does not. If the first 36 moves break a limit, 36 more are measured
   and decide; the first result then shows as a warning on the run.
 - `python-unit` runs the `ai-service` tests that no other job covers, split across
-  five machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
+  fourteen machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
   so new ones are included automatically, and runs each in its own process with an
   empty `/tmp`, a clean checkout and no outside network. A file that
   fails runs once more by itself and must then pass, which gives a warning. Tests

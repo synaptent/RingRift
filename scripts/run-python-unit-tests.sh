@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one part of the ai-service tests that no other required check runs.
 #
-# Usage: scripts/run-python-unit-tests.sh PART PARTS [BASE]   (for example: 1 5)
+# Usage: scripts/run-python-unit-tests.sh PART PARTS [BASE]   (for example: 1 14)
 #
 # With a BASE commit, part 1 also warns about each line that known_failures.txt has
 # gained since then, so that no one can excuse a test without the job saying so.
@@ -22,51 +22,20 @@ part=$1 parts=$2 base=${3:-}
 cd "$(dirname "$0")/../ai-service"
 export PYTHONPATH=. RINGRIFT_FORCE_CPU=1 OMP_NUM_THREADS=1
 KNOWN=tests/known_failures.txt
+SLOW=tests/slow_files.txt
 LOGS=$(mktemp -d)
 export KNOWN LOGS
 
-isolated() {
-  if [ -z "${GITHUB_ACTIONS:-}" ]; then
-    "$@"
-    return
-  fi
-  # Making a namespace needs root; setpriv then goes back to the normal user.
-  # The folders are on disk, since tests check for free space. This sudo has no -E.
-  local -a environment
-  local private
-  mapfile -d '' environment < <(env -0)
-  private=$(mktemp -d)
-  mkdir "$private/tmp" "$private/home" "$private/work"
-  # shellcheck disable=SC2016
-  sudo env "${environment[@]}" "PRIVATE=$private" unshare --mount --net sh -c '
-    mount -t overlay overlay \
-      -o "lowerdir=$HOME,upperdir=$PRIVATE/home,workdir=$PRIVATE/work" "$HOME" &&
-      mount --bind "$PRIVATE/tmp" /tmp && ip link set lo up && cd "$PWD" &&
-      exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups "$@"' sh "$@"
-}
-export -f isolated
-
 run_pytest() {
-  isolated timeout -k 5 300 python -m pytest -q -p no:cacheprovider "$@" < /dev/null
+  ../scripts/run-isolated.sh timeout -k 5 300 python -m pytest -q -p no:cacheprovider "$@" < /dev/null
 }
 export -f run_pytest
 
-# pytest's own code is not enough. Code under test can end the process with code 0
-# or stop the run early, and code 5 also means that the file has no tests at all.
+# Code 5 also means that every test of the file was left out, which is fine.
 finished() {
   local log=$1 status=$2
-  if [ "$status" != 0 ] && [ "$status" != 5 ]; then
-    return 1
-  fi
-  # The notice of pytest.exit() spans several lines when its message does.
-  if grep -qE '^!+ (.*Exit:|.* !+$)' "$log"; then
-    echo "pytest stopped before the last test." >> "$log"
-    return 1
-  fi
-  if ! grep -qE '^[0-9]+ (passed|skipped|deselected|xfailed|xpassed)' "$log"; then
-    echo "pytest did not report any test, or was ended before its summary." >> "$log"
-    return 1
-  fi
+  [ "$status" = 0 ] || [ "$status" = 5 ] || return 1
+  ../scripts/check-pytest-log.sh "$log"
 }
 export -f finished
 
@@ -86,14 +55,22 @@ run_unlisted() {
 }
 export -f run_unlisted
 
+# What pytest counted in one log, such as " (12 passed, 3 skipped)". Two runs can be
+# compared by these, since a file that lost some of its tests still passes.
+counts() {
+  sed -nE 's/^([0-9]+ [a-z]+(, [0-9]+ [a-z ]+)*) in [0-9.]+s.*/\1/p' "$1" | tail -n 1 |
+    sed -E 's/(, )?[0-9]+ warnings?//; s/.+/ (&)/'
+}
+export -f counts
+
 run_file() {
-  local file=$1 started=$SECONDS
+  local file=$1 log="$LOGS/${1//\//__}" started=$SECONDS
   local -a skip=() recheck=()
-  if run_unlisted "$file" "$LOGS/${file//\//__}"; then
-    echo "ok   $((SECONDS - started))s $file"
+  if run_unlisted "$file" "$log"; then
+    echo "ok   $((SECONDS - started))s $file$(counts "$log")"
     echo "$file" >> "$LOGS/passed"
   else
-    echo "FAIL $((SECONDS - started))s $file"
+    echo "FAIL $((SECONDS - started))s $file$(counts "$log")"
     echo "$file" >> "$LOGS/failed"
   fi
 
@@ -120,17 +97,28 @@ if [ "$part" = 1 ] && [ -n "$base" ]; then
   fi
 fi
 
-# contracts/ and the top-level files have their own jobs. Largest files first, so
-# that a long one does not start last.
+# contracts/ and the top-level files have their own jobs. Longest files first, each to the
+# part with the least work so far, so that the parts end together. Every part works out the
+# same split, in which each file that was found has one place.
 find tests -mindepth 2 -name 'test_*.py' \
-  -not -path 'tests/archive/*' -not -path 'tests/benchmarks/*' -not -path 'tests/contracts/*' \
-  -exec wc -c {} + | awk '$2 != "total"' | sort -k1,1nr -k2 |
-  awk -v part="$part" -v parts="$parts" 'NR % parts == part % parts { print $2 }' > "$LOGS/files"
+  -not -path 'tests/archive/*' -not -path 'tests/benchmarks/*' -not -path 'tests/contracts/*' |
+  awk -v slow="$SLOW" '
+    BEGIN { while ((getline line < slow) > 0) if (split(line, word) == 2) seconds[word[2]] = word[1] }
+    { print ($0 in seconds ? seconds[$0] : 4), $0 }' | LC_ALL=C sort -k1,1nr -k2 |
+  awk -v part="$part" -v parts="$parts" '{
+    least = 1
+    for (i = 2; i <= parts; i++) if (work[i] + 0 < work[least] + 0) least = i
+    work[least] += $1
+    if (least == part) print $2
+  }' > "$LOGS/files"
 echo "Part $part of $parts: $(wc -l < "$LOGS/files") files"
 if [ ! -s "$LOGS/files" ]; then
   echo "::error::Part $part of $parts has no test files, so it would pass without testing anything."
   exit 1
 fi
+# What a file writes to its copy of the home folder is thrown away, so without this each
+# one would compile the app code again. Code that does not compile fails its own tests.
+python -m compileall -qq -j 0 . || true
 touch "$LOGS/passed" "$LOGS/failed"
 xargs -P 4 -I{} bash -c 'run_file {}' < "$LOGS/files"
 

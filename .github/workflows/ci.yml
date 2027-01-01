@@ -699,13 +699,13 @@ jobs:
   # Every other ai-service test file: tests/unit, rules, parity, gpu and integration.
   # The script finds them, so a new file is included automatically.
   python-unit:
-    name: Python Unit Tests (part ${{ matrix.part }} of 5)
+    name: Python Unit Tests (part ${{ matrix.part }} of 14)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 
     steps:
       - name: Checkout code
@@ -728,7 +728,7 @@ jobs:
           # The cluster update tests look up a local main branch.
           git show-ref --verify --quiet refs/heads/main || git branch main
           # HEAD^1 is main in a pull request and the commit before in the merge queue.
-          scripts/run-python-unit-tests.sh ${{ matrix.part }} 5 HEAD^1
+          scripts/run-python-unit-tests.sh ${{ matrix.part }} 14 HEAD^1
 
   python-ai-healthcheck:
     name: Python AI Self-Play Healthcheck
