@@ -1340,7 +1340,7 @@ print(json.dumps({{
                         with contextlib.suppress(OSError):
                             os.unlink(tmp_path)
 
-            state.best_model_path = best_path
+            state.best_model_path = candidate_path
             state.best_winrate = winrate
             logger.info(f"PROMOTED: New best model at {best_path}")
             logger.info(f"  Win rate: {winrate:.2%}")

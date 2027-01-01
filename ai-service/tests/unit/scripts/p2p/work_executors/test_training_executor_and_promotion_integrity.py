@@ -173,7 +173,7 @@ async def test_promote_model_if_better_atomic_swap_samefile_and_missing_candidat
     await h._promote_model_if_better("job-1")
     assert best_path.read_bytes() == b"NEW_BETTER_WEIGHTS"
     assert (best_path.stat().st_mode & 0o777) == 0o644
-    assert state.best_model_path == str(best_path)
+    assert state.best_model_path == str(candidate)
     assert state.best_winrate == 0.65
 
     # Case 3: candidate_path == best_path (samefile) must not raise SameFileError
