@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.config.ports import P2P_DEFAULT_PORT
+from app.utils.async_utils import communicate_or_kill
 from app.utils.remote_database import SIDE_FILES
 from app.utils.retry import RetryConfig
 from app.config.cluster_auth import cluster_auth_headers
@@ -480,10 +481,7 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 # Parse bytes transferred from rsync output
@@ -533,10 +531,7 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 return TransportResult(
@@ -603,10 +598,7 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 return TransportResult(
@@ -722,10 +714,7 @@ class TransportManager:
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )
-                    _, stderr = await asyncio.wait_for(
-                        process.communicate(),
-                        timeout=self.config.transfer_timeout,
-                    )
+                    _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
                     if process.returncode != 0:
                         return TransportResult(
                             success=False,
@@ -758,10 +747,7 @@ class TransportManager:
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )
-                    _, stderr = await asyncio.wait_for(
-                        process.communicate(),
-                        timeout=self.config.transfer_timeout,
-                    )
+                    _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
                     if process.returncode != 0:
                         return TransportResult(
                             success=False,
@@ -816,11 +802,9 @@ class TransportManager:
                 cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # a timeout then ends both ssh commands, not only the shell
             )
-            _, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 return TransportResult(
@@ -940,9 +924,7 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _ = await asyncio.wait_for(
-                process.communicate(), timeout=30.0
-            )
+            stdout, _ = await communicate_or_kill(process, timeout=30.0)
 
             if process.returncode == 0:
                 actual = stdout.decode().strip()
