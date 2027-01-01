@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -125,6 +126,8 @@ class S3BackupDaemon(HandlerBase):
         self._successful_backups: int = 0
         self._failed_backups: int = 0
         self._total_files_uploaded: int = 0
+        self._consecutive_failures: int = 0
+        self._next_retry_after: float = 0.0
 
     @property
     def config(self) -> S3BackupConfig:
@@ -299,6 +302,9 @@ class S3BackupDaemon(HandlerBase):
 
     async def _check_pending_backups(self) -> None:
         """Check if we should run a backup based on pending promotions."""
+        if time.time() < self._next_retry_after:
+            return
+
         with self._pending_lock:
             pending_count = len(self._pending_promotions)
             if pending_count == 0:
@@ -346,6 +352,8 @@ class S3BackupDaemon(HandlerBase):
                         self._last_backup_time = time.time()
                         self._successful_backups += 1
                         self._total_files_uploaded += result.uploaded_count
+                        self._consecutive_failures = 0
+                        self._next_retry_after = 0.0
                         logger.info(
                             f"S3 backup completed: {result.uploaded_count} files uploaded "
                             f"in {result.duration_seconds:.1f}s"
@@ -364,10 +372,17 @@ class S3BackupDaemon(HandlerBase):
                 if attempt.should_retry:
                     await attempt.wait_async()
 
-            # All attempts failed
+            # All attempts failed — re-queue promotions and back off before retrying
+            with self._pending_lock:
+                self._pending_promotions = promotions + self._pending_promotions
             self._failed_backups += 1
+            self._consecutive_failures += 1
+            base_cooldown = max(self.config.debounce_seconds, self.config.retry_delay_seconds)
+            cooldown = min(base_cooldown * (2 ** (self._consecutive_failures - 1)), 3600.0)
+            self._next_retry_after = time.time() + cooldown
             logger.error(
-                f"S3 backup failed after {retry_config.max_attempts} attempts"
+                f"S3 backup failed after {retry_config.max_attempts} attempts "
+                f"(backing off {cooldown:.0f}s before next round)"
             )
 
     async def _run_backup(self) -> BackupResult:
@@ -423,6 +438,16 @@ class S3BackupDaemon(HandlerBase):
 
         logger.info(f"Running: {' '.join(cmd)}")
 
+        process: asyncio.subprocess.Process | None = None
+
+        async def _reap(proc: asyncio.subprocess.Process | None) -> None:
+            if proc is None:
+                return
+            with suppress(ProcessLookupError, OSError):
+                proc.kill()
+            with suppress(ProcessLookupError, OSError):
+                await proc.wait()
+
         try:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -465,7 +490,11 @@ class S3BackupDaemon(HandlerBase):
                     duration_seconds=duration,
                 )
 
+        except asyncio.CancelledError:
+            await _reap(process)
+            raise
         except asyncio.TimeoutError:
+            await _reap(process)
             return BackupResult(
                 success=False,
                 uploaded_count=0,
