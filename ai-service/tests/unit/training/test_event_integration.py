@@ -7,6 +7,7 @@ December 2025: Created to improve training module test coverage.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import fields
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1198,12 +1199,16 @@ class TestUnifiedRouting:
 
     @pytest.mark.asyncio
     async def test_route_to_unified_when_unavailable(self) -> None:
-        """Test graceful handling when unified router unavailable."""
+        """Test unified routing returns early without fetching router when unavailable."""
         from app.training.event_integration import _route_to_unified
 
-        with patch("app.training.event_integration.HAS_UNIFIED_ROUTER", False):
-            # Should not raise
+        with (
+            patch("app.training.event_integration.HAS_UNIFIED_ROUTER", False),
+            patch("app.training.event_integration.get_unified_router") as mock_get,
+        ):
             await _route_to_unified("test.event", {"key": "value"})
+
+        mock_get.assert_not_called()
 
     def test_route_to_unified_sync_when_available(self) -> None:
         """Test synchronous routing to unified router."""
@@ -1614,54 +1619,72 @@ class TestUnifiedRoutingEdgeCases:
 
     @pytest.mark.asyncio
     async def test_route_to_unified_router_none(self) -> None:
-        """Test when unified router returns None."""
+        """Test when unified router returns None, routing exits cleanly."""
         from app.training.event_integration import _route_to_unified
 
-        with patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True):
-            with patch("app.training.event_integration.get_unified_router") as mock_get:
-                mock_get.return_value = None
+        with (
+            patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True),
+            patch("app.training.event_integration.get_unified_router", return_value=None) as mock_get,
+        ):
+            result = await _route_to_unified("test.event", {"key": "value"})
 
-                # Should not raise
-                await _route_to_unified("test.event", {"key": "value"})
+        assert result is None
+        mock_get.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_route_to_unified_router_raises(self) -> None:
-        """Test graceful handling when unified router raises."""
+    async def test_route_to_unified_router_raises(self, caplog) -> None:
+        """Test graceful handling when unified router raises logs at debug level."""
         from app.training.event_integration import _route_to_unified
 
-        with patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True):
-            with patch("app.training.event_integration.get_unified_router") as mock_get:
-                mock_router = AsyncMock()
-                mock_router.publish.side_effect = RuntimeError("Router failed")
-                mock_get.return_value = mock_router
+        mock_router = AsyncMock()
+        mock_router.publish.side_effect = RuntimeError("Router failed")
+        with (
+            caplog.at_level(logging.DEBUG, logger="app.training.event_integration"),
+            patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True),
+            patch("app.training.event_integration.get_unified_router", return_value=mock_router),
+        ):
+            await _route_to_unified("test.event", {"key": "value"})
 
-                # Should not raise, just log
-                await _route_to_unified("test.event", {"key": "value"})
+        mock_router.publish.assert_awaited_once_with(
+            event_type="test.event",
+            payload={"key": "value"},
+            source="training.event_integration",
+        )
+        assert "Failed to route test.event to unified router: Router failed" in caplog.text
 
     def test_route_to_unified_sync_no_publish_sync_method(self) -> None:
-        """Test sync routing when router has no publish_sync method."""
+        """Test sync routing skips cleanly when router has no publish_sync method."""
         from app.training.event_integration import _route_to_unified_sync
 
-        with patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True):
-            with patch("app.training.event_integration.get_unified_router") as mock_get:
-                mock_router = MagicMock(spec=[])  # No publish_sync method
-                mock_get.return_value = mock_router
+        mock_router = MagicMock(spec=[])  # No publish_sync method
+        with (
+            patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True),
+            patch("app.training.event_integration.get_unified_router", return_value=mock_router) as mock_get,
+        ):
+            result = _route_to_unified_sync("test.event", {"key": "value"})
 
-                # Should not raise
-                _route_to_unified_sync("test.event", {"key": "value"})
+        assert result is None
+        mock_get.assert_called_once()
 
-    def test_route_to_unified_sync_raises(self) -> None:
-        """Test sync routing graceful handling on exception."""
+    def test_route_to_unified_sync_raises(self, caplog) -> None:
+        """Test sync routing catches router errors and logs at debug level."""
         from app.training.event_integration import _route_to_unified_sync
 
-        with patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True):
-            with patch("app.training.event_integration.get_unified_router") as mock_get:
-                mock_router = MagicMock()
-                mock_router.publish_sync.side_effect = RuntimeError("Sync failed")
-                mock_get.return_value = mock_router
+        mock_router = MagicMock()
+        mock_router.publish_sync.side_effect = RuntimeError("Sync failed")
+        with (
+            caplog.at_level(logging.DEBUG, logger="app.training.event_integration"),
+            patch("app.training.event_integration.HAS_UNIFIED_ROUTER", True),
+            patch("app.training.event_integration.get_unified_router", return_value=mock_router),
+        ):
+            _route_to_unified_sync("test.event", {"key": "value"})
 
-                # Should not raise
-                _route_to_unified_sync("test.event", {"key": "value"})
+        mock_router.publish_sync.assert_called_once_with(
+            event_type="test.event",
+            payload={"key": "value"},
+            source="training.event_integration",
+        )
+        assert "Failed to route test.event sync to unified router: Sync failed" in caplog.text
 
 
 class TestSyncPublishersEdgeCases:

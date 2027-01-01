@@ -336,19 +336,18 @@ class TestSyncPublish:
         reset_router()
 
     def test_publish_sync_basic(self):
-        """publish_sync should work without async context."""
+        """publish_sync should dispatch synchronously without an async loop and return RouterEvent."""
         router = get_router()
         callback = MagicMock()
         router.subscribe("SYNC_EVENT", callback)
 
-        router.publish_sync("SYNC_EVENT", {"value": 42})
+        event = router.publish_sync("SYNC_EVENT", {"value": 42})
 
-        # Sync publish schedules async callback, may need small delay
-        import time
-
-        time.sleep(0.1)
-        # Callback should be scheduled (may not complete immediately)
-        # The important thing is no exception is raised
+        callback.assert_called_once()
+        dispatched = callback.call_args.args[0]
+        assert dispatched.event_type == "SYNC_EVENT"
+        assert dispatched.payload == {"value": 42}
+        assert event.event_type == "SYNC_EVENT"
 
     def test_publish_sync_schedules_callback(self):
         """publish_sync should schedule callbacks for later execution."""
@@ -496,22 +495,21 @@ class TestCleanup:
         assert len(new_router._subscribers) == 0
 
     def test_unsubscribe_nonexistent(self):
-        """Unsubscribing nonexistent callback should not raise."""
+        """Unsubscribing nonexistent callback should return False without raising."""
         router = get_router()
         callback = MagicMock()
 
-        # Should not raise
-        router.unsubscribe("NEVER_SUBSCRIBED", callback)
+        assert router.unsubscribe("NEVER_SUBSCRIBED", callback) is False
 
     def test_unsubscribe_twice(self):
-        """Unsubscribing same callback twice should not raise."""
+        """Unsubscribing same callback returns True once and False on repeat."""
         router = get_router()
         callback = MagicMock()
 
         router.subscribe("EVENT", callback)
-        router.unsubscribe("EVENT", callback)
-        # Second unsubscribe should be safe
-        router.unsubscribe("EVENT", callback)
+        assert router.unsubscribe("EVENT", callback) is True
+        assert router.unsubscribe("EVENT", callback) is False
+        assert router._subscribers.get("EVENT", []) == []
 
 
 class TestLifecycle:
