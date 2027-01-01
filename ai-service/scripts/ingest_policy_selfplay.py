@@ -29,6 +29,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.training.data_quality import embed_checksums_in_save_kwargs, take_checksums  # noqa: E402
+from app.utils.file_utils import atomic_write, write_atomic
 from scripts.jsonl_to_npz import convert_jsonl_to_npz
 from scripts.lib.data_quality_sentinel import compute_fingerprint
 
@@ -133,7 +134,8 @@ def _augment_npz_with_manifest(npz_path: Path, manifest: dict[str, Any]) -> None
     )
     if has_checksums:
         payload = embed_checksums_in_save_kwargs(payload)
-    np.savez_compressed(npz_path, **payload)
+    with atomic_write(npz_path, mode="wb") as handle:
+        np.savez_compressed(handle, **payload)
 
 
 def _sync_to_remote(
@@ -361,7 +363,7 @@ def ingest_policy_selfplay_files(
         os.link(candidate, output_npz)
 
     summary_path = output_npz.with_suffix(".meta.json")
-    summary_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_atomic(summary_path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
     if remote_host and remote_dir and remote_key:
         _sync_to_remote(

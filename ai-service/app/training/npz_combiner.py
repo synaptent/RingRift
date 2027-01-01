@@ -692,7 +692,7 @@ def combine_npz_files(
     try:
         np.savez_compressed(tmp_path, **save_kwargs)
         os.replace(tmp_path, output_path)
-    except Exception:
+    except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
 
