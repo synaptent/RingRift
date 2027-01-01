@@ -616,11 +616,17 @@ def record_completed_game_with_parity_check(
         # Parity failure: remove the just-recorded game so it never lingers
         # in the DB. This keeps canonical/self-play DBs clean while still
         # allowing long soak runs to continue.
-        try:
-            db.delete_game(gid)
-        except sqlite3.Error:
-            # Best-effort cleanup; swallow any deletion failure.
-            pass
+        delete_fn = getattr(db, "delete_game", None) or getattr(db, "_delete_game", None)
+        if delete_fn is not None:
+            try:
+                delete_fn(gid)
+            except sqlite3.Error as cleanup_error:
+                logger.warning(
+                    "Failed to delete parity-divergent game %s from %s: %s",
+                    gid,
+                    db_path,
+                    cleanup_error,
+                )
         # Re-raise so callers can decide whether to halt or skip.
         raise
 
@@ -676,6 +682,14 @@ def cache_nnue_features_for_game(
     if winner is None:
         # Skip games without a winner
         return 0
+    if isinstance(winner, bool) or not isinstance(winner, int) or not (0 <= winner <= num_players):
+        logger.warning(
+            "Skipping NNUE feature caching for game %s with invalid winner %r (num_players=%s)",
+            game_id,
+            winner,
+            num_players,
+        )
+        return 0
 
     # Get initial state and moves
     initial_state = db.get_initial_state(game_id)
@@ -722,10 +736,18 @@ def cache_nnue_features_for_game(
         # Apply the move using the static canonical GameEngine API (trace_mode=True
         # preserves explicit recorded bookkeeping and forced-elimination moves).
         try:
-            state = GameEngine.apply_move(state, move, trace_mode=True)
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RuntimeError):
-            # Stop if replay fails
-            break
+            state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RuntimeError) as exc:
+            logger.warning(
+                "Aborting NNUE feature caching for game %s: replay failed at move %d: %s",
+                game_id,
+                move_num,
+                exc,
+            )
+            return 0
+
+    if not skip_if_cached and hasattr(db, "delete_nnue_features"):
+        db.delete_nnue_features(game_id)
 
     # Store all records in a batch
     if records:
