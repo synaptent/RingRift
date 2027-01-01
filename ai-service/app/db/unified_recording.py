@@ -612,15 +612,43 @@ def record_completed_game_with_parity_check(
     # Run parity validation (will raise on strict mode with divergence)
     try:
         validate_game_parity(str(db_path), gid, mode=effective_mode)
-    except ParityValidationError:
-        # Parity failure: remove the just-recorded game so it never lingers
-        # in the DB. This keeps canonical/self-play DBs clean while still
-        # allowing long soak runs to continue.
-        try:
-            db.delete_game(gid)
-        except sqlite3.Error:
-            # Best-effort cleanup; swallow any deletion failure.
-            pass
+    except ParityValidationError as parity_error:
+        # Delete the just-recorded game only on a real engine divergence.
+        # In strict mode, ParityValidationError is also raised when the TS
+        # replay did not run (mismatch_kinds == ["structure_error"]) or
+        # reported no moves (total_moves_ts <= 0); keep the game in those cases.
+        divergence = getattr(parity_error, "divergence", None)
+        mismatch_kinds = getattr(divergence, "mismatch_kinds", None) if divergence is not None else None
+        total_moves_ts = getattr(divergence, "total_moves_ts", None) if divergence is not None else None
+        is_real_difference = (
+            divergence is not None
+            and bool(mismatch_kinds)
+            and mismatch_kinds != ["structure_error"]
+            and isinstance(total_moves_ts, int)
+            and not isinstance(total_moves_ts, bool)
+            and total_moves_ts > 0
+        )
+        if is_real_difference:
+            delete_fn = getattr(db, "delete_game", None) or getattr(db, "_delete_game", None)
+            if delete_fn is not None:
+                try:
+                    delete_fn(gid)
+                except sqlite3.Error as cleanup_error:
+                    logger.warning(
+                        "Failed to delete parity-divergent game %s from %s: %s",
+                        gid,
+                        db_path,
+                        cleanup_error,
+                    )
+        else:
+            logger.warning(
+                "Keeping game %s in %s after inconclusive parity check "
+                "(mismatches=%s, total_moves_ts=%s)",
+                gid,
+                db_path,
+                mismatch_kinds,
+                total_moves_ts,
+            )
         # Re-raise so callers can decide whether to halt or skip.
         raise
 
@@ -676,6 +704,14 @@ def cache_nnue_features_for_game(
     if winner is None:
         # Skip games without a winner
         return 0
+    if isinstance(winner, bool) or not isinstance(winner, int) or not (0 <= winner <= num_players):
+        logger.warning(
+            "Skipping NNUE feature caching for game %s with invalid winner %r (num_players=%s)",
+            game_id,
+            winner,
+            num_players,
+        )
+        return 0
 
     # Get initial state and moves
     initial_state = db.get_initial_state(game_id)
@@ -722,10 +758,18 @@ def cache_nnue_features_for_game(
         # Apply the move using the static canonical GameEngine API (trace_mode=True
         # preserves explicit recorded bookkeeping and forced-elimination moves).
         try:
-            state = GameEngine.apply_move(state, move, trace_mode=True)
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RuntimeError):
-            # Stop if replay fails
-            break
+            state = GameEngine.apply_move(state, move, trace_mode=True, recorded_replay=True)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RuntimeError) as exc:
+            logger.warning(
+                "Aborting NNUE feature caching for game %s: replay failed at move %d: %s",
+                game_id,
+                move_num,
+                exc,
+            )
+            return 0
+
+    if not skip_if_cached and hasattr(db, "delete_nnue_features"):
+        db.delete_nnue_features(game_id)
 
     # Store all records in a batch
     if records:
