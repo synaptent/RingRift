@@ -63,6 +63,29 @@ async function loadFiveMarkers(page: Page, stacks: 1 | 2 = 2) {
   await loadPosition(page, state);
 }
 
+test('a load announcement leaves the first stack available at double text size', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loadFiveMarkers(page);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  const notice = page.getByRole('status').filter({ hasText: 'Loaded scenario: Five in a row' });
+  await expect(notice).toBeAttached();
+  const board = page.getByTestId('board-view');
+  const stack = board.locator('button[data-x="5"][data-y="1"]');
+  await expect(stack).toHaveAccessibleName(/Stack height 2/);
+  await board.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+  // A locator click would wait out the confirmation and miss the blocked tap.
+  const { x, y } = await stack.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.click(x, y);
+  await expect(board.locator('button[data-x="5"][data-y="3"]')).toHaveClass(/valid-move-cell/);
+  await expect(page.getByText('Scenario: Five in a row', { exact: true })).toBeVisible();
+});
+
 test('choosing a line brings the board back for automatic payment and a free choice after Undo', async ({
   page,
 }) => {

@@ -402,6 +402,18 @@ body:has(.room-reconnected) .choice-connection {
   visibility: visible;
 }
 
+/* On phones a load confirmation can cover a stack or its price. Keep the
+   status announcement, show the name by the tools and leave room for errors. */
+@media (width < 64rem) {
+  body .scenario-loaded {
+    max-height: 1px;
+    overflow: hidden;
+    padding-block: 0;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+}
+
 /* A local save can finish before or after review opens. Keep its announcement
    but don't cover the review title, Export notation or Back to result. */
 body:has(#review-title) .sandbox-save-success,

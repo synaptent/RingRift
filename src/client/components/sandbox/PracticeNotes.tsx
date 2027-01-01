@@ -5,12 +5,18 @@ import type { LoadedScenario } from '../../hooks/useSandboxScenarios';
 /** What a practice position is about, shown above the tools beside the board. */
 export function PracticeNotes({
   practice,
+  name,
   state,
 }: {
   practice: LoadedScenario | null;
+  name: string | undefined;
   state: { rulesOptions?: RulesOptions | undefined } | null;
 }) {
-  if (!practice?.rulesSnippet) return null;
+  if (!practice?.rulesSnippet) {
+    return name ? (
+      <p className="pb-3 text-soft [overflow-wrap:anywhere] lg:hidden">Scenario: {name}</p>
+    ) : null;
+  }
   return (
     <section className="grid gap-1.5 pb-3">
       <h2 className="text-xl">Scenario: {practice.name}</h2>
