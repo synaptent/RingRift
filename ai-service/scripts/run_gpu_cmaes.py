@@ -55,6 +55,7 @@ from app.ai.gpu_parallel_games import (
     evaluate_candidate_fitness_gpu,
 )
 from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS, GPU_TUNING_RANGE
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("run_gpu_cmaes")
@@ -412,7 +413,7 @@ def run_gpu_cmaes(
         history.append(checkpoint)
 
         checkpoint_path = os.path.join(output_dir, f"checkpoint_gen{gen + 1:03d}.json")
-        with open(checkpoint_path, "w") as f:
+        with atomic_write(checkpoint_path, "w", encoding="utf-8") as f:
             json.dump(checkpoint, f, indent=2)
 
         # Check for early stopping
@@ -436,7 +437,7 @@ def run_gpu_cmaes(
 
     # Save final results
     results_path = os.path.join(output_dir, "final_results.json")
-    with open(results_path, "w") as f:
+    with atomic_write(results_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     logger.info("=" * 60)

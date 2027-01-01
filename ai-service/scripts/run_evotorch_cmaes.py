@@ -62,6 +62,7 @@ except ImportError:
     sys.exit(1)
 
 from app.ai.gpu_selection import GPU_TUNABLE_WEIGHTS, GPU_TUNING_RANGE
+from app.utils.file_utils import atomic_write
 
 # Logging
 logging.basicConfig(
@@ -393,7 +394,7 @@ def run_evotorch_cmaes(
         history.append(checkpoint)
 
         checkpoint_path = os.path.join(output_dir, f"checkpoint_gen{gen + 1:03d}.json")
-        with open(checkpoint_path, "w") as f:
+        with atomic_write(checkpoint_path, "w", encoding="utf-8") as f:
             json.dump(checkpoint, f, indent=2)
 
     total_time = time.time() - start_time
@@ -414,7 +415,7 @@ def run_evotorch_cmaes(
 
     # Save final results
     results_path = os.path.join(output_dir, "final_results.json")
-    with open(results_path, "w") as f:
+    with atomic_write(results_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     logger.info("")
