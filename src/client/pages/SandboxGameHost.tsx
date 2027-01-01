@@ -51,6 +51,7 @@ import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
   describeJumps,
+  describePlacement,
   describeClaimCost,
   areasOnOffer,
   describePicked,
@@ -2401,8 +2402,7 @@ export const SandboxGameHost: React.FC = () => {
       choice: displayedChoice,
       linePaymentWaived,
       restoredLineMoves: lineMoves,
-      canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
-      canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
+      ...describePlacement(sandboxGameState, allValidMoves),
       ...describePicked(sandboxGameState, nameOf, {
         selected,
         validTargets,

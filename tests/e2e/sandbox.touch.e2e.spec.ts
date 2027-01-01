@@ -620,6 +620,13 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell(5, 2)).toHaveClass(/valid-move-cell/);
     await cell(5, 2).tap();
     await expect(cell(5, 2)).toHaveAccessibleName(/Stack height 2, cap 1, player 2/i);
+
+    // Player 1 can skip placement for recovery, but has no stack to move.
+    await expect(instruction).toHaveText('Player 1: place a ring');
+    await cell(5, 2).tap();
+    await expect(instruction).toHaveText('Press it again to add a ring');
+    await cell(5, 2).tap();
+    await expect(instruction).toHaveText('Player 1: move 3 or more spaces');
   });
 
   test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
