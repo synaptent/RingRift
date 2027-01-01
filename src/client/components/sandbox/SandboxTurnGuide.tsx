@@ -172,6 +172,7 @@ function useLocalGuide(
   useLayoutEffect(() => {
     if (!choosing) return;
     const layout = window.matchMedia(SIDE_BY_SIDE);
+    let resize: ResizeObserver | undefined;
     const restore = () => {
       if (
         layout.matches ||
@@ -199,7 +200,22 @@ function useLocalGuide(
           return;
         const { top, bottom, height } = menu.getBoundingClientRect();
         const room = window.innerHeight;
-        if (top < room && bottom > 0 && height <= room && (top < 0 || bottom > room)) {
+        if (top >= room || bottom <= 0) return;
+        if (height > room) {
+          // The labels can still span an extra row after both frames.
+          // Recheck the same offer once it fits, unless the reader moved.
+          if (typeof ResizeObserver === 'undefined') return;
+          const start = window.scrollY;
+          resize = new ResizeObserver((_, observer) => {
+            if (!menu.isConnected || window.scrollY !== start) {
+              observer.disconnect();
+            } else if (menu.getBoundingClientRect().height <= window.innerHeight) {
+              observer.disconnect();
+              restore();
+            }
+          });
+          resize.observe(menu);
+        } else if (top < 0 || bottom > room) {
           // Leave a little room on either side for late layout shifts.
           window.scrollBy({ top: (top + bottom - room) / 2, behavior: 'instant' });
         }
@@ -221,6 +237,7 @@ function useLocalGuide(
     // portrait layout and browser scroll anchoring finish before aligning.
     let frame: number | undefined;
     const rotate = () => {
+      resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (layout.matches) return;
       frame = requestAnimationFrame(() => {
@@ -230,6 +247,7 @@ function useLocalGuide(
     layout.addEventListener('change', rotate);
     return () => {
       layout.removeEventListener('change', rotate);
+      resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, [choosing, scoring]);
