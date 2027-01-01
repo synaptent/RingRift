@@ -655,13 +655,17 @@ class TestRunLoop:
                 reaper.running = False
             return (False, "other-node")
 
-        with patch("app.coordination.job_reaper.check_p2p_leader_status", mock_check):
-            with patch.object(reaper, "_reap_stuck_jobs") as mock_reap:
-                await reaper.run()
+        with (
+            patch("app.coordination.job_reaper.check_p2p_leader_status", mock_check),
+            patch("app.coordination.job_reaper.LEADER_RETRY_DELAY", 0),
+            patch.object(reaper, "_reap_stuck_jobs") as mock_reap,
+        ):
+            await reaper.run()
 
         # Reaping should not have been called since we're not the leader
         mock_reap.assert_not_called()
-        assert reaper.stats.not_leader_skips > 0
+        assert call_count == 3
+        assert reaper.stats.not_leader_skips == 3
 
 
 # =============================================================================
