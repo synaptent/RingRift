@@ -486,9 +486,15 @@ def combine_npz_files(
 
     # Session 17.24: Parallel NPZ loading for improved throughput
     # Load all files in parallel, then process sequentially for deduplication
-    all_arrays: dict[str, list[np.ndarray]] = {}
+    core_per_sample_keys = frozenset(
+        {"features", "globals", "values", "policy_indices", "policy_values"}
+    )
+    per_sample_arrays: dict[str, list[np.ndarray]] = {}
+    metadata_arrays: dict[str, np.ndarray] = {}
     samples_by_source: dict[str, int] = {}
     samples_excluded = 0
+    contributing_shards = 0
+    expected_total_samples = 0
     seen_game_ids: set[str] = set()
     joined = JoinedGames()
 
@@ -560,6 +566,44 @@ def combine_npz_files(
         game_ids = npz_data.game_ids
         n_samples = npz_data.n_samples
 
+        # Reject internally misaligned core arrays before slicing or merging
+        for core_key in core_per_sample_keys:
+            if core_key in arrays:
+                arr = arrays[core_key]
+                if arr.ndim < 1 or arr.shape[0] != n_samples:
+                    return CombineResult(
+                        success=False,
+                        error=(
+                            f"Misaligned core array '{core_key}' in {path.name}: "
+                            f"shape={arr.shape}, expected leading dimension {n_samples}"
+                        ),
+                        samples_by_source=samples_by_source,
+                        samples_excluded=samples_excluded,
+                        metadata={"sources_left_out": left_out},
+                    )
+        if quality_scores is not None and (quality_scores.ndim < 1 or quality_scores.shape[0] != n_samples):
+            return CombineResult(
+                success=False,
+                error=(
+                    f"Misaligned quality_score array in {path.name}: "
+                    f"shape={quality_scores.shape}, expected leading dimension {n_samples}"
+                ),
+                samples_by_source=samples_by_source,
+                samples_excluded=samples_excluded,
+                metadata={"sources_left_out": left_out},
+            )
+        if game_ids is not None and (game_ids.ndim < 1 or game_ids.shape[0] != n_samples):
+            return CombineResult(
+                success=False,
+                error=(
+                    f"Misaligned game_id array in {path.name}: "
+                    f"shape={game_ids.shape}, expected leading dimension {n_samples}"
+                ),
+                samples_by_source=samples_by_source,
+                samples_excluded=samples_excluded,
+                metadata={"sources_left_out": left_out},
+            )
+
         # Build mask for samples to include
         include_mask = joined.add(path.name, arrays, n_samples)
 
@@ -569,14 +613,16 @@ def combine_npz_files(
 
         # Deduplicate (must be sequential to track seen_game_ids)
         # A game has one row per sampled move: drop it only if an earlier file
-        # already supplied it, never against its own rows.
+        # already supplied it, never against its own rows or excluded rows.
         if game_ids is not None:
             row_ids = [str(gid) for gid in game_ids]
             include_mask &= np.array([gid not in seen_game_ids for gid in row_ids], dtype=bool)
-            seen_game_ids.update(row_ids)
+            seen_game_ids.update(
+                gid for gid, keep in zip(row_ids, include_mask, strict=True) if keep
+            )
 
         # Count exclusions
-        n_excluded = n_samples - np.sum(include_mask)
+        n_excluded = n_samples - int(np.sum(include_mask))
         samples_excluded += n_excluded
 
         # Apply freshness weighting via oversampling
@@ -593,49 +639,84 @@ def combine_npz_files(
         else:
             sampled_indices = include_indices
 
-        # Collect arrays from pre-loaded data
-        for key, arr in arrays.items():
-            if key not in all_arrays:
-                all_arrays[key] = []
-
-            if len(arr.shape) >= 1 and arr.shape[0] == n_samples:
-                # This is a per-sample array
-                all_arrays[key].append(arr[sampled_indices])
-            else:
-                # This is metadata (scalar or fixed array)
-                # Only keep from first file
-                if len(all_arrays[key]) == 0:
-                    all_arrays[key].append(arr)
-
         samples_by_source[path.name] = len(sampled_indices)
 
-    # Concatenate arrays
-    save_kwargs = {}
-    total_samples = 0
+        # Collect metadata from non-per-sample arrays (first file wins)
+        for key, arr in arrays.items():
+            if key in MARKS or key == "metadata":
+                continue
+            is_per_sample = arr.ndim >= 1 and arr.shape[0] == n_samples
+            if not is_per_sample:
+                metadata_arrays.setdefault(key, arr)
 
-    for key, arrays in all_arrays.items():
-        if len(arrays) == 0:
+        if len(sampled_indices) == 0:
             continue
 
-        # Check if this is per-sample data
-        first_arr = arrays[0]
-        if len(arrays) > 1 and len(first_arr.shape) >= 1:
+        contributing_shards += 1
+        expected_total_samples += len(sampled_indices)
+
+        # Collect per-sample slices from contributing shards
+        for key, arr in arrays.items():
+            if key in MARKS or key == "metadata":
+                continue
+            if arr.ndim >= 1 and arr.shape[0] == n_samples:
+                per_sample_arrays.setdefault(key, []).append(arr[sampled_indices])
+
+    if contributing_shards == 0 or expected_total_samples == 0:
+        return CombineResult(
+            success=False,
+            error="No samples survived filtering/deduplication",
+            samples_by_source=samples_by_source,
+            samples_excluded=samples_excluded,
+            metadata={"sources_left_out": left_out},
+        )
+
+    # Concatenate per-sample arrays while enforcing cross-shard alignment and shape compatibility
+    save_kwargs: dict[str, Any] = dict(metadata_arrays)
+    combined_per_sample_keys: set[str] = set()
+
+    for key, chunks in per_sample_arrays.items():
+        if len(chunks) != contributing_shards:
+            if key in core_per_sample_keys:
+                return CombineResult(
+                    success=False,
+                    error=(
+                        f"Required column '{key}' missing from some contributing shards "
+                        f"({len(chunks)}/{contributing_shards})"
+                    ),
+                    samples_by_source=samples_by_source,
+                    samples_excluded=samples_excluded,
+                    metadata={"sources_left_out": left_out},
+                )
+            logger.warning(
+                "Dropping optional per-sample column '%s' present in only %d/%d "
+                "contributing shards to prevent row misalignment",
+                key,
+                len(chunks),
+                contributing_shards,
+            )
+            continue
+
+        if len(chunks) > 1:
             try:
-                combined = np.concatenate(arrays, axis=0)
-                save_kwargs[key] = combined
-            except ValueError:
-                # Can't concatenate (different shapes), use first
-                save_kwargs[key] = first_arr
+                combined = np.concatenate(chunks, axis=0)
+            except ValueError as exc:
+                return CombineResult(
+                    success=False,
+                    error=f"Incompatible shapes while concatenating column '{key}': {exc}",
+                    samples_by_source=samples_by_source,
+                    samples_excluded=samples_excluded,
+                    metadata={"sources_left_out": left_out},
+                )
         else:
-            save_kwargs[key] = first_arr
+            combined = chunks[0]
 
-    # Derive total_samples consistently for both single-file and multi-file combinations
-    if "features" in save_kwargs and len(save_kwargs["features"].shape) >= 1:
-        total_samples = len(save_kwargs["features"])
-    elif "values" in save_kwargs and len(save_kwargs["values"].shape) >= 1:
-        total_samples = len(save_kwargs["values"])
+        save_kwargs[key] = combined
+        combined_per_sample_keys.add(key)
 
-    # Apply max_samples limit
+    total_samples = expected_total_samples
+
+    # Apply max_samples limit strictly to aligned per-sample columns
     if config.max_samples is not None and config.max_samples > 0 and total_samples > config.max_samples:
         rng = np.random.default_rng()
         keep_indices = rng.choice(
@@ -645,9 +726,8 @@ def combine_npz_files(
         )
         keep_indices.sort()
 
-        for key, arr in save_kwargs.items():
-            if isinstance(arr, np.ndarray) and len(arr.shape) >= 1 and arr.shape[0] == total_samples:
-                save_kwargs[key] = arr[keep_indices]
+        for key in combined_per_sample_keys:
+            save_kwargs[key] = save_kwargs[key][keep_indices]
 
         samples_excluded += total_samples - config.max_samples
         total_samples = config.max_samples
