@@ -269,3 +269,92 @@ def test_recover_from_external_drive_spares_healthy_local_and_recovers_corrupt_l
     assert asyncio.run(replicator_good.recover_from_external_drive()) is True
     assert _read_synced_game_ids(local_db) == {"recovered_game"}
     assert local_db.with_suffix(".db.bak").read_bytes() == b"corrupt-local-manifest"
+
+
+def test_replicate_then_add_local_wal_rows_recover_if_needed_leaves_local_alone(
+    tmp_path: Path,
+) -> None:
+    """Replicate a WAL DB, add local rows, restart: recover_if_needed must keep local DB."""
+    import os
+    import shutil
+
+    local_db = tmp_path / "data_manifest.db"
+    wal_path = Path(f"{local_db}-wal")
+
+    # Create a WAL-mode DB with enough uncheckpointed WAL rows that the standalone
+    # snapshot is much larger (>10%) than the raw .db file, and backdate both files
+    # so snapshot creation time ("now") would otherwise look >60s newer than local.
+    initial_wal_ids = [f"wal_game_{i:03d}" for i in range(250)]
+    _create_manifest_db(local_db, ["base_game"], wal_only_ids=initial_wal_ids)
+    old_db_mtime = time.time() - 3600.0
+    old_wal_mtime = time.time() - 1800.0
+    os.utime(local_db, (old_db_mtime, old_db_mtime))
+    os.utime(wal_path, (old_wal_mtime, old_wal_mtime))
+
+    host = ReplicaHost(name="replica-1", ssh_host="192.0.2.10", remote_path="/remote/data_manifest.db")
+    replicator = ManifestReplicator(local_manifest_path=local_db, replica_hosts=[host])
+    remote_replica = tmp_path / "remote_replica.db"
+
+    async def fake_replicate_subprocess(cmd: str, **_kwargs):
+        proc = AsyncMock()
+        proc.returncode = 0
+        if cmd.startswith("ssh ") and "mkdir -p" in cmd:
+            proc.communicate = AsyncMock(return_value=(b"", b""))
+            return proc
+        if cmd.startswith("rsync "):
+            tokens = cmd.strip().split()
+            src_token = tokens[-2]
+            # rsync -az preserves source mtime (just like shutil.copy2).
+            shutil.copy2(src_token, remote_replica)
+            proc.communicate = AsyncMock(return_value=(b"", b""))
+            return proc
+        if "sha256sum" in cmd:
+            digest = replicator._compute_checksum(remote_replica)
+            proc.communicate = AsyncMock(return_value=(f"{digest}\n".encode(), b""))
+            return proc
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    with patch("asyncio.create_subprocess_shell", side_effect=fake_replicate_subprocess):
+        assert asyncio.run(replicator._replicate_to_host(host)) is True
+
+    # The shipped snapshot must carry the newest pre-copy mtime (from -wal), not "now",
+    # and must be >10% larger than the raw .db file so the size rule is genuinely exercised.
+    assert abs(remote_replica.stat().st_mtime - old_wal_mtime) < 2.0
+    assert remote_replica.stat().st_size > local_db.stat().st_size * 1.1
+
+    # Add more rows locally (uncheckpointed in -wal, keeping the main .db at old_db_mtime).
+    conn = sqlite3.connect(str(local_db))
+    try:
+        conn.execute("PRAGMA wal_autocheckpoint = 0")
+        now = time.time()
+        for gid in ("local_new_1", "local_new_2", "local_new_3"):
+            conn.execute("INSERT INTO synced_games VALUES (?, 'hex8_2p', ?)", (gid, now))
+        conn.commit()
+        raw_db = local_db.read_bytes()
+        raw_wal = wal_path.read_bytes()
+    finally:
+        conn.close()
+    local_db.write_bytes(raw_db)
+    wal_path.write_bytes(raw_wal)
+    os.utime(local_db, (old_db_mtime, old_db_mtime))
+
+    # Simulate restart with a fresh ManifestReplicator checking the replica.
+    restarted = ManifestReplicator(local_manifest_path=local_db, replica_hosts=[host])
+    remote_stat = remote_replica.stat()
+    remote_info = (
+        restarted._compute_checksum(remote_replica),
+        float(int(remote_stat.st_mtime)),
+        remote_stat.st_size,
+    )
+
+    recover_mock = AsyncMock(return_value=True)
+    with (
+        patch.object(restarted, "_get_remote_manifest_info", new=AsyncMock(return_value=remote_info)),
+        patch.object(restarted, "_recover_from_host", new=recover_mock),
+    ):
+        assert asyncio.run(restarted.recover_if_needed()) is False
+
+    recover_mock.assert_not_awaited()
+    assert {"base_game", "wal_game_000", "local_new_1", "local_new_2", "local_new_3"}.issubset(
+        _read_synced_game_ids(local_db)
+    )

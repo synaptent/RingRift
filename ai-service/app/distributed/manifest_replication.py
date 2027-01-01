@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import shutil
@@ -93,6 +94,19 @@ def _remove_sqlite_sidecars(path: Path) -> None:
     for suffix in SQLITE_SIDECAR_SUFFIXES:
         with suppress(OSError):
             Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+def _effective_sqlite_mtime(db_path: Path) -> float:
+    """Return the newest mtime across *db_path* and a non-empty ``-wal`` sidecar."""
+    mtime = db_path.stat().st_mtime
+    wal_path = Path(f"{db_path}-wal")
+    try:
+        wal_stat = wal_path.stat()
+    except OSError:
+        wal_stat = None
+    if wal_stat is not None and wal_stat.st_size > 0:
+        mtime = max(mtime, wal_stat.st_mtime)
+    return mtime
 
 
 def _snapshot_sqlite_to(source: Path, destination: Path) -> None:
@@ -178,12 +192,41 @@ class ManifestReplicator:
         _remove_sqlite_sidecars(self.local_path)
 
     def _get_local_manifest_info(self) -> tuple[str, float, int]:
-        """Get local manifest checksum, mtime, and size."""
+        """Get local manifest checksum, effective mtime, and logical byte size.
+
+        Includes committed rows in a non-empty ``-wal`` sidecar so mtime and
+        size compare like with like against standalone replicated snapshots.
+        """
         if not self.local_path.exists():
             return "", 0.0, 0
         stat = self.local_path.stat()
-        checksum = self._compute_checksum(self.local_path)
-        return checksum, stat.st_mtime, stat.st_size
+        mtime = stat.st_mtime
+        size = stat.st_size
+        wal_path = Path(f"{self.local_path}-wal")
+        try:
+            wal_stat = wal_path.stat()
+        except OSError:
+            wal_stat = None
+
+        if wal_stat is not None and wal_stat.st_size > 0:
+            mtime = max(mtime, wal_stat.st_mtime)
+            hasher = hashlib.sha256()
+            hasher.update(self._compute_checksum(self.local_path).encode("ascii"))
+            hasher.update(b":wal:")
+            hasher.update(self._compute_checksum(wal_path).encode("ascii"))
+            checksum = hasher.hexdigest()
+            if stat.st_size > 0:
+                try:
+                    with closing(open_readonly_sqlite(self.local_path)) as conn:
+                        page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+                        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+                        size = max(size, int(page_count) * int(page_size))
+                except (sqlite3.Error, OSError):
+                    pass
+        else:
+            checksum = self._compute_checksum(self.local_path)
+
+        return checksum, mtime, size
 
     def _build_ssh_args(self, host: ReplicaHost) -> str:
         """Build SSH arguments string.
@@ -265,7 +308,9 @@ class ManifestReplicator:
                 prefix=".manifest-replicate-",
             ) as tmp_dir:
                 staged_snapshot = Path(tmp_dir) / self.local_path.name
+                source_mtime = _effective_sqlite_mtime(self.local_path)
                 _snapshot_sqlite_to(self.local_path, staged_snapshot)
+                os.utime(staged_snapshot, (source_mtime, source_mtime))
                 rsync_cmd = (
                     f'rsync -az --timeout={self.ssh_timeout} {bwlimit_arg} '
                     f'-e "{ssh_opts}" {staged_snapshot} {host.ssh_user}@{host.ssh_host}:{host.remote_path}'
@@ -637,6 +682,9 @@ class ManifestReplicator:
                     cursor = conn.cursor()
                     cursor.execute("SELECT COUNT(*) FROM synced_games")
                     local_game_count = cursor.fetchone()[0]
+                    page_count = cursor.execute("PRAGMA page_count").fetchone()[0]
+                    page_size = cursor.execute("PRAGMA page_size").fetchone()[0]
+                    local_size = max(local_size, int(page_count) * int(page_size))
             except (sqlite3.DatabaseError, OSError):
                 local_game_count = 0
 
