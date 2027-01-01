@@ -26,6 +26,8 @@ import os
 from pathlib import Path
 from typing import Any, TypeVar
 
+from app.utils.file_utils import atomic_write
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -106,8 +108,15 @@ def load_yaml(
     try:
         with open(path, encoding=encoding) as f:
             data = yaml.safe_load(f)
-            # Handle empty files
-            return data if data is not None else {}
+        if data is None:
+            return {}
+        if not isinstance(data, dict):
+            raise YAMLLoadError(
+                f"Expected YAML mapping in {path}, got {type(data).__name__}"
+            )
+        return data
+    except YAMLLoadError:
+        raise
     except yaml.YAMLError as e:
         raise YAMLLoadError(f"Failed to parse YAML file {path}: {e}") from e
     except Exception as e:
@@ -215,9 +224,8 @@ def dump_yaml(
     _ensure_yaml_available()
 
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(path, "w", encoding=encoding) as f:
+    with atomic_write(path, encoding=encoding) as f:
         yaml.safe_dump(
             data,
             f,

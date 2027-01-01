@@ -27,9 +27,11 @@ import argparse
 import json
 import os
 import random
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from app.db import GameReplayDB
@@ -37,6 +39,7 @@ from app.rules.history_validation import (
     validate_canonical_config_for_game,
     validate_canonical_history_for_game,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite, sqlite_cantopen_error
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,11 +55,19 @@ def _canonical_db_paths() -> list[Path]:
     return sorted(p for p in games_dir.glob("canonical_*.db") if p.is_file())
 
 
+def _reject_empty_db_with_wal(db_path: Path) -> None:
+    """Refuse to open a 0-byte database beside a non-empty -wal, which SQLite would delete."""
+    if db_path.exists() and db_path.stat().st_size == 0:
+        wal = Path(f"{db_path}-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise sqlite_cantopen_error(f"{db_path} is empty beside a non-empty -wal file")
+
+
 def _infer_board_type(db_path: Path) -> str | None:
     try:
-        with GameReplayDB(str(db_path))._get_conn() as conn:  # type: ignore[attr-defined]
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
             row = conn.execute("SELECT board_type FROM games LIMIT 1").fetchone()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, sqlite3.Error):
         return None
 
     if not row:
@@ -85,33 +96,34 @@ def run_history_validator() -> bool:
     all_ok = True
     for db_path in db_paths:
         _log(f"History validator: {db_path}")
-        db = GameReplayDB(str(db_path))
-        with db._get_conn() as conn:  # type: ignore[attr-defined]
-            rows = conn.execute("SELECT game_id FROM games").fetchall()
-            game_ids = [row["game_id"] for row in rows]
+        _reject_empty_db_with_wal(db_path)
+        with GameReplayDB(str(db_path)) as db:
+            with db._get_conn() as conn:  # type: ignore[attr-defined]
+                rows = conn.execute("SELECT game_id FROM games").fetchall()
+                game_ids = [row["game_id"] for row in rows]
 
-        for gid in game_ids:
-            cfg_report = validate_canonical_config_for_game(db, gid)
-            if not cfg_report.is_canonical:
-                _log(f"  NON-CANONICAL config for game {gid}:")
-                for issue in cfg_report.issues[:5]:
-                    _log(
-                        "    "
-                        f"reason={issue.reason} observed={issue.observed} expected={issue.expected}"
-                    )
-                all_ok = False
-                break
+            for gid in game_ids:
+                cfg_report = validate_canonical_config_for_game(db, gid)
+                if not cfg_report.is_canonical:
+                    _log(f"  NON-CANONICAL config for game {gid}:")
+                    for issue in cfg_report.issues[:5]:
+                        _log(
+                            "    "
+                            f"reason={issue.reason} observed={issue.observed} expected={issue.expected}"
+                        )
+                    all_ok = False
+                    break
 
-            report = validate_canonical_history_for_game(db, gid)
-            if not report.is_canonical:
-                _log(f"  NON-CANONICAL game {gid}:")
-                for issue in report.issues[:5]:
-                    _log(
-                        f"    move={issue.move_number} phase={issue.phase} "
-                        f"type={issue.move_type} reason={issue.reason}"
-                    )
-                all_ok = False
-                break
+                report = validate_canonical_history_for_game(db, gid)
+                if not report.is_canonical:
+                    _log(f"  NON-CANONICAL game {gid}:")
+                    for issue in report.issues[:5]:
+                        _log(
+                            f"    move={issue.move_number} phase={issue.phase} "
+                            f"type={issue.move_type} reason={issue.reason}"
+                        )
+                    all_ok = False
+                    break
         if not all_ok:
             break
 
@@ -127,6 +139,7 @@ def run_parity_sample(max_games_per_db: int) -> bool:
 
     for db_path in db_paths:
         _log(f"Parity sample: {db_path}")
+        _reject_empty_db_with_wal(db_path)
         with GameReplayDB(str(db_path)) as db:
             # Sample from the same population as the checker, before shuffling.
             game_ids = db.query_replay_ids()

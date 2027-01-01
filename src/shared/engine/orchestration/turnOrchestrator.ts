@@ -1553,17 +1553,17 @@ export function processTurn(
   const turnIsOver = finalState.gameStatus !== 'active' || startsNextTurn(finalState, move);
   if (usesMultiplierScoring(state)) {
     finalState = withTurnPoints(state, move, finalState, turnIsOver);
-    const winner = pointsWinner(finalState);
-    // Territory wins during the turn. Points win at its end, before the tie-break
-    // of a stuck board.
-    if (winner !== undefined && checkScoreThreshold(finalState) === null) {
-      finalState = { ...finalState, gameStatus: 'completed', winner, currentPhase: 'game_over' };
-      finalVictory = describeVictory(finalState, {
-        isGameOver: true,
-        winner,
-        reason: 'ring_elimination',
-        handCountsAsEliminated: false,
-      });
+    // Recheck territory precedence only on a turn that reaches the points target.
+    const scored =
+      turnIsOver && pointsWinner(finalState) !== undefined ? checkScoreThreshold(finalState) : null;
+    if (scored?.reason === 'ring_elimination' && scored.winner !== undefined) {
+      finalState = {
+        ...finalState,
+        gameStatus: 'completed',
+        winner: scored.winner,
+        currentPhase: 'game_over',
+      };
+      finalVictory = describeVictory(finalState, scored);
       finalPendingDecision = undefined;
       finalFsmDecisionSurface = undefined;
     }

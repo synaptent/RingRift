@@ -214,10 +214,13 @@ def _play(monkeypatch, *, players, incremental, network, live, processes=1, turn
     return chosen, reused
 
 
-@pytest.mark.parametrize("processes", [1, 2])
-@pytest.mark.parametrize("players", [2, 3, 4])
-@pytest.mark.parametrize("incremental", [False, True])
-def test_moves_and_visits_are_the_same(monkeypatch, players, incremental, processes) -> None:
+def _assert_moves_and_visits_are_the_same(
+    monkeypatch,
+    *,
+    players: int,
+    incremental: bool,
+    processes: int,
+) -> None:
     """``processes``: the game's requests reach either of two players for the same seat."""
     game = {"players": players, "incremental": incremental, "processes": processes}
     training, reused = _play(monkeypatch, network=_Network(), live=False, **game)
@@ -227,6 +230,22 @@ def test_moves_and_visits_are_the_same(monkeypatch, players, incremental, proces
     assert live == training
     assert incremental or reused > 20  # the other mode hardly ever can in a real game: see the next test
     assert cleaner.done > 300
+
+
+@pytest.mark.parametrize("players", [2, 3, 4])
+@pytest.mark.parametrize("incremental", [False, True])
+def test_moves_and_visits_are_the_same(monkeypatch, players, incremental) -> None:
+    """Single-process searches stay identical when the live service frees finished trees.
+
+    The two-process matrix lives in ``test_finished_trees_two_processes.py`` so each
+    file stays well below the per-file CI timeout.
+    """
+    _assert_moves_and_visits_are_the_same(
+        monkeypatch,
+        players=players,
+        incremental=incremental,
+        processes=1,
+    )
 
 
 @pytest.mark.parametrize("incremental", [False, True])

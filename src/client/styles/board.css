@@ -112,9 +112,13 @@
   --fill: 0%;
 }
 
-/* Stacks a player may pay a cap from. */
+/* The stack can lift, but its frame must stay visible against the wood. */
 .decision-pulse-elimination::before {
   --fill: 70%;
+  inset: max(1px, 5%);
+  border-width: 2px;
+  box-shadow: 0 0 0 1px var(--color-on-wood);
+  animation: none;
 }
 
 .decision-elimination-stack-pulse {

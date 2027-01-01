@@ -32,11 +32,12 @@ import re
 import sqlite3
 import threading
 from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 from app.utils.file_utils import atomic_write
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Import centralized timeout constants (December 2025)
 try:
@@ -691,19 +692,24 @@ class ThreadLocalConnectionPool:
         if getattr(self._local, "conn", None) is None:
             if str(self._db_path) != ":memory:":
                 self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._local.conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=self._timeout,
             )
-            if self._row_factory:
-                self._local.conn.row_factory = sqlite3.Row
+            try:
+                if self._row_factory:
+                    conn.row_factory = sqlite3.Row
 
-            # Apply PRAGMAs consistently
-            apply_pragmas(
-                self._local.conn,
-                profile=self._profile,
-                custom_pragmas=self._custom_pragmas,
-            )
+                # Apply PRAGMAs consistently
+                apply_pragmas(
+                    conn,
+                    profile=self._profile,
+                    custom_pragmas=self._custom_pragmas,
+                )
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
 
         return self._local.conn
 
@@ -1058,12 +1064,12 @@ def load_state_safely(
         return dict(default) if default is not None else {}
 
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             loaded = json.load(f)
         if not isinstance(loaded, dict):
             return dict(default) if default is not None else {}
         return loaded
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return dict(default) if default is not None else {}
 
 
@@ -1308,19 +1314,22 @@ class DatabaseRegistry:
         Returns:
             Schema version (0 if not set)
         """
-        cache_key = str(self.get_path(identifier, create_dirs=False))
+        path = self.get_path(identifier, create_dirs=False)
+        cache_key = str(path)
         if cache_key in self._schema_versions:
             return self._schema_versions[cache_key]
+        if not path.exists():
+            return 0
 
         try:
-            with self.connection(identifier, new_connection=True) as conn:
+            with closing(open_readonly_sqlite(path)) as conn:
                 result = conn.execute(
                     "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1"
                 ).fetchone()
                 version = result[0] if result else 0
                 self._schema_versions[cache_key] = version
                 return version
-        except sqlite3.OperationalError:
+        except (sqlite3.Error, OSError):
             return 0
 
     def set_schema_version(

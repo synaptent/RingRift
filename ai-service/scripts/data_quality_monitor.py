@@ -35,6 +35,7 @@ import json
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -46,6 +47,7 @@ SCRIPT_DIR = Path(__file__).parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.alerts import (
     AlertSeverity,
     AlertType,
@@ -253,105 +255,104 @@ class DatabaseAnalyzer:
         )
 
         try:
-            conn = sqlite3.connect(db_path)
-            conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
 
-            # Check if games table exists
-            cursor.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-            )
-            if not cursor.fetchone():
-                result.error = "No games table found"
-                return result
-
-            # Get column info
-            cursor.execute("PRAGMA table_info(games)")
-            columns = {row['name'] for row in cursor.fetchall()}
-
-            has_winner = 'winner' in columns
-            has_total_moves = 'total_moves' in columns
-            has_board_type = 'board_type' in columns
-
-            # Total games
-            cursor.execute("SELECT COUNT(*) as cnt FROM games")
-            total = cursor.fetchone()['cnt']
-            result.total_games = total
-
-            if total == 0:
-                result.quality_score = 0
-                result.alerts.append(QualityAlert(
-                    alert_type=AlertType.NO_GAMES,
-                    severity=AlertSeverity.WARNING,
-                    message="Database has no games",
-                ))
-                return result
-
-            # Get board types
-            if has_board_type:
+                # Check if games table exists
                 cursor.execute(
-                    "SELECT DISTINCT board_type FROM games WHERE board_type IS NOT NULL"
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
                 )
-                board_types = [row['board_type'] for row in cursor.fetchall()]
-            else:
-                board_types = ['unknown']
+                if not cursor.fetchone():
+                    result.error = "No games table found"
+                    return result
 
-            # Analyze each board type
-            for board_type in board_types:
-                bt_stats = self._analyze_board_type(
-                    cursor, board_type, has_board_type, has_winner, has_total_moves
-                )
-                result.board_types[board_type] = bt_stats
+                # Get column info
+                cursor.execute("PRAGMA table_info(games)")
+                columns = {row['name'] for row in cursor.fetchall()}
 
-                # Check for high draw rate
-                if bt_stats.draw_rate > self.config.DRAW_RATE_THRESHOLD:
+                has_winner = 'winner' in columns
+                has_total_moves = 'total_moves' in columns
+                has_board_type = 'board_type' in columns
+
+                # Total games
+                cursor.execute("SELECT COUNT(*) as cnt FROM games")
+                total = cursor.fetchone()['cnt']
+                result.total_games = total
+
+                if total == 0:
+                    result.quality_score = 0
                     result.alerts.append(QualityAlert(
-                        alert_type=AlertType.HIGH_DRAW_RATE,
+                        alert_type=AlertType.NO_GAMES,
                         severity=AlertSeverity.WARNING,
-                        message=f"High draw rate {bt_stats.draw_rate:.1%} for {board_type}",
-                        board_type=board_type,
-                        value=bt_stats.draw_rate,
+                        message="Database has no games",
                     ))
-                    result.quality_score -= 20
+                    return result
 
-            # Check for move limit hits (timeout contamination)
-            if has_total_moves and has_winner:
-                for limit in self.config.MOVE_LIMIT_VALUES:
-                    at_limit = self._count_games_at_limit(cursor, limit)
-                    if at_limit > 0:
+                # Get board types
+                if has_board_type:
+                    cursor.execute(
+                        "SELECT DISTINCT board_type FROM games WHERE board_type IS NOT NULL"
+                    )
+                    board_types = [row['board_type'] for row in cursor.fetchall()]
+                else:
+                    board_types = ['unknown']
+
+                # Analyze each board type
+                for board_type in board_types:
+                    bt_stats = self._analyze_board_type(
+                        cursor, board_type, has_board_type, has_winner, has_total_moves
+                    )
+                    result.board_types[board_type] = bt_stats
+
+                    # Check for high draw rate
+                    if bt_stats.draw_rate > self.config.DRAW_RATE_THRESHOLD:
                         result.alerts.append(QualityAlert(
-                            alert_type=AlertType.GAMES_AT_MOVE_LIMIT,
-                            severity=AlertSeverity.CRITICAL,
-                            message=f"{at_limit} games hit {limit} move limit (timeout contamination)",
-                            count=at_limit,
-                            value=float(limit),
+                            alert_type=AlertType.HIGH_DRAW_RATE,
+                            severity=AlertSeverity.WARNING,
+                            message=f"High draw rate {bt_stats.draw_rate:.1%} for {board_type}",
+                            board_type=board_type,
+                            value=bt_stats.draw_rate,
                         ))
-                        result.quality_score -= min(50, at_limit // 100)
+                        result.quality_score -= 20
 
+                # Check for move limit hits (timeout contamination)
+                if has_total_moves and has_winner:
+                    for limit in self.config.MOVE_LIMIT_VALUES:
+                        at_limit = self._count_games_at_limit(cursor, limit)
+                        if at_limit > 0:
+                            result.alerts.append(QualityAlert(
+                                alert_type=AlertType.GAMES_AT_MOVE_LIMIT,
+                                severity=AlertSeverity.CRITICAL,
+                                message=f"{at_limit} games hit {limit} move limit (timeout contamination)",
+                                count=at_limit,
+                                value=float(limit),
+                            ))
+                            result.quality_score -= min(50, at_limit // 100)
+
+                        if self.prometheus:
+                            self.prometheus.games_at_limit.labels(
+                                db_name=result.db_name,
+                                limit=str(limit),
+                            ).set(at_limit)
+
+                    # Check for high move games
+                    high_moves = self._count_high_moves_games(cursor)
                     if self.prometheus:
-                        self.prometheus.games_at_limit.labels(
+                        self.prometheus.games_high_moves.labels(
                             db_name=result.db_name,
-                            limit=str(limit),
-                        ).set(at_limit)
+                            threshold=str(self.config.HIGH_MOVES_THRESHOLD),
+                        ).set(high_moves)
 
-                # Check for high move games
-                high_moves = self._count_high_moves_games(cursor)
-                if self.prometheus:
-                    self.prometheus.games_high_moves.labels(
-                        db_name=result.db_name,
-                        threshold=str(self.config.HIGH_MOVES_THRESHOLD),
-                    ).set(high_moves)
+                # Overall draw rate
+                if has_winner:
+                    cursor.execute("SELECT COUNT(*) as cnt FROM games WHERE winner IS NULL")
+                    total_draws = cursor.fetchone()['cnt']
+                    result.overall_draw_rate = total_draws / total if total > 0 else 0
+                else:
+                    result.overall_draw_rate = 0
 
-            # Overall draw rate
-            if has_winner:
-                cursor.execute("SELECT COUNT(*) as cnt FROM games WHERE winner IS NULL")
-                total_draws = cursor.fetchone()['cnt']
-                result.overall_draw_rate = total_draws / total if total > 0 else 0
-            else:
-                result.overall_draw_rate = 0
-
-            result.quality_score = max(0, result.quality_score)
-            conn.close()
+                result.quality_score = max(0, result.quality_score)
 
             # Export to Prometheus
             if self.prometheus:

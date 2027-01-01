@@ -143,12 +143,16 @@ def test_two_player_cut_off_game_is_left_out_of_an_export(tmp_path) -> None:
     np.testing.assert_allclose(values, np.tile([-1.0, 1.0, 0.0, 0.0], (len(values), 1)))
 
 
-def test_move_index_limit_shortens_samples_but_not_the_label(tmp_path, finished_4p) -> None:
+@pytest.mark.parametrize(("option", "limit"), [("--max-move-index", "15"), ("--max-samples", "16")])
+def test_export_limit_shortens_samples_but_not_the_label(tmp_path, finished_4p, option, limit) -> None:
     initial, moves, final = finished_4p
     values, move_numbers = _export_sequential(
-        tmp_path, initial, moves, final, final.winner, 4, "--max-move-index", "15"
+        tmp_path, initial, moves, final, final.winner, 4, option, limit
     )
-    assert move_numbers.max() <= 15
+    if option == "--max-samples":
+        assert len(move_numbers) == 16
+    else:
+        assert move_numbers.max() <= 15
     np.testing.assert_allclose(
         values, np.tile(compute_multi_player_values(final, num_players=4), (len(values), 1)), atol=1e-6
     )
@@ -403,7 +407,7 @@ def test_recompute_only_the_damaged_cached_vector(finished_4p, tmp_path, monkeyp
         db.store_move_heuristics("game", 0, valid)
         db.store_move_heuristics("game", 1, np.full(width, np.nan, dtype=np.float32))
 
-    monkeypatch.setattr(f"scripts.export_replay_dataset.{extractor}", lambda *args, **kwargs: recomputed)
+    monkeypatch.setattr(f"app.training.replay_export.{extractor}", lambda *args, **kwargs: recomputed)
     export_main([
         "--db", str(db_path), "--board-type", "hex8", "--num-players", "4",
         "--output", str(out), "--encoder-version", "v2", "--board-aware-encoding",

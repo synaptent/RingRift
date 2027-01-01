@@ -72,6 +72,19 @@ describe('file-only scenario export', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Best of two', 'best_of_2'],
+    ['Player 2', undefined],
+  ])('remembers whether the computer was the practice opponent (%s)', async (name, practice) => {
+    const against = createTestGameState({ currentPlayer: 1 });
+    against.players[1] = { ...against.players[1], type: 'ai', username: name };
+    const saved = saveCurrentGameState(against, { name: 'Lesson' });
+    expect(saved.practice).toBe(practice);
+    const file = { text: async () => JSON.stringify(saved) } as File;
+    const loaded = await importScenarioFromFile(file);
+    expect(loaded.practice).toBe(practice);
+  });
+
   it('keeps every saved position when the list is full', () => {
     for (let i = 0; i < MAX_CUSTOM_SCENARIOS; i++)
       saveCurrentGameState(game, { name: `Saved ${i}` });

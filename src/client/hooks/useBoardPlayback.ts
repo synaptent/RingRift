@@ -66,9 +66,6 @@ export interface BoardPlayback {
   whenShown: (moves: number) => Promise<void>;
 }
 
-/** Pressing one of these spaces plays a move or answers a question. */
-const ACTS = '.valid-move-cell, [data-decision-highlight]';
-
 const BOARD = '[data-testid="board-view"]';
 const CONTROLS =
   'button, a[href], summary, label, input, select, textarea, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="slider"]';
@@ -204,21 +201,33 @@ export function useBoardPlayback(
   // where that stack can go: it never plays a move.
   const skipped = useRef(false);
   useEffect(() => {
-    const onDown = () => {
+    const onDown = (event: Event) => {
+      if (event instanceof KeyboardEvent && (event.repeat || isModifier(event.key))) return;
       skipped.current = false;
     };
-    const onClick = (event: Event) => {
-      if (!skipped.current) return;
-      skipped.current = false;
-      if (!(event.target instanceof Element) || !event.target.closest(ACTS)) return;
-      event.preventDefault();
+    // The pointer goes down on the old position. By touchstart the new board may
+    // already be visible, and starting its hold timer can place a ring without a click.
+    const onGesture = (event: Event) => {
+      if (!skipped.current || !(event.target instanceof Element) || !event.target.closest(BOARD)) {
+        return;
+      }
+      if (event.type === 'click') {
+        // A second click may still be followed by dblclick on this same press.
+        skipped.current = event instanceof MouseEvent && event.detail === 2;
+        // The player can hide the move marks. Only a plain stack pickup is safe.
+        if (event.target.closest('[data-stack-pickup]')) return;
+      }
+      if (event.type !== 'touchstart') event.preventDefault();
       event.stopPropagation();
     };
+    const gestures = ['touchstart', 'contextmenu', 'click', 'dblclick'];
     window.addEventListener('pointerdown', onDown, true);
-    window.addEventListener('click', onClick, true);
+    window.addEventListener('keydown', onDown, true);
+    for (const type of gestures) window.addEventListener(type, onGesture, true);
     return () => {
       window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('click', onClick, true);
+      window.removeEventListener('keydown', onDown, true);
+      for (const type of gestures) window.removeEventListener(type, onGesture, true);
     };
   }, []);
 
@@ -240,6 +249,8 @@ export function useBoardPlayback(
             event.stopPropagation();
           }
         } else {
+          // Do not start a drag on the position that is about to disappear.
+          event.stopPropagation();
           skipped.current = true;
         }
         skip();

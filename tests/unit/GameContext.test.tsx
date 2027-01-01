@@ -136,6 +136,14 @@ function createMockGameState(overrides: Partial<GameState> = {}): GameState {
 }
 
 describe('GameContext', () => {
+  function lineOption(moveId = 'line-1') {
+    return {
+      lineId: 'row',
+      moveId,
+      markerPositions: [0, 1, 2, 3].map((x) => ({ x, y: 0 })),
+    };
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     capturedHandlers = null;
@@ -830,7 +838,7 @@ describe('GameContext', () => {
         type: 'line_order',
         playerNumber: 1,
         prompt: 'Choose a line',
-        options: [],
+        options: [lineOption()],
         timeoutMs: 5000,
       };
       const player = { id: 'other', username: 'Opponent' };
@@ -1919,7 +1927,7 @@ describe('GameContext', () => {
       type: 'line_order',
       playerNumber: 1,
       prompt: 'Choose line',
-      options: [],
+      options: [lineOption()],
       timeoutMs: 5000,
     };
     const selected = { moveId: 'line-1' };
@@ -2044,7 +2052,14 @@ describe('GameContext', () => {
           id: 'next',
           type: 'region_order',
           prompt: 'Choose a region',
-          options: [],
+          options: [
+            {
+              regionId: 'one',
+              size: 1,
+              representativePosition: { x: 1, y: 1 },
+              moveId: 'region-1',
+            },
+          ],
         };
         act(() => {
           capturedHandlers?.onDecisionPhaseTimeoutWarning?.({
@@ -2547,7 +2562,7 @@ describe('GameContext', () => {
         type: 'line_order',
         gameId: 'game-123',
         prompt: 'Choose line formation order',
-        options: [],
+        options: [lineOption()],
       } as PlayerChoice;
 
       act(() => {
@@ -2708,7 +2723,7 @@ describe('GameContext', () => {
         type: 'line_order',
         gameId: 'game-123',
         prompt: 'Choose line',
-        options: [],
+        options: [lineOption('move-1')],
       } as PlayerChoice;
 
       act(() => {
@@ -2742,7 +2757,7 @@ describe('GameContext', () => {
         type: 'line_order',
         gameId: 'game-123',
         prompt: 'Choose line',
-        options: [],
+        options: [lineOption()],
       } as PlayerChoice;
 
       act(() => {

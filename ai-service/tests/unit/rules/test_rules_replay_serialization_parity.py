@@ -9,7 +9,7 @@ Covers:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -48,6 +48,7 @@ from app.rules.serialization import (
     deserialize_board_state,
     deserialize_game_state,
     deserialize_move,
+    serialize_game_state,
 )
 
 
@@ -56,7 +57,7 @@ def _make_hex8_state(
     phase: GamePhase = GamePhase.RING_PLACEMENT,
     rings_in_hand: int = 5,
 ) -> GameState:
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     board = BoardState(
         type=BoardType.HEX8,
         size=9,
@@ -128,6 +129,59 @@ def test_deserialize_board_state_uses_canonical_size_defaults():
     assert deserialize_board_state({"type": "square8"}).size == 8
 
 
+def _second_player_opening():
+    valid_p1_move = {"type": "place_ring", "player": 1, "to": {"x": 0, "y": 0}}
+    return {
+        "board": {"type": "square8"},
+        "currentPlayer": 2,
+        "currentPhase": "ring_placement",
+        "gameStatus": "active",
+        "moveHistory": [valid_p1_move],
+    }
+
+
+def test_editing_a_saved_branch_does_not_change_the_original_swap_choice():
+    state = deserialize_game_state({**_second_player_opening(), "rulesOptions": {"swapRuleEnabled": True}})
+
+    def offers_swap(position: GameState) -> bool:
+        return any(move.type == MoveType.SWAP_SIDES for move in GameEngine.get_valid_moves(position, 2))
+
+    assert offers_swap(state)
+    first = serialize_game_state(state)
+    second = serialize_game_state(state)
+    options = first["rulesOptions"]
+    assert isinstance(options, dict)
+    options["swapRuleEnabled"] = False
+    assert not offers_swap(deserialize_game_state(first))
+    assert offers_swap(state)
+    assert offers_swap(deserialize_game_state(second))
+
+
+def test_saved_rules_are_independent_of_later_changes_to_the_game():
+    state = deserialize_game_state({
+        "board": {"type": "square8"},
+        "rulesOptions": {"leaveRing": "either", "scoring": "multiplier", "pointsTarget": 72},
+    })
+    saved = serialize_game_state(state)
+    assert state.rules_options is not None
+    state.rules_options.pop("leaveRing")
+    assert saved["rulesOptions"] == {"leaveRing": "either", "scoring": "multiplier", "pointsTarget": 72}
+
+
+def test_nested_options_survive_without_sharing_mutable_values():
+    # Preserve unknown JSON fields in older or extended records.
+    labels = ["original"]
+    state = deserialize_game_state({"rulesOptions": {"extension": {"labels": labels}}})
+    saved = serialize_game_state(state)
+    labels.append("source")
+    assert state.rules_options == {"extension": {"labels": ["original"]}}
+    assert state.rules_options is not None
+    extension = state.rules_options["extension"]
+    assert isinstance(extension, dict)
+    extension["labels"].append("game")
+    assert saved["rulesOptions"] == {"extension": {"labels": ["original"]}}
+
+
 def test_deserialize_game_state_rejects_damaged_fields_and_avoids_aliasing():
     """Valid optional nulls work & mutable fields are copied; damaged fields must raise ValueError."""
     rules_opts = {"swapRuleEnabled": True}
@@ -175,14 +229,7 @@ def test_deserialize_game_state_rejects_damaged_fields_and_avoids_aliasing():
 
 def test_deserialize_game_state_swap_rule_and_move_history_behavioral_controls():
     """Saved-state load enforces boolean swapRuleEnabled and moveHistory type while keeping legacy vectors."""
-    valid_p1_move = {"type": "place_ring", "player": 1, "to": {"x": 0, "y": 0}}
-    base = {
-        "board": {"type": "square8"},
-        "currentPlayer": 2,
-        "currentPhase": "ring_placement",
-        "gameStatus": "active",
-        "moveHistory": [valid_p1_move],
-    }
+    base = _second_player_opening()
 
     # Positive controls: valid boolean True/False and absent swapRuleEnabled behave accurately in GameEngine
     s_true = deserialize_game_state({**base, "rulesOptions": {"swapRuleEnabled": True}})
@@ -284,7 +331,7 @@ def test_placement_py_rejects_2d_keyed_hex_collapsed_marker_and_stack_cap():
         player=1,
         to=Position(x=-1, y=1, z=0),
         placementCount=1,
-        timestamp=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 1, 1, tzinfo=UTC),
         thinkTime=0,
         moveNumber=1,
     )
@@ -314,7 +361,7 @@ def test_global_actions_territory_self_elim_excludes_2d_3d_hex_interior_stack():
             player=1,
             to=Position(x=1, y=0, z=-1),
             disconnectedRegions=[region],
-            timestamp=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            timestamp=datetime(2026, 1, 1, tzinfo=UTC),
             thinkTime=0,
             moveNumber=1,
         )

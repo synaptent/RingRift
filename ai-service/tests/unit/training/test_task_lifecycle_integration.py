@@ -303,19 +303,29 @@ class TestTrainingTaskContext:
         from app.training.task_lifecycle_integration import training_task_context
         assert callable(training_task_context)
 
-    @patch('app.training.task_lifecycle_integration.get_task_lifecycle_coordinator')
-    def test_context_manager_usage(self, mock_get_coordinator):
-        from app.training.task_lifecycle_integration import training_task_context
-        mock_coordinator = MagicMock()
-        mock_get_coordinator.return_value = mock_coordinator
+    @patch("app.training.task_lifecycle_integration.get_training_task_tracker")
+    def test_context_manager_usage(self, mock_get_tracker):
+        from app.training.task_lifecycle_integration import (
+            TrainingTaskType,
+            training_task_context,
+        )
 
-        # Use as context manager
-        try:
-            with training_task_context(
-                task_type="training_job",
-                config_key="hex8_2p",
-            ) as task:
-                pass  # Context manager should work
-        except Exception:
-            # May fail if coordinator not properly configured
-            pass
+        mock_tracker = MagicMock()
+        mock_info = MagicMock()
+        mock_info.task_id = "job-123"
+        mock_tracker.register_job.return_value = mock_info
+        mock_get_tracker.return_value = mock_tracker
+
+        with training_task_context(
+            task_type=TrainingTaskType.TRAINING_JOB,
+            task_id="job-123",
+            config_key="hex8_2p",
+        ) as task:
+            assert task is mock_info
+
+        mock_tracker.register_job.assert_called_once_with(
+            job_id="job-123",
+            config_key="hex8_2p",
+        )
+        mock_tracker.complete.assert_called_once_with("job-123", success=True)
+        mock_tracker.fail.assert_not_called()

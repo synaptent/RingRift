@@ -39,6 +39,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import logging
 import os
 import signal
@@ -208,7 +209,7 @@ class TrainingWatchdogDaemon(HandlerBase):
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS training_processes (
                         config_key TEXT NOT NULL,
@@ -259,7 +260,7 @@ class TrainingWatchdogDaemon(HandlerBase):
         now = time.time()
 
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO training_processes
@@ -295,7 +296,7 @@ class TrainingWatchdogDaemon(HandlerBase):
         now = time.time()
 
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 cursor = conn.execute(
                     """
                     UPDATE training_processes
@@ -334,7 +335,7 @@ class TrainingWatchdogDaemon(HandlerBase):
         node_id = node_id or self._node_id
 
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 conn.execute(
                     """
                     UPDATE training_processes
@@ -424,7 +425,7 @@ class TrainingWatchdogDaemon(HandlerBase):
         stale_threshold = time.time() - self._daemon_config.stale_threshold_seconds
 
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.execute(
                     """
@@ -555,7 +556,7 @@ class TrainingWatchdogDaemon(HandlerBase):
             proc: Process to mark
         """
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 conn.execute(
                     """
                     UPDATE training_processes
@@ -691,7 +692,7 @@ class TrainingWatchdogDaemon(HandlerBase):
         self._ensure_db_initialized()
 
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.execute(
                     """

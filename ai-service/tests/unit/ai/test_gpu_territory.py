@@ -383,81 +383,73 @@ class TestComputeTerritoryBatch:
         """Should only process games in the mask."""
         state = create_test_state(4, board_size, num_players, device)
 
-        # Setup identical territory situations in all games
         for g in range(4):
-            # Collapse to create multiple regions
             for y in range(board_size):
                 collapse_region(state, g, [(y, 4)])
             place_stack(state, g, 3, 3, owner=1, height=2)
             place_stack(state, g, 3, 6, owner=2, height=2)
 
-        # Only process games 0 and 2
         game_mask = torch.tensor([True, False, True, False], dtype=torch.bool, device=device)
-        compute_territory_batch(state, game_mask=game_mask)
+        moves, regions = compute_territory_batch(state, game_mask=game_mask)
 
-        # This test verifies the function respects the mask
-        # (Detailed territory outcomes depend on specific region/barrier setup)
+        assert set(moves) == {0, 2}
+        assert set(regions) == {0, 2}
+        for g in (0, 2):
+            assert moves[g] == [(2, 0, 0, 3, 6, 0)]
+            assert int(state.territory_count[g, 2]) == 32
+            assert int(state.eliminated_rings[g, 1]) == 2
+            assert int(state.eliminated_rings[g, 2]) == 2
+        for g in (1, 3):
+            assert int(state.territory_count[g, 1]) == 0
+            assert int(state.territory_count[g, 2]) == 0
+            assert int(state.stack_height[g, 3, 3]) == 2
+            assert int(state.stack_height[g, 3, 6]) == 2
 
     def test_collapses_disconnected_region(self, device, board_size, num_players):
         """Should collapse disconnected regions and update territory count."""
         state = create_test_state(2, board_size, num_players, device)
 
-        # Create a clearly disconnected setup:
-        # Player 1 has stacks everywhere except a small corner region
-        # The corner region has no stacks (empty) - color-disconnected
-
-        # Collapse most of the board leaving just two regions
         for y in range(board_size):
             for x in range(board_size):
-                # Leave a small region at (0,0)-(1,1) and the rest at (6,6)-(7,7)
                 if not ((y <= 1 and x <= 1) or (y >= 6 and x >= 6)):
                     collapse_region(state, 0, [(y, x)])
 
-        # Place stacks in the larger region for player 1
         place_stack(state, 0, 6, 6, owner=1, height=3)
         place_stack(state, 0, 7, 7, owner=1, height=2)
 
-        # Small region (0,0)-(1,1) has no stacks - should be color-disconnected
-        # But it's not physically disconnected (no marker barrier)
+        moves, regions = compute_territory_batch(state)
 
-        # This setup may or may not trigger territory processing
-        # depending on the exact disconnection logic
-        compute_territory_batch(state)
-
-        # Test that function completes without error
-        # Actual territory outcomes depend on game rules
+        assert moves == {0: [(1, 0, 0, 6, 6, 0)]}
+        assert regions == {0: (0, 0, 0)}
+        assert bool(state.is_collapsed[0, :2, :2].all())
+        assert bool((state.territory_owner[0, :2, :2] == 1).all())
+        assert int(state.territory_count[0, 1]) == 4
+        assert int(state.stack_height[0, 6, 6]) == 0
+        assert int(state.stack_height[0, 7, 7]) == 2
+        assert int(state.eliminated_rings[0, 1]) == 3
+        assert int(state.territory_count[1, 1]) == 0
 
     def test_eliminates_cap_on_territory_processing(self, device, board_size, num_players):
         """Territory processing should eliminate a cap (RR-CANON-R145)."""
         state = create_test_state(2, board_size, num_players, device)
 
-        # Create a setup where territory processing will occur
-        # This requires:
-        # 1. Multiple regions (physical disconnection)
-        # 2. Color disconnection (region colors < active colors)
-        # 3. Eligible cap outside region
-
-        # Collapse to create two separate regions
         for y in range(board_size):
             collapse_region(state, 0, [(y, 4)])
 
-        # Place player 1's stacks on both sides
-        place_stack(state, 0, 3, 2, owner=1, height=3)  # Left region
-        place_stack(state, 0, 3, 6, owner=1, height=2)  # Right region
+        place_stack(state, 0, 3, 2, owner=1, height=3)
+        place_stack(state, 0, 3, 6, owner=1, height=2)
+        place_stack(state, 0, 5, 2, owner=2, height=2)
 
-        # Place player 2's stack only on one side
-        place_stack(state, 0, 5, 2, owner=2, height=2)  # Left region only
+        moves, regions = compute_territory_batch(state)
 
-        # The right region now has only player 1's color
-        # Active colors = {1, 2}, region colors = {1}
-        # So right region is color-disconnected
-
-        state.stack_height[0, 3, 6].item()
-
-        compute_territory_batch(state)
-
-        # If territory processing occurred, a cap would be eliminated
-        # The exact behavior depends on the physical disconnection check
+        assert moves == {0: [(1, 0, 5, 3, 2, 0)]}
+        assert regions == {0: (0, 5, 0)}
+        assert bool(state.is_collapsed[0, :, 5:].all())
+        assert int(state.territory_count[0, 1]) == 24
+        assert int(state.stack_height[0, 3, 2]) == 0
+        assert int(state.stack_height[0, 3, 6]) == 0
+        assert int(state.stack_height[0, 5, 2]) == 2
+        assert int(state.eliminated_rings[0, 1]) == 5
 
 
 # =============================================================================
@@ -469,52 +461,62 @@ class TestTerritoryEdgeCases:
     """Edge cases for territory processing."""
 
     def test_empty_board_no_crash(self, device, board_size, num_players):
-        """Empty board should not crash."""
+        """Empty board should not claim territory or collapse cells."""
         state = create_test_state(2, board_size, num_players, device)
 
-        compute_territory_batch(state)
+        moves, regions = compute_territory_batch(state)
 
-        # Should complete without error
+        assert moves == {}
+        assert regions == {}
+        assert not bool(state.is_collapsed.any())
+        assert int(state.territory_count.sum()) == 0
 
     def test_fully_collapsed_board_no_crash(self, device, board_size, num_players):
-        """Fully collapsed board should not crash."""
+        """Fully collapsed board should leave territory counts unchanged."""
         state = create_test_state(2, board_size, num_players, device)
 
-        # Collapse entire board
         for y in range(board_size):
             for x in range(board_size):
                 collapse_region(state, 0, [(y, x)])
 
-        compute_territory_batch(state)
+        moves, regions = compute_territory_batch(state)
 
-        # Should complete without error
+        assert moves == {}
+        assert regions == {}
+        assert bool(state.is_collapsed[0].all())
+        assert int(state.territory_count.sum()) == 0
 
     def test_large_batch(self, device, board_size, num_players):
-        """Should handle large batches."""
+        """Should handle large batches without spurious claims."""
         batch_size = 100
         state = create_test_state(batch_size, board_size, num_players, device)
 
-        # Setup some stacks
         for g in range(batch_size):
             place_stack(state, g, 3, 3, owner=1, height=2)
 
-        compute_territory_batch(state)
+        moves, regions = compute_territory_batch(state)
 
-        # Should complete without error
+        assert moves == {}
+        assert regions == {}
+        assert bool((state.stack_height[:, 3, 3] == 2).all())
+        assert int(state.territory_count.sum()) == 0
 
     def test_four_player_game(self, device, board_size):
-        """Should work with 4 players."""
+        """Should work with 4 players without spurious territory claims."""
         state = create_test_state(2, board_size, num_players=4, device=device)
 
-        # Place stacks for multiple players
         place_stack(state, 0, 0, 0, owner=1, height=2)
         place_stack(state, 0, 7, 7, owner=2, height=2)
         place_stack(state, 0, 0, 7, owner=3, height=2)
         place_stack(state, 0, 7, 0, owner=4, height=2)
 
-        compute_territory_batch(state)
+        moves, regions = compute_territory_batch(state)
 
-        # Should complete without error
+        assert moves == {}
+        assert regions == {}
+        for y, x in ((0, 0), (7, 7), (0, 7), (7, 0)):
+            assert int(state.stack_height[0, y, x]) == 2
+        assert int(state.territory_count.sum()) == 0
 
 
 # =============================================================================

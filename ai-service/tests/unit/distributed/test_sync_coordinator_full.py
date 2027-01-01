@@ -376,7 +376,9 @@ class TestSyncCoordinatorTransports:
         with patch("app.distributed.sync_coordinator.Aria2Transport") as mock_aria2:
             mock_aria2.return_value = MagicMock()
             result = coord._init_aria2()
-            # Should attempt initialization
+            assert result is mock_aria2.return_value
+            assert coord._init_aria2() is result
+            mock_aria2.assert_called_once()
 
     @patch("app.distributed.sync_coordinator.get_storage_provider")
     @patch("app.distributed.sync_coordinator.get_optimal_transport_config")
@@ -390,7 +392,9 @@ class TestSyncCoordinatorTransports:
         with patch("app.distributed.sync_coordinator.P2PSyncClient") as mock_p2p:
             mock_p2p.return_value = MagicMock()
             result = coord._init_p2p()
-            # P2P initialization attempted
+            assert result is mock_p2p.return_value
+            assert coord._init_p2p() is result
+            mock_p2p.assert_called_once()
 
 
 # =============================================================================
@@ -625,8 +629,8 @@ class TestSyncCoordinatorBackgroundSync:
         coord = SyncCoordinator()
         coord._background_sync_task = None
 
-        # Should not raise
         await coord.stop_background_sync()
+        assert coord._background_sync_task is None
 
     @pytest.mark.asyncio
     @patch("app.distributed.sync_coordinator.get_storage_provider")
@@ -638,8 +642,9 @@ class TestSyncCoordinatorBackgroundSync:
 
         coord = SyncCoordinator()
 
-        # Should not raise
         await coord.shutdown()
+        assert coord._background_sync_task is None
+        assert coord._data_server_process is None
 
 
 # =============================================================================

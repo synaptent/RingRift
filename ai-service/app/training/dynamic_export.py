@@ -22,13 +22,14 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
-import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
 from app.utils.paths import AI_SERVICE_ROOT
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -105,24 +106,22 @@ def count_games_in_db(db_path: str, board_type: str | None = None, num_players: 
         return 0
 
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
+        with contextlib.closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        query = "SELECT COUNT(*) FROM games WHERE 1=1"
-        params = []
+            query = "SELECT COUNT(*) FROM games WHERE 1=1"
+            params = []
 
-        if board_type:
-            query += " AND board_type = ?"
-            params.append(board_type)
+            if board_type:
+                query += " AND board_type = ?"
+                params.append(board_type)
 
-        if num_players:
-            query += " AND num_players = ?"
-            params.append(num_players)
+            if num_players:
+                query += " AND num_players = ?"
+                params.append(num_players)
 
-        cursor.execute(query, params)
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
+            cursor.execute(query, params)
+            return cursor.fetchone()[0]
     except Exception as e:
         logger.warning(f"Error counting games in {db_path}: {e}")
         return 0

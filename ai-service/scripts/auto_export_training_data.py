@@ -27,6 +27,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +46,7 @@ SELFPLAY_DIR = DATA_DIR / "selfplay"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 TRAINING_DIR.mkdir(parents=True, exist_ok=True)
 
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 from scripts.lib.state_manager import StateManager
 
@@ -223,24 +225,20 @@ def count_available_games(databases: list[Path]) -> int:
     """Count total available games across all databases without leaking connections."""
     total = 0
     for db_path in databases:
-        conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(db_path))
-            cursor = conn.cursor()
-            cols = {row[1] for row in cursor.execute("PRAGMA table_info(games)").fetchall()}
-            if "excluded_from_training" in cols:
-                cursor.execute(
-                    "SELECT COUNT(*) FROM games WHERE game_status='completed' AND excluded_from_training=0"
-                )
-            else:
-                cursor.execute("SELECT COUNT(*) FROM games WHERE game_status='completed'")
-            count = cursor.fetchone()[0]
-            total += count
-        except sqlite3.Error as e:
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
+                cols = {row[1] for row in cursor.execute("PRAGMA table_info(games)").fetchall()}
+                if "excluded_from_training" in cols:
+                    cursor.execute(
+                        "SELECT COUNT(*) FROM games WHERE game_status='completed' AND excluded_from_training=0"
+                    )
+                else:
+                    cursor.execute("SELECT COUNT(*) FROM games WHERE game_status='completed'")
+                count = cursor.fetchone()[0]
+                total += count
+        except (sqlite3.Error, OSError) as e:
             logger.warning(f"Error counting games in {db_path}: {e}")
-        finally:
-            if conn is not None:
-                conn.close()
     return total
 
 

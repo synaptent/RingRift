@@ -349,13 +349,21 @@ class VastManager(ProviderManager):
         code, stdout, _ = await self.run_ssh_command(
             instance,
             """python3 -c "
-import sqlite3
+import contextlib
 import glob
+import os
+import sqlite3
 import sys
+from pathlib import Path
 total = 0
 for path in glob.glob('/root/ringrift/ai-service/data/games/*.db'):
     try:
-        with sqlite3.connect(path, timeout=5) as conn:
+        db_path = Path(path)
+        if db_path.stat().st_size == 0 and any(os.path.lexists(f'{path}{s}') for s in ('-wal', '-journal')):
+            print(f'Skipping empty DB with pending sidecar: {path}', file=sys.stderr)
+            continue
+        uri = f'{db_path.resolve().as_uri()}?mode=ro'
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
             count = conn.execute('SELECT COUNT(*) FROM games').fetchone()[0]
             total += count
     except sqlite3.Error as e:

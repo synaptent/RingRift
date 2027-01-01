@@ -27,8 +27,15 @@ import argparse
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Optional
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def get_db_path() -> Path:
@@ -146,30 +153,26 @@ Examples:
         sys.exit(1)
 
     print(f"Using database: {db_path}")
-    conn = sqlite3.connect(db_path)
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        # Show statistics
+        harness_stats = count_harness_metadata(conn)
+        stale_limit = 10 if args.stats_only else args.max_entries
+        stale_entries = find_stale_entries(conn, args.age_days, stale_limit)
 
-    # Show statistics
-    harness_stats = count_harness_metadata(conn)
     print(f"\nHarness metadata status:")
     for status, count in harness_stats.items():
         print(f"  harness_type {status}: {count} matches")
 
     if args.stats_only:
         # Also show stale entry preview
-        stale_entries = find_stale_entries(conn, args.age_days, 10)
         print(f"\nOldest entries (would be re-evaluated with --age-days {args.age_days}):")
         for entry in stale_entries:
             print(f"  {entry[0]}: {entry[3]:.0f} Elo, {entry[5]:.1f} days old "
                   f"({entry[1]}/{entry[2]}p)")
-        conn.close()
         return
-
-    # Find stale entries
-    stale_entries = find_stale_entries(conn, args.age_days, args.max_entries)
 
     if not stale_entries:
         print(f"\nNo entries older than {args.age_days} days found")
-        conn.close()
         return
 
     print(f"\nFound {len(stale_entries)} entries older than {args.age_days} days:")
@@ -180,7 +183,6 @@ Examples:
     if args.dry_run:
         print("\n[DRY RUN] Would queue these for re-evaluation with GPU Gumbel MCTS")
         print("Run with --execute to actually queue them")
-        conn.close()
         return
 
     if args.execute:
@@ -189,7 +191,6 @@ Examples:
         except ImportError as e:
             print(f"\nError: Could not import evaluation_queue: {e}")
             print("Make sure you're running from the ai-service directory")
-            conn.close()
             sys.exit(1)
 
         queue = get_evaluation_queue()
@@ -241,8 +242,6 @@ Examples:
             print(f"  Completed: {status.get('completed', 'N/A')}")
         except Exception as e:
             print(f"\nCould not get queue status: {e}")
-
-    conn.close()
 
 
 if __name__ == "__main__":

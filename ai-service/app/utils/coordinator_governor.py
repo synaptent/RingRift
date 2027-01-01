@@ -63,7 +63,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -219,24 +219,23 @@ class CoordinatorGovernor:
     def _ensure_schema(self) -> None:
         """Create the slots table if it doesn't exist."""
         try:
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS active_slots (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    operation TEXT NOT NULL,
-                    pid INTEGER NOT NULL,
-                    acquired_at REAL NOT NULL,
-                    estimated_ram_gb REAL NOT NULL DEFAULT 0.0,
-                    description TEXT DEFAULT ''
-                )
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_slots_operation
-                ON active_slots(operation)
-            """)
-            conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS active_slots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        operation TEXT NOT NULL,
+                        pid INTEGER NOT NULL,
+                        acquired_at REAL NOT NULL,
+                        estimated_ram_gb REAL NOT NULL DEFAULT 0.0,
+                        description TEXT DEFAULT ''
+                    )
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_slots_operation
+                    ON active_slots(operation)
+                """)
+                conn.commit()
         except sqlite3.Error as e:
             logger.warning(f"[Governor] Failed to create schema: {e}")
 
@@ -326,94 +325,88 @@ class CoordinatorGovernor:
             return None
 
         try:
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute("PRAGMA journal_mode=WAL")
-            self._ensure_table_exists(conn)
-            self._cleanup_stale(conn)
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                self._ensure_table_exists(conn)
+                self._cleanup_stale(conn)
 
-            # Check 1: Per-type limit
-            type_count = conn.execute(
-                "SELECT COUNT(*) FROM active_slots WHERE operation = ?",
-                (operation.value,),
-            ).fetchone()[0]
+                # Check 1: Per-type limit
+                type_count = conn.execute(
+                    "SELECT COUNT(*) FROM active_slots WHERE operation = ?",
+                    (operation.value,),
+                ).fetchone()[0]
 
-            if type_count >= type_limit:
-                conn.close()
-                logger.info(
-                    f"[Governor] DENIED {operation.value}: "
-                    f"{type_count}/{type_limit} slots in use"
+                if type_count >= type_limit:
+                    logger.info(
+                        f"[Governor] DENIED {operation.value}: "
+                        f"{type_count}/{type_limit} slots in use"
+                    )
+                    return None
+
+                # Check 2: Total heavy ops limit
+                total_count = conn.execute(
+                    "SELECT COUNT(*) FROM active_slots"
+                ).fetchone()[0]
+
+                if total_count >= self.budget.max_total_heavy_ops:
+                    logger.info(
+                        f"[Governor] DENIED {operation.value}: "
+                        f"{total_count}/{self.budget.max_total_heavy_ops} "
+                        f"total heavy ops"
+                    )
+                    return None
+
+                # Check 3: RAM budget
+                total_estimated_ram = conn.execute(
+                    "SELECT COALESCE(SUM(estimated_ram_gb), 0) FROM active_slots"
+                ).fetchone()[0]
+
+                if (
+                    total_estimated_ram + estimated_ram_gb
+                    > self.budget.max_heavy_ram_gb
+                ):
+                    logger.info(
+                        f"[Governor] DENIED {operation.value}: "
+                        f"estimated RAM {total_estimated_ram + estimated_ram_gb:.1f}GB "
+                        f"> budget {self.budget.max_heavy_ram_gb:.0f}GB"
+                    )
+                    return None
+
+                # Check 4: Actual free RAM
+                free_ram_gb = _get_free_ram_gb()
+                if free_ram_gb is not None and free_ram_gb < self.budget.min_free_ram_gb:
+                    logger.info(
+                        f"[Governor] DENIED {operation.value}: "
+                        f"free RAM {free_ram_gb:.1f}GB "
+                        f"< minimum {self.budget.min_free_ram_gb:.0f}GB"
+                    )
+                    return None
+
+                # Check 5: Descendant process count
+                descendant_count = _count_descendant_processes()
+                max_descendants = (
+                    _COORDINATOR_MAX_DESCENDANTS
+                    if self.budget.max_training == 0  # coordinator
+                    else _WORKER_MAX_DESCENDANTS
                 )
-                return None
+                if descendant_count is not None and descendant_count >= max_descendants:
+                    logger.info(
+                        f"[Governor] DENIED {operation.value}: "
+                        f"descendant processes {descendant_count} >= limit {max_descendants}"
+                    )
+                    return None
 
-            # Check 2: Total heavy ops limit
-            total_count = conn.execute(
-                "SELECT COUNT(*) FROM active_slots"
-            ).fetchone()[0]
-
-            if total_count >= self.budget.max_total_heavy_ops:
-                conn.close()
-                logger.info(
-                    f"[Governor] DENIED {operation.value}: "
-                    f"{total_count}/{self.budget.max_total_heavy_ops} "
-                    f"total heavy ops"
+                # All checks passed — acquire slot
+                pid = os.getpid()
+                now = time.time()
+                cursor = conn.execute(
+                    "INSERT INTO active_slots "
+                    "(operation, pid, acquired_at, estimated_ram_gb, description) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (operation.value, pid, now, estimated_ram_gb, description),
                 )
-                return None
-
-            # Check 3: RAM budget
-            total_estimated_ram = conn.execute(
-                "SELECT COALESCE(SUM(estimated_ram_gb), 0) FROM active_slots"
-            ).fetchone()[0]
-
-            if (
-                total_estimated_ram + estimated_ram_gb
-                > self.budget.max_heavy_ram_gb
-            ):
-                conn.close()
-                logger.info(
-                    f"[Governor] DENIED {operation.value}: "
-                    f"estimated RAM {total_estimated_ram + estimated_ram_gb:.1f}GB "
-                    f"> budget {self.budget.max_heavy_ram_gb:.0f}GB"
-                )
-                return None
-
-            # Check 4: Actual free RAM
-            free_ram_gb = _get_free_ram_gb()
-            if free_ram_gb is not None and free_ram_gb < self.budget.min_free_ram_gb:
-                conn.close()
-                logger.info(
-                    f"[Governor] DENIED {operation.value}: "
-                    f"free RAM {free_ram_gb:.1f}GB "
-                    f"< minimum {self.budget.min_free_ram_gb:.0f}GB"
-                )
-                return None
-
-            # Check 5: Descendant process count
-            descendant_count = _count_descendant_processes()
-            max_descendants = (
-                _COORDINATOR_MAX_DESCENDANTS
-                if self.budget.max_training == 0  # coordinator
-                else _WORKER_MAX_DESCENDANTS
-            )
-            if descendant_count is not None and descendant_count >= max_descendants:
-                conn.close()
-                logger.info(
-                    f"[Governor] DENIED {operation.value}: "
-                    f"descendant processes {descendant_count} >= limit {max_descendants}"
-                )
-                return None
-
-            # All checks passed — acquire slot
-            pid = os.getpid()
-            now = time.time()
-            cursor = conn.execute(
-                "INSERT INTO active_slots "
-                "(operation, pid, acquired_at, estimated_ram_gb, description) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (operation.value, pid, now, estimated_ram_gb, description),
-            )
-            slot_id = cursor.lastrowid
-            conn.commit()
-            conn.close()
+                slot_id = cursor.lastrowid
+                conn.commit()
 
             logger.info(
                 f"[Governor] ACQUIRED {operation.value} slot {slot_id} "
@@ -449,13 +442,12 @@ class CoordinatorGovernor:
             return  # Synthetic slot from fail-open path
 
         try:
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            conn.execute(
-                "DELETE FROM active_slots WHERE id = ?",
-                (slot.slot_id,),
-            )
-            conn.commit()
-            conn.close()
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+                conn.execute(
+                    "DELETE FROM active_slots WHERE id = ?",
+                    (slot.slot_id,),
+                )
+                conn.commit()
             elapsed = time.time() - slot.acquired_at
             logger.info(
                 f"[Governor] RELEASED {slot.operation.value} slot {slot.slot_id} "
@@ -489,14 +481,13 @@ class CoordinatorGovernor:
     def get_status(self) -> dict[str, Any]:
         """Get current governor status for monitoring."""
         try:
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-            self._cleanup_stale(conn)
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+                self._cleanup_stale(conn)
 
-            slots = conn.execute(
-                "SELECT operation, pid, acquired_at, estimated_ram_gb, description "
-                "FROM active_slots ORDER BY acquired_at"
-            ).fetchall()
-            conn.close()
+                slots = conn.execute(
+                    "SELECT operation, pid, acquired_at, estimated_ram_gb, description "
+                    "FROM active_slots ORDER BY acquired_at"
+                ).fetchall()
 
             by_type: dict[str, int] = {}
             total_ram = 0.0

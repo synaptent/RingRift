@@ -63,6 +63,15 @@ from app.db.parity_validator import (
     count_games_with_ts_hashes,
 )
 from app.db.game_replay import GameReplayDB
+from app.utils.sqlite_utils import sqlite_cantopen_error
+
+
+def _reject_empty_db_with_wal(db_path: Path) -> None:
+    """Refuse to open a 0-byte database beside a non-empty -wal, which SQLite would delete."""
+    if db_path.exists() and db_path.stat().st_size == 0:
+        wal = Path(f"{db_path}-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise sqlite_cantopen_error(f"{db_path} is empty beside a non-empty -wal file")
 
 
 def find_canonical_databases(
@@ -184,9 +193,10 @@ def main():
                 print(f"{db_path.name}: NOT FOUND")
                 continue
             try:
-                db = GameReplayDB(str(db_path))
-                games_with_hashes = count_games_with_ts_hashes(db)
-                total_games = len(db.query_games(limit=100_000, require_moves=True))
+                _reject_empty_db_with_wal(db_path)
+                with GameReplayDB(str(db_path)) as db:
+                    games_with_hashes = count_games_with_ts_hashes(db)
+                    total_games = len(db.query_games(limit=100_000, require_moves=True))
                 pct = (games_with_hashes / total_games * 100) if total_games > 0 else 0
                 status = "READY" if games_with_hashes == total_games and total_games > 0 else "INCOMPLETE"
                 print(f"{db_path.name}: {games_with_hashes}/{total_games} games ({pct:.1f}%) - {status}")

@@ -3092,6 +3092,16 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
         return len(records)
 
+    @staticmethod
+    def _decode_nnue_features(features_bytes: bytes, feature_dim: int) -> np.ndarray:
+        """Read a writable float32 vector and validate its stored dimension."""
+        import numpy as np
+
+        features = np.frombuffer(gzip.decompress(features_bytes), dtype=np.float32).copy()
+        if len(features) != feature_dim:
+            raise ValueError(f"Feature dimension mismatch: expected {feature_dim}, got {len(features)}")
+        return features
+
     def get_nnue_features(
         self,
         game_id: str,
@@ -3108,51 +3118,25 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Returns:
             List of (move_number, player_perspective, features, value) tuples
         """
-        import numpy as np
+        query = """
+            SELECT move_number, player_perspective, features, value, feature_dim
+            FROM game_nnue_features
+            WHERE game_id = ?
+        """
+        params: list[Any] = [game_id]
+        if move_number is not None:
+            query += " AND move_number = ?"
+            params.append(move_number)
+        if player_perspective is not None:
+            query += " AND player_perspective = ?"
+            params.append(player_perspective)
+        query += " ORDER BY move_number, player_perspective"
 
         with self._get_conn() as conn:
-            if move_number is not None and player_perspective is not None:
-                cursor = conn.execute(
-                    """
-                    SELECT move_number, player_perspective, features, value, feature_dim
-                    FROM game_nnue_features
-                    WHERE game_id = ? AND move_number = ? AND player_perspective = ?
-                    """,
-                    (game_id, move_number, player_perspective),
-                )
-            elif move_number is not None:
-                cursor = conn.execute(
-                    """
-                    SELECT move_number, player_perspective, features, value, feature_dim
-                    FROM game_nnue_features
-                    WHERE game_id = ? AND move_number = ?
-                    ORDER BY player_perspective
-                    """,
-                    (game_id, move_number),
-                )
-            else:
-                cursor = conn.execute(
-                    """
-                    SELECT move_number, player_perspective, features, value, feature_dim
-                    FROM game_nnue_features
-                    WHERE game_id = ?
-                    ORDER BY move_number, player_perspective
-                    """,
-                    (game_id,),
-                )
-
-            results = []
-            for row in cursor:
-                move_num, player_persp, features_bytes, value, feature_dim = row
-                # Decompress and reconstruct numpy array
-                features = np.frombuffer(
-                    gzip.decompress(features_bytes), dtype=np.float32
-                ).copy()
-                if len(features) != feature_dim:
-                    raise ValueError(f"Feature dimension mismatch: expected {feature_dim}, got {len(features)}")
-                results.append((move_num, player_persp, features, value))
-
-            return results
+            return [
+                (move, seat, self._decode_nnue_features(blob, dimension), value)
+                for move, seat, blob, value, dimension in conn.execute(query, params)
+            ]
 
     def get_nnue_features_for_training(
         self,
@@ -3173,8 +3157,12 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
 
         Yields:
             (game_id, move_number, player_perspective, features, value) tuples
+
+        Raises:
+            ValueError: Negative limit or offset, or a mismatched feature dimension.
         """
-        import numpy as np
+        if (limit is not None and limit < 0) or offset < 0:
+            raise ValueError("limit and offset must be non-negative")
 
         with self._get_conn() as conn:
             # Join with games table to filter by num_players
@@ -3194,14 +3182,8 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
                 query += " LIMIT -1 OFFSET ?"
                 params.append(offset)
 
-            cursor = conn.execute(query, params)
-
-            for row in cursor:
-                game_id, move_num, player_persp, features_bytes, value, _feature_dim = row
-                features = np.frombuffer(
-                    gzip.decompress(features_bytes), dtype=np.float32
-                ).copy()
-                yield game_id, move_num, player_persp, features, value
+            for game_id, move, seat, blob, value, dimension in conn.execute(query, params):
+                yield game_id, move, seat, self._decode_nnue_features(blob, dimension), value
 
     def count_nnue_features(
         self,
@@ -3217,26 +3199,21 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         Returns:
             Number of cached feature records
         """
-        with self._get_conn() as conn:
-            if board_type is not None and num_players is not None:
-                cursor = conn.execute(
-                    """
-                    SELECT COUNT(*)
-                    FROM game_nnue_features f
-                    JOIN games g ON f.game_id = g.game_id
-                    WHERE f.board_type = ? AND g.num_players = ?
-                    """,
-                    (board_type, num_players),
-                )
-            elif board_type is not None:
-                cursor = conn.execute(
-                    "SELECT COUNT(*) FROM game_nnue_features WHERE board_type = ?",
-                    (board_type,),
-                )
-            else:
-                cursor = conn.execute("SELECT COUNT(*) FROM game_nnue_features")
+        query = "SELECT COUNT(*) FROM game_nnue_features f"
+        conditions = []
+        params: list[Any] = []
+        if num_players is not None:
+            query += " JOIN games g ON f.game_id = g.game_id"
+            conditions.append("g.num_players = ?")
+            params.append(num_players)
+        if board_type is not None:
+            conditions.append("f.board_type = ?")
+            params.append(board_type)
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
 
-            return cursor.fetchone()[0]
+        with self._get_conn() as conn:
+            return conn.execute(query, params).fetchone()[0]
 
     def has_nnue_features(self, game_id: str) -> bool:
         """Check if a game has cached NNUE features.

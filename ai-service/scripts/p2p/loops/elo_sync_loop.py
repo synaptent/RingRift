@@ -414,12 +414,17 @@ class EloSyncLoop(BaseLoop):
             import sqlite3
             from pathlib import Path
             from app.training.composite_participant import normalize_nn_id
+            from app.utils.sqlite_utils import has_sqlite_sidecar, sqlite_cantopen_error
 
             db_path = Path("data/unified_elo.db")
             if not db_path.exists():
                 return
 
             def _do_reconcile():
+                if db_path.stat().st_size == 0 and has_sqlite_sidecar(db_path):
+                    raise sqlite_cantopen_error(
+                        f"Refusing to open empty database {db_path} beside pending SQLite sidecar"
+                    )
                 conn = sqlite3.connect(str(db_path), timeout=30.0)
                 try:
                     # Find columns

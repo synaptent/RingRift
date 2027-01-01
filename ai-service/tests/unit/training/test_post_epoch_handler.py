@@ -555,12 +555,17 @@ class TestRecordPrometheusMetrics:
     """Test Prometheus metrics recording."""
 
     def test_not_main_process(self, mock_context, sample_metrics):
-        """Test no metrics when not main process."""
+        """Test no Prometheus metrics are emitted when not main process."""
         handler = PostEpochHandler()
         mock_context.is_main_process = False
         epoch_record = {}
-        # Should not raise
-        handler._record_prometheus_metrics(mock_context, sample_metrics, epoch_record)
+        with (
+            patch("app.training.post_epoch_handler.TRAINING_EPOCHS", create=True) as mock_epochs,
+            patch("app.training.post_epoch_handler.TRAINING_LOSS", create=True) as mock_loss,
+        ):
+            handler._record_prometheus_metrics(mock_context, sample_metrics, epoch_record)
+        mock_epochs.labels.assert_not_called()
+        mock_loss.labels.assert_not_called()
 
 
 # =============================================================================
@@ -572,20 +577,22 @@ class TestRecordDashboardMetrics:
     """Test dashboard metrics recording."""
 
     def test_not_main_process(self, mock_context, sample_metrics):
-        """Test no metrics when not main process."""
+        """Test no dashboard metrics are recorded when not main process."""
         handler = PostEpochHandler()
         mock_context.is_main_process = False
+        mock_context.metrics_collector = MagicMock()
         epoch_record = {}
-        # Should not raise
         handler._record_dashboard_metrics(mock_context, sample_metrics, epoch_record)
+        mock_context.metrics_collector.record_training_step.assert_not_called()
 
     def test_no_metrics_collector(self, mock_context, sample_metrics):
         """Test no action when metrics_collector is None."""
         handler = PostEpochHandler()
         mock_context.metrics_collector = None
         epoch_record = {}
-        # Should not raise
-        handler._record_dashboard_metrics(mock_context, sample_metrics, epoch_record)
+        result = handler._record_dashboard_metrics(mock_context, sample_metrics, epoch_record)
+        assert result is None
+        assert epoch_record == {}
 
     def test_metrics_recorded(self, mock_context, sample_metrics):
         """Test metrics are recorded to collector."""

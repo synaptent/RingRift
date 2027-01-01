@@ -94,6 +94,8 @@ export interface OfferedLevel {
   name: string;
   shortDescription: string;
   recommendedAudience?: string;
+  /** Usual time for one answer. Only the new ladder's levels have it. */
+  usualMs?: number;
 }
 
 /** The players of the new ladder, by the name the AI service gives them. */
@@ -105,9 +107,19 @@ const PLAYERS: Record<string, [name: string, what: string]> = {
   half: ['Casual', 'Thinks about half of its turns and plays the others at random.'],
   mostly: ['Keen', 'Thinks about most of its turns and plays the others at random.'],
   heuristic: ['Apprentice', 'Looks for the best next step.'],
+  careful: [
+    'Careful',
+    'Looks for the best next step, and in half of its turns checks that you cannot win at once.',
+  ],
   greedy: ['Steady', 'Plays the best whole turn it finds, without looking ahead.'],
+  tree_4: ['Curious', 'Tries out four ways the game could go on.'],
+  tree_8: ['Eager', 'Tries out eight ways the game could go on.'],
   brs: ['Challenging', 'Looks ahead at your strongest reply.'],
   minimax: ['Tough', 'Looks several steps ahead.'],
+  minimax_or_styles: [
+    'Changeable',
+    'Looks several steps ahead in half of its turns and plays one of six styles in the others.',
+  ],
   styles: ['Many faces', 'Plays each game in one of six styles.'],
   alpha_beta: ['Expert', 'Compares whole turns and your answers to them.'],
   descent: ['Strong Expert', 'Follows the most promising turns further than the others.'],
@@ -117,6 +129,18 @@ const PLAYERS: Record<string, [name: string, what: string]> = {
     'Max Challenge',
     'Searches the best whole turns longer, with a small trained network.',
   ],
+};
+
+/**
+ * Measured time for the slowest answer of a usual turn, in seconds, on the slower of the two
+ * boards. The players that are not named here answer in less than one second.
+ */
+const USUAL_SECONDS: Record<string, number> = {
+  brs: 1,
+  minimax: 1,
+  minimax_or_styles: 2,
+  styles: 4,
+  tree: 2,
 };
 
 /**
@@ -140,10 +164,11 @@ export function offeredLevels(
     return DIFFICULTY_DESCRIPTORS;
   }
   return rows.map(({ difficulty: id, ai_type, artifacts }) => {
-    const [name, shortDescription] = PLAYERS[artifacts?.new_ladder?.player ?? ai_type ?? ''] ?? [
-      `Level ${id}`,
-      '',
-    ];
-    return { id, name, shortDescription };
+    const player = artifacts?.new_ladder?.player ?? ai_type ?? '';
+    const [name, shortDescription] = PLAYERS[player] ?? [`Level ${id}`, ''];
+    return { id, name, shortDescription, usualMs: (USUAL_SECONDS[player] ?? 1) * 1000 };
   });
 }
+
+/** The practice opponent of the guided game. The name also marks its seats in a saved position. */
+export const BEST_OF_TWO = 'Best of two';

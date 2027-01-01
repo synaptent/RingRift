@@ -37,6 +37,7 @@ AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.utils.rated_models import rated_models_condition
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
     from app.monitoring.unified_cluster_monitor import ClusterStatus
@@ -70,7 +71,11 @@ def get_db_connection(db_name: str) -> sqlite3.Connection | None:
     }
     db_path = db_paths.get(db_name)
     if db_path and db_path.exists():
-        return sqlite3.connect(str(db_path))
+        try:
+            return open_readonly_sqlite(db_path, recover_hot_journal=True)
+        except (sqlite3.Error, OSError) as e:
+            print(f"Warning: Could not open {db_path}: {e}", file=sys.stderr)
+            return None
     return None
 
 

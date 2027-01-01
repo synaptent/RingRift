@@ -16,6 +16,7 @@ interface GameLine {
   game: string;
   board: BoardType;
   players: number;
+  turnProtocol?: 'explicit-v2';
 }
 interface PositionLine {
   hash: string;
@@ -81,12 +82,20 @@ async function main(): Promise<void> {
   for await (const line of createInterface({ input: process.stdin })) {
     const data = JSON.parse(line) as GameLine | PositionLine;
     if ('game' in data) {
-      engine = new CanonicalReplayEngine({
+      const options = {
         strictReplay: true,
         gameId: data.game,
         boardType: data.board,
         numPlayers: data.players,
-      });
+      };
+      engine = new CanonicalReplayEngine(options);
+      if (data.turnProtocol) {
+        // Use the same fresh replay state as verify-recorded-playback.ts.
+        engine = new CanonicalReplayEngine({
+          ...options,
+          initialState: { ...engine.getState(), rulesOptions: { turnProtocol: data.turnProtocol } },
+        });
+      }
       game = data.game;
       step = 0;
       report.games += 1;

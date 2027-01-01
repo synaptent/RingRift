@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import stat
 import sys
@@ -110,12 +111,38 @@ def check_database_integrity(db_path: str) -> IntegrityReport:
         issues.append(IntegrityIssue("N/A", 0, "check_failed", f"{what}: {error}"))
 
     # The file can disappear between discovery and opening. Never create a
-    # replacement, and report an open failure just like a failed query.
+    # replacement, never open a 0-byte file (which deletes a pending -wal even
+    # under mode=ro), and report an open failure just like a failed query.
     try:
-        if not stat.S_ISREG(path.stat().st_mode):
+        file_stat = path.stat()
+        if not stat.S_ISREG(file_stat.st_mode):
             issues.append(IntegrityIssue("N/A", 0, "check_failed", f"Not a regular file: {db_path}"))
             return IntegrityReport(db_path, 0, 0, issues)
-        connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)
+        if file_stat.st_size == 0:
+            issues.append(IntegrityIssue("N/A", 0, "check_failed", f"Empty database file: {db_path}"))
+            return IntegrityReport(db_path, 0, 0, issues)
+        uri = path.absolute().as_uri()
+        connection = sqlite3.connect(uri + "?mode=ro", uri=True)
+        try:
+            connection.execute("PRAGMA schema_version").fetchone()
+        except sqlite3.OperationalError as err:
+            connection.close()
+            if (
+                getattr(err, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN
+                or os.path.lexists(f"{path}-wal")
+            ):
+                raise
+            # Closed WAL-mode DBs without -wal raise SQLITE_CANTOPEN under mode=ro on macOS.
+            connection = sqlite3.connect(uri + "?mode=rw", uri=True)
+            try:
+                connection.execute("PRAGMA query_only=ON")
+                connection.execute("PRAGMA schema_version").fetchone()
+            except BaseException:
+                connection.close()
+                raise
+        except BaseException:
+            connection.close()
+            raise
     except (FileNotFoundError, NotADirectoryError):
         issues.append(IntegrityIssue("N/A", 0, "file_not_found", f"Database file not found: {db_path}"))
         return IntegrityReport(db_path, 0, 0, issues)

@@ -5,8 +5,12 @@ import { GameReviewDialog } from '../../../src/client/components/GameReviewDialo
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
 import { loadSandboxReview } from '../../../src/client/services/gameReview';
 import type { GameReview } from '../../../src/client/services/gameReview';
-import { getValidMoves } from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import {
+  getValidMoves,
+  processTurn,
+} from '../../../src/shared/engine/orchestration/turnOrchestrator';
+import {
+  addStack,
   createTestBoard,
   createTestMove,
   createTestGameState,
@@ -81,6 +85,138 @@ describe('recording review recovery', () => {
       expect(step).toHaveTextContent('Player 1 ran out of time. Player 2 won.');
       fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
       expect(step).not.toHaveTextContent(/ran out of time/);
+    }
+  );
+
+  it.each([
+    [
+      'territory_control',
+      [29, 30],
+      'You won. Nobody could play on, so the most territory wins. You claimed 29 spaces.',
+    ],
+    [
+      'ring_elimination',
+      [14, 49],
+      'Player 2 won. Player 2 scored 49 points. The first to 48 wins.',
+    ],
+  ] as const)(
+    'explains a local %s result only at the last step',
+    async (reason, points, expected) => {
+      const end = createTestGameState({
+        gameStatus: 'completed',
+        currentPhase: 'game_over',
+        winner: reason === 'territory_control' ? 1 : 2,
+        territoryVictoryMinimum: 33,
+        players: [
+          createTestPlayer(1, { territorySpaces: 29, ringsInHand: 0 }),
+          createTestPlayer(2, { territorySpaces: 21, ringsInHand: 0 }),
+        ],
+        rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+        turnPoints: { points: [...points], ringsAtTurnStart: 0 },
+      });
+      const game: GameReview = {
+        localReason: reason,
+        moves: [{ ...createTestMove(1), type: 'no_territory_action' }],
+        boardAt: () => board,
+        stateAt: (step) => (step === 1 ? end : createTestGameState()),
+      };
+      await act(async () => {
+        render(
+          <GameReviewDialog
+            load={async () => game}
+            onBack={back}
+            {...(reason === 'territory_control' && {
+              nameOf: (seat: number) => (seat === 1 ? 'You' : 'Computer'),
+            })}
+          />
+        );
+      });
+      const step = screen.getByTestId('review-step');
+      expect(step).not.toHaveTextContent(/won/);
+      fireEvent.click(screen.getByRole('button', { name: 'Jump to end' }));
+      expect(step).toHaveTextContent('had no area to claim.');
+      expect(step).toHaveTextContent(expected);
+      fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+      expect(step).not.toHaveTextContent(/won/);
+    }
+  );
+
+  it.each([47, 46])('checks a winning turn against the previous %i points', async (points) => {
+    const last = { ...createTestMove(2), type: 'no_territory_action' as const };
+    const before = createTestGameState({
+      currentPlayer: 2,
+      currentPhase: 'territory_processing',
+      players: [createTestPlayer(1), createTestPlayer(2, { eliminatedRings: 3 })],
+      rulesOptions: { scoring: 'multiplier', pointsTarget: 48 },
+      turnPoints: { points: [45, points], ringsAtTurnStart: 2 },
+    });
+    addStack(before.board, { x: 2, y: 1 }, 2);
+    addStack(before.board, { x: 4, y: 3 }, 2);
+    const end = createTestGameState({
+      ...before,
+      gameStatus: 'completed',
+      currentPhase: 'game_over',
+      moveHistory: [last],
+      winner: 2,
+      turnPoints: { points: [45, 49], ringsAtTurnStart: 0 },
+    });
+    const game: GameReview = {
+      localReason: 'ring_elimination',
+      moves: [last],
+      boardAt: () => end.board,
+      stateAt: (step) => (step === 1 ? end : before),
+    };
+    await act(async () => {
+      render(<GameReviewDialog load={async () => game} onBack={back} />);
+    });
+    const step = screen.getByTestId('review-step');
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to end' }));
+    expect(step).toHaveTextContent('Player 2 scored 49 points. The first to 48 wins.');
+    if (points === 47) {
+      expect(step).toHaveTextContent('Winning turn: 1 ring out × 2 stacks = 2 points.');
+    } else {
+      expect(step).not.toHaveTextContent('Winning turn');
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+    expect(step).not.toHaveTextContent('Winning turn');
+  });
+
+  it.each([
+    ['timeout', 'timeout', 'Player 2 ran out of time.'],
+    ['resign', 'resignation', 'Player 2 left the game.'],
+  ] as const)(
+    'names the remaining player only after the final recorded %s',
+    async (type, reason, last) => {
+      const engine = new ClientSandboxEngine({
+        config: { boardType: 'square8', numPlayers: 3, playerKinds: ['human', 'human', 'human'] },
+        interactionHandler: { requestChoice: jest.fn() },
+      });
+      const opening = engine.getGameState();
+      expect(engine.forfeitOnTime(1)).toBe(true);
+      const active = engine.getGameState();
+      const move = { ...createTestMove(2, { moveNumber: 2 }), type };
+      const { nextState, victoryResult } = processTurn(active, move);
+      expect(victoryResult).toMatchObject({ winner: 3, reason });
+      const moves = [...active.moveHistory, move];
+      const frames = [opening, active, { ...nextState, moveHistory: moves }];
+      const game: GameReview = {
+        localReason: reason,
+        moves,
+        boardAt: (step) => frames[step].board,
+        stateAt: (step) => frames[step],
+      };
+      await act(async () => {
+        render(<GameReviewDialog load={async () => game} onBack={back} />);
+      });
+      const step = screen.getByTestId('review-step');
+      const forward = screen.getByRole('button', { name: 'Step forward' });
+      fireEvent.click(forward);
+      expect(step).toHaveTextContent('Player 1 ran out of time.');
+      expect(step).not.toHaveTextContent(/won/);
+      fireEvent.click(forward);
+      expect(step.textContent).toBe(`${last} Player 3 won.`);
+      fireEvent.click(screen.getByRole('button', { name: 'Step back' }));
+      expect(step).not.toHaveTextContent(/won/);
     }
   );
 

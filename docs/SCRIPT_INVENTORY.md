@@ -13,9 +13,9 @@ Initial inventory generated on April 10, 2026 from top-level `ai-service/scripts
 - training: 210
 - utility: 14
 
-## Archived In Part 3
+## Archived In Part 3 (Removed)
 
-The following 23 tracked top-level scripts were moved to `ai-service/scripts/archive/part3_deprecated/` after the initial inventory pass. The archive set intentionally excludes active compatibility entry points that still have code references, including `quick_gauntlet.py`, `run_tournament.py`, `unified_data_sync.py`, and the dashboard wrappers.
+The following 23 tracked top-level scripts were moved to `ai-service/scripts/archive/part3_deprecated/` after the initial inventory pass and subsequently removed after verification confirmed zero code, test, script, or workflow callers. The archive set intentionally excludes active compatibility entry points that still have code references, including `quick_gauntlet.py`, `run_tournament.py`, `unified_data_sync.py`, and the dashboard wrappers.
 
 | Previous File                                          | Archived File                                                                   | Reason                                                                                       |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |

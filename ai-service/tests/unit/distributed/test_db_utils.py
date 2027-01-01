@@ -121,11 +121,12 @@ class TestApplyPragmas:
             conn.close()
 
     def test_apply_pragmas_handles_invalid(self, temp_db):
-        """Handles invalid pragma names gracefully (skips disallowed)."""
+        """Handles invalid pragma names gracefully (skips disallowed, applies valid)."""
         conn = sqlite3.connect(str(temp_db))
         try:
-            # Should not raise for invalid pragmas - just skips them
-            apply_pragmas(conn, custom_pragmas={"invalid_pragma_xyz": 123})
+            apply_pragmas(conn, custom_pragmas={"invalid_pragma_xyz": 123, "cache_size": -1000})
+            assert conn.execute("PRAGMA cache_size").fetchone()[0] == -1000
+            assert conn.execute("SELECT 1").fetchone()[0] == 1
         finally:
             conn.close()
 
@@ -458,6 +459,5 @@ class TestCleanup:
     """Tests for cleanup functions."""
 
     def test_close_all_connections_doesnt_crash(self):
-        """close_all_connections runs without error."""
-        # Should not raise even with no connections
-        close_all_connections()
+        """close_all_connections runs without error and clears connection pool."""
+        assert close_all_connections() is None

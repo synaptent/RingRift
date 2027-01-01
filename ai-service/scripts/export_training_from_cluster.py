@@ -15,12 +15,15 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def find_game_databases(
@@ -63,34 +66,32 @@ def find_game_databases(
 def get_db_stats(db_path: Path) -> dict[str, Any]:
     """Get statistics from a game database."""
     try:
-        # Open in read-only mode to avoid locking issues
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        cursor = conn.cursor()
+        # Open in read-only mode to avoid locking issues and preserve pending WAL sidecars
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        # Check tables exist
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        tables = [r[0] for r in cursor.fetchall()]
+            # Check tables exist
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tables = [r[0] for r in cursor.fetchall()]
 
-        if "games" not in tables:
-            conn.close()
-            return {"error": "no games table"}
+            if "games" not in tables:
+                return {"error": "no games table"}
 
-        # Count games
-        cursor.execute("SELECT COUNT(*) FROM games")
-        num_games = cursor.fetchone()[0]
+            # Count games
+            cursor.execute("SELECT COUNT(*) FROM games")
+            num_games = cursor.fetchone()[0]
 
-        # Check for moves table
-        num_moves = 0
-        if "game_moves" in tables:
-            cursor.execute("SELECT COUNT(*) FROM game_moves")
-            num_moves = cursor.fetchone()[0]
+            # Check for moves table
+            num_moves = 0
+            if "game_moves" in tables:
+                cursor.execute("SELECT COUNT(*) FROM game_moves")
+                num_moves = cursor.fetchone()[0]
 
-        conn.close()
-        return {
-            "games": num_games,
-            "moves": num_moves,
-            "tables": tables,
-        }
+            return {
+                "games": num_games,
+                "moves": num_moves,
+                "tables": tables,
+            }
 
     except Exception as e:
         return {"error": str(e)}

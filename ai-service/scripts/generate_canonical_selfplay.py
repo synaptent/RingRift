@@ -67,9 +67,11 @@ if str(AI_SERVICE_ROOT) not in sys.path:
 from app.coordination.canonical_replay_check import NO_LIMIT, ReplayRound
 from app.coordination.pulled_databases import merge_pulled
 from app.db.game_replay import GameReplayDB
+from app.db.replay_batch_queries import validate_replay_limit
 from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_config_for_game
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 try:
     from app.utils.resource_guard import can_proceed, wait_for_resources
@@ -173,13 +175,23 @@ def _run_cmd_tee(
     assert proc.stdout is not None
 
     lines: list[str] = []
-    for line in proc.stdout:
-        print(line, end="", file=sys.stderr, flush=True)
-        lines.append(line)
-        if len(lines) > max_output_lines:
-            lines.pop(0)
+    try:
+        for line in proc.stdout:
+            print(line, end="", file=sys.stderr, flush=True)
+            lines.append(line)
+            if len(lines) > max_output_lines:
+                lines.pop(0)
 
-    rc = proc.wait()
+        rc = proc.wait()
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            with suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+        raise
+    finally:
+        with suppress(OSError):
+            proc.stdout.close()
     stdout = "".join(lines)
     return subprocess.CompletedProcess(cmd, rc, stdout=stdout, stderr="")
 
@@ -192,12 +204,8 @@ def _count_games_in_db_ro(db_path: Path) -> int | None:
     read-only SQLite connection instead of GameReplayDB.
     """
     try:
-        conn = sqlite3.connect(
-            f"file:{db_path}?mode=ro",
-            uri=True,
-            timeout=1.0,
-        )
-    except sqlite3.Error:
+        conn = open_readonly_sqlite(db_path, timeout=1.0)
+    except (sqlite3.Error, OSError):
         return None
 
     try:
@@ -231,7 +239,7 @@ def collect_db_stats(db_path: Path) -> dict[str, Any]:
         return {"error": "db_missing", "db_path": str(db_path)}
 
     try:
-        conn = sqlite3.connect(str(db_path), timeout=1.0)
+        conn = open_readonly_sqlite(db_path, timeout=1.0)
     except Exception as exc:
         return {"error": "failed_to_open_db", "db_path": str(db_path), "message": str(exc)}
 
@@ -297,6 +305,7 @@ def run_selfplay_and_parity(
       - run a small canonical self-play soak, and
       - run TS↔Python parity on the resulting DB.
     """
+    validate_replay_limit(parity_limit_games_per_db, "parity_limit_games_per_db")
     summary_path = db_path.with_suffix(db_path.suffix + ".parity_gate.json")
     gate_env = _canonical_gate_env(board_type)
 
@@ -330,10 +339,7 @@ def run_selfplay_and_parity(
                     "num_games": num_games,
                     "returncode": 1,
                 }
-            if (
-                num_existing_games > 5000
-                and (not parity_limit_games_per_db or parity_limit_games_per_db <= 0)
-            ):
+            if num_existing_games > 5000 and parity_limit_games_per_db == 0:
                 print(
                     "[generate_canonical_selfplay] WARNING: parity-only mode will check ALL games "
                     "in this DB; consider setting --parity-limit-games-per-db for a quick smoke pass.",
@@ -352,7 +358,7 @@ def run_selfplay_and_parity(
             "--progress-every",
             "25",
         ]
-        if parity_limit_games_per_db and parity_limit_games_per_db > 0:
+        if parity_limit_games_per_db > 0:
             cmd += ["--limit-games-per-db", str(parity_limit_games_per_db)]
     else:
         print(
@@ -1138,6 +1144,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     parsed = parser.parse_args(argv)
+    try:
+        validate_replay_limit(parsed.parity_limit_games_per_db, "--parity-limit-games-per-db")
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Validate required --board argument
     if not parsed.board:

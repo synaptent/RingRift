@@ -10,34 +10,44 @@
  * do not emit metrics directly.
  */
 
-import { spawn } from 'child_process';
-import { recordParityBatchResult } from '../src/server/utils/parityMetrics';
+import { resolve } from 'node:path';
+import { runCLI } from 'jest';
 
-async function runJestParitySuite(): Promise<boolean> {
-  return new Promise((resolve) => {
-    const child = spawn('npm', ['test', '--', 'Python_vs_TS', '--passWithNoTests', '--silent'], {
-      stdio: 'inherit',
-      env: process.env,
-      shell: process.platform === 'win32',
-    });
+export async function runTraceMetric(): Promise<boolean> {
+  const root = resolve(__dirname, '..');
+  let passed = false;
+  try {
+    const { results } = await runCLI(
+      {
+        $0: process.argv[1],
+        _: [resolve(root, 'tests/unit/Python_vs_TS.traceParity.test.ts')],
+        runTestsByPath: true,
+        runInBand: true,
+        silent: true,
+        bail: 0,
+        // Have Jest return the empty result to us instead of exiting before
+        // we can emit the failed sample.
+        passWithNoTests: true,
+      },
+      [root]
+    );
+    passed =
+      results.success &&
+      !results.wasInterrupted &&
+      results.numPassedTests > 0 &&
+      results.numPassedTests === results.numTotalTests;
+    if (!results.numPassedTests) console.error('No trace comparisons passed.');
+  } catch (error) {
+    console.error('Could not run trace parity checks', error);
+  }
+  const { recordParityBatchResult } = await import('../src/server/utils/parityMetrics');
+  recordParityBatchResult(passed);
+  return passed;
+}
 
-    child.on('exit', (code) => {
-      resolve(code === 0);
-    });
-
-    child.on('error', () => {
-      resolve(false);
-    });
+if (require.main === module) {
+  process.env.NODE_ENV ??= 'test';
+  void runTraceMetric().then((passed) => {
+    process.exitCode = passed ? 0 : 1;
   });
 }
-
-async function main(): Promise<void> {
-  const passed = await runJestParitySuite();
-
-  // Emit a single parity check sample for this batch.
-  recordParityBatchResult(passed);
-
-  process.exitCode = passed ? 0 : 1;
-}
-
-void main();

@@ -61,20 +61,23 @@ class TestRunPodConfig:
                 config = RunPodConfig.from_env()
                 assert config.api_key is None
 
-    def test_from_env_config_file(self):
+    def test_from_env_config_file(self, tmp_path):
         """Test loading API key from config file."""
-        mock_config_content = 'apikey = "file-key-789"\n'
+        config_path = tmp_path / ".runpod" / "config.toml"
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text('apikey = "file-key-789"\n', encoding="utf-8")
 
-        with patch.dict(os.environ, {}, clear=True):
-            with patch("os.path.exists", return_value=True):
-                with patch("builtins.open", MagicMock(
-                    return_value=MagicMock(
-                        __enter__=lambda s: iter(mock_config_content.splitlines()),
-                        __exit__=lambda *a: None
-                    )
-                )):
-                    # This is a simplified test - real parsing is more complex
-                    pass
+        def _fake_expanduser(path: str) -> str:
+            if path.startswith("~/"):
+                return str(tmp_path / path[2:])
+            return path
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("os.path.expanduser", side_effect=_fake_expanduser),
+        ):
+            config = RunPodConfig.from_env()
+            assert config.api_key == "file-key-789"
 
     def test_from_env_prioritizes_env_var(self):
         """Test that environment variable takes priority over config file."""

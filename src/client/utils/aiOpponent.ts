@@ -1,5 +1,5 @@
-import { matchingTier, readLevels } from './aiLevels';
-import type { BoardType, CreateGameRequest } from '../../shared/types/game';
+import { BEST_OF_TWO, matchingTier, readLevels } from './aiLevels';
+import type { BoardType, CreateGameRequest, Player } from '../../shared/types/game';
 
 type Mode = 'service' | 'local_heuristic';
 type OpponentChoice = 'back' | 'retry' | 'local';
@@ -38,12 +38,12 @@ function askOpponent(
     }
   }
   dialog.className =
-    'm-auto w-11/12 max-w-sm rounded-xl border-2 border-line bg-raised p-6 text-ink shadow-xl backdrop:bg-black/70';
+    'm-auto w-11/12 max-w-sm @container wrap-anywhere rounded-xl border-2 border-line bg-raised p-[min(1.5rem,10vw)] text-ink shadow-xl backdrop:bg-black/70';
   dialog.className += ' [@media(max-height:480px)]:max-w-2xl [@media(max-height:480px)]:p-3';
   dialog.setAttribute('aria-label', 'Choose your opponent');
   const title = document.createElement('h2');
   title.textContent = 'Choose your opponent';
-  title.className = 'mb-2 text-2xl';
+  title.className = 'mb-2 text-2xl focus:outline-none';
   const copy = document.createElement('p');
   copy.textContent = message;
   copy.className = 'mb-4 text-base';
@@ -59,9 +59,10 @@ function askOpponent(
           ['back', alternative],
           ['local', action],
         ];
-  // Keep the way back on screen beside the other choices on short phones.
+  // Three 9rem buttons and two half-rem gaps fit at the original 520px
+  // phone width. Stack them when larger text needs more room.
   const actions = document.createElement('div');
-  actions.className = 'gap-2 [@media(max-height:480px)_and_(min-width:520px)]:flex';
+  actions.className = 'gap-2 [@media(max-height:480px)]:@min-[28rem]:flex';
   dialog.append(actions);
   for (const [value, label] of choices) {
     const button = document.createElement('button');
@@ -70,13 +71,17 @@ function askOpponent(
     button.className =
       'mt-2 block min-h-11 w-full rounded-xl border-2 border-soft px-4 py-2 font-display font-bold hover:bg-ground';
     button.value = value;
+    button.dataset.rematchChoice = '';
     actions.append(button);
   }
   return new Promise((resolve) => {
     const opener = document.activeElement;
     let panel: HTMLElement = dialog;
+    let resize: ResizeObserver | undefined;
     const finish = (value: string) => {
       signal?.removeEventListener('abort', cancel);
+      resize?.disconnect();
+      document.body.removeEventListener('keydown', onBodyKeyDown);
       dialog.onclose = null;
       const hadFocus = panel.contains(document.activeElement);
       panel.remove();
@@ -102,6 +107,11 @@ function askOpponent(
         event.preventDefault();
       }
     };
+    // Shift+Tab can leave a native prompt open with focus on the page.
+    // Keep Escape native and don't send it or shortcuts to a dialog underneath.
+    const onBodyKeyDown = (event: KeyboardEvent) => {
+      if (dialog.open && event.target === document.body) onChoiceKeyDown(event);
+    };
     const buttons = dialog.querySelectorAll('button');
     for (const button of buttons) {
       // Space activates on release. Require the press on this same choice.
@@ -123,12 +133,51 @@ function askOpponent(
         else finish(button.value);
       };
     }
+    const focusPrompt = (card: HTMLElement) => {
+      const focusTitle = () => {
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
+        card.scrollTop = 0;
+      };
+      // Rotation or larger type can leave Enter attached to a choice below the fold.
+      if (typeof ResizeObserver !== 'undefined') {
+        resize = new ResizeObserver(() => {
+          const active = document.activeElement;
+          if (!active || !actions.contains(active)) return;
+          const view = card.getBoundingClientRect();
+          const choice = active.getBoundingClientRect();
+          if (choice.top >= view.top && choice.bottom <= view.bottom) return;
+          if (card.scrollTop === 0) focusTitle();
+          else active.scrollIntoView({ block: 'nearest' });
+        });
+        resize.observe(card);
+        resize.observe(actions);
+      }
+      // Focusing a button first can scroll the entire explanation out of view.
+      if (card.scrollHeight > card.clientHeight) {
+        // A later button can overflow while the first is already visible and focused.
+        const firstChoice = buttons[0];
+        if (
+          firstChoice &&
+          document.activeElement === firstChoice &&
+          card.scrollTop === 0 &&
+          firstChoice.getBoundingClientRect().bottom <= card.getBoundingClientRect().bottom
+        ) {
+          return;
+        }
+        focusTitle();
+      } else if (card !== dialog) {
+        buttons[0]?.focus();
+      }
+    };
     if (dialog.showModal) {
       // Keep native Tab and Escape handling isolated from the result dialog underneath.
       dialog.onkeydown = onChoiceKeyDown;
       document.body.append(dialog);
       try {
         dialog.showModal();
+        focusPrompt(dialog);
+        document.body.addEventListener('keydown', onBodyKeyDown);
         return;
       } catch {
         dialog.remove();
@@ -159,7 +208,8 @@ function askOpponent(
         cancel();
       } else if (
         event.key === 'Tab' &&
-        (document.activeElement === panel ||
+        (document.activeElement === title ||
+          document.activeElement === panel ||
           document.activeElement === (event.shiftKey ? first : last))
       ) {
         event.preventDefault();
@@ -167,7 +217,7 @@ function askOpponent(
       }
     };
     document.body.append(panel);
-    first?.focus();
+    focusPrompt(card);
   });
 }
 
@@ -291,6 +341,7 @@ export class SandboxOpponents {
 
   cancelPending(): void {
     // A player may return to this board. Keep the consent history.
+    this.practice?.reset();
     const previous = this.pending;
     this.pending = new AbortController();
     previous.abort();
@@ -299,7 +350,8 @@ export class SandboxOpponents {
   constructor(
     private readonly localOnly = false,
     private readonly movesPlayed: () => number = () => 0,
-    private readonly seatFor?: (id: string) => number | undefined
+    private readonly seatFor?: (id: string) => number | undefined,
+    readonly practice?: import('../sandbox/bestOfTwo').BestOfTwo
   ) {}
 
   /** The same consent for a game that was taken back to an earlier move. */
@@ -307,9 +359,24 @@ export class SandboxOpponents {
     movesPlayed: () => number,
     seatFor: (id: string) => number | undefined
   ): SandboxOpponents {
-    const next = new SandboxOpponents(this.localOnly, movesPlayed, seatFor);
+    const next = new SandboxOpponents(this.localOnly, movesPlayed, seatFor, this.practice?.fresh());
     this.local.forEach((move, id) => next.local.set(id, Math.min(move, movesPlayed())));
     return next;
+  }
+
+  /** The seat with the opponent that really plays it, or undefined when a level does. */
+  asPlayed(player: Player): Player | undefined {
+    const localAfterMove = player.type === 'ai' ? this.localAfterMove(player.id) : undefined;
+    if (localAfterMove === undefined) return undefined;
+    return {
+      ...player,
+      ...(this.practice && { username: BEST_OF_TWO }),
+      aiProfile: {
+        mode: 'local_heuristic',
+        difficulty: player.aiProfile?.difficulty ?? player.aiDifficulty ?? 4,
+        localAfterMove,
+      },
+    };
   }
 
   localAfterMove(id: string): number | undefined {

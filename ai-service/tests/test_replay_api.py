@@ -512,7 +512,7 @@ class TestReplayAPIEndpoints(unittest.TestCase):
         self.assertTrue(body["success"])
 
     def test_store_game_invalid_state(self):
-        """POST with invalid state should return 500."""
+        """POST with invalid state should return 422."""
         request_body = {
             "gameId": "invalid-test",
             "initialState": {"invalid": "state"},
@@ -522,8 +522,8 @@ class TestReplayAPIEndpoints(unittest.TestCase):
 
         response = self.client.post("/api/replay/games", json=request_body)
 
-        # Should fail validation
-        self.assertEqual(response.status_code, 500)
+        # Should fail validation with 422 Unprocessable Entity
+        self.assertEqual(response.status_code, 422)
 
 
 class TestReplayAPIEdgeCases(unittest.TestCase):

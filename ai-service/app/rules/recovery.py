@@ -51,6 +51,7 @@ from app.models import (
     MoveType,
     Position,
 )
+from app.rules import stack_payments
 from app.rules.core import (
     count_buried_rings,
     get_effective_line_length,
@@ -190,64 +191,6 @@ def _get_moore_directions(board_type: BoardType) -> tuple[tuple[int, int, int | 
     return _SQUARE_MOORE_DIRECTIONS
 
 
-def _get_position_keys_for_lookup(pos: Position, board_type: BoardType) -> list[str]:
-    """
-    Get all possible key formats for a position to handle hex parity.
-
-    RR-PARITY-FIX-2025-12-22: For hex boards, markers may be stored with
-    "x,y,z" or "x,y" key format. Try both to match TypeScript behavior.
-
-    Args:
-        pos: Position to get keys for
-        board_type: Board type to determine if hex fallback needed
-
-    Returns:
-        List of key strings to try (primary first, then alternates)
-    """
-    primary_key = pos.to_key()
-    keys = [primary_key]
-
-    is_hex = board_type in (BoardType.HEXAGONAL, BoardType.HEX8)
-    if is_hex:
-        parts = primary_key.split(",")
-        if len(parts) == 3:
-            # Primary was "x,y,z", also try "x,y"
-            short_key = f"{parts[0]},{parts[1]}"
-            keys.append(short_key)
-        elif len(parts) == 2:
-            # Primary was "x,y", also try "x,y,z"
-            z = -int(parts[0]) - int(parts[1])
-            full_key = f"{parts[0]},{parts[1]},{z}"
-            keys.append(full_key)
-
-    return keys
-
-
-def _find_marker_key_with_fallback(
-    board: BoardState,
-    pos: Position,
-) -> tuple[str | None, MarkerInfo | None]:
-    """Find ``(dict_key, marker)`` at ``pos``, trying alternate hex key formats."""
-    for key in _get_position_keys_for_lookup(pos, board.type):
-        marker = board.markers.get(key)
-        if marker is not None:
-            return key, marker
-    return None, None
-
-
-def _get_marker_with_fallback(
-    board: BoardState,
-    pos: Position,
-) -> MarkerInfo | None:
-    """
-    Get marker at position, trying alternate key formats for hex boards.
-
-    RR-PARITY-FIX-2025-12-22: Mirrors TypeScript getMarker() fallback logic.
-    """
-    _, marker = _find_marker_key_with_fallback(board, pos)
-    return marker
-
-
 def _add_direction(pos: Position, direction: tuple[int, int, int | None], scale: int = 1) -> Position:
     """Add a direction vector to a position.
 
@@ -327,7 +270,7 @@ def _can_marker_slide_to(
         return False
 
     # Must not have a marker (supporting alternate hex key formats)
-    return _get_marker_with_fallback(board, to_pos) is None
+    return BoardManager.get_marker(to_pos, board) is None
 
 
 def _count_markers_in_line_through(
@@ -342,7 +285,7 @@ def _count_markers_in_line_through(
 
     Mirrors the TS findLineInDirection logic but returns a tuple.
 
-    RR-PARITY-FIX-2025-12-22: Uses _get_marker_with_fallback for hex key parity.
+    RR-PARITY-FIX-2025-12-22: Uses BoardManager.get_marker for hex key parity.
     """
     positions = [marker_pos]
 
@@ -357,7 +300,7 @@ def _count_markers_in_line_through(
         if BoardManager.get_stack(next_pos, board) is not None:
             break
 
-        marker = _get_marker_with_fallback(board, next_pos)
+        marker = BoardManager.get_marker(next_pos, board)
         if marker is None or marker.player != player:
             break
 
@@ -382,7 +325,7 @@ def _count_markers_in_line_through(
         if BoardManager.get_stack(prev_pos, board) is not None:
             break
 
-        marker = _get_marker_with_fallback(board, prev_pos)
+        marker = BoardManager.get_marker(prev_pos, board)
         if marker is None or marker.player != player:
             break
 
@@ -406,7 +349,7 @@ def _completed_lines_at(
     When ``exclude_pos`` is given, that coordinate is treated as empty without
     mutating ``board.markers`` (safe for hex 2D/3D keys and read-only enumeration).
 
-    RR-PARITY-FIX-2025-12-22: Uses _get_marker_with_fallback for hex key parity.
+    RR-PARITY-FIX-2025-12-22: Uses BoardManager.get_marker for hex key parity.
     """
     directions = BoardManager._get_line_directions(board.type)
     ex_x = exclude_pos.x if exclude_pos is not None else None
@@ -429,7 +372,7 @@ def _completed_lines_at(
             if BoardManager.get_stack(next_pos, board) is not None:
                 break
 
-            marker = _get_marker_with_fallback(board, next_pos)
+            marker = BoardManager.get_marker(next_pos, board)
             if marker is None or marker.player != player:
                 break
 
@@ -454,7 +397,7 @@ def _completed_lines_at(
             if BoardManager.get_stack(prev_pos, board) is not None:
                 break
 
-            marker = _get_marker_with_fallback(board, prev_pos)
+            marker = BoardManager.get_marker(prev_pos, board)
             if marker is None or marker.player != player:
                 break
 
@@ -643,7 +586,7 @@ def enumerate_recovery_slide_targets(
                 continue
             if BoardManager.get_stack(to_pos, board) is not None:
                 continue
-            if _get_marker_with_fallback(board, to_pos) is not None:
+            if BoardManager.get_marker(to_pos, board) is not None:
                 continue
 
             # One target per line the slide marker_pos -> to_pos completes
@@ -730,7 +673,7 @@ def enumerate_expanded_recovery_targets(
                 continue
             if BoardManager.is_collapsed_space(to_pos, board):
                 continue
-            if _get_marker_with_fallback(board, to_pos) is not None:
+            if BoardManager.get_marker(to_pos, board) is not None:
                 continue
 
             dest_stack = BoardManager.get_stack(to_pos, board)
@@ -840,7 +783,7 @@ def has_any_recovery_move(state: GameState, player: int) -> bool:
                 continue
             if BoardManager.is_collapsed_space(to_pos, board):
                 continue
-            if _get_marker_with_fallback(board, to_pos) is not None:
+            if BoardManager.get_marker(to_pos, board) is not None:
                 continue
             dest_stack = BoardManager.get_stack(to_pos, board)
             if dest_stack is not None:
@@ -902,7 +845,7 @@ def validate_recovery_slide(
             reason="Recovery slide requires from position",
         )
 
-    _, from_marker = _find_marker_key_with_fallback(board, move.from_pos)
+    from_marker = BoardManager.get_marker(move.from_pos, board)
     if from_marker is None or from_marker.player != player:
         return RecoveryValidationResult(
             valid=False,
@@ -978,7 +921,7 @@ def validate_recovery_slide(
                     valid=False,
                     reason="Destination is collapsed space",
                 )
-            if _get_marker_with_fallback(board, move.to) is not None:
+            if BoardManager.get_marker(move.to, board) is not None:
                 return RecoveryValidationResult(
                     valid=False,
                     reason="Destination has a marker",
@@ -1003,8 +946,13 @@ def validate_recovery_slide(
             reason="Invalid slide destination (not adjacent or occupied)",
         )
 
-    # Check line without mutating board.markers
-    line_length = get_effective_line_length(board.type, len(state.players))
+    return _validate_recovery_line(board, move, len(state.players))
+
+
+def _validate_recovery_line(board: BoardState, move: Move, num_players: int) -> RecoveryValidationResult:
+    """Select the same completed line and cost before either engine moves the marker."""
+    player = move.player
+    line_length = get_effective_line_length(board.type, num_players)
     requested_option = getattr(move, "recovery_option", None)
     lines = _completed_lines_at(
         board,
@@ -1070,7 +1018,7 @@ def validate_recovery_slide(
             option_used = 1
             cost = 1
 
-    if option_used == 2 and payments:
+    if option_used == 2 and move.extraction_stacks:
         return RecoveryValidationResult(valid=False, reason="Free recovery cannot extract a ring")
 
     # Validate collapse positions for Option 2 when provided
@@ -1086,24 +1034,25 @@ def validate_recovery_slide(
                 valid=False,
                 reason=f"Option 2 requires exactly {line_length} collapse positions",
             )
-        # Ensure all collapse positions are drawn from the formed line and include destination
-        line_keys = {p.to_key() for p in line_positions}
-        dest_key = move.to.to_key()
-        for pos in collapse_positions:
-            if pos.to_key() not in line_keys:
-                return RecoveryValidationResult(
-                    valid=False,
-                    reason="Collapse positions must be part of the formed line",
-                )
-        if dest_key not in {p.to_key() for p in collapse_positions}:
+        # Only fill in an omitted hex z. A contradictory cube must not match.
+        def cell(pos: Position) -> str:
+            return BoardManager.move_origin(pos, board.type).to_key()
+
+        line_keys = [cell(p) for p in line_positions]
+        selected = {cell(p) for p in collapse_positions}
+        if not selected.issubset(line_keys):
+            return RecoveryValidationResult(
+                valid=False,
+                reason="Collapse positions must be part of the formed line",
+            )
+        if cell(move.to) not in selected:
             return RecoveryValidationResult(
                 valid=False,
                 reason="Collapse positions must include the destination",
             )
 
-        selected = {p.to_key() for p in collapse_positions}
         if not any(
-            selected == {p.to_key() for p in line_positions[start : start + line_length]}
+            selected == set(line_keys[start : start + line_length])
             for start in range(len(line_positions) - line_length + 1)
         ):
             return RecoveryValidationResult(valid=False, reason="Collapse positions must be consecutive")
@@ -1111,6 +1060,7 @@ def validate_recovery_slide(
     return RecoveryValidationResult(
         valid=True,
         markers_in_line=markers_count,
+        line_positions=line_positions,
         is_overlength=is_overlength,
         option_used=option_used,
         cost=cost,
@@ -1171,222 +1121,52 @@ def apply_recovery_slide(
 
     player = move.player
     board = state.board
-
-    actual_from_key, from_marker = _find_marker_key_with_fallback(board, move.from_pos)
-    from_key = actual_from_key if actual_from_key is not None else move.from_pos.to_key()
+    payment = stack_payments.select_recovery_payment(move, board.stacks) if validation.cost else None
+    from_key = BoardManager.get_marker_key(move.from_pos, board)
     to_key = move.to.to_key()
-    recovery_mode = getattr(move, "recovery_mode", None)
-
+    recovery_mode = move.recovery_mode
     if recovery_mode == "stack_strike":
-        # Stack-strike recovery (v1, RR-CANON-R112(b2)): sacrifice marker to strike adjacent stack.
-        attacked_existing = board.stacks.get(to_key)
-        if not attacked_existing or attacked_existing.stack_height == 0:
+        attacked = BoardManager.get_stack(move.to, board)
+        if not attacked or attacked.stack_height == 0:
             return RecoveryApplicationOutcome(success=False, error="No stack to strike")
 
-        if from_marker is not None and state.zobrist_hash is not None:
-            state.zobrist_hash ^= _ZOBRIST.get_marker_hash(from_key, from_marker.player)
-        del board.markers[from_key]
+    marker = board.markers.pop(from_key)
+    if state.zobrist_hash is not None:
+        state.zobrist_hash ^= _ZOBRIST.get_marker_hash(from_key, marker.player)
 
-        if state.zobrist_hash is not None:
-            state.zobrist_hash ^= _ZOBRIST.get_stack_hash(
-                to_key,
-                attacked_existing.controlling_player,
-                attacked_existing.stack_height,
-                tuple(attacked_existing.rings),
-            )
-
-        attacked = attacked_existing.model_copy(deep=True)
-        board.stacks[to_key] = attacked
-
-        attacked.rings.pop()  # rings stored bottom->top; pop removes top
-        attacked.stack_height = len(attacked.rings)
-
-        # Credit elimination to recovering player.
-        player_id_str = str(player)
-        board.eliminated_rings[player_id_str] = board.eliminated_rings.get(player_id_str, 0) + 1
-        state.total_rings_eliminated += 1
-        for p in state.players:
-            if p.player_number == player:
-                p.eliminated_rings += 1
-                break
-
-        if attacked.stack_height == 0:
-            del board.stacks[to_key]
-        else:
-            attacked.controlling_player = attacked.rings[-1]
-            cap_height = 0
-            for r in reversed(attacked.rings):
-                if r == attacked.controlling_player:
-                    cap_height += 1
-                else:
-                    break
-            attacked.cap_height = cap_height
-            if state.zobrist_hash is not None:
-                state.zobrist_hash ^= _ZOBRIST.get_stack_hash(
-                    to_key,
-                    attacked.controlling_player,
-                    attacked.stack_height,
-                    tuple(attacked.rings),
-                )
-
-        cost = 1
-        collapsed_positions = []
-        effective_option = None
-        line_positions = []
+    if recovery_mode == "stack_strike":
+        stack_payments.eliminate_top_ring_at(state, move.to, player)
     else:
-        # Move the marker
-        if from_marker is not None and state.zobrist_hash is not None:
-            state.zobrist_hash ^= _ZOBRIST.get_marker_hash(from_key, from_marker.player)
-        del board.markers[from_key]
-        board.markers[to_key] = MarkerInfo(
-            position=move.to,
-            player=player,
-            type="regular",
-        )
+        board.markers[to_key] = MarkerInfo(position=move.to, player=player, type="regular")
         if state.zobrist_hash is not None:
             state.zobrist_hash ^= _ZOBRIST.get_marker_hash(to_key, player)
 
-        if recovery_mode == "fallback":
-            # Fallback mode: no line collapse, just marker move + ring extraction
-            cost = 1
-            collapsed_positions = []
-            effective_option = None
-            line_positions = []
-        else:
-            # Line mode: find and collapse the completed line
-            line_length = get_effective_line_length(board.type, len(state.players))
-            line_positions = _choose_recovery_line(
-                _completed_lines_at(board, player, move.to, line_length),
-                line_length,
-                move.recovery_option,
-                collapse_positions,
-            )
+    # Collapse exactly the line or free segment that was validated. Fallback
+    # and stack strikes have no line, and leave no collapsed cells.
+    line_positions = validation.line_positions
+    collapsed_positions = list(collapse_positions or ()) if validation.option_used == 2 else list(line_positions)
+    for pos in collapsed_positions:
+        marker_key = BoardManager.get_marker_key(pos, board)
+        marker = board.markers.pop(marker_key)
+        key = pos.to_key()
+        board.collapsed_spaces[key] = player
+        if state.zobrist_hash is not None:
+            state.zobrist_hash ^= _ZOBRIST.get_marker_hash(marker_key, marker.player)
+            state.zobrist_hash ^= _ZOBRIST.get_collapsed_hash(key)
 
-            is_overlength = len(line_positions) > line_length
-
-            if option is not None:
-                effective_option = option
-            elif getattr(move, "recovery_option", None) is not None:
-                effective_option = move.recovery_option
-            elif is_overlength:
-                effective_option = 2
-            else:
-                effective_option = 1
-
-            if effective_option == 2 and collapse_positions is not None:
-                positions_to_collapse = collapse_positions
-            elif effective_option == 2 and is_overlength:
-                positions_to_collapse = line_positions[:line_length]
-            else:
-                positions_to_collapse = line_positions
-
-            collapsed_positions = list(positions_to_collapse)
-            spaces_gained = 0
-            for pos in collapsed_positions:
-                key = pos.to_key()
-                m_key, m_info = _find_marker_key_with_fallback(board, pos)
-                if m_key is not None and m_info is not None:
-                    if state.zobrist_hash is not None:
-                        state.zobrist_hash ^= _ZOBRIST.get_marker_hash(m_key, m_info.player)
-                    del board.markers[m_key]
-                was_collapsed = key in board.collapsed_spaces
-                board.collapsed_spaces[key] = player
-                if not was_collapsed:
-                    spaces_gained += 1
-                    if state.zobrist_hash is not None:
-                        state.zobrist_hash ^= _ZOBRIST.get_collapsed_hash(key)
-
-            for p in state.players:
-                if p.player_number == player:
-                    p.territory_spaces = getattr(p, "territory_spaces", 0) + spaces_gained
-                    break
-
-            cost = calculate_recovery_cost(effective_option)
-
-    # Extract buried rings to pay cost
-    # Per RR-CANON-R113: Extract the bottommost ring from chosen stack(s)
-    rings_extracted = 0
-
-    if cost > 0:
-        # Get extraction stacks from move, or auto-select if not provided
-        extraction_stacks = getattr(move, "extraction_stacks", None)
-        if not extraction_stacks:
-            # Auto-select: find eligible stacks and pick the first one(s)
-            eligible = enumerate_eligible_extraction_stacks(board, player)
-            extraction_stacks = tuple(es.position_key for es in eligible[:cost])
-
-        # Extract from each specified stack
-        for stack_key in extraction_stacks:
-            if rings_extracted >= cost:
-                break
-
-            stack_existing = board.stacks.get(stack_key)
-            if not stack_existing or stack_existing.stack_height == 0:
-                continue
-
-            # Find player's bottommost ring (first occurrence = bottommost)
-            try:
-                bottom_index = stack_existing.rings.index(player)
-            except ValueError:
-                continue  # Player has no ring in this stack
-
-            if state.zobrist_hash is not None:
-                state.zobrist_hash ^= _ZOBRIST.get_stack_hash(
-                    stack_key,
-                    stack_existing.controlling_player,
-                    stack_existing.stack_height,
-                    tuple(stack_existing.rings),
-                )
-
-            stack = stack_existing.model_copy(deep=True)
-            board.stacks[stack_key] = stack
-
-            # Extract (remove) the bottommost ring
-            stack.rings.pop(bottom_index)
-            stack.stack_height = len(stack.rings)
-            rings_extracted += 1
-
-            # Update stack state after extraction
-            if stack.rings:
-                # Recalculate cap height and controlling player
-                cap_height = 0
-                controlling = stack.rings[-1]
-                for r in reversed(stack.rings):
-                    if r == controlling:
-                        cap_height += 1
-                    else:
-                        break
-                stack.cap_height = cap_height
-                stack.controlling_player = controlling
-                if state.zobrist_hash is not None:
-                    state.zobrist_hash ^= _ZOBRIST.get_stack_hash(
-                        stack_key,
-                        stack.controlling_player,
-                        stack.stack_height,
-                        tuple(stack.rings),
-                    )
-            else:
-                # Stack is empty, remove it
-                del board.stacks[stack_key]
-
-    # Extracted rings are eliminated (self-elimination cost)
-    # Per RR-CANON-R113: Extracted ring is credited as self-eliminated, NOT returned
-    # to hand. This is the mandatory cost for recovery actions.
-    if rings_extracted > 0:
-        player_id_str = str(player)
-        board.eliminated_rings[player_id_str] = board.eliminated_rings.get(player_id_str, 0) + rings_extracted
-        state.total_rings_eliminated += rings_extracted
+    if collapsed_positions:
         for p in state.players:
             if p.player_number == player:
-                p.eliminated_rings = getattr(p, "eliminated_rings", 0) + rings_extracted
-                # NOTE: Do NOT add to rings_in_hand - extracted rings are eliminated,
-                # not returned. This was a bug that caused ring count divergence vs TS.
+                p.territory_spaces += len(collapsed_positions)
                 break
+
+    if payment is not None:
+        stack_payments.pay_recovery_cost(state, player, payment)
 
     return RecoveryApplicationOutcome(
         success=True,
-        option_used=effective_option,
-        rings_extracted=rings_extracted,
+        option_used=validation.option_used,
+        rings_extracted=validation.cost,
         line_positions=line_positions,
         collapsed_positions=collapsed_positions,
     )

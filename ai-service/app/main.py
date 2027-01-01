@@ -16,7 +16,7 @@ import zlib
 import threading
 import time
 from functools import partial
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from numbers import Real
@@ -86,7 +86,7 @@ from .board_manager import BoardManager
 from .errors import NetworkRequiredError
 from .game_engine import GameEngine
 from .ai.line_reward import line_reward_prefers_elimination
-from .ai.points_judgement import MOST_LEVELS, hand_judgement_is_better, ladder_levels, level_of_today, log_missing_parts, missing_parts, points_level
+from .ai.points_judgement import hand_judgement_is_better, ladder_levels, level_of_today, log_missing_parts, missing_parts, points_level
 from .ladder_health import checked_board, new_ladder_row
 from .models import (
     AIConfig,
@@ -111,8 +111,9 @@ from .models import (
     RingEliminationChoiceRequest,
     RingEliminationChoiceResponse,
 )
-from .models.core import AI_BOARDS, AIGameState, UncheckedAIGameState, WireGameState
+from .models.core import AI_BOARDS, MOST_LEVELS, AIGameState, UncheckedAIGameState, WireGameState
 from .routes import include_all_routes
+from .routes.replay import reset_replay_db as _close_replay_db
 from .rules.default_engine import DefaultRulesEngine
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
@@ -261,9 +262,10 @@ async def lifespan(app: FastAPI):
     if not run_daemons:
         logger.info("[Startup] Inference-only mode - skipping coordination daemons (set RINGRIFT_ORCHESTRATION=true to enable)")
 
+    started_daemon_manager = None
     if HAS_DAEMON_MANAGER and run_daemons:
         try:
-            daemon_manager = get_daemon_manager()
+            daemon_manager = started_daemon_manager = get_daemon_manager()
 
             # With a daemon profile (18.3), hand out waiting events only once all receivers are ready
             from app.coordination.daemon_manager import DAEMON_PROFILES
@@ -342,34 +344,32 @@ async def lifespan(app: FastAPI):
     # long. Leave them a moment to send their refusal.
     await asyncio.sleep(0.2)
 
-    # 0. Shutdown daemon manager first (background tasks)
-    if HAS_DAEMON_MANAGER:
+    active_manager = started_daemon_manager
+    if active_manager is None and HAS_DAEMON_MANAGER and DaemonManager is not None and DaemonManager.has_instance():
+        active_manager = get_daemon_manager()
+    if active_manager is not None:
         try:
-            daemon_manager = get_daemon_manager()
-            await daemon_manager.shutdown()
+            await active_manager.shutdown()
             logger.info("Daemon manager shutdown complete")
         except Exception as e:
             logger.warning(f"Error during daemon manager shutdown: {e}")
-
-    # 1. Shutdown coordinators (most complex resources)
     if HAS_COORDINATOR_REGISTRY:
         try:
             results = await shutdown_all_coordinators(timeout=30.0)
             if results:
-                succeeded = sum(1 for v in results.values() if v)
-                logger.info(f"Coordinator shutdown: {succeeded}/{len(results)} succeeded")
+                logger.info(f"Coordinator shutdown: {sum(1 for v in results.values() if v)}/{len(results)} succeeded")
         except Exception as e:
             logger.error(f"Error during coordinator shutdown: {e}")
-
-    # 2. Clear model cache to release GPU/MPS memory
     if HAS_MODEL_CACHE:
         try:
             _clear_model_cache()
             logger.info("Model cache cleared")
         except Exception as e:
             logger.warning(f"Error clearing model cache: {e}")
-
-    # 3. Close all database connections (after coordinators to avoid connection errors)
+    try:
+        _close_replay_db()
+    except Exception as e:
+        logger.warning(f"Error closing replay database: {e}")
     if HAS_DB_UTILS:
         try:
             _close_db_connections()
@@ -562,6 +562,17 @@ def _put_cached_ai(key: str, ai: Any, seat: tuple[str, int] | None = None) -> No
         _prune_ai_cache(now)
         ai_instances[key] = CachedAIInstance(ai=ai, created_at=now, last_access=now, seat=seat)
         AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+
+
+def _clear_ai_cache() -> int:
+    with _ai_cache_lock:
+        entries = list(ai_instances.values())
+        ai_instances.clear()
+        AI_INSTANCE_CACHE_SIZE.set(0)
+    for entry in entries:
+        if not _move_capacity.is_active(entry.seat):
+            release_player(entry.ai)
+    return len(entries)
 
 
 class MoveRequest(BaseModel):
@@ -1095,7 +1106,7 @@ async def health_check():
     from fastapi.responses import JSONResponse
     from app.distributed.health_registry import health_endpoint_handler
 
-    result = {**health_endpoint_handler(), "compiled_turn_search": fast_turn_search.status()}
+    result = {**(await asyncio.to_thread(health_endpoint_handler)), "compiled_turn_search": fast_turn_search.status()}
     status_code = 200 if result["status"] == "healthy" else 503
     return JSONResponse(content=result, status_code=status_code)
 
@@ -1109,7 +1120,7 @@ async def readiness_check():
     from fastapi.responses import JSONResponse
     from app.distributed.health_registry import readiness_check as check_ready
 
-    is_ready = check_ready()
+    is_ready = await asyncio.to_thread(check_ready)
     return JSONResponse(
         content={"ready": is_ready},
         status_code=200 if is_ready else 503,
@@ -1218,7 +1229,7 @@ async def admin_health_full(
     try:
         from app.distributed.health_checks import get_health_summary
 
-        summary = get_health_summary()
+        summary = await asyncio.to_thread(get_health_summary)
 
         return {
             "healthy": summary.healthy,
@@ -1259,22 +1270,13 @@ async def admin_sync_status(
     - Circuit breaker states
     """
     try:
-        from app.distributed.sync_coordinator import SyncCoordinator
+        from app.routes.running_parts import running_sync_coordinator
 
-        coordinator = SyncCoordinator.get_instance()
-        status = coordinator.get_status()
-
-        return {
-            "status": "ok",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "sync": status,
-        }
-    except ImportError as e:
-        return {
-            "status": "unavailable",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "error": f"SyncCoordinator not available: {e}",
-        }
+        coordinator = running_sync_coordinator()
+        if coordinator is None:
+            return {"status": "not_running", "timestamp": datetime.now(timezone.utc).isoformat(), "sync": None}
+        status = await asyncio.to_thread(coordinator.get_status)
+        return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat(), "sync": status}
     except Exception as e:
         logger.error(f"Failed to get sync status: {e}")
         raise HTTPException(
@@ -1428,35 +1430,28 @@ async def admin_velocity_dashboard(
 
     Returns velocity (Elo points/day) and ETA to 2000 Elo for each config.
     """
-    import sqlite3
     from pathlib import Path
+    from .utils.sqlite_utils import open_readonly_sqlite
 
     TARGET_ELO = 2000.0
-
-    # Find Elo database
     candidates = [
         Path(__file__).parent.parent / "data" / "unified_elo.db",
         Path("/lambda/nfs/RingRift/elo/unified_elo.db"),
     ]
     db_path = next((c for c in candidates if c.exists()), None)
-
     if not db_path:
         return {"error": "Elo database not found", "configs": []}
 
-    try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.cursor()
+    def _read_rows() -> list[tuple[Any, ...]]:
+        with closing(open_readonly_sqlite(db_path)) as conn:
+            return conn.cursor().execute(
+                "SELECT board_type, num_players, MAX(rating) as best_elo, "
+                "participant_id, games_played FROM elo_ratings "
+                "WHERE archived_at IS NULL GROUP BY board_type, num_players"
+            ).fetchall()
 
-        # Get best Elo per config with history for velocity calculation
-        cursor.execute("""
-            SELECT board_type, num_players, MAX(rating) as best_elo,
-                   participant_id, games_played
-            FROM elo_ratings
-            WHERE archived_at IS NULL
-            GROUP BY board_type, num_players
-        """)
-        rows = cursor.fetchall()
-        conn.close()
+    try:
+        rows = await asyncio.to_thread(_read_rows)
 
         configs = []
         for board_type, num_players, best_elo, model_id, games in rows:
@@ -1659,11 +1654,11 @@ async def _whole_turn_move(
 
     It thinks once a turn and keeps its plan for the later steps in the AI cache.
     """
-    from .ai.bot_program import level_player
+    from .ai.bot_program import level_player, takes_turn
 
     state, player, level = request.game_state, request.player_number, request.difficulty
     think_ms, net = tier.whole_turn_ms, tier.whole_turn_net
-    if state.game_status != GameStatus.ACTIVE or state.current_player != player:
+    if state.game_status != GameStatus.ACTIVE or state.current_player != player or not takes_turn(tier, state):
         return None
     started = time.time()
     # Without the seed: a step finds its turn's plan by the position, whatever seed it comes with.
@@ -2649,7 +2644,7 @@ async def choose_line_reward_option(request: LineRewardChoiceRequest):
     one the old behaviour applies.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # Default conservatively to Option 2 semantics when no
@@ -2696,7 +2691,7 @@ async def choose_ring_elimination_option(
     future, but is not yet used directly.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # No options is a protocol error: the engine should never
@@ -2758,7 +2753,7 @@ async def choose_region_order_option(request: RegionOrderChoiceRequest):
     a size-only comparison.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # No options: synthesize a zero-sized region.
@@ -2850,7 +2845,7 @@ async def choose_line_order_option(request: LineOrderChoiceRequest):
     is not yet consulted directly.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             # No options is a protocol error: the engine should never ask
@@ -2903,7 +2898,7 @@ async def choose_capture_direction_option(
       every tie went to option 0.
     """
     try:
-        ai_type = request.ai_type or _select_ai_type(request.difficulty)
+        ai_type = request.ai_type or _select_ai_type(request.difficulty, request.game_state)
 
         if not request.options:
             raise HTTPException(
@@ -2955,10 +2950,7 @@ async def choose_capture_direction_option(
 @app.delete("/ai/cache", dependencies=[Depends(verify_admin_api_key)])
 async def clear_ai_cache():
     """Clear cached AI instances. Requires X-Admin-Key header."""
-    with _ai_cache_lock:
-        removed = len(ai_instances)
-        ai_instances.clear()
-        AI_INSTANCE_CACHE_SIZE.set(0)
+    removed = _clear_ai_cache()
     logger.info("AI cache cleared via admin API", extra={"instances_removed": removed})
     return {"status": "cache cleared", "instances_removed": removed}
 
@@ -2992,47 +2984,31 @@ async def get_model_versions():
     from pathlib import Path
 
     models_dir = Path(__file__).parent.parent / "models"
-    versions = {}
 
-    # Check NNUE models
-    nnue_dir = models_dir / "nnue"
-    if nnue_dir.exists():
-        for model_file in nnue_dir.glob("*.pt"):
-            try:
-                stat = model_file.stat()
-                with open(model_file, "rb") as f:
-                    # Read first 8KB for quick hash
-                    content = f.read(8192)
-                    hash_prefix = hashlib.sha256(content).hexdigest()[:12]
-                versions[model_file.stem] = {
-                    "path": str(model_file),
-                    "hash": hash_prefix,
-                    "size_mb": round(stat.st_size / 1024 / 1024, 2),
-                    "modified": stat.st_mtime,
-                }
-            except (FileNotFoundError, OSError, PermissionError):
-                pass
-
-    # Check neural net models
-    nn_dir = models_dir / "neural_net"
-    if nn_dir.exists():
-        for model_file in nn_dir.glob("*.pt"):
-            try:
-                stat = model_file.stat()
-                with open(model_file, "rb") as f:
-                    content = f.read(8192)
-                    hash_prefix = hashlib.sha256(content).hexdigest()[:12]
-                versions[model_file.stem] = {
-                    "path": str(model_file),
-                    "hash": hash_prefix,
-                    "size_mb": round(stat.st_size / 1024 / 1024, 2),
-                    "modified": stat.st_mtime,
-                }
-            except (FileNotFoundError, OSError, PermissionError):
-                pass
+    def _scan_models() -> dict[str, Any]:
+        versions: dict[str, Any] = {}
+        for subdir in ("nnue", "neural_net"):
+            model_dir = models_dir / subdir
+            if not model_dir.exists():
+                continue
+            for model_file in model_dir.glob("*.pt"):
+                try:
+                    stat = model_file.stat()
+                    with open(model_file, "rb") as f:
+                        # Read first 8KB for quick hash
+                        hash_prefix = hashlib.sha256(f.read(8192)).hexdigest()[:12]
+                    versions[model_file.stem] = {
+                        "path": str(model_file),
+                        "hash": hash_prefix,
+                        "size_mb": round(stat.st_size / 1024 / 1024, 2),
+                        "modified": stat.st_mtime,
+                    }
+                except (FileNotFoundError, OSError, PermissionError):
+                    pass
+        return versions
 
     return {
-        "models": versions,
+        "models": await asyncio.to_thread(_scan_models),
         "timestamp": time.time(),
     }
 
@@ -3055,32 +3031,34 @@ async def ai_model_freshness(stale_threshold_hours: float = 72.0):
         "hexagonal_2p", "hexagonal_3p", "hexagonal_4p",
     ]
 
-    models = {}
-    stale_count = 0
+    def _scan_freshness() -> tuple[dict[str, Any], int]:
+        models: dict[str, Any] = {}
+        stale_count = 0
+        for config_key in configs:
+            model_path = models_dir / f"canonical_{config_key}.pth"
+            if model_path.exists():
+                try:
+                    stat = model_path.stat()
+                    age_hours = (time.time() - stat.st_mtime) / 3600.0
+                    modified_dt = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+                    is_stale = age_hours > stale_threshold_hours
+                    if is_stale:
+                        stale_count += 1
+                    models[config_key] = {
+                        "path": str(model_path),
+                        "modified": modified_dt.isoformat(),
+                        "age_hours": round(age_hours, 1),
+                        "size_mb": round(stat.st_size / (1024 * 1024), 1),
+                        "stale": is_stale,
+                    }
+                except (OSError, PermissionError) as e:
+                    models[config_key] = {"error": str(e)}
+            else:
+                models[config_key] = {"error": "not_found"}
+                stale_count += 1
+        return models, stale_count
 
-    for config_key in configs:
-        model_path = models_dir / f"canonical_{config_key}.pth"
-        if model_path.exists():
-            try:
-                stat = model_path.stat()
-                age_hours = (time.time() - stat.st_mtime) / 3600.0
-                modified_dt = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
-                is_stale = age_hours > stale_threshold_hours
-                if is_stale:
-                    stale_count += 1
-                models[config_key] = {
-                    "path": str(model_path),
-                    "modified": modified_dt.isoformat(),
-                    "age_hours": round(age_hours, 1),
-                    "size_mb": round(stat.st_size / (1024 * 1024), 1),
-                    "stale": is_stale,
-                }
-            except (OSError, PermissionError) as e:
-                models[config_key] = {"error": str(e)}
-        else:
-            models[config_key] = {"error": "not_found"}
-            stale_count += 1
-
+    models, stale_count = await asyncio.to_thread(_scan_freshness)
     return {
         "models": models,
         "stale_count": stale_count,
@@ -3099,23 +3077,12 @@ async def ai_reload_models(x_admin_key: str | None = Header(None)):
     """
     if ADMIN_API_KEY and x_admin_key != ADMIN_API_KEY:
         raise HTTPException(status_code=403, detail="Invalid admin key")
-
-    cleared_count = 0
-
-    # Clear the singleton model cache
-    if HAS_MODEL_CACHE:
-        try:
-            _clear_model_cache()
-            cleared_count += 1
-            logger.info("[ModelReload] Cleared model cache")
-        except Exception as e:
-            logger.warning(f"[ModelReload] Error clearing model cache: {e}")
-
-    # Clear the AI instance cache
-    with _ai_cache_lock:
-        instance_count = len(ai_instances)
-        ai_instances.clear()
-        logger.info(f"[ModelReload] Cleared {instance_count} AI instances from cache")
+    from .ai.nnue import clear_reload_model_caches
+    clear_reload_model_caches(_clear_model_cache if HAS_MODEL_CACHE else None)
+    instance_count = _clear_ai_cache()
+    with _probe_lock:
+        _probe_cache.clear()
+    logger.info(f"[ModelReload] Cleared {instance_count} AI instances from cache")
 
     return {
         "status": "ok",
@@ -3540,9 +3507,9 @@ def _generic_profile_use_neural_net(
     return use_nn
 
 
-def _select_ai_type(difficulty: int) -> AIType:
+def _select_ai_type(difficulty: int, state: GameState | None = None) -> AIType:
     """Auto-select AI type based on canonical difficulty mapping."""
-    return _get_difficulty_profile(difficulty)["ai_type"]
+    return _get_difficulty_profile(level_of_today(difficulty, state))["ai_type"]
 
 
 def _get_randomness_for_difficulty(difficulty: int) -> float:

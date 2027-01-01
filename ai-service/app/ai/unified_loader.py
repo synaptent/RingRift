@@ -636,6 +636,45 @@ class UnifiedModelLoader:
                 )
             logger.debug(f"Architecture validation passed: {detected.name}")
 
+    @staticmethod
+    def _sidecar_fingerprint(sidecar: Path) -> str:
+        """Fingerprint an adjacent .sha256 sidecar by exact content so same-tick edits invalidate cache."""
+        try:
+            lstat = sidecar.lstat()
+        except OSError:
+            return "missing"
+        try:
+            if not sidecar.is_file() or sidecar.stat().st_size > 4096:
+                return f"unusable:{lstat.st_ino}:{lstat.st_mtime_ns}:{lstat.st_size}"
+            return "bytes:" + sidecar.read_bytes().hex()
+        except OSError:
+            return f"unreadable:{lstat.st_ino}:{lstat.st_mtime_ns}"
+
+    def _build_cache_key(
+        self,
+        path: Path,
+        board_type: BoardType | None,
+        num_players: int | None,
+        strict: bool,
+    ) -> str:
+        resolved = path.resolve()
+        parts = [
+            str(resolved),
+            str(self.device),
+            board_type.value if board_type is not None else "",
+            "" if num_players is None else str(num_players),
+            "1" if strict else "0",
+        ]
+        try:
+            stat = path.stat()
+            parts.append(f"{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_size}")
+        except OSError:
+            parts.append("missing")
+        parts.append(self._sidecar_fingerprint(Path(f"{path}.sha256")))
+        if path.is_symlink():
+            parts.append(self._sidecar_fingerprint(Path(f"{resolved}.sha256")))
+        return "|".join(parts)
+
     def load(
         self,
         checkpoint_path: str | Path,
@@ -671,10 +710,7 @@ class UnifiedModelLoader:
                 the detected architecture doesn't match.
         """
         path = Path(checkpoint_path)
-        cache_key = f"{path.resolve()}:{self.device}"
-        if path.exists():  # a file replaced under the same name is another network
-            stat = path.stat()
-            cache_key += f":{stat.st_mtime_ns}:{stat.st_size}"
+        cache_key = self._build_cache_key(path, board_type, num_players, strict)
 
         # Check cache first
         if self.cache_enabled:

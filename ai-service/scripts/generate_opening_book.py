@@ -33,11 +33,14 @@ import json
 import sqlite3
 import sys
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -216,70 +219,70 @@ def extract_games_from_db(
     min_elo: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Extract games from various database schemas."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
     games = []
 
-    # Try standard games table
-    try:
-        cursor = conn.execute("""
-            SELECT game_id, winner, moves_json, player_elos
-            FROM games
-            WHERE board_type = ? AND num_players = ?
-            AND status = 'completed'
-        """, (board_type, num_players))
-        for row in cursor:
-            elos = json.loads(row["player_elos"]) if row["player_elos"] else [1500.0]
-            avg_elo = sum(elos) / len(elos) if elos else 1500.0
-            if avg_elo >= min_elo:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
+
+        # Try standard games table
+        try:
+            cursor = conn.execute("""
+                SELECT game_id, winner, moves_json, player_elos
+                FROM games
+                WHERE board_type = ? AND num_players = ?
+                AND status = 'completed'
+            """, (board_type, num_players))
+            for row in cursor:
+                elos = json.loads(row["player_elos"]) if row["player_elos"] else [1500.0]
+                avg_elo = sum(elos) / len(elos) if elos else 1500.0
+                if avg_elo >= min_elo:
+                    games.append({
+                        "moves": json.loads(row["moves_json"]) if row["moves_json"] else [],
+                        "winner": row["winner"],
+                        "avg_elo": avg_elo,
+                    })
+        except (sqlite3.OperationalError, json.JSONDecodeError):
+            pass
+
+        # Try selfplay_games table
+        try:
+            cursor = conn.execute("""
+                SELECT game_id, winner, moves, model_elo
+                FROM selfplay_games
+                WHERE board_type = ? AND num_players = ? AND model_elo >= ?
+            """, (board_type, num_players, min_elo))
+            for row in cursor:
+                moves = row["moves"]
+                if isinstance(moves, str):
+                    moves = json.loads(moves)
                 games.append({
-                    "moves": json.loads(row["moves_json"]) if row["moves_json"] else [],
+                    "moves": moves or [],
                     "winner": row["winner"],
-                    "avg_elo": avg_elo,
+                    "avg_elo": row["model_elo"] or 1500.0,
                 })
-    except (sqlite3.OperationalError, json.JSONDecodeError):
-        pass
+        except (sqlite3.OperationalError, json.JSONDecodeError):
+            pass
 
-    # Try selfplay_games table
-    try:
-        cursor = conn.execute("""
-            SELECT game_id, winner, moves, model_elo
-            FROM selfplay_games
-            WHERE board_type = ? AND num_players = ? AND model_elo >= ?
-        """, (board_type, num_players, min_elo))
-        for row in cursor:
-            moves = row["moves"]
-            if isinstance(moves, str):
-                moves = json.loads(moves)
-            games.append({
-                "moves": moves or [],
-                "winner": row["winner"],
-                "avg_elo": row["model_elo"] or 1500.0,
-            })
-    except (sqlite3.OperationalError, json.JSONDecodeError):
-        pass
+        # Try game_results table
+        try:
+            cursor = conn.execute("""
+                SELECT game_id, winner, action_history, elo
+                FROM game_results
+                WHERE config LIKE ? AND elo >= ?
+            """, (f"{board_type}_{num_players}p%", min_elo))
+            for row in cursor:
+                history = row["action_history"]
+                if isinstance(history, str):
+                    history = json.loads(history)
+                moves = [str(a.get("move", a)) for a in history] if history else []
+                games.append({
+                    "moves": moves,
+                    "winner": row["winner"],
+                    "avg_elo": row["elo"] or 1500.0,
+                })
+        except (sqlite3.OperationalError, json.JSONDecodeError):
+            pass
 
-    # Try game_results table
-    try:
-        cursor = conn.execute("""
-            SELECT game_id, winner, action_history, elo
-            FROM game_results
-            WHERE config LIKE ? AND elo >= ?
-        """, (f"{board_type}_{num_players}p%", min_elo))
-        for row in cursor:
-            history = row["action_history"]
-            if isinstance(history, str):
-                history = json.loads(history)
-            moves = [str(a.get("move", a)) for a in history] if history else []
-            games.append({
-                "moves": moves,
-                "winner": row["winner"],
-                "avg_elo": row["elo"] or 1500.0,
-            })
-    except (sqlite3.OperationalError, json.JSONDecodeError):
-        pass
-
-    conn.close()
     return games
 
 
@@ -290,6 +293,7 @@ def generate_book_from_databases(
     max_depth: int = 15,
     min_games: int = 10,
     min_elo: float = 1500.0,
+    unreadable_dbs: list[str] | None = None,
 ) -> OpeningBook:
     """Generate opening book from multiple databases."""
     book = OpeningBook(
@@ -302,6 +306,7 @@ def generate_book_from_databases(
 
     total_processed = 0
     total_skipped = 0
+    unreadable_count = 0
 
     for db_path in db_paths:
         if not Path(db_path).exists():
@@ -309,7 +314,14 @@ def generate_book_from_databases(
             continue
 
         print(f"Processing {db_path}...")
-        games = extract_games_from_db(db_path, board_type, num_players, min_elo)
+        try:
+            games = extract_games_from_db(db_path, board_type, num_players, min_elo)
+        except sqlite3.Error as e:
+            print(f"ERROR: Could not read {db_path}: {e}", file=sys.stderr)
+            unreadable_count += 1
+            if unreadable_dbs is not None:
+                unreadable_dbs.append(str(db_path))
+            continue
 
         for game in games:
             moves = game.get("moves", [])
@@ -321,6 +333,8 @@ def generate_book_from_databases(
             total_processed += 1
 
     print(f"Processed {total_processed} games, skipped {total_skipped}")
+    if unreadable_count:
+        print(f"Warning: {unreadable_count} database(s) could not be read", file=sys.stderr)
     book.prune(min_games)
     return book
 
@@ -412,37 +426,35 @@ def extract_opening_sequences(
     min_win_rate: float = 0.52,
 ) -> dict[str, dict]:
     """Extract opening sequences from game database (legacy format)."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-
-    cursor = conn.execute("""
-        SELECT game_id, winner, moves_json
-        FROM games
-        WHERE board_type = ?
-        AND num_players = ?
-        AND status = 'completed'
-        AND winner IS NOT NULL
-    """, (board_type, num_players))
-
     sequences: dict[tuple, dict] = defaultdict(lambda: {"wins": [0] * num_players, "total": 0})
-
     games_processed = 0
-    for row in cursor:
-        try:
-            moves = json.loads(row["moves_json"]) if row["moves_json"] else []
-            winner = row["winner"]
 
-            for depth in range(1, min(len(moves) + 1, max_depth + 1)):
-                seq = tuple(str(m) for m in moves[:depth])
-                sequences[seq]["total"] += 1
-                if winner is not None and 0 <= winner < num_players:
-                    sequences[seq]["wins"][winner] += 1
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-            games_processed += 1
-        except (json.JSONDecodeError, TypeError):
-            continue
+        cursor = conn.execute("""
+            SELECT game_id, winner, moves_json
+            FROM games
+            WHERE board_type = ?
+            AND num_players = ?
+            AND status = 'completed'
+            AND winner IS NOT NULL
+        """, (board_type, num_players))
 
-    conn.close()
+        for row in cursor:
+            try:
+                moves = json.loads(row["moves_json"]) if row["moves_json"] else []
+                winner = row["winner"]
+
+                for depth in range(1, min(len(moves) + 1, max_depth + 1)):
+                    seq = tuple(str(m) for m in moves[:depth])
+                    sequences[seq]["total"] += 1
+                    if winner is not None and 0 <= winner < num_players:
+                        sequences[seq]["wins"][winner] += 1
+
+                games_processed += 1
+            except (json.JSONDecodeError, TypeError):
+                continue
 
     opening_book = {}
     for seq, stats in sequences.items():
@@ -634,6 +646,7 @@ def main():
             print(f"Opening tree saved to: {args.output_tree}")
     else:
         # New Elo-weighted format
+        unreadable_dbs: list[str] = []
         book = generate_book_from_databases(
             db_paths=db_paths,
             board_type=args.board,
@@ -641,6 +654,7 @@ def main():
             max_depth=args.max_depth,
             min_games=args.min_games,
             min_elo=args.min_elo,
+            unreadable_dbs=unreadable_dbs,
         )
 
         if book.total_games == 0:
@@ -653,6 +667,9 @@ def main():
 
         if args.export_selfplay:
             export_for_selfplay(book, args.export_selfplay)
+
+        if unreadable_dbs:
+            return 1
 
     return 0
 

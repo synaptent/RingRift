@@ -217,11 +217,23 @@ class TestDataStaleHandler:
 
     @pytest.mark.asyncio
     async def test_on_data_stale_handles_missing_config_key(self, mock_mixin):
-        """Test graceful handling of event without config_key."""
-        event = {"payload": {}}
+        """Test graceful handling of event without board_type/num_players."""
+        event = MagicMock()
+        event.payload = {}
 
-        # Should not raise
-        await mock_mixin._on_data_stale(event)
+        with (
+            patch.object(mock_mixin, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
+            await mock_mixin._on_data_stale(event)
+
+        assert "unknown" in mock_mixin._urgent_sync_pending
+        assert mock_mixin._events_processed == 1
+        mock_trigger.assert_called_once_with("unknown")
+        mock_faf.assert_called_once()
 
 
 # ============================================
@@ -234,20 +246,41 @@ class TestSyncTriggeredHandler:
 
     @pytest.mark.asyncio
     async def test_on_sync_triggered_triggers_sync(self, mock_mixin):
-        """Test that SYNC_TRIGGERED event triggers sync operation."""
-        event = {"payload": {"config_key": "hex8_2p", "source": "test"}}
+        """Test that SYNC_TRIGGERED event triggers urgent sync for the specified config."""
+        event = MagicMock()
+        event.payload = {"config_key": "hex8_2p", "source": "test"}
 
-        with patch.object(mock_mixin, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger:
+        with (
+            patch.object(mock_mixin, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
             await mock_mixin._on_sync_triggered(event)
-            # Check that urgent sync was considered
+
+        assert mock_mixin._events_processed == 1
+        mock_trigger.assert_called_once_with("hex8_2p")
+        mock_faf.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_on_sync_triggered_can_trigger_full_sync(self, mock_mixin):
-        """Test that SYNC_TRIGGERED can trigger full sync when no config specified."""
-        event = {"payload": {"force_full": True}}
+        """Test that SYNC_TRIGGERED triggers full sync when no config is specified."""
+        event = MagicMock()
+        event.payload = {"force_full": True}
 
-        with patch.object(mock_mixin, "_sync_all", new_callable=AsyncMock) as mock_sync:
+        with (
+            patch.object(mock_mixin, "_sync_all", new_callable=AsyncMock) as mock_sync,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
             await mock_mixin._on_sync_triggered(event)
+
+        assert mock_mixin._events_processed == 1
+        mock_sync.assert_called_once_with()
+        mock_faf.assert_called_once()
 
 
 # ============================================
@@ -262,7 +295,8 @@ class TestNewGamesAvailableHandler:
     async def test_on_new_games_skips_below_threshold(self, mock_mixin):
         """Test that small batches are skipped."""
         mock_mixin.config.min_games_to_sync = 10
-        event = {"payload": {"config_key": "hex8_2p", "new_games": 5}}
+        event = MagicMock()
+        event.payload = {"config_key": "hex8_2p", "new_games": 5}
 
         # Should not trigger push
         with patch.object(mock_mixin, "_push_to_neighbors", new_callable=AsyncMock) as mock_push:
@@ -274,11 +308,21 @@ class TestNewGamesAvailableHandler:
         """Test that large batches trigger push to neighbors."""
         mock_mixin.config.min_games_to_sync = 5
         mock_mixin.config.push_on_generate = True
-        event = {"payload": {"config_key": "hex8_2p", "new_games": 10}}
+        event = MagicMock()
+        event.payload = {"config_key": "hex8_2p", "new_games": 10}
 
-        with patch.object(mock_mixin, "_push_to_neighbors", new_callable=AsyncMock) as mock_push:
-            with patch("app.coordination.sync_event_mixin.fire_and_forget"):
-                await mock_mixin._on_new_games_available(event)
+        with (
+            patch.object(mock_mixin, "_push_to_neighbors", new_callable=AsyncMock) as mock_push,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
+            await mock_mixin._on_new_games_available(event)
+
+        assert mock_mixin._events_processed == 1
+        mock_push.assert_called_once_with("hex8_2p", 10)
+        mock_faf.assert_called_once()
 
 
 # ============================================
@@ -291,11 +335,25 @@ class TestSelfplayCompleteHandler:
 
     @pytest.mark.asyncio
     async def test_on_selfplay_complete_triggers_urgent_sync(self, mock_mixin):
-        """Test that SELFPLAY_COMPLETE triggers urgent sync."""
-        event = {"payload": {"config_key": "hex8_2p", "games_count": 50}}
+        """Test that SELFPLAY_COMPLETE triggers urgent sync and neighbor push."""
+        event = MagicMock()
+        event.payload = {"config_key": "hex8_2p", "games_played": 50}
 
-        with patch.object(mock_mixin, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger:
+        with (
+            patch.object(mock_mixin, "_trigger_urgent_sync", new_callable=AsyncMock) as mock_trigger,
+            patch.object(mock_mixin, "_push_to_neighbors", new_callable=AsyncMock) as mock_push,
+            patch(
+                "app.coordination.sync_event_mixin.fire_and_forget",
+                side_effect=lambda coro: coro.close(),
+            ) as mock_faf,
+        ):
             await mock_mixin._on_selfplay_complete(event)
+
+        assert mock_mixin._events_processed == 1
+        assert "hex8_2p" in mock_mixin._urgent_sync_pending
+        mock_trigger.assert_called_once_with("hex8_2p")
+        mock_push.assert_called_once_with("hex8_2p", 50)
+        assert mock_faf.call_count == 2
 
 
 # ============================================
@@ -322,12 +380,15 @@ class TestPushToNeighbors:
 
     @pytest.mark.asyncio
     async def test_push_to_neighbors_handles_empty_list(self, mock_mixin):
-        """Test graceful handling when no neighbors available."""
-        with patch.object(mock_mixin, "_get_push_neighbors", new_callable=AsyncMock) as mock_get:
-            mock_get.return_value = []
-
-            # Should not raise
+        """Test that empty neighbor list performs no peer sync calls."""
+        with (
+            patch.object(mock_mixin, "_get_push_neighbors", new_callable=AsyncMock, return_value=[]) as mock_get,
+            patch.object(mock_mixin, "_sync_to_peer", new_callable=AsyncMock) as mock_sync,
+        ):
             await mock_mixin._push_to_neighbors("hex8_2p", 10)
+
+        mock_get.assert_awaited_once()
+        mock_sync.assert_not_awaited()
 
 
 # ============================================
@@ -401,17 +462,20 @@ class TestNodeRecoveryHandler:
         assert mock_mixin._node_failure_counts["recovered-node"] == 0
 
     @pytest.mark.asyncio
-    async def test_on_node_recovered_handles_missing_attributes(self, mock_mixin):
-        """Test graceful handling when attributes don't exist."""
-        # Remove attributes
+    async def test_on_node_recovered_handles_missing_attributes(self, mock_mixin, caplog):
+        """Test graceful handling when exclusion/failure attributes don't exist."""
         del mock_mixin._excluded_nodes
         del mock_mixin._node_failure_counts
 
         event = MagicMock()
         event.payload = {"node_id": "some-node"}
 
-        # Should not raise
-        await mock_mixin._on_node_recovered(event)
+        with caplog.at_level(logging.INFO, logger="app.coordination.sync_event_mixin"):
+            await mock_mixin._on_node_recovered(event)
+
+        assert mock_mixin._events_processed == 1
+        assert mock_mixin._errors_count == 0
+        assert "NODE_RECOVERED: some-node" in caplog.text
 
 
 # ============================================
@@ -483,10 +547,14 @@ class TestTrainingStartedHandler:
     @pytest.mark.asyncio
     async def test_on_training_started_triggers_priority_sync(self, mock_mixin):
         """Test that training start triggers priority sync to training node."""
-        event = {"payload": {"config_key": "hex8_2p", "training_node": "gpu-node-1"}}
+        event = MagicMock()
+        event.payload = {"config_key": "hex8_2p", "node_id": "gpu-node-1"}
 
-        with patch.object(mock_mixin, "_sync_to_peer", new_callable=AsyncMock) as mock_sync:
+        with patch.object(mock_mixin, "_sync_to_peer", new_callable=AsyncMock, return_value=True) as mock_sync:
             await mock_mixin._on_training_started(event)
+
+        mock_sync.assert_awaited_once_with("gpu-node-1")
+        assert mock_mixin._events_processed == 1
 
 
 # ============================================

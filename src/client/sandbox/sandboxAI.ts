@@ -745,6 +745,18 @@ export async function maybeRunAITurnSandbox(hooks: SandboxAIHooks, rng: LocalAIR
       }
     }
 
+    // The practice opponent is what the player chose, not a weaker stand-in for a level.
+    // It leaves no diagnostic, so no warning about the opponent appears.
+    if (policy?.practice) {
+      const choice = policy.practice.choose(gameState, hooks.getValidMovesForCurrentPlayer());
+      if (choice) {
+        await hooks.applyCanonicalMove(choice);
+        lastAIMove = choice;
+        hooks.setLastAIMove(choice);
+        return;
+      }
+    }
+
     // Required phase records are not opponent decisions. Leave the last
     // service diagnostic intact until an engine is actually consulted.
     debugAiDifficultyRequested = effectiveDifficulty;

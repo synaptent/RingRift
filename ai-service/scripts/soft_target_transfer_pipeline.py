@@ -210,8 +210,8 @@ def validate_output(model_path: str, data_path: str) -> bool:
 
     # Validate training data
     try:
-        data = np.load(data_path)
-        n_samples = len(data["features"])
+        with np.load(data_path) as data:
+            n_samples = len(data["features"])
         logger.info(f"  Training samples: {n_samples:,}")
     except Exception as e:
         logger.error(f"Failed to load data: {e}")

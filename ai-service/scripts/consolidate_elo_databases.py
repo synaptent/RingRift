@@ -24,6 +24,7 @@ import gzip
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Add ai-service to path
@@ -32,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.tournament import EloDatabase
 from app.training.elo_service import ELO_DB_PATH as UNIFIED_ELO_DB_PATH
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def import_from_old_db(db: EloDatabase, old_db_path: Path) -> int:
@@ -39,79 +41,76 @@ def import_from_old_db(db: EloDatabase, old_db_path: Path) -> int:
     if not old_db_path.exists():
         return 0
 
-    old_conn = sqlite3.connect(str(old_db_path))
-    cursor = old_conn.cursor()
-
-    # Check what tables exist
-    cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    tables = {row[0] for row in cursor.fetchall()}
-
     imported = 0
 
-    if "match_history" not in tables:
-        old_conn.close()
-        return 0
+    with closing(open_readonly_sqlite(old_db_path, recover_hot_journal=True)) as old_conn:
+        cursor = old_conn.cursor()
 
-    try:
-        # Check schema
-        cursor.execute("PRAGMA table_info(match_history)")
-        columns = {row[1] for row in cursor.fetchall()}
+        # Check what tables exist
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tables = {row[0] for row in cursor.fetchall()}
 
-        if "model_a" in columns:
-            cursor.execute("""
-                SELECT model_a, model_b, board_type, num_players, winner,
-                       game_length, duration_sec, timestamp, tournament_id
-                FROM match_history
-            """)
-        elif "participant_a" in columns:
-            cursor.execute("""
-                SELECT participant_a, participant_b, board_type, num_players, winner,
-                       game_length, duration_sec, timestamp, tournament_id
-                FROM match_history
-            """)
-        else:
-            old_conn.close()
+        if "match_history" not in tables:
             return 0
 
-        for row in cursor.fetchall():
-            try:
-                participant_a = row[0]
-                participant_b = row[1]
-                board_type = row[2] or "square8"
-                num_players = row[3] or 2
-                winner = row[4]
-                game_length = row[5] or 0
-                duration_sec = row[6] or 0.0
-                tournament_id = row[8] or "imported"
+        try:
+            # Check schema
+            cursor.execute("PRAGMA table_info(match_history)")
+            columns = {row[1] for row in cursor.fetchall()}
 
-                if not participant_a or not participant_b:
+            if "model_a" in columns:
+                cursor.execute("""
+                    SELECT model_a, model_b, board_type, num_players, winner,
+                           game_length, duration_sec, timestamp, tournament_id
+                    FROM match_history
+                """)
+            elif "participant_a" in columns:
+                cursor.execute("""
+                    SELECT participant_a, participant_b, board_type, num_players, winner,
+                           game_length, duration_sec, timestamp, tournament_id
+                    FROM match_history
+                """)
+            else:
+                return 0
+
+            for row in cursor.fetchall():
+                try:
+                    participant_a = row[0]
+                    participant_b = row[1]
+                    board_type = row[2] or "square8"
+                    num_players = row[3] or 2
+                    winner = row[4]
+                    game_length = row[5] or 0
+                    duration_sec = row[6] or 0.0
+                    tournament_id = row[8] or "imported"
+
+                    if not participant_a or not participant_b:
+                        continue
+
+                    # Determine rankings from winner
+                    if winner == participant_a:
+                        rankings = [0, 1]
+                    elif winner == participant_b:
+                        rankings = [1, 0]
+                    else:
+                        rankings = [0, 0]  # draw
+
+                    db.record_match_and_update(
+                        participant_ids=[participant_a, participant_b],
+                        rankings=rankings,
+                        board_type=board_type,
+                        num_players=num_players,
+                        tournament_id=tournament_id,
+                        game_length=game_length,
+                        duration_sec=duration_sec,
+                    )
+                    imported += 1
+                except (ValueError, TypeError, KeyError, IndexError, sqlite3.Error):
                     continue
 
-                # Determine rankings from winner
-                if winner == participant_a:
-                    rankings = [0, 1]
-                elif winner == participant_b:
-                    rankings = [1, 0]
-                else:
-                    rankings = [0, 0]  # draw
+        except Exception as e:
+            print(f"  Error reading from {old_db_path}: {e}")
 
-                db.record_match_and_update(
-                    participant_ids=[participant_a, participant_b],
-                    rankings=rankings,
-                    board_type=board_type,
-                    num_players=num_players,
-                    tournament_id=tournament_id,
-                    game_length=game_length,
-                    duration_sec=duration_sec,
-                )
-                imported += 1
-            except (ValueError, TypeError, KeyError, IndexError, sqlite3.Error):
-                continue
-
-    except Exception as e:
-        print(f"  Error reading from {old_db_path}: {e}")
-
-    old_conn.close()
     return imported
 
 
@@ -268,13 +267,21 @@ def main():
     # Import from old databases
     print("\n--- Importing from Old Databases ---")
     total_db_imports = 0
+    unreadable_dbs = 0
     for db_path in old_dbs:
         print(f"Importing from {db_path.name}...", end=" ")
-        imported = import_from_old_db(db, db_path)
+        try:
+            imported = import_from_old_db(db, db_path)
+        except sqlite3.Error as e:
+            print(f"ERROR: Could not read {db_path}: {e}", file=sys.stderr)
+            unreadable_dbs += 1
+            continue
         print(f"{imported} matches")
         total_db_imports += imported
 
     print(f"Total from databases: {total_db_imports} matches")
+    if unreadable_dbs:
+        print(f"Warning: {unreadable_dbs} database(s) could not be read", file=sys.stderr)
 
     # Import from JSONL files
     print("\n--- Importing from Tournament JSONL Files ---")
@@ -328,6 +335,10 @@ def main():
         print(f"\nUnified Elo database saved to: {output_path}")
     else:
         print("\n[DRY RUN] No changes were made.")
+
+
+    if unreadable_dbs:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

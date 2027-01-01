@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -20,6 +21,7 @@ from app.tournament.distributed_gauntlet import (
     DistributedNNGauntlet,
     get_gauntlet,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -33,9 +35,8 @@ def get_low_game_models(db_path: Path, config_key: str, max_games: int = 20) -> 
     board_type = parts[0]
     num_players = int(parts[1].replace("p", ""))
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    try:
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
         cursor = conn.execute("""
             SELECT participant_id, rating, games_played
             FROM elo_ratings
@@ -45,8 +46,6 @@ def get_low_game_models(db_path: Path, config_key: str, max_games: int = 20) -> 
             ORDER BY games_played ASC
         """, (board_type, num_players, max_games))
         return list(cursor.fetchall())
-    finally:
-        conn.close()
 
 
 async def run_targeted_round(

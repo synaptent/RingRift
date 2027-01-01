@@ -14,6 +14,12 @@ import sys
 import time
 from pathlib import Path
 
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 # Target Elo for all configs
 TARGET_ELO = 2000.0
 
@@ -126,7 +132,7 @@ def main():
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
-    conn = sqlite3.connect(str(db_path))
+    conn = open_readonly_sqlite(db_path, recover_hot_journal=True)
 
     try:
         if args.watch:

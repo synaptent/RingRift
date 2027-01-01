@@ -482,7 +482,7 @@ class MetricsHandlersMixin:
                     # Feb 2026: Run sync SQLite in thread to prevent event loop blocking
                     def _query_best_elo(db_path_str):
                         elo_lines = []
-                        with safe_db_connection(db_path_str) as conn:
+                        with safe_db_connection(db_path_str, read_only=True) as conn:
                             cursor = conn.cursor()
                             cursor.execute("PRAGMA table_info(elo_ratings)")
                             columns = [col[1] for col in cursor.fetchall()]

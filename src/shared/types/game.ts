@@ -268,8 +268,8 @@ export interface RulesOptions {
   /** 'alone' (RR-CANON-R064, new games of three and four): more than 2 / (players + 2) of the board wins alone. */
   landTarget?: 'alone';
   /**
-   * 'one-player' (RR-CANON-R147, off by default): only a region with at most one player's stacks
-   * can be claimed.
+   * 'one-player' (RR-CANON-R147, new games of three and four except on hexagonal): only a region with at
+   * most one player's stacks can be claimed.
    */
   claimStacks?: 'one-player';
   /** The older name for `landTarget` and `claimStacks` together. Games that have it keep both. */

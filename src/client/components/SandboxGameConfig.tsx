@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import clsx from 'clsx';
 import { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
-import { QUICK_START_PRESETS, type QuickStartPreset } from '../config/quickStartPresets';
+import { guided, type QuickStartPreset } from '../config/quickStartPresets';
 import { useOfferedLevels } from '../hooks/useOfferedLevels';
 import type { OfferedLevel } from '../utils/aiLevels';
 import { AILevelAvailability } from './AILevelAvailability';
@@ -62,12 +62,12 @@ function LevelPicker({
   const name = useId();
   const level = levels.find(({ id }) => id === value);
   return (
-    <fieldset className="min-w-0">
+    <fieldset className="@container min-w-0">
       <legend className="mb-3 font-display text-xl font-bold">{label}</legend>
       <div
         className={clsx(
-          'grid grid-cols-5 gap-2',
-          levels.length > 10 ? 'sm:grid-cols-7' : 'sm:grid-cols-10'
+          'grid grid-cols-4 gap-2 @min-[11rem]:grid-cols-5',
+          levels.length > 10 ? 'sm:@min-[17rem]:grid-cols-7' : 'sm:@min-[24rem]:grid-cols-10'
         )}
       >
         {levels.map(({ id, name: title }) => (
@@ -152,7 +152,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
   const minutes = Math.round(timeControl.initialTimeMs / 60000);
   const seconds = Math.round(timeControl.incrementMs / 1000);
   const board = BOARD_CHOICES.find(({ value }) => value === config.boardType);
-  const guided = QUICK_START_PRESETS.find(({ id }) => id === 'learn-basics');
+  const lesson = guided('practice', config.boardType, config.numPlayers);
 
   const summary = [
     board?.name,
@@ -170,7 +170,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
     .join(', ');
 
   return (
-    <div className="mx-auto max-w-5xl space-y-8 pb-28 sm:pb-6">
+    <div className="@container mx-auto max-w-5xl space-y-8 sm:pb-6">
       <h1 tabIndex={-1} className="text-4xl leading-none font-extrabold sm:text-5xl">
         Start a game
       </h1>
@@ -181,12 +181,12 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         <div>
           <h2 className="text-2xl font-bold">First game?</h2>
           <p className="max-w-[46ch]">
-            Play an easy computer on the small square board, with each step explained as you reach
-            it.
+            Each step is explained as you reach it. The computer, called Best of two, thinks of two
+            turns and plays the better one. This game: {board?.name}, {config.numPlayers} players.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <Button type="button" onClick={() => guided && onQuickStartPreset(guided)}>
+          <Button type="button" data-game-start="" onClick={() => onQuickStartPreset(lesson)}>
             Start the guided game
           </Button>
           <button
@@ -199,9 +199,9 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         </div>
       </section>
 
-      <fieldset className="min-w-0">
+      <fieldset className="@container min-w-0">
         <legend className="mb-3 font-display text-xl font-bold">Who is playing?</legend>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:@min-[28rem]:grid-cols-3">
           {(
             [
               [
@@ -219,7 +219,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
               ['watch', 'Two computers', 'Watch them play each other.', ['ai', 'ai']],
             ] as [string, string, string, LocalPlayerType[]][]
           ).map(([value, title, note, types]) => (
-            <label key={value} className="choice block px-4 py-3">
+            <label key={value} className="choice block px-4 py-3 wrap-anywhere">
               <input
                 type="radio"
                 name={opponentName}
@@ -339,7 +339,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
                       />
                       Player {i + 1}
                     </span>
-                    <span className="flex gap-2">
+                    <span className="flex flex-wrap gap-2 wrap-anywhere">
                       {(['human', 'ai'] as const).map((candidate) => (
                         <Button
                           key={candidate}
@@ -431,9 +431,15 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
         )}
       </div>
 
-      {/* On a phone the start button stays in reach while the choices scroll. */}
-      <div className="fixed inset-x-0 bottom-0 z-30 flex max-sm:mb-0 items-center gap-4 border-t border-line bg-ground px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:static sm:border-0 sm:p-0">
-        <Button type="button" size="lg" onClick={onStartGame} className="shrink-0 sm:order-first">
+      {/* Keep Start in reach on phones unless enlarged text needs the full width for the summary. */}
+      <div className="sticky bottom-0 z-30 flex items-center gap-4 border-t border-line bg-ground px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] @min-[18rem]:max-sm:-mx-4 @max-[18rem]:static @max-[18rem]:flex-col @max-[18rem]:items-stretch @max-[18rem]:border-0 @max-[18rem]:px-0 sm:static sm:border-0 sm:p-0">
+        <Button
+          type="button"
+          size="lg"
+          data-game-start=""
+          onClick={onStartGame}
+          className="shrink-0 sm:order-first"
+        >
           Start game
         </Button>
         <p className="min-w-0 text-sm text-soft sm:text-base">{summary}</p>

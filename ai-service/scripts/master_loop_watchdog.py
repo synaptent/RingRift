@@ -38,6 +38,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +46,8 @@ from typing import Any
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 from scripts.lib.process import (
     SingletonLock,
@@ -229,11 +232,12 @@ class MasterLoopWatchdog:
             return None, None, None
 
         try:
-            conn = sqlite3.connect(STATE_DB_PATH, timeout=5.0)
-            row = conn.execute(
-                "SELECT last_beat, loop_iteration, status FROM heartbeat WHERE id = 1"
-            ).fetchone()
-            conn.close()
+            with closing(
+                open_readonly_sqlite(STATE_DB_PATH, timeout=5.0, recover_hot_journal=True)
+            ) as conn:
+                row = conn.execute(
+                    "SELECT last_beat, loop_iteration, status FROM heartbeat WHERE id = 1"
+                ).fetchone()
 
             if row:
                 return row[0], row[1], row[2]

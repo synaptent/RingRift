@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { SandboxProvider, useSandbox } from '../../../src/client/contexts/SandboxContext';
 import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
@@ -26,22 +26,30 @@ afterEach(() => {
   toast.remove();
 });
 
-async function saveDuringMovement() {
+async function saveDuringMovement(preset = 'sq8-2h') {
   global.fetch = jest.fn(async () => ({ ok: false, status: 503 }) as Response);
   jest.spyOn(local, 'getPendingCount').mockResolvedValue(0);
   let sandbox!: ReturnType<typeof useSandbox>;
+  let navigate!: ReturnType<typeof useNavigate>;
   function Board() {
     sandbox = useSandbox();
-    return <SandboxGameHost />;
+    navigate = useNavigate();
+    return useLocation().pathname === '/sandbox' ? <SandboxGameHost /> : null;
   }
   render(
-    <MemoryRouter initialEntries={['/sandbox?preset=sq8-2h']}>
+    <MemoryRouter initialEntries={[`/sandbox?preset=${preset}`]}>
       <SandboxProvider>
         <Board />
       </SandboxProvider>
     </MemoryRouter>
   );
   await screen.findByTestId('board-view');
+  const homeAndBack = async () => {
+    fireEvent.click(screen.getByRole('link', { name: 'RingRift home' }));
+    expect(screen.queryByTestId('board-view')).toBeNull();
+    await act(async () => navigate(-1));
+    await screen.findByTestId('board-view');
+  };
   const engine = () => {
     if (!sandbox.sandboxEngine) throw new Error('No sandbox');
     return sandbox.sandboxEngine;
@@ -71,8 +79,65 @@ async function saveDuringMovement() {
       fireEvent.click(screen.getByRole('button', { name: 'Load' }));
     });
   };
-  return { engine, bytes, open, choose };
+  const finishOnTime = async () => {
+    await act(async () => {
+      expect(engine().forfeitOnTime(1)).toBe(true);
+      sandbox.setSandboxStateVersion((v) => v + 1);
+    });
+    // Skip the final move and score animations.
+    for (let i = 0; i < 2; i++) {
+      fireEvent.keyDown(document.body, { key: ' ' });
+      fireEvent.keyUp(document.body, { key: ' ' });
+    }
+    return within(await screen.findByTestId('victory-modal'));
+  };
+  return { engine, bytes, open, choose, finishOnTime, homeAndBack, setup: () => sandbox };
 }
+
+it('distinguishes a loaded position from a recorded game and records a fresh rematch', async () => {
+  const store = jest
+    .spyOn(local, 'storeGameLocally')
+    .mockResolvedValue({ success: true, id: 'game' });
+  const { engine, open, choose, finishOnTime, setup } = await saveDuringMovement('learn-basics');
+  const panel = () => within(screen.getByTestId('sandbox-advanced-sidebar-panels'));
+  expect(panel().getByText('Automatic saving is on.')).toBeInTheDocument();
+  // A guest can browse saved positions after choosing Classic in setup.
+  act(() => setup().setConfig((prev) => ({ ...prev, rules: { classic: true } })));
+  await open();
+  await choose();
+  expect(engine().getStateAtMoveIndex(0)).not.toBeNull();
+  // The saved guided game comes back with its own opponent, not with a numbered level.
+  expect(engine().bestOfTwoActive).toBe(true);
+  expect(checkOpponents).not.toHaveBeenCalled();
+  expect(panel().queryByText('Automatic saving is on.')).not.toBeInTheDocument();
+  expect(panel().getByText('This game won’t be saved as a replay.')).toBeInTheDocument();
+  expect(panel().getByRole('checkbox', { name: 'Save future games' })).toBeChecked();
+  const restored = engine();
+  expect(restored.getGameState().rulesOptions?.pointsTarget).toBe(48);
+  const result = await finishOnTime();
+  expect(result.getByText(/You ran out of time/)).toBeVisible();
+  expect(engine()).toBe(restored);
+  expect(store).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+  });
+  expect(engine()).not.toBe(restored);
+  expect(engine().getGameState().moveHistory).toHaveLength(0);
+  expect(engine().getGameState().rulesOptions).toEqual(restored.getGameState().rulesOptions);
+  expect(
+    engine()
+      .getGameState()
+      .players.map((p) => p.ringsInHand)
+  ).toEqual([24, 24]);
+  expect(setup().config.rules).toEqual({ classic: true });
+  expect(engine().bestOfTwoActive).toBe(true);
+  expect(panel().getByText('Automatic saving is on.')).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(getSquareCell(2, 2));
+  });
+  await finishOnTime();
+  expect(store).toHaveBeenCalledTimes(1);
+});
 
 it('recovers a mid-turn position in place when browser storage becomes available again', async () => {
   const { engine, bytes, open, choose } = await saveDuringMovement();
@@ -194,7 +259,36 @@ it.each(['choose again', 'close', 'keep browsing'])(
   }
 );
 
-it.each(['cancel', 'finish'])(
+it('restores an older save without an opening and drops Reset on a fresh rematch', async () => {
+  const { engine, bytes, open, choose, homeAndBack, finishOnTime } =
+    await saveDuringMovement('learn-basics');
+  const [{ opening: _, ...saved }] = JSON.parse(bytes);
+  const original = JSON.stringify([saved]);
+  localStorage.setItem(key, original);
+  await open();
+  await choose();
+  const loaded = engine();
+  await homeAndBack();
+  expect(engine()).toBe(loaded);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+  });
+  expect(engine()).not.toBe(loaded);
+  expect(engine().bestOfTwoActive).toBe(true);
+  expect(engine().getGameState().currentPhase).toBe('movement');
+  expect(getSquareCell(3, 4)).toHaveAttribute('aria-pressed', 'true');
+  const result = await finishOnTime();
+  await act(async () => {
+    fireEvent.click(result.getByRole('button', { name: 'Play again' }));
+  });
+  await homeAndBack();
+  expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull();
+  expect(engine().getGameState().moveHistory).toHaveLength(0);
+  expect(checkOpponents).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key)).toBe(original);
+});
+
+it.each(['cancel', 'finish', 'home and back'])(
   'keeps Reset unavailable during a different position check (%s)',
   async (action) => {
     const game = await saveDuringMovement();
@@ -210,8 +304,14 @@ it.each(['cancel', 'finish'])(
     expect(reset()).toBeDisabled();
     fireEvent.click(reset());
     expect(checkOpponents).toHaveBeenCalledTimes(1);
-    if (action === 'cancel') {
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    if (action !== 'finish') {
+      if (action === 'home and back') {
+        await game.homeAndBack();
+        expect(engine()).toBe(original);
+        expect(engine().getGameState().board.stacks.get('3,2')?.rings).toEqual([1]);
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+      }
       expect(reset()).toBeEnabled();
       // Reset to the original two-person position before the old check answers.
       await act(async () => {
@@ -220,10 +320,10 @@ it.each(['cancel', 'finish'])(
     }
     await act(async () => finish());
     expect(reset()).toBeEnabled();
-    expect(signal?.aborted).toBe(action === 'cancel');
+    expect(signal?.aborted).toBe(action !== 'finish');
     expect(engine()).not.toBe(original);
     expect(engine().getGameState().board.stacks.get('3,4')?.rings).toEqual([1]);
-    expect(engine().getGameState().players[1].type).toBe(action === 'cancel' ? 'human' : 'ai');
+    expect(engine().getGameState().players[1].type).toBe(action === 'finish' ? 'ai' : 'human');
   }
 );
 

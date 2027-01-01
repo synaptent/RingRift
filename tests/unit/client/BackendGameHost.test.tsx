@@ -1,5 +1,5 @@
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { render as renderBare, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
@@ -71,6 +71,7 @@ jest.mock('@/client/contexts/AuthContext', () => ({
   }),
 }));
 
+let mockBoardSession: AbortSignal | null = null;
 const mockFallbackReply = jest.fn();
 let mockFallbackStatus: 'idle' | 'sending' | 'failed' = 'idle';
 let mockFallback: import('../../../src/shared/types/websocket').AIFallbackMeta | null = null;
@@ -83,6 +84,7 @@ let mockRematchOffer: import('../../../src/shared/types/websocket').RematchReque
   null;
 jest.mock('@/client/contexts/GameContext', () => ({
   useGame: () => ({
+    boardSession: mockBoardSession,
     aiFallbackStatus: mockFallbackStatus,
     respondToAIFallback: mockFallbackReply,
     pendingRematchRequest: mockRematchOffer,
@@ -133,6 +135,7 @@ let mockDecisionPhaseTimeoutWarning: any = null;
 
 let mockConnectionStatus: 'connected' | 'connecting' | 'reconnecting' | 'disconnected' =
   'connected';
+const mockJoinRoom = jest.fn();
 let mockIsConnecting = false;
 let mockConnectionError: string | null = null;
 let mockLastHeartbeatAt: number | null = Date.now();
@@ -175,7 +178,7 @@ jest.mock('@/client/hooks/useGameConnection', () => ({
     statusLabel: 'Connected',
     statusColorClass: 'text-emerald-300',
     timeSinceHeartbeat: mockLastHeartbeatAt ? Date.now() - mockLastHeartbeatAt : null,
-    connectToGame: jest.fn(),
+    connectToGame: mockJoinRoom,
     disconnect: jest.fn(),
     error: mockConnectionError,
     lastHeartbeatAt: mockLastHeartbeatAt,
@@ -380,6 +383,7 @@ describe('BackendGameHost (React host behaviour)', () => {
     // overrides it explicitly.
     getWeirdStateBanner.mockReturnValue({ type: 'none' });
 
+    mockBoardSession = null;
     mockRematchLastStatus = null;
     mockRematchGameId = null;
     mockRematchOffer = null;
@@ -2076,6 +2080,30 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(invalidCell.className).toContain('invalid-move-shake');
   });
 
+  it('offers a retry beside the board only after automatic reconnection stops', () => {
+    setBackendHostState({ phase: 'ring_placement', validMoves: [] });
+    mockConnectionStatus = 'disconnected';
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    mockJoinRoom.mockClear();
+
+    const label = 'Reconnect';
+    const retry = screen.getByRole('button', { name: label });
+    expect(screen.getByTestId('turn-guide')).toContainElement(retry);
+    fireEvent.click(retry);
+    expect(mockJoinRoom.mock.calls).toEqual([['game-123']]);
+    expect(mockSubmitMove).not.toHaveBeenCalled();
+
+    mockConnectionStatus = 'reconnecting';
+    mockIsConnecting = true;
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
+
+    mockConnectionStatus = 'connected';
+    mockIsConnecting = false;
+    rerender(<BackendGameHost gameId="game-123" />);
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
+  });
+
   it('drives reconnect UX from reconnecting to fresh game_state with a clean HUD', () => {
     // Initial render: active game with a pending decision, but connection has
     // dropped and is in the "reconnecting" state.
@@ -2620,6 +2648,213 @@ describe('BackendGameHost (React host behaviour)', () => {
     expect(mockSubmitMoveById).not.toHaveBeenCalled();
   });
 
+  describe.each(['square8', 'hex8'] as const)('%s claim touch', (boardType) => {
+    it.each([
+      'late moves',
+      'another move',
+      'different cells',
+      'reissued question',
+      'question instead of moves',
+      'moves instead of question',
+      'same moves',
+      'same question',
+    ])('answers the territory actually touched across %s', (change) => {
+      setBackendHostState({ phase: 'territory_processing' });
+      const state = mockGameState;
+      if (!state) throw new Error('Missing territory board');
+      const hex = boardType === 'hex8';
+      if (hex) {
+        state.boardType = boardType;
+        state.board = { ...createEmptyHexBoard(9), type: boardType };
+      }
+      const offer = (fresh: boolean) => {
+        const point = (x: number) => (hex && fresh ? { x, y: 0, z: -x } : { x, y: 0 });
+        const replaced = fresh && change === 'different cells';
+        const cells = [point(1), point(replaced ? 3 : 2)];
+        const area = {
+          regionId: 'area',
+          size: cells.length,
+          spaces: fresh ? [...cells].reverse() : cells,
+          representativePosition: point(1),
+          moveId: fresh && change === 'another move' ? 'new' : 'claim',
+        };
+        const skip = {
+          regionId: 'skip',
+          size: 0,
+          representativePosition: point(0),
+          moveId: 'skip',
+        };
+        const options = fresh ? [skip, area] : [area, skip];
+        const ask =
+          change === 'reissued question' ||
+          change === 'same question' ||
+          change === (fresh ? 'question instead of moves' : 'moves instead of question');
+        mockPendingChoice = ask
+          ? {
+              gameId: state.id,
+              id: fresh && change === 'reissued question' ? 'new' : 'question',
+              playerNumber: 1,
+              type: 'region_order',
+              prompt: 'Claim?',
+              options,
+            }
+          : null;
+        mockValidMoves =
+          !fresh && change === 'late moves'
+            ? null
+            : options.map((option): Move => ({
+                id: option.moveId,
+                player: 1,
+                to: option.representativePosition,
+                type: option === area ? 'choose_territory_option' : 'skip_territory_processing',
+                ...(option === area
+                  ? {
+                      disconnectedRegions: [
+                        { spaces: area.spaces, controllingPlayer: 1, isDisconnected: true },
+                      ],
+                    }
+                  : {}),
+                moveNumber: 1,
+                thinkTime: 0,
+                timestamp: new Date(0),
+              }));
+        return { ask, area };
+      };
+      offer(false);
+      const { rerender } = render(<BackendGameHost gameId={state.id} />);
+      const cell = getSquareCell(1, 0);
+      const down = () => fireEvent.touchStart(cell, { touches: [{ clientX: 5, clientY: 5 }] });
+      const up = () => fireEvent.touchEnd(cell, { touches: [] });
+      const click = () => {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+        Object.defineProperty(event, 'pointerType', { value: 'touch' });
+        fireEvent(cell, event);
+      };
+      down();
+      const held = change === 'different cells' || change === 'reissued question';
+      if (!held) up();
+      const { ask, area } = offer(true);
+      rerender(<BackendGameHost gameId={state.id} />);
+      expect(getSquareCell(1, 0)).toBe(cell);
+      if (held) up();
+      click();
+      if (!change.startsWith('same')) {
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+        down();
+        up();
+        click();
+      }
+      if (ask) {
+        expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+        expect(mockRespondToChoice.mock.calls[0][0]).toBe(area);
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+      } else {
+        expect(mockSubmitMoveById.mock.calls).toEqual([[area.moveId]]);
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe.each(['square8', 'hex8'] as const)('%s payment touch', (boardType) => {
+    it.each([
+      'late legal moves',
+      'reconnect',
+      'replacement move',
+      'a higher price',
+      'replacement choice',
+      'same offer',
+    ])('requires a fresh tap only when the payment changes across %s', (change) => {
+      setBackendHostState({ phase: 'territory_processing' });
+      const state = mockGameState;
+      if (!state) throw new Error('Missing payment board');
+      const hex = boardType === 'hex8';
+      if (hex) {
+        state.boardType = 'hex8';
+        state.board = { ...createEmptyHexBoard(9), type: 'hex8' };
+      }
+      const here = hex ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      const other = hex ? { x: 1, y: 0, z: -1 } : { x: 1, y: 0 };
+      addStack(state.board, here, 1);
+      addStack(state.board, other, 1);
+      const payments = [here, other].map((to, index): Move => ({
+        id: 'pay-' + index,
+        eliminatedRings: [{ player: 1, count: 1 }],
+        type: 'eliminate_rings_from_stack',
+        player: 1,
+        to,
+        eliminationContext: 'territory',
+        timestamp: new Date(0),
+        thinkTime: 0,
+        moveNumber: 1,
+      }));
+      const byChoice = change === 'replacement choice';
+      const question = (moveId: string): PlayerChoice => ({
+        gameId: state.id,
+        id: 'payment',
+        playerNumber: 1,
+        type: 'ring_elimination',
+        eliminationContext: 'territory',
+        prompt: 'Pay for territory',
+        options: payments.map((move, index) => ({
+          stackPosition: move.to,
+          capHeight: 1,
+          totalHeight: 1,
+          ringsToEliminate: 1,
+          moveId: index === 0 ? moveId : move.id,
+        })),
+      });
+      mockValidMoves = change === 'late legal moves' ? null : payments;
+      if (byChoice) mockPendingChoice = question('pay-0');
+      const { rerender } = render(<BackendGameHost gameId={state.id} />);
+      const cell = getSquareCell(0, 0);
+      const tap = () => {
+        fireEvent.touchStart(cell, { touches: [{ clientX: 5, clientY: 5 }] });
+        fireEvent.touchEnd(cell, { touches: [] });
+      };
+      const deliver = () => {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+        Object.defineProperty(event, 'pointerType', { value: 'touch' });
+        fireEvent(cell, event);
+      };
+      tap();
+      if (change === 'reconnect') {
+        mockConnectionStatus = 'reconnecting';
+        rerender(<BackendGameHost gameId={state.id} />);
+        mockConnectionStatus = 'connected';
+      }
+      const current = byChoice || change === 'replacement move' ? 'reissued' : 'pay-0';
+      if (change === 'a higher price') {
+        const board = { ...state.board, stacks: new Map(state.board.stacks) };
+        addStack(board, here, 1, 2);
+        mockGameState = { ...state, board };
+        payments[0] = { ...payments[0], eliminatedRings: [{ player: 1, count: 2 }] };
+      }
+      if (byChoice) mockPendingChoice = question(current);
+      else mockValidMoves = [payments[1], { ...payments[0], id: current, timestamp: new Date(1) }];
+      rerender(<BackendGameHost gameId={state.id} />);
+      expect(getSquareCell(0, 0)).toBe(cell);
+      deliver();
+      if (change !== 'same offer') {
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+        tap();
+        deliver();
+      }
+      if (byChoice) {
+        expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+        expect(mockRespondToChoice).toHaveBeenCalledWith(
+          expect.objectContaining({ moveId: current })
+        );
+        expect(mockSubmitMoveById).not.toHaveBeenCalled();
+      } else {
+        expect(mockSubmitMoveById).toHaveBeenCalledTimes(1);
+        expect(mockSubmitMoveById).toHaveBeenCalledWith(current);
+        expect(mockRespondToChoice).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   it('keeps canonical elimination moves visible while the transient choice event is absent', () => {
     const state = createGameState('territory_processing');
     mockGameState = state;
@@ -2697,6 +2932,99 @@ describe('BackendGameHost (React host behaviour)', () => {
       expect(cell).toHaveAttribute('data-decision-highlight', 'primary');
       expect(cell.className).toContain('decision-pulse-territory');
     }
+  });
+
+  const tapAtSameSpot = (target: Element, time: number) => {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX: 207,
+        clientY: 381,
+      });
+      Object.defineProperty(event, 'timeStamp', { value: time });
+      fireEvent(target, event);
+    }
+  };
+
+  it('keeps board controls open on a second tap over the backdrop', () => {
+    setBackendHostState({});
+    render(<BackendGameHost gameId="game-123" />);
+    tapAtSameSpot(screen.getByTestId('board-controls-button'), 1000);
+    const overlay = screen.getByTestId('board-controls-overlay');
+    tapAtSameSpot(overlay, 1080);
+    expect(overlay.isConnected).toBe(true);
+    tapAtSameSpot(overlay, 1420);
+    expect(overlay.isConnected).toBe(false);
+  });
+
+  it.each([
+    ['resign-button', 'resign-dialog-overlay'],
+    ['board-controls-button', 'board-controls-overlay'],
+  ])('keeps a second tap on the %s backdrop from leaving the game', (button, overlay) => {
+    setBackendHostState({});
+    mockBoardSession = new AbortController().signal;
+    renderBare(
+      <MemoryRouter initialEntries={['/game/game-123']}>
+        <Routes>
+          <Route path="/game/:id" element={<BackendGameHost gameId="game-123" />} />
+          <Route path="/" element={<p>Home page</p>} />
+        </Routes>
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByTestId(button));
+    tapAtSameSpot(screen.getByTestId(overlay), 1000);
+    expect(screen.queryByTestId(overlay)).toBeNull();
+
+    const home = screen.getByRole('link', { name: 'RingRift home' });
+    tapAtSameSpot(home, 1080);
+    expect(screen.queryByText('Home page')).toBeNull();
+    tapAtSameSpot(home, 1430);
+    expect(screen.getByText('Home page')).toBeInTheDocument();
+  });
+
+  it('keeps a second tap on a long line from picking the payment stack', () => {
+    setBackendHostState({ phase: 'line_processing', validMoves: [] });
+    const positions = Array.from({ length: 5 }, (_, x) => ({ x, y: 3 }));
+    const owner = { playerNumber: 1, gameId: 'game-123' };
+    mockPendingChoice = {
+      ...owner,
+      id: 'reward',
+      type: 'line_reward_option',
+      prompt: 'Take a line',
+      options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+      segments: [
+        { optionId: 'whole', positions, isCollapseAll: true },
+        { optionId: 'left', positions: positions.slice(0, 4), isCollapseAll: false },
+        { optionId: 'right', positions: positions.slice(1), isCollapseAll: false },
+      ],
+    };
+    const { rerender } = render(<BackendGameHost gameId="game-123" />);
+    tapAtSameSpot(screen.getByRole('button', { name: 'Take all 5 spaces for a ring' }), 1000);
+    expect(mockRespondToChoice).toHaveBeenCalledWith('whole');
+
+    const payment = {
+      moveId: 'pay',
+      stackPosition: { x: 0, y: 0 },
+      capHeight: 1,
+      totalHeight: 1,
+      ringsToEliminate: 1,
+    };
+    mockPendingChoice = {
+      ...owner,
+      id: 'payment',
+      type: 'ring_elimination',
+      eliminationContext: 'line',
+      prompt: 'Choose a stack',
+      options: [payment],
+    };
+    rerender(<BackendGameHost gameId="game-123" />);
+    tapAtSameSpot(getSquareCell(0, 0), 1080);
+    expect(mockRespondToChoice).toHaveBeenCalledTimes(1);
+    tapAtSameSpot(getSquareCell(0, 0), 1430);
+    expect(mockRespondToChoice).toHaveBeenCalledTimes(2);
+    expect(mockRespondToChoice).toHaveBeenLastCalledWith(payment);
   });
 
   it.each([

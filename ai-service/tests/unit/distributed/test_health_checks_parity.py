@@ -29,13 +29,16 @@ def test_sqlite_checks_close_connections_on_query_error(tmp_path) -> None:
     even when queries fail (e.g., missing table), preventing FD leaks.
     """
     empty_db = tmp_path / "empty.db"
-    sqlite3.connect(str(empty_db)).close()
+    init_conn = sqlite3.connect(str(empty_db))
+    init_conn.execute("CREATE TABLE unrelated (id INTEGER)")
+    init_conn.commit()
+    init_conn.close()
 
     opened_conns: list[MagicMock] = []
-    real_connect = sqlite3.connect
+    real_open = health_checks.open_readonly_sqlite
 
-    def tracking_connect(*args, **kwargs):
-        real_conn = real_connect(*args, **kwargs)
+    def tracking_open(*args, **kwargs):
+        real_conn = real_open(*args, **kwargs)
         wrapper = MagicMock(wraps=real_conn)
         wrapper.closed = False
 
@@ -51,7 +54,7 @@ def test_sqlite_checks_close_connections_on_query_error(tmp_path) -> None:
     checker.elo_db_path = empty_db
     checker.coordinator_db_path = empty_db
 
-    with patch("app.distributed.health_checks.sqlite3.connect", side_effect=tracking_connect):
+    with patch("app.distributed.health_checks.open_readonly_sqlite", side_effect=tracking_open):
         h_sync = checker.check_data_sync()
         h_eval = checker.check_evaluation()
         h_coord = checker.check_coordinator()
@@ -163,7 +166,7 @@ def test_check_evaluation_rejects_nan_or_unparseable_timestamp(tmp_path) -> None
 
     checker = HealthChecker()
     checker.elo_db_path = db_path
-    with patch("app.distributed.health_checks.sqlite3.connect", return_value=mock_conn):
+    with patch("app.distributed.health_checks.open_readonly_sqlite", return_value=mock_conn):
         health = checker.check_evaluation()
 
     assert health.healthy is False

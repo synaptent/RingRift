@@ -1081,72 +1081,76 @@ class DistributedTournament:
         heartbeat = threading.Thread(target=heartbeat_thread, daemon=True)
         heartbeat.start()
 
+        executor = ThreadPoolExecutor(max_workers=self.max_workers)
+        timed_out = False
         try:
-            with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-                futures = {}
+            futures = {}
 
-                for tier_a, tier_b in pending:
-                    worker_name = f"worker_{len(futures) % self.max_workers}"
-                    if self.worker_label:
-                        worker_name = f"{self.worker_label}:{worker_name}"
-                    future = executor.submit(
-                        self.run_matchup, tier_a, tier_b, worker_name
-                    )
-                    futures[future] = (tier_a, tier_b)
+            for tier_a, tier_b in pending:
+                worker_name = f"worker_{len(futures) % self.max_workers}"
+                if self.worker_label:
+                    worker_name = f"{self.worker_label}:{worker_name}"
+                future = executor.submit(
+                    self.run_matchup, tier_a, tier_b, worker_name
+                )
+                futures[future] = (tier_a, tier_b)
 
-                pending_futures = set(futures.keys())
-                tournament_deadline = start_time + self.tournament_timeout
+            pending_futures = set(futures.keys())
+            tournament_deadline = start_time + self.tournament_timeout
 
-                while pending_futures:
-                    # Calculate remaining time
-                    remaining_time = tournament_deadline - time.time()
-                    if remaining_time <= 0:
-                        logger.error(f"Tournament timeout ({self.tournament_timeout}s) exceeded")
-                        for f in pending_futures:
+            while pending_futures:
+                # Calculate remaining time
+                remaining_time = tournament_deadline - time.time()
+                if remaining_time <= 0:
+                    timed_out = True
+                    logger.error(f"Tournament timeout ({self.tournament_timeout}s) exceeded")
+                    for f in pending_futures:
+                        f.cancel()
+                    break
+
+                try:
+                    done_iter = as_completed(pending_futures, timeout=min(self.matchup_timeout, remaining_time))
+                    for future in done_iter:
+                        pending_futures.discard(future)
+                        last_completion_time = time.time()
+                        tier_a, tier_b = futures[future]
+
+                        try:
+                            results = future.result(timeout=5)
+                            self.state.completed_matchups.append((tier_a, tier_b))
+                            completed += 1
+
+                            wins_a = sum(1 for r in results if r.winner == 1)
+                            wins_b = sum(1 for r in results if r.winner == 2)
+                            draws = sum(1 for r in results if r.winner is None)
+                            logger.info(
+                                f"Completed {completed}/{total_matchups}: "
+                                f"{tier_a} vs {tier_b} = {wins_a}-{wins_b}-{draws}"
+                            )
+
+                            if completed % 5 == 0:
+                                self._save_checkpoint()
+
+                        except Exception as e:
+                            logger.error(f"Matchup {tier_a} vs {tier_b} failed: {e}")
+                            if self.fail_fast:
+                                raise
+
+                except (TimeoutError, FuturesTimeoutError):
+                    matchups_timed_out += 1
+                    logger.warning(f"Matchup batch timed out after {self.matchup_timeout}s ({matchups_timed_out} timeouts)")
+                    if matchups_timed_out >= 3:
+                        timed_out = True
+                        logger.warning(f"{matchups_timed_out} timeouts - cancelling stuck futures")
+                        for f in list(pending_futures)[:self.max_workers]:
                             f.cancel()
-                        break
+                            pending_futures.discard(f)
 
-                    try:
-                        done_iter = as_completed(pending_futures, timeout=min(self.matchup_timeout, remaining_time))
-                        for future in done_iter:
-                            pending_futures.discard(future)
-                            last_completion_time = time.time()
-                            tier_a, tier_b = futures[future]
-
-                            try:
-                                results = future.result(timeout=5)
-                                self.state.completed_matchups.append((tier_a, tier_b))
-                                completed += 1
-
-                                wins_a = sum(1 for r in results if r.winner == 1)
-                                wins_b = sum(1 for r in results if r.winner == 2)
-                                draws = sum(1 for r in results if r.winner is None)
-                                logger.info(
-                                    f"Completed {completed}/{total_matchups}: "
-                                    f"{tier_a} vs {tier_b} = {wins_a}-{wins_b}-{draws}"
-                                )
-
-                                if completed % 5 == 0:
-                                    self._save_checkpoint()
-
-                            except Exception as e:
-                                logger.error(f"Matchup {tier_a} vs {tier_b} failed: {e}")
-                                if self.fail_fast:
-                                    raise
-
-                    except FuturesTimeoutError:
-                        matchups_timed_out += 1
-                        logger.warning(f"Matchup batch timed out after {self.matchup_timeout}s ({matchups_timed_out} timeouts)")
-                        if matchups_timed_out >= 3:
-                            logger.warning(f"{matchups_timed_out} timeouts - cancelling stuck futures")
-                            for f in list(pending_futures)[:self.max_workers]:
-                                f.cancel()
-                                pending_futures.discard(f)
-
-                if pending_futures:
-                    logger.warning(f"{len(pending_futures)} matchups did not complete (cancelled/timed out)")
+            if pending_futures:
+                logger.warning(f"{len(pending_futures)} matchups did not complete (cancelled/timed out)")
 
         finally:
+            executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
             heartbeat_stop.set()
             heartbeat.join(timeout=2)
 

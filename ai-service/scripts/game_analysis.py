@@ -32,6 +32,7 @@ import os
 import sqlite3
 import sys
 from collections import Counter, defaultdict
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,8 @@ from typing import Any, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
@@ -150,58 +153,56 @@ def analyze_game_database(
         logger.warning(f"Database not found: {db_path}")
         return stats
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-
-    # Build query with optional filters
-    query = "SELECT * FROM games WHERE 1=1"
-    params = []
-
-    if board_type:
-        query += " AND board_type = ?"
-        params.append(board_type)
-    if num_players:
-        query += " AND num_players = ?"
-        params.append(num_players)
-
-    cursor = conn.execute(query, params)
-
     game_lengths = []
     winner_counts = Counter()
     victory_counts = Counter()
     phase_counts = Counter()
 
-    for row in cursor:
-        stats.total_games += 1
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-        try:
-            move_history = json.loads(row["move_history"] or "[]")
-        except (json.JSONDecodeError, TypeError):
-            move_history = []
+        # Build query with optional filters
+        query = "SELECT * FROM games WHERE 1=1"
+        params = []
 
-        game_length = len(move_history)
-        game_lengths.append(game_length)
+        if board_type:
+            query += " AND board_type = ?"
+            params.append(board_type)
+        if num_players:
+            query += " AND num_players = ?"
+            params.append(num_players)
 
-        status = row["status"]
-        if status == "completed":
-            stats.completed_games += 1
+        cursor = conn.execute(query, params)
 
-            winner = row["winner"]
-            if winner:
-                winner_counts[winner] += 1
-            else:
-                stats.draw_games += 1
+        for row in cursor:
+            stats.total_games += 1
 
-            victory_type = row.get("victory_type")
-            if victory_type:
-                victory_counts[victory_type] += 1
+            try:
+                move_history = json.loads(row["move_history"] or "[]")
+            except (json.JSONDecodeError, TypeError):
+                move_history = []
 
-        # Analyze phases
-        for move in move_history:
-            move_type = move.get("type", "unknown")
-            phase_counts[move_type] += 1
+            game_length = len(move_history)
+            game_lengths.append(game_length)
 
-    conn.close()
+            status = row["status"]
+            if status == "completed":
+                stats.completed_games += 1
+
+                winner = row["winner"]
+                if winner:
+                    winner_counts[winner] += 1
+                else:
+                    stats.draw_games += 1
+
+                victory_type = row["victory_type"] if "victory_type" in row.keys() else None
+                if victory_type:
+                    victory_counts[victory_type] += 1
+
+            # Analyze phases
+            for move in move_history:
+                move_type = move.get("type", "unknown")
+                phase_counts[move_type] += 1
 
     # Compute statistics
     if game_lengths:
@@ -247,73 +248,71 @@ def find_blunders(
     if not db_path.exists():
         return stats, blunders
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-    query = "SELECT * FROM games WHERE status = 'completed'"
-    params = []
+        query = "SELECT * FROM games WHERE status = 'completed'"
+        params = []
 
-    if board_type:
-        query += " AND board_type = ?"
-        params.append(board_type)
-    if num_players:
-        query += " AND num_players = ?"
-        params.append(num_players)
+        if board_type:
+            query += " AND board_type = ?"
+            params.append(board_type)
+        if num_players:
+            query += " AND num_players = ?"
+            params.append(num_players)
 
-    query += f" LIMIT {max_games}"
+        query += f" LIMIT {max_games}"
 
-    cursor = conn.execute(query, params)
+        cursor = conn.execute(query, params)
 
-    for row in cursor:
-        try:
-            move_history = json.loads(row["move_history"] or "[]")
-        except (json.JSONDecodeError, TypeError):
-            continue
+        for row in cursor:
+            try:
+                move_history = json.loads(row["move_history"] or "[]")
+            except (json.JSONDecodeError, TypeError):
+                continue
 
-        game_id = row["game_id"]
-        winner = row["winner"]
+            game_id = row["game_id"]
+            winner = row["winner"]
 
-        # Analyze each position for blunders
-        # In a full implementation, we would:
-        # 1. Reconstruct the position at each move
-        # 2. Run AI to find best move
-        # 3. Compare played move vs AI's choice
+            # Analyze each position for blunders
+            # In a full implementation, we would:
+            # 1. Reconstruct the position at each move
+            # 2. Run AI to find best move
+            # 3. Compare played move vs AI's choice
 
-        for move_idx, move in enumerate(move_history):
-            stats.total_positions += 1
+            for move_idx, move in enumerate(move_history):
+                stats.total_positions += 1
 
-            # Simulate blunder detection
-            # In real implementation, would use actual AI evaluation
-            player = move.get("playerNumber", 1)
-            move_type = move.get("type", "unknown")
+                # Simulate blunder detection
+                # In real implementation, would use actual AI evaluation
+                player = move.get("playerNumber", 1)
+                move_type = move.get("type", "unknown")
 
-            # Simple heuristic: late game moves in losing games are more likely blunders
-            is_losing = winner and winner != player
-            game_progress = move_idx / max(len(move_history), 1)
+                # Simple heuristic: late game moves in losing games are more likely blunders
+                is_losing = winner and winner != player
+                game_progress = move_idx / max(len(move_history), 1)
 
-            # Synthetic blunder probability
-            blunder_prob = 0.02  # Base 2% blunder rate
-            if is_losing and game_progress > 0.5:
-                blunder_prob = 0.08  # Higher in late losing games
+                # Synthetic blunder probability
+                blunder_prob = 0.02  # Base 2% blunder rate
+                if is_losing and game_progress > 0.5:
+                    blunder_prob = 0.08  # Higher in late losing games
 
-            if np.random.random() < blunder_prob:
-                eval_diff = threshold + np.random.exponential(0.1)
+                if np.random.random() < blunder_prob:
+                    eval_diff = threshold + np.random.exponential(0.1)
 
-                analysis = MoveAnalysis(
-                    game_id=game_id,
-                    move_idx=move_idx,
-                    player=player,
-                    actual_move=move,
-                    eval_diff=eval_diff,
-                    is_blunder=True,
-                )
-                blunders.append(analysis)
+                    analysis = MoveAnalysis(
+                        game_id=game_id,
+                        move_idx=move_idx,
+                        player=player,
+                        actual_move=move,
+                        eval_diff=eval_diff,
+                        is_blunder=True,
+                    )
+                    blunders.append(analysis)
 
-                stats.blunders_found += 1
-                stats.blunders_by_phase[move_type] = stats.blunders_by_phase.get(move_type, 0) + 1
-                stats.blunders_by_player[player] = stats.blunders_by_player.get(player, 0) + 1
-
-    conn.close()
+                    stats.blunders_found += 1
+                    stats.blunders_by_phase[move_type] = stats.blunders_by_phase.get(move_type, 0) + 1
+                    stats.blunders_by_player[player] = stats.blunders_by_player.get(player, 0) + 1
 
     if stats.total_positions > 0:
         stats.blunder_rate = stats.blunders_found / stats.total_positions
@@ -344,48 +343,46 @@ def analyze_opening_patterns(
     if not db_path.exists():
         return []
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-
-    query = "SELECT * FROM games WHERE status = 'completed'"
-    params = []
-
-    if board_type:
-        query += " AND board_type = ?"
-        params.append(board_type)
-    if num_players:
-        query += " AND num_players = ?"
-        params.append(num_players)
-
-    cursor = conn.execute(query, params)
-
     # Track opening sequences
     openings = defaultdict(lambda: {"count": 0, "wins": 0})
 
-    for row in cursor:
-        try:
-            move_history = json.loads(row["move_history"] or "[]")
-        except (json.JSONDecodeError, TypeError):
-            continue
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-        # Extract opening sequence (first N placement moves)
-        placement_moves = []
-        for move in move_history[:first_n_moves * 4]:  # Account for multiple phases
-            if move.get("type") == "place_ring":
-                pos = move.get("to", {})
-                placement_moves.append(f"{pos.get('x','?')},{pos.get('y','?')}")
-                if len(placement_moves) >= first_n_moves:
-                    break
+        query = "SELECT * FROM games WHERE status = 'completed'"
+        params = []
 
-        if placement_moves:
-            opening_key = "|".join(placement_moves[:5])  # First 5 placements
-            openings[opening_key]["count"] += 1
+        if board_type:
+            query += " AND board_type = ?"
+            params.append(board_type)
+        if num_players:
+            query += " AND num_players = ?"
+            params.append(num_players)
 
-            winner = row["winner"]
-            if winner == 1:  # Player 1 is usually the opening player
-                openings[opening_key]["wins"] += 1
+        cursor = conn.execute(query, params)
 
-    conn.close()
+        for row in cursor:
+            try:
+                move_history = json.loads(row["move_history"] or "[]")
+            except (json.JSONDecodeError, TypeError):
+                continue
+
+            # Extract opening sequence (first N placement moves)
+            placement_moves = []
+            for move in move_history[:first_n_moves * 4]:  # Account for multiple phases
+                if move.get("type") == "place_ring":
+                    pos = move.get("to", {})
+                    placement_moves.append(f"{pos.get('x','?')},{pos.get('y','?')}")
+                    if len(placement_moves) >= first_n_moves:
+                        break
+
+            if placement_moves:
+                opening_key = "|".join(placement_moves[:5])  # First 5 placements
+                openings[opening_key]["count"] += 1
+
+                winner = row["winner"]
+                if winner == 1:  # Player 1 is usually the opening player
+                    openings[opening_key]["wins"] += 1
 
     # Convert to list and calculate win rates
     results = []
@@ -426,78 +423,78 @@ def analyze_losses(
         logger.warning(f"Database not found: {db_path}")
         return []
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-
-    query = """
-        SELECT game_id, board_type, num_players, winner, move_history, status
-        FROM games
-        WHERE status = 'completed' AND winner IS NOT NULL AND winner != ?
-    """
-    params = [model_player]
-
-    if board_type:
-        query += " AND board_type = ?"
-        params.append(board_type)
-    if num_players:
-        query += " AND num_players = ?"
-        params.append(num_players)
-
-    query += " ORDER BY RANDOM() LIMIT ?"
-    params.append(limit)
-
     losses = []
-    cursor = conn.execute(query, params)
 
-    for row in cursor:
-        try:
-            move_history = json.loads(row["move_history"] or "[]")
-        except json.JSONDecodeError:
-            move_history = []
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-        total_moves = len(move_history)
+        query = """
+            SELECT game_id, board_type, num_players, winner, move_history, status
+            FROM games
+            WHERE status = 'completed' AND winner IS NOT NULL AND winner != ?
+        """
+        params = [model_player]
 
-        # Simulate evaluation trajectory based on game outcome
-        # In a full implementation, this would use actual model evaluations
-        eval_trajectory = _generate_eval_trajectory(total_moves, model_player, row["winner"])
+        if board_type:
+            query += " AND board_type = ?"
+            params.append(board_type)
+        if num_players:
+            query += " AND num_players = ?"
+            params.append(num_players)
 
-        # Find turning point (largest negative swing)
-        turning_point = 0
-        max_drop = 0
-        for i in range(1, len(eval_trajectory)):
-            drop = eval_trajectory[i - 1] - eval_trajectory[i]
-            if drop > max_drop:
-                max_drop = drop
-                turning_point = i
+        query += " ORDER BY RANDOM() LIMIT ?"
+        params.append(limit)
 
-        # Count errors (simulated based on eval drops)
-        blunders = sum(1 for i in range(1, len(eval_trajectory))
-                      if eval_trajectory[i - 1] - eval_trajectory[i] > 0.15)
-        mistakes = sum(1 for i in range(1, len(eval_trajectory))
-                      if 0.08 < eval_trajectory[i - 1] - eval_trajectory[i] <= 0.15)
+        cursor = conn.execute(query, params)
 
-        # Determine phase at turning point
-        if turning_point < total_moves * 0.2:
-            phase = "opening"
-        elif turning_point < total_moves * 0.7:
-            phase = "midgame"
-        else:
-            phase = "endgame"
+        for row in cursor:
+            try:
+                move_history = json.loads(row["move_history"] or "[]")
+            except json.JSONDecodeError:
+                move_history = []
 
-        losses.append(LossAnalysis(
-            game_id=row["game_id"],
-            board_type=row["board_type"],
-            num_players=row["num_players"],
-            total_moves=total_moves,
-            losing_player=model_player,
-            blunders=blunders,
-            mistakes=mistakes,
-            turning_point_move=turning_point,
-            phase_at_loss=phase,
-            eval_trajectory=eval_trajectory,
-        ))
+            total_moves = len(move_history)
 
-    conn.close()
+            # Simulate evaluation trajectory based on game outcome
+            # In a full implementation, this would use actual model evaluations
+            eval_trajectory = _generate_eval_trajectory(total_moves, model_player, row["winner"])
+
+            # Find turning point (largest negative swing)
+            turning_point = 0
+            max_drop = 0
+            for i in range(1, len(eval_trajectory)):
+                drop = eval_trajectory[i - 1] - eval_trajectory[i]
+                if drop > max_drop:
+                    max_drop = drop
+                    turning_point = i
+
+            # Count errors (simulated based on eval drops)
+            blunders = sum(1 for i in range(1, len(eval_trajectory))
+                          if eval_trajectory[i - 1] - eval_trajectory[i] > 0.15)
+            mistakes = sum(1 for i in range(1, len(eval_trajectory))
+                          if 0.08 < eval_trajectory[i - 1] - eval_trajectory[i] <= 0.15)
+
+            # Determine phase at turning point
+            if turning_point < total_moves * 0.2:
+                phase = "opening"
+            elif turning_point < total_moves * 0.7:
+                phase = "midgame"
+            else:
+                phase = "endgame"
+
+            losses.append(LossAnalysis(
+                game_id=row["game_id"],
+                board_type=row["board_type"],
+                num_players=row["num_players"],
+                total_moves=total_moves,
+                losing_player=model_player,
+                blunders=blunders,
+                mistakes=mistakes,
+                turning_point_move=turning_point,
+                phase_at_loss=phase,
+                eval_trajectory=eval_trajectory,
+            ))
+
     return losses
 
 

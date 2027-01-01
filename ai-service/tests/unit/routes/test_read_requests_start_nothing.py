@@ -156,17 +156,28 @@ def ask(monkeypatch):
             return refused
 
         async def call():
-            threads = threading.active_count()
+            loop_thread = threading.current_thread()
+            original_start = threading.Thread.start
+
+            def non_asyncio_threads() -> int:
+                return sum(1 for t in threading.enumerate() if not t.name.startswith("asyncio_"))
+
+            def checked_start(thread: threading.Thread, *args, **kwargs):
+                if thread.name.startswith("asyncio_") and threading.current_thread() is loop_thread:
+                    return original_start(thread, *args, **kwargs)
+                return refuse("Thread.start")(thread, *args, **kwargs)
+
+            threads = non_asyncio_threads()
             tasks = len(asyncio.all_tasks())
             with monkeypatch.context() as patched:
                 for owner, name in FORBIDDEN:
                     patched.setattr(owner, name, refuse(f"{owner.__name__}.{name}"))
-                patched.setattr(threading.Thread, "start", refuse("Thread.start"))
+                patched.setattr(threading.Thread, "start", checked_start)
                 try:
                     answer = await READ_ROUTES[path]()
                 except HTTPException as error:
                     answer = error
-            assert threading.active_count() == threads
+            assert non_asyncio_threads() == threads
             assert len(asyncio.all_tasks()) == tasks
             return answer
 
@@ -211,6 +222,18 @@ def test_the_check_notices_a_route_that_starts_something(nothing_runs, ask, monk
     monkeypatch.setitem(READ_ROUTES, "/bad", bad_route)
     with pytest.raises(RuntimeError, match=r"UnifiedEventRouter\.__init__ during a read request"):
         ask("/bad")
+
+
+def test_the_check_refuses_a_thread_started_inside_an_asyncio_worker(nothing_runs, ask, monkeypatch):
+    async def bad_worker_route():
+        def start_other_thread():
+            threading.Thread(target=lambda: None, name="worker-child").start()
+
+        await asyncio.to_thread(start_other_thread)
+
+    monkeypatch.setitem(READ_ROUTES, "/bad-worker-thread", bad_worker_route)
+    with pytest.raises(RuntimeError, match=r"Thread\.start during a read request"):
+        ask("/bad-worker-thread")
 
 
 @pytest.mark.parametrize(

@@ -684,15 +684,25 @@ class TestImprovementOptimizerCallbacks:
         assert isinstance(received_rec[0], OptimizationRecommendation)
 
     def test_callback_errors_dont_crash(self, optimizer):
-        """Test callback errors are caught."""
+        """Test callback errors are caught without blocking later callbacks."""
+        bad_called: list[bool] = []
+        good_received: list[OptimizationRecommendation] = []
 
         def bad_callback(rec):
+            bad_called.append(True)
             raise ValueError("Test error")
 
-        optimizer.register_callback(bad_callback)
+        def good_callback(rec):
+            good_received.append(rec)
 
-        # Should not raise
+        optimizer.register_callback(bad_callback)
+        optimizer.register_callback(good_callback)
+
         optimizer.record_promotion_success("hex8_2p", 25.0)
+
+        assert bad_called == [True]
+        assert len(good_received) == 1
+        assert optimizer.get_improvement_metrics()["consecutive_promotions"] == 1
 
 
 # =============================================================================
@@ -754,15 +764,20 @@ class TestModuleLevelFunctions:
             assert metrics["consecutive_promotions"] == 1
 
     def test_record_regression_function(self, temp_state_path):
-        """Test record_regression function."""
+        """Test record_regression resets promotion streak and records regression."""
         ImprovementOptimizer.reset_instance()
 
         with patch(
             "app.training.improvement_optimizer.OPTIMIZER_STATE_PATH",
             temp_state_path,
         ):
-            # Should not raise
+            record_promotion_success("hex8_2p", 25.0, "model_123")
+            assert get_improvement_metrics()["consecutive_promotions"] == 1
+
             record_regression("hex8_2p", "elo_drop", "moderate", 30.0, 0.45)
+
+            metrics = get_improvement_metrics()
+            assert metrics["consecutive_promotions"] == 0
 
     def test_reset_improvement_optimizer(self, temp_state_path):
         """Test reset_improvement_optimizer clears singleton."""

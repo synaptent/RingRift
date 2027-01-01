@@ -44,7 +44,7 @@ import { GameSyncService, type SyncState } from '../services/GameSyncService';
 /**
  * Save status for UI feedback.
  */
-export type GameSaveStatus = 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
+export type GameSaveStatus = 'idle' | 'unrecorded' | 'saving' | 'saved' | 'saved-local' | 'error';
 
 /**
  * Re-export SyncState for consumers.
@@ -88,6 +88,8 @@ export interface SandboxPersistenceState {
   setAutoSaveGames: (enabled: boolean) => void;
   /** Current save status */
   gameSaveStatus: GameSaveStatus;
+  /** Retry this guest recording without changing the saving preference. */
+  retryGuestSave?: () => void;
   /** Number of pending local games */
   pendingLocalGames: number;
   /** Sync service state */
@@ -197,6 +199,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const endingRef = useRef(ending);
   endingRef.current = ending;
   const messages = useRef<(() => void)[]>([]);
+  const saveNotice = useRef<string | null>(null);
   useEffect(() => {
     if (!ending) messages.current.splice(0).forEach((show) => show());
   }, [ending]);
@@ -254,7 +257,9 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const gameSaveStatus =
     save &&
     save.engine === engine &&
-    (save.localOnly || (serverPersistenceEnabled && save.accountId === accountId))
+    (save.status === 'unrecorded' ||
+      save.localOnly ||
+      (serverPersistenceEnabled && save.accountId === accountId))
       ? save.status
       : 'idle';
   const [syncSnapshot, setSyncSnapshot] = useState<{
@@ -277,6 +282,19 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
   const initialGameStateRef = useRef<GameState | null>(null);
   const gameSavedRef = useRef(false);
   const recordingRef = useRef<Recording | null>(null);
+
+  // Switching saving off would also cancel pending writes from earlier games.
+  function retryGuestSave() {
+    if (!engine || recordingDisabled.has(engine)) return;
+    const recording = recordings.get(engine);
+    if (
+      recording?.localOnly &&
+      recording === recordingRef.current &&
+      recording.status === 'error'
+    ) {
+      setRecordingStatus(recording, 'idle');
+    }
+  }
 
   // Clone initial game state utility - Safari-safe deep clone
   const cloneInitialGameState = useCallback((state: GameState): GameState => {
@@ -315,11 +333,15 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
         localOnly: recording?.localOnly === true,
       });
     };
-    reflect(recording?.status ?? 'idle');
+    // A loaded position can have undo history without a recording for this game.
+    reflect(recording?.status ?? (engine ? 'unrecorded' : 'idle'));
     recording?.listeners.add(reflect);
     return () => {
       recording?.listeners.delete(reflect);
       recordingRef.current = null;
+      // Don't carry a success banner over the next board. Keep errors and other notices.
+      if (saveNotice.current) toast.remove(saveNotice.current);
+      saveNotice.current = null;
     };
   }, [engine, cloneInitialGameState]);
 
@@ -384,7 +406,12 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     const isCurrent = () => recordingRef.current === recording;
     const notify = (kind: 'success' | 'error', text: string, allowed = () => true) => {
       const show = () => {
-        if (isCurrent() && allowed()) toast[kind](text);
+        if (!isCurrent() || !allowed()) return;
+        if (kind === 'success') {
+          saveNotice.current = toast.success(text, { className: 'sandbox-save-success' });
+        } else {
+          toast.error(text);
+        }
       };
       if (endingRef.current) messages.current.push(show);
       else show();
@@ -606,6 +633,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     void saveCompletedGame();
   }, [
     autoSaveGames,
+    gameSaveStatus,
     victoryResult,
     engine,
     playerTypes,
@@ -620,6 +648,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
     autoSaveGames,
     setAutoSaveGames,
     gameSaveStatus,
+    ...(autoSaveGames && save?.localOnly && gameSaveStatus === 'error' && { retryGuestSave }),
     pendingLocalGames: syncState?.pendingCount ?? 0,
     syncState,
     initialGameStateRef,

@@ -65,15 +65,15 @@ def get_best_npz_for_config(board_type: str, num_players: int) -> tuple[Path | N
         npz_path = training_dir / pattern
         if npz_path.exists():
             try:
-                data = np.load(npz_path, allow_pickle=True)
-                if "features" in data:
-                    samples = len(data["features"])
-                elif "states" in data:
-                    samples = len(data["states"])
-                elif "values" in data:
-                    samples = len(data["values"])
-                else:
-                    samples = 0
+                with np.load(npz_path, allow_pickle=True) as data:
+                    if "features" in data:
+                        samples = len(data["features"])
+                    elif "states" in data:
+                        samples = len(data["states"])
+                    elif "values" in data:
+                        samples = len(data["values"])
+                    else:
+                        samples = 0
 
                 if samples > best_samples:
                     best_samples = samples

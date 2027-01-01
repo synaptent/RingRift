@@ -24,6 +24,25 @@ import { GamePage } from './pages';
 test.describe('Sandbox host E2E', () => {
   test.setTimeout(120_000);
 
+  test('keeps all three ring counts in the guide at double text size', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="3"][data-y="3"]').click();
+
+    const guide = page.getByTestId('turn-guide');
+    const counts = guide.getByRole('group', { name: 'Rings to place' });
+    const three = counts.getByRole('button', { name: '3', exact: true });
+    await expect(three).toBeVisible();
+    // A keyboard press can scroll the page sideways and hide the overflow.
+    expect(await guide.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await three.press('Enter');
+    await expect(three).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('Launch Game from sandbox uses backend when available, otherwise falls back to local sandbox', async ({
     page,
   }) => {
@@ -127,10 +146,9 @@ test.describe('Sandbox host E2E', () => {
       timeout: 10_000,
     });
 
-    const territoryScenarioCard = dialog
-      .getByRole('heading', { name: 'Territory Victory Setup', exact: true })
-      .locator('..')
-      .locator('..');
+    const territoryScenarioCard = dialog.getByRole('group').filter({
+      has: page.getByRole('heading', { name: 'Territory Victory Setup', exact: true }),
+    });
     await territoryScenarioCard.getByRole('button', { name: 'Load', exact: true }).click();
 
     // The preceding board remains visible while the new scenario awaits consent.

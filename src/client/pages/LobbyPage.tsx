@@ -1070,10 +1070,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
         </div>
         <div className="flex flex-col gap-2 lg:items-end">
           <p className="text-sm text-soft lg:text-right lg:max-w-md">
-            New to RingRift? <span className="font-semibold text-ink">Guided Intro vs AI</span>{' '}
-            starts an easy 8x8 game with the standard rules against a gentle AI.
+            New to RingRift? <span className="font-semibold text-ink">First game with hints</span>{' '}
+            explains each step of an 8x8 game against an easy computer.
           </p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center lg:gap-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center lg:justify-end lg:gap-3">
             <Button
               type="button"
               size="lg"
@@ -1098,11 +1098,20 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
               type="button"
               size="lg"
               variant="secondary"
+              onClick={() => navigate('/sandbox?preset=learn-basics')}
+              disabled={launchDisabled}
+            >
+              First game with hints
+            </Button>
+            <Button
+              type="button"
+              size="lg"
+              variant="secondary"
               onClick={handleGuidedIntro}
               disabled={launchDisabled}
               data-testid="guided-intro-button"
             >
-              Guided Intro vs AI
+              Guided Intro vs AI (online level 2)
             </Button>
           </div>
         </div>

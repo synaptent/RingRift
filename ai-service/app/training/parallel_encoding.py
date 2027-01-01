@@ -680,6 +680,8 @@ class ParallelEncoder:
         games: list[dict[str, Any]],
         num_players: int,
         show_progress: bool = True,
+        *,
+        max_samples: int | None = None,
     ) -> tuple[list[EncodedSample], list[str]]:
         """
         Encode a batch of games in parallel.
@@ -688,10 +690,13 @@ class ParallelEncoder:
             games: List of game dicts with 'initial_state', 'moves', 'game_id', 'final_state'
             num_players: Number of players
             show_progress: Print progress updates
+            max_samples: Retain at most this many rows, still reporting errors for every game.
 
         Returns:
             Tuple of (all_samples, errors)
         """
+        if max_samples is not None and max_samples < 1:
+            raise ValueError("max_samples must be >= 1")
         if not games:
             return [], []
 
@@ -735,13 +740,20 @@ class ParallelEncoder:
                 results = list(executor.map(encode_fn, chunk, timeout=300))
 
                 for game, result in zip(chunk, results, strict=True):
-                    if result.samples:
-                        all_samples.extend(result.samples)
+                    # Keep the prefix in input order. IDs alone cannot identify
+                    # which game contributed rows when databases reuse an ID.
+                    rows = result.samples
+                    if max_samples is not None:
+                        rows = rows[:max_samples - len(all_samples)]
+                    all_samples.extend(rows)
                     if self.tally is not None and result.left_out:
                         self.tally.failed((copy.game_id for copy in game["copies"]), result.left_out)
                     elif self.tally is not None and result.copy:
                         self.tally.used(game["copies"], result.copy)
-                        game["used_id"] = result.copy.game_id
+                        if rows:
+                            game["used_id"] = result.copy.game_id
+                        else:
+                            game.pop("used_id", None)
                     if result.error:
                         errors.append(f"Game {result.game_id}: {result.error}")
 

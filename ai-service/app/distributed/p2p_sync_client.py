@@ -29,6 +29,7 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 from app.config.ports import P2P_DEFAULT_PORT
 from app.config.cluster_auth import cluster_auth_headers
 from app.utils.file_names import databases_below
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Import circuit breaker for fault tolerance
 try:
@@ -458,11 +460,10 @@ class P2PFallbackSync:
         games = 0
         for db_file in databases_below(local_dir):
             try:
-                conn = sqlite3.connect(db_file)
-                cursor = conn.cursor()
-                cursor.execute("SELECT COUNT(*) FROM games")
-                games += cursor.fetchone()[0]
-                conn.close()
+                with closing(open_readonly_sqlite(db_file, recover_hot_journal=True)) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT COUNT(*) FROM games")
+                    games += cursor.fetchone()[0]
             except (sqlite3.Error, OSError):
                 pass
         return games

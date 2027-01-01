@@ -32,6 +32,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
@@ -327,7 +328,7 @@ class ResourceTargetManager(SingletonMixin):
         """Initialize database tables for target persistence."""
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(str(self._db_path)) as conn:
+        with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS resource_targets (
                     id INTEGER PRIMARY KEY,
@@ -369,7 +370,7 @@ class ResourceTargetManager(SingletonMixin):
             return None
         try:
             # December 27, 2025: Use context manager to prevent connection leaks
-            with sqlite3.connect(self._db_path, timeout=SQLITE_CONNECT_TIMEOUT) as conn:
+            with closing(sqlite3.connect(self._db_path, timeout=SQLITE_CONNECT_TIMEOUT)) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 row = conn.execute(
                     "SELECT gpu_count, gpu_name, cpu_count, memory_gb, has_gpu FROM node_resources WHERE node_id = ?",
@@ -649,7 +650,7 @@ class ResourceTargetManager(SingletonMixin):
         if not self._ensure_db():
             return
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
+            with closing(sqlite3.connect(str(self._db_path))) as conn, conn:
                 # Delete old records (keep 24 hours)
                 cutoff = time.time() - 86400
                 conn.execute(

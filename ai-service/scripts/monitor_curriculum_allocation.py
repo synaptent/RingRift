@@ -21,10 +21,17 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
+
+AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # All 12 canonical configs
 ALL_CONFIGS = [
@@ -38,7 +45,6 @@ ALL_CONFIGS = [
 PREVIOUSLY_STARVED = ["hexagonal_2p", "hexagonal_3p", "hexagonal_4p",
                       "square19_2p", "square19_3p", "square19_4p"]
 
-AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 GAMES_DIR = AI_SERVICE_ROOT / "data" / "games"
 
 
@@ -88,61 +94,60 @@ def get_game_counts_from_dbs(hours: float = 24.0) -> dict[str, ConfigStats]:
 
     for db_path in dbs_found:
         try:
-            conn = sqlite3.connect(db_path, timeout=5)
-            cur = conn.cursor()
+            with closing(
+                open_readonly_sqlite(db_path, timeout=5.0, recover_hot_journal=True)
+            ) as conn:
+                cur = conn.cursor()
 
-            # Check if games table exists
-            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
-            if not cur.fetchone():
-                conn.close()
-                continue
+                # Check if games table exists
+                cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
+                if not cur.fetchone():
+                    continue
 
-            # Check if status column exists
-            cur.execute("PRAGMA table_info(games)")
-            columns = [col[1] for col in cur.fetchall()]
-            has_status = 'status' in columns
+                # Check if status column exists
+                cur.execute("PRAGMA table_info(games)")
+                columns = [col[1] for col in cur.fetchall()]
+                has_status = 'status' in columns
 
-            # Get game counts by board_type
-            if has_status:
-                cur.execute("""
-                    SELECT
-                        board_type || '_' || num_players || 'p' as config,
-                        COUNT(*) as total,
-                        SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_24h,
-                        SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_1h,
-                        MAX(created_at) as latest
-                    FROM games
-                    WHERE status = 'complete' OR status IS NULL
-                    GROUP BY board_type, num_players
-                """, (cutoff_24h.isoformat(), cutoff_1h.isoformat()))
-            else:
-                # No status column - count all games
-                cur.execute("""
-                    SELECT
-                        board_type || '_' || num_players || 'p' as config,
-                        COUNT(*) as total,
-                        SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_24h,
-                        SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_1h,
-                        MAX(created_at) as latest
-                    FROM games
-                    GROUP BY board_type, num_players
-                """, (cutoff_24h.isoformat(), cutoff_1h.isoformat()))
+                # Get game counts by board_type
+                if has_status:
+                    cur.execute("""
+                        SELECT
+                            board_type || '_' || num_players || 'p' as config,
+                            COUNT(*) as total,
+                            SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_24h,
+                            SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_1h,
+                            MAX(created_at) as latest
+                        FROM games
+                        WHERE status = 'complete' OR status IS NULL
+                        GROUP BY board_type, num_players
+                    """, (cutoff_24h.isoformat(), cutoff_1h.isoformat()))
+                else:
+                    # No status column - count all games
+                    cur.execute("""
+                        SELECT
+                            board_type || '_' || num_players || 'p' as config,
+                            COUNT(*) as total,
+                            SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_24h,
+                            SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) as games_1h,
+                            MAX(created_at) as latest
+                        FROM games
+                        GROUP BY board_type, num_players
+                    """, (cutoff_24h.isoformat(), cutoff_1h.isoformat()))
 
-            for row in cur.fetchall():
-                config, total, games_24h, games_1h, latest = row
-                if config in stats:
-                    stats[config].total_games += total or 0
-                    stats[config].games_24h += games_24h or 0
-                    stats[config].games_1h += games_1h or 0
-                    if latest:
-                        try:
-                            dt = datetime.fromisoformat(latest.replace('Z', '+00:00'))
-                            if stats[config].latest_game is None or dt > stats[config].latest_game:
-                                stats[config].latest_game = dt
-                        except ValueError:
-                            pass
-
-            conn.close()
+                for row in cur.fetchall():
+                    config, total, games_24h, games_1h, latest = row
+                    if config in stats:
+                        stats[config].total_games += total or 0
+                        stats[config].games_24h += games_24h or 0
+                        stats[config].games_1h += games_1h or 0
+                        if latest:
+                            try:
+                                dt = datetime.fromisoformat(latest.replace('Z', '+00:00'))
+                                if stats[config].latest_game is None or dt > stats[config].latest_game:
+                                    stats[config].latest_game = dt
+                            except ValueError:
+                                pass
         except Exception as e:
             print(f"  Warning: Could not read {db_path}: {e}")
 

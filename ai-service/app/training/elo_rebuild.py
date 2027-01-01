@@ -120,10 +120,11 @@ def rebuild_ratings(
 def copy_database(source: Path, target: Path) -> None:
     """Copy a database that others may be writing to.
 
-    SQLite can't open a WAL database read-only if no other program has it open.
+    SQLite can't open a WAL database read-only if no other program has it open,
+    and needs mode=rw to roll back a hot journal left after a crash.
     """
     with (
-        contextlib.closing(sqlite3.connect(f"file:{source.absolute()}?mode=rw", uri=True)) as original,
+        contextlib.closing(sqlite3.connect(f"{source.resolve().as_uri()}?mode=rw", uri=True)) as original,
         contextlib.closing(sqlite3.connect(target)) as copy,
     ):
         original.backup(copy)

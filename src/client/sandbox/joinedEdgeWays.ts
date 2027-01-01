@@ -10,6 +10,14 @@ export const goesBy = (move: Move, { direction, leaves }: MoveChoice = {}) =>
   move.leaves === leaves &&
   (!direction || (!!move.direction && positionsEqual(move.direction, direction)));
 
+/** A stack can move before placement, while the turn only lists placements and a skip. */
+export function movesBeforePlacement(state: GameState): Move[] {
+  return [
+    ...enumerateSimpleMovesForPlayer(state, state.currentPlayer),
+    ...enumerateAllCaptureMoves(state, state.currentPlayer),
+  ];
+}
+
 /**
  * With joined edges, two ways can lead to the same space. When they do, these
  * are the moves to choose from; otherwise there is nothing to ask. What the stack leaves behind
@@ -22,18 +30,13 @@ export function waysTo(
   validMoves: (player: number) => Move[],
   leaves?: Move['leaves']
 ): Move[] {
-  const player = state.currentPlayer;
   if (!state.board.edges) return [];
   // Without a chosen stack only a jump can be meant: any other click places a ring or picks a stack.
   if (!from && !['capture', 'chain_capture'].includes(state.currentPhase)) return [];
-  // A stack can be moved straight from the placement step, before its moves are listed.
   const moves =
     state.currentPhase === 'ring_placement'
-      ? withRingsToLeave(state, [
-          ...enumerateSimpleMovesForPlayer(state, player),
-          ...enumerateAllCaptureMoves(state, player),
-        ])
-      : validMoves(player);
+      ? withRingsToLeave(state, movesBeforePlacement(state))
+      : validMoves(state.currentPlayer);
   const ways = moves.filter(
     (m) =>
       m.direction &&

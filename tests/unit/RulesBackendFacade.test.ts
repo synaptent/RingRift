@@ -5,23 +5,47 @@ import * as parity from '../../src/server/utils/rulesParityMetrics';
 import { createTestGameState } from '../utils/fixtures';
 
 describe('RulesBackendFacade', () => {
+  const move = {
+    type: 'move_stack' as const,
+    player: 1,
+    from: { x: 0, y: 0 },
+    to: { x: 1, y: 0 },
+    thinkTime: 0,
+  };
+
   function makeFakeEngine() {
     return {
       getGameState: jest.fn(),
+      runningHumanClock: jest.fn(),
       makeMove: jest.fn(),
       makeMoveById: jest.fn(),
       getValidMoves: jest.fn(),
-    } as any;
+    };
   }
 
   function makeFakePythonClient() {
     return {
       evaluateMove: jest.fn(),
-    } as any;
+    };
   }
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('checks the active clock before asking Python to validate either move format', async () => {
+    jest.spyOn(envFlags, 'getRulesMode').mockReturnValue('python');
+    const engine = makeFakeEngine();
+    engine.runningHumanClock.mockReturnValue({ playerNumber: 1, timeRemaining: 0 });
+    const python = makeFakePythonClient();
+    const facade = new RulesBackendFacade(engine, python);
+    const move = { type: 'place_ring' as const, player: 1, to: { x: 0, y: 0 }, thinkTime: 0 };
+    const expired = { success: false, error: expect.stringMatching(/clock/i) };
+    expect(await facade.applyMove(move)).toMatchObject(expired);
+    expect(await facade.applyMoveById(1, 'place')).toMatchObject(expired);
+    expect(python.evaluateMove).not.toHaveBeenCalled();
+    expect(engine.makeMove).not.toHaveBeenCalled();
+    expect(engine.makeMoveById).not.toHaveBeenCalled();
   });
 
   it('uses TS GameEngine only in ts mode', async () => {
@@ -31,11 +55,10 @@ describe('RulesBackendFacade', () => {
     jest.spyOn(envFlags, 'getRulesMode').mockReturnValue('ts');
     const logSpy = jest.spyOn(parity, 'logRulesMismatch').mockImplementation(() => {});
 
-    const tsResult = { success: true, gameState: { id: 'after' } as any };
-    (engine.makeMove as jest.Mock).mockResolvedValue(tsResult);
+    const tsResult = { success: true, gameState: createTestGameState({ id: 'after' }) };
+    engine.makeMove.mockResolvedValue(tsResult);
 
-    const facade = new RulesBackendFacade(engine as any, pythonClient);
-    const move = { type: 'move_stack', player: 1 } as any;
+    const facade = new RulesBackendFacade(engine, pythonClient);
 
     const result = await facade.applyMove(move);
 
@@ -46,9 +69,6 @@ describe('RulesBackendFacade', () => {
     expect(result).toBe(tsResult);
   });
 
-  // Note: Shadow mode has been removed (FSM is now canonical).
-  // The previous test 'calls Python rules in shadow mode...' was deleted.
-
   it('uses Python as validation gate and TS GameEngine for state in python mode when move is valid', async () => {
     const engine = makeFakeEngine();
     const pythonClient = makeFakePythonClient();
@@ -57,18 +77,18 @@ describe('RulesBackendFacade', () => {
     const logSpy = jest.spyOn(parity, 'logRulesMismatch').mockImplementation(() => {});
 
     const beforeState = createTestGameState();
-    (engine.getGameState as jest.Mock).mockReturnValue(beforeState);
+    engine.getGameState.mockReturnValue(beforeState);
 
     const tsAfter = createTestGameState();
     const tsResult = { success: true, gameState: tsAfter };
-    (engine.makeMove as jest.Mock).mockResolvedValue(tsResult);
+    engine.makeMove.mockResolvedValue(tsResult);
 
-    const tsHash = hashGameState(tsAfter as any);
-    const tsProgress = computeProgressSnapshot(tsAfter as any);
+    const tsHash = hashGameState(tsAfter);
+    const tsProgress = computeProgressSnapshot(tsAfter);
     const tsS = tsProgress.S;
     const tsStatus = tsAfter.gameStatus;
 
-    (pythonClient.evaluateMove as jest.Mock).mockResolvedValue({
+    pythonClient.evaluateMove.mockResolvedValue({
       valid: true,
       validationError: undefined,
       nextState: tsAfter,
@@ -77,9 +97,7 @@ describe('RulesBackendFacade', () => {
       gameStatus: tsStatus,
     });
 
-    const facade = new RulesBackendFacade(engine as any, pythonClient);
-
-    const move = { type: 'move_stack', player: 1 } as any;
+    const facade = new RulesBackendFacade(engine, pythonClient);
 
     const result = await facade.applyMove(move);
 
@@ -107,9 +125,9 @@ describe('RulesBackendFacade', () => {
     const logSpy = jest.spyOn(parity, 'logRulesMismatch').mockImplementation(() => {});
 
     const beforeState = createTestGameState();
-    (engine.getGameState as jest.Mock).mockReturnValue(beforeState);
+    engine.getGameState.mockReturnValue(beforeState);
 
-    (pythonClient.evaluateMove as jest.Mock).mockResolvedValue({
+    pythonClient.evaluateMove.mockResolvedValue({
       valid: false,
       validationError: 'Move not found in legal_moves',
       nextState: undefined,
@@ -118,8 +136,7 @@ describe('RulesBackendFacade', () => {
       gameStatus: beforeState.gameStatus,
     });
 
-    const facade = new RulesBackendFacade(engine as any, pythonClient);
-    const move = { type: 'move_stack', player: 1 } as any;
+    const facade = new RulesBackendFacade(engine, pythonClient);
 
     const result = await facade.applyMove(move);
 
@@ -137,16 +154,15 @@ describe('RulesBackendFacade', () => {
     const logSpy = jest.spyOn(parity, 'logRulesMismatch').mockImplementation(() => {});
 
     const beforeState = createTestGameState();
-    (engine.getGameState as jest.Mock).mockReturnValue(beforeState);
+    engine.getGameState.mockReturnValue(beforeState);
 
     const tsResult = { success: true, gameState: createTestGameState() };
-    (engine.makeMove as jest.Mock).mockResolvedValue(tsResult);
+    engine.makeMove.mockResolvedValue(tsResult);
 
     const error = new Error('py-fail');
-    (pythonClient.evaluateMove as jest.Mock).mockRejectedValue(error);
+    pythonClient.evaluateMove.mockRejectedValue(error);
 
-    const facade = new RulesBackendFacade(engine as any, pythonClient);
-    const move = { type: 'move_stack', player: 1 } as any;
+    const facade = new RulesBackendFacade(engine, pythonClient);
 
     const result = await facade.applyMove(move);
 
@@ -174,7 +190,7 @@ describe('RulesBackendFacade', () => {
     const logSpy = jest.spyOn(parity, 'logRulesMismatch').mockImplementation(() => {});
 
     const beforeState = createTestGameState();
-    (engine.getGameState as jest.Mock).mockReturnValue(beforeState);
+    engine.getGameState.mockReturnValue(beforeState);
 
     const candidateMove = {
       id: 'm1',
@@ -183,19 +199,20 @@ describe('RulesBackendFacade', () => {
       timestamp: new Date(),
       moveNumber: 1,
       thinkTime: 0,
-    } as any;
-    (engine.getValidMoves as jest.Mock).mockReturnValue([candidateMove]);
+      to: { x: 1, y: 0 },
+    };
+    engine.getValidMoves.mockReturnValue([candidateMove]);
 
     const tsAfter = createTestGameState();
     const tsResult = { success: true, gameState: tsAfter };
-    (engine.makeMoveById as jest.Mock).mockResolvedValue(tsResult);
+    engine.makeMoveById.mockResolvedValue(tsResult);
 
-    const tsHash = hashGameState(tsAfter as any);
-    const tsProgress = computeProgressSnapshot(tsAfter as any);
+    const tsHash = hashGameState(tsAfter);
+    const tsProgress = computeProgressSnapshot(tsAfter);
     const tsS = tsProgress.S;
     const tsStatus = tsAfter.gameStatus;
 
-    (pythonClient.evaluateMove as jest.Mock).mockResolvedValue({
+    pythonClient.evaluateMove.mockResolvedValue({
       valid: true,
       validationError: undefined,
       nextState: tsAfter,
@@ -204,7 +221,7 @@ describe('RulesBackendFacade', () => {
       gameStatus: tsStatus,
     });
 
-    const facade = new RulesBackendFacade(engine as any, pythonClient);
+    const facade = new RulesBackendFacade(engine, pythonClient);
 
     const result = await facade.applyMoveById(1, 'm1');
 
@@ -224,19 +241,19 @@ describe('RulesBackendFacade', () => {
     const metricsSpy = jest.spyOn(parity, 'recordRulesParityMismatch').mockImplementation(() => {});
 
     const beforeState = createTestGameState();
-    (engine.getGameState as jest.Mock).mockReturnValue(beforeState);
+    engine.getGameState.mockReturnValue(beforeState);
 
     const tsAfter = createTestGameState();
     const tsResult = { success: true, gameState: tsAfter };
-    (engine.makeMove as jest.Mock).mockResolvedValue(tsResult);
+    engine.makeMove.mockResolvedValue(tsResult);
 
-    const tsHash = hashGameState(tsAfter as any);
-    const tsProgress = computeProgressSnapshot(tsAfter as any);
+    const tsHash = hashGameState(tsAfter);
+    const tsProgress = computeProgressSnapshot(tsAfter);
     const tsS = tsProgress.S;
     const tsStatus = tsAfter.gameStatus;
 
     // Intentionally introduce a hash mismatch while keeping other fields aligned.
-    (pythonClient.evaluateMove as jest.Mock).mockResolvedValue({
+    pythonClient.evaluateMove.mockResolvedValue({
       valid: true,
       validationError: undefined,
       nextState: tsAfter,
@@ -245,8 +262,7 @@ describe('RulesBackendFacade', () => {
       gameStatus: tsStatus,
     });
 
-    const facade = new RulesBackendFacade(engine as any, pythonClient as any);
-    const move = { type: 'move_stack', player: 1 } as any;
+    const facade = new RulesBackendFacade(engine, pythonClient);
 
     const result = await facade.applyMove(move);
 

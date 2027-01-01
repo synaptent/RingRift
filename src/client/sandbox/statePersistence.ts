@@ -17,6 +17,7 @@
  */
 
 import { readStoredMove } from '../../shared/replay/storedMove';
+import { BEST_OF_TWO } from '../utils/aiLevels';
 import { getSerializedState } from './sandboxStateManager';
 import { scenarioPositionError } from './scenarioValidation';
 import { BOARD_CONFIGS } from '../../shared/types/game';
@@ -133,6 +134,9 @@ export function buildScenario(gameState: GameState, metadata: SavedGameMetadata)
   // Both local saves and downloads should respect the setup chosen on reload.
   const keepSeats =
     gameState.players.length === 2 && gameState.players.every((player) => player.type === 'human');
+  const computers = gameState.players.filter((player) => player.type === 'ai');
+  const practice =
+    computers.length > 0 && computers.every((player) => player.username === BEST_OF_TWO);
   const trimmedName = typeof metadata.name === 'string' ? metadata.name.trim() : '';
 
   return {
@@ -147,6 +151,7 @@ export function buildScenario(gameState: GameState, metadata: SavedGameMetadata)
     source: 'custom',
     state: serializedState,
     ...(keepSeats && { keepSeats }),
+    ...(practice && { practice: 'best_of_2' as const }),
     ...(metadata.opening && { opening: metadata.opening }),
   };
 }
@@ -475,6 +480,9 @@ function validateScenario(data: unknown): ScenarioValidationResult {
   // Keep the local setup choice, never a list of seats supplied by the file.
   if (obj.keepSeats === true && playerCount === 2 && obj.selfPlayMeta === undefined) {
     scenario.keepSeats = true;
+  }
+  if (obj.practice === 'best_of_2' && obj.selfPlayMeta === undefined) {
+    scenario.practice = 'best_of_2';
   }
   // The history needs the opening, the position does not. Leave out one that cannot be used.
   if (obj.opening && !scenarioPositionError(obj.opening, scenario.boardType, playerCount)) {

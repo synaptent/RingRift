@@ -177,6 +177,25 @@ describe('about this game', () => {
     expect(notes()).not.toHaveTextContent(/our server/);
   });
 
+  it.each([2, 4])('names the practice opponent once for %i players', (count) => {
+    const players = Array.from({ length: count }, (_, i) =>
+      createTestPlayer(
+        i + 1,
+        i
+          ? {
+              type: 'ai',
+              username: 'Best of two',
+              aiProfile: { difficulty: 2, mode: 'local_heuristic', localAfterMove: 0 },
+            }
+          : {}
+      )
+    );
+    render(sidebar(0, 'idle', null, { gameState: createTestGameState({ players }) }));
+    const text = notes()?.textContent ?? '';
+    expect(text.match(/Best of two chooses its moves in your browser\./g)).toHaveLength(1);
+    expect(text).not.toMatch(/weaker one|our server/);
+  });
+
   it('allows for a service call on older AI seats without a mode', () => {
     render(live([human, createTestPlayer(2, { type: 'ai' })]));
     expect(notes()).toHaveTextContent(/sends positions to our server/);
@@ -311,6 +330,20 @@ describe('about this game', () => {
 });
 
 describe('recording sync availability', () => {
+  it('offers a local retry alongside the failed game only, never a replay', () => {
+    const onRetryGuestSave = jest.fn();
+    const view = (isInReplayMode: boolean) =>
+      sidebar(0, 'idle', null, { gameSaveStatus: 'error', isInReplayMode, onRetryGuestSave });
+    const { rerender } = render(view(false));
+    const name = 'Try saving this game again';
+    const retry = screen.getByRole('button', { name });
+    expect(retry).toBeVisible();
+    fireEvent.click(retry);
+    expect(onRetryGuestSave).toHaveBeenCalledTimes(1);
+    rerender(view(true));
+    expect(screen.queryByRole('button', { name })).toBeNull();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockConfigured.mockReturnValue(true);

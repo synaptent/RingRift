@@ -25,10 +25,17 @@ import json
 import logging
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -168,36 +175,36 @@ def audit_elo_database(
         logger.warning(f"Database not found: {db_path}")
         return report
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
 
-    # Detect schema - some DBs use model_id, others use participant_id
-    cur = conn.execute("PRAGMA table_info(elo_ratings)")
-    columns = {row["name"] for row in cur.fetchall()}
-    id_column = "model_id" if "model_id" in columns else "participant_id"
+        # Detect schema - some DBs use model_id, others use participant_id
+        cur = conn.execute("PRAGMA table_info(elo_ratings)")
+        columns = {row["name"] for row in cur.fetchall()}
+        id_column = "model_id" if "model_id" in columns else "participant_id"
 
-    # Build query
-    query = f"""
-        SELECT
-            {id_column} as participant_id, board_type, num_players,
-            rating, games_played, wins, losses, draws,
-            last_update
-        FROM elo_ratings
-    """
-    params = []
+        # Build query
+        query = f"""
+            SELECT
+                {id_column} as participant_id, board_type, num_players,
+                rating, games_played, wins, losses, draws,
+                last_update
+            FROM elo_ratings
+        """
+        params = []
 
-    if config_filter:
-        parts = config_filter.split("_")
-        if len(parts) >= 2:
-            board = "_".join(parts[:-1])
-            players = int(parts[-1].replace("p", ""))
-            query += " WHERE board_type = ? AND num_players = ?"
-            params = [board, players]
+        if config_filter:
+            parts = config_filter.split("_")
+            if len(parts) >= 2:
+                board = "_".join(parts[:-1])
+                players = int(parts[-1].replace("p", ""))
+                query += " WHERE board_type = ? AND num_players = ?"
+                params = [board, players]
 
-    query += " ORDER BY rating DESC"
+        query += " ORDER BY rating DESC"
 
-    cur = conn.execute(query, params)
-    rows = cur.fetchall()
+        cur = conn.execute(query, params)
+        rows = cur.fetchall()
 
     for row in rows:
         entry = EloEntry(
@@ -308,8 +315,6 @@ def audit_elo_database(
                 "simulations": entry.simulation_count,
                 "age_days": round(entry.age_days, 1),
             })
-
-    conn.close()
 
     # Sort top models by rating
     report.top_models.sort(key=lambda x: x["rating"], reverse=True)

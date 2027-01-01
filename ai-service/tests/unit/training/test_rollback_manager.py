@@ -973,9 +973,8 @@ class TestEmitRollbackMetric:
 
         rollback_manager._emit_rollback_metric("hex8_2p", "manual")
 
-        # Should attempt to increment - the metric lookup happens first
-        # Even if increment fails, the method should not raise
-        assert True  # Method completed without error
+        mock_metric.labels.assert_called_once_with(model_id="hex8_2p", trigger="manual")
+        mock_metric.labels.return_value.inc.assert_called_once()
 
 
 # =============================================================================

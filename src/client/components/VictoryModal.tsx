@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { CHALLENGE_PATH, useLinkCopy } from '../hooks/useLinkCopy';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { GameResult, Player, GameState } from '../../shared/types/game';
@@ -32,6 +33,7 @@ import {
 import { msToDisplaySeconds } from '../utils/countdown';
 import { GameReviewDialog } from './GameReviewDialog';
 import { Dialog } from './ui/Dialog';
+import { preventRepeatedChoice } from '../hooks/useChoiceRevision';
 import { useRematchFocus } from '../hooks/useRematchFocus';
 import { Button } from './ui/Button';
 import { StatusBanner } from './ui/StatusBanner';
@@ -42,6 +44,7 @@ import type { ColorVisionMode } from '../utils/playerTheme';
 
 const replyText = {
   accept: 'Accepting the rematch…',
+  waiting: 'You accepted. Waiting for the other players…',
   decline: 'Declining the rematch…',
 };
 
@@ -51,8 +54,8 @@ const replyText = {
 export interface RematchStatus {
   /** Whether a rematch request is currently pending */
   isPending: boolean;
-  /** Local answer awaiting confirmation from the server. */
-  reply?: 'accept' | 'decline';
+  /** Local reply in flight or a recorded vote awaiting the other players. */
+  reply?: keyof typeof replyText;
   /** ID of the pending rematch request */
   requestId?: string;
   /** Identity of the player who made the offer. */
@@ -111,12 +114,13 @@ interface VictoryModalProps {
   onClose: () => void;
   /** Restore the final position before closing via See the board. Escape keeps the current view. */
   onShowBoard?: React.MouseEventHandler<HTMLButtonElement> | undefined;
+  canKeepReviewing?: boolean;
   onReturnToLobby: () => void;
   onReview?: GameReviewLoader | undefined;
   /** Final position used to verify the recording, independent of the result summary. */
   reviewPosition?: GameState | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
-  onRematch?: () => void;
+  onRematch?: React.MouseEventHandler<HTMLButtonElement>;
   /** Present while a sandbox rematch is checking opponent availability. */
   onCancelRematchCheck?: (() => void) | undefined;
   /** Called when user requests a rematch in backend games */
@@ -223,29 +227,38 @@ function FinalScores({
     `py-2 text-right font-display text-xl tabular-nums ${
       deciding ? 'font-bold text-slate-100' : 'text-slate-300'
     }`;
+  // At large text sizes, let the columns share the space. A one-pixel
+  // width combined with wrapping anywhere would put one digit per line.
+  const scoreHeader =
+    'w-24 py-2 pl-2 text-right font-medium @max-[24rem]:w-px @max-[18rem]:pl-1 @max-[12rem]:w-auto @max-[12rem]:text-balance';
   const target = (n: number | undefined) =>
     n === undefined ? null : (
-      <span className="block text-sm font-normal text-slate-400">{n} wins</span>
+      <span className="block text-sm font-normal text-slate-400 @max-[18rem]:text-xs">
+        {n} wins
+      </span>
     );
 
   return (
-    <table className="w-full text-base">
+    <table className="w-full text-base @max-[18rem]:text-sm @max-[12rem]:text-xs @max-[12rem]:[overflow-wrap:anywhere]">
       <caption className="sr-only">Final scores</caption>
       <thead>
         <tr className="border-b border-slate-600 align-bottom text-slate-300">
           {showPlaces && (
-            <th scope="col" className="w-14 py-2 text-left font-medium">
+            <th scope="col" className="w-14 py-2 text-left font-medium @max-[12rem]:w-auto">
               Place
             </th>
           )}
           <th scope="col" className="py-2 text-left font-medium">
             Player
           </th>
-          <th scope="col" className="w-24 py-2 text-right font-medium">
+          <th scope="col" className={scoreHeader}>
             {showPoints ? 'Points' : 'Rings out'}
             {target(showPoints ? pointsGoal : ringTarget)}
           </th>
-          <th scope="col" className="w-24 py-2 text-right font-medium">
+          <th
+            scope="col"
+            className={clsx(scoreHeader, !showPlaces && '@max-[12rem]:[overflow-wrap:normal]')}
+          >
             Territory
             {target(territoryTarget)}
           </th>
@@ -257,10 +270,14 @@ function FinalScores({
             {showPlaces && <td className="py-2 text-slate-300">{PLACE_NAMES[stat.place ?? 0]}</td>}
             <th scope="row" className="py-2 text-left font-medium text-slate-100">
               <span className="flex items-center gap-2">
-                <svg viewBox="-18 -18 36 36" className="w-6 shrink-0" aria-hidden="true">
+                <svg
+                  viewBox="-18 -18 36 36"
+                  className="w-6 shrink-0 @max-[18rem]:hidden"
+                  aria-hidden="true"
+                >
                   <MarkerArt player={stat.player.playerNumber} mode={colorVisionMode} />
                 </svg>
-                <span className="min-w-0 break-words">
+                <span className="min-w-0 [overflow-wrap:anywhere]">
                   {stat.player.username || `Player ${stat.player.playerNumber}`}
                   {stat.isWinner && <span className="sr-only"> (winner)</span>}
                   {showPlaces && stat.placeNote && (
@@ -440,7 +457,7 @@ function RematchSection({
 }: {
   trackRematch: React.RefCallback<HTMLElement>;
   rematchStatus?: RematchStatus | undefined;
-  onRematch?: (() => void) | undefined;
+  onRematch?: React.MouseEventHandler<HTMLButtonElement> | undefined;
   onCancelRematchCheck?: (() => void) | undefined;
   onRequestRematch?: (() => void) | undefined;
   onAcceptRematch?: ((requestId: string) => void) | undefined;
@@ -468,11 +485,10 @@ function RematchSection({
         {onCancelRematchCheck && <p role="status">Checking the computer players…</p>}
         <Button
           key={onCancelRematchCheck ? 'stop' : 'play'}
+          data-rematch-choice=""
           ref={trackButton}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            if (event.repeat) event.preventDefault();
-            else if (event.key === ' ') spaceDown.current = true;
+            if (event.key === ' ' && !event.repeat) spaceDown.current = true;
           }}
           onKeyUp={(event) => {
             if (event.key !== ' ') return;
@@ -482,6 +498,7 @@ function RematchSection({
           type="button"
           size="lg"
           fullWidth
+          className="max-sm:px-2!"
           onClick={onCancelRematchCheck ?? onRematch}
         >
           {onCancelRematchCheck ? 'Stop' : 'Play again'}
@@ -502,19 +519,8 @@ function RematchSection({
     return <p role="status">Requesting a rematch…</p>;
   }
 
-  function preventHeldEnter(event: React.KeyboardEvent<HTMLButtonElement>) {
-    if (event.key === 'Enter' && event.repeat) event.preventDefault();
-  }
-
   const ask = (
-    <Button
-      type="button"
-      size="lg"
-      ref={trackRematch}
-      fullWidth
-      onKeyDown={preventHeldEnter}
-      onClick={onRequestRematch}
-    >
+    <Button type="button" size="lg" ref={trackRematch} fullWidth onClick={onRequestRematch}>
       Ask for a rematch
     </Button>
   );
@@ -565,7 +571,6 @@ function RematchSection({
           <Button
             type="button"
             size="lg"
-            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onAcceptRematch?.(requestId);
             }}
@@ -576,7 +581,6 @@ function RematchSection({
             type="button"
             size="lg"
             variant="secondary"
-            onKeyDown={preventHeldEnter}
             onClick={() => {
               if (Date.now() < deadline) onDeclineRematch?.(requestId);
             }}
@@ -700,6 +704,7 @@ export function VictoryModal({
   gameEndExplanation,
   onClose,
   onShowBoard,
+  canKeepReviewing,
   onReturnToLobby,
   onReview,
   reviewPosition,
@@ -869,6 +874,7 @@ export function VictoryModal({
       <GameReviewDialog
         load={review === 'changed' ? null : review.load}
         onBack={backToResult}
+        sandboxResult={!!isSandbox}
         onRetry={openReview}
         nameOf={(seat) =>
           effectiveViewModel.finalStats.find(({ player }) => player.playerNumber === seat)?.player
@@ -982,17 +988,30 @@ export function VictoryModal({
         onClose={onClose}
         labelledBy="victory-title"
         describedBy="victory-description"
+        onKeyDown={(event) => {
+          // Tab can carry a held Space or Enter onto a rematch or replay sharing button.
+          if (event.target instanceof HTMLButtonElement) preventRepeatedChoice(event);
+        }}
         initialFocusRef={titleRef}
         closeOnBackdropClick={false}
         backdropClassName="bg-black/60"
-        className="mx-3 w-full max-w-xl"
+        className="mx-[min(0.75rem,12px)] w-full min-w-0 max-w-xl"
       >
         <div
-          className="flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl"
+          className={clsx(
+            'flex max-h-[94dvh] flex-col overflow-hidden rounded-3xl bg-slate-800 text-slate-200 shadow-2xl',
+            isSandbox &&
+              onRematch &&
+              onReview &&
+              !onCancelRematchCheck &&
+              'sandbox-result-with-review'
+          )}
           data-testid="victory-modal"
         >
-          <div className="min-h-0 space-y-5 overflow-y-auto px-5 pt-5 pb-4 sm:px-7 sm:pt-7">
-            <div className="flex items-center gap-4 sm:gap-6">
+          <div className="@container min-h-0 space-y-5 overflow-y-auto p-[12px] min-[22rem]:px-[20px] lg:px-7 lg:pt-7 lg:pb-4">
+            {/* Keep the reason above the rematch controls when enlarged text
+                leaves no room for the decorative stack. */}
+            <div className="flex items-center gap-3 sm:gap-5 [&>svg]:max-w-[20%] @max-[17rem]:[&>svg]:hidden">
               {stack.length > 0 && (
                 <WinnersStack
                   rings={stack}
@@ -1005,11 +1024,14 @@ export function VictoryModal({
                   id="victory-title"
                   ref={titleRef}
                   tabIndex={-1}
-                  className="font-display text-4xl font-bold break-words text-slate-100 outline-none sm:text-5xl"
+                  className="font-display text-2xl font-bold break-words text-slate-100 outline-none min-[22rem]:text-3xl lg:text-5xl @max-[17rem]:text-xl/none"
                 >
                   {title}
                 </h1>
-                <p id="victory-description" className="text-lg leading-snug">
+                <p
+                  id="victory-description"
+                  className="text-lg leading-snug [overflow-wrap:anywhere] @max-[17rem]:text-base/tight"
+                >
                   {description}
                 </p>
                 {surfaceableWeirdStateInfo && weirdStateTeachingTopic && (
@@ -1053,7 +1075,8 @@ export function VictoryModal({
             </details>
           </div>
 
-          <div className="space-y-3 border-t border-slate-700 px-5 py-4 sm:px-7">
+          {/* Wrapped actions must leave room to read why the game ended. */}
+          <div className="result-actions max-h-[54dvh] shrink-0 space-y-2 overflow-y-auto border-t border-slate-700 px-3 py-2 min-[22rem]:px-5 lg:space-y-3 lg:px-7 lg:py-4">
             {availableRematch && (
               <Button
                 key={availableRematch.gameId}
@@ -1078,11 +1101,12 @@ export function VictoryModal({
                 onDeclineRematch={onDeclineRematch}
               />
             )}
-            <div className="flex flex-wrap gap-2 *:flex-auto">
+            <div className="flex flex-wrap gap-2 *:flex-[1_0_7rem] *:px-2">
               {onReview && (
                 <Button
                   type="button"
                   variant="secondary"
+                  data-rematch-choice={isSandbox ? '' : undefined}
                   onClick={() => {
                     onCancelRematchCheck?.();
                     openReview();
@@ -1094,6 +1118,7 @@ export function VictoryModal({
               <Button
                 type="button"
                 variant="secondary"
+                data-rematch-choice={isSandbox ? '' : undefined}
                 onClick={(event) => {
                   onShowBoard?.(event);
                   onClose();
@@ -1101,12 +1126,17 @@ export function VictoryModal({
               >
                 See the board
               </Button>
-              {onShowBoard && (
+              {canKeepReviewing && (
                 <Button type="button" variant="secondary" onClick={onClose}>
                   Keep reviewing
                 </Button>
               )}
-              <Button type="button" variant="secondary" onClick={onReturnToLobby}>
+              <Button
+                type="button"
+                variant="secondary"
+                data-rematch-choice={isSandbox ? '' : undefined}
+                onClick={onReturnToLobby}
+              >
                 {isSandbox ? 'Change the game' : 'Back to lobby'}
               </Button>
             </div>

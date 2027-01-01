@@ -21,6 +21,7 @@ Events Emitted:
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import json
 import logging
 import time
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -426,7 +428,9 @@ class QualityMonitorDaemon(HandlerBase):
 
             def _fetch_games() -> list[dict[str, Any]]:
                 """Sync helper to fetch games from database."""
-                with sqlite3.connect(str(recent_db)) as conn:
+                with closing(
+                    open_readonly_sqlite(recent_db, recover_hot_journal=True)
+                ) as conn:
                     conn.row_factory = sqlite3.Row
                     cursor = conn.execute("""
                         SELECT game_id, game_status, winner, termination_reason, total_moves

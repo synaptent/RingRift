@@ -19,7 +19,6 @@ Usage:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any, Final
 
@@ -307,48 +306,54 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
         "total_errors": 0,
     }
 
-    # Try to get UnifiedHealthManager stats (consolidates RecoveryManager + ErrorRecoveryCoordinator)
+    # Try to get UnifiedHealthManager stats (only if already running)
     try:
-        from app.coordination.unified_health_manager import get_health_manager
-        uhm = get_health_manager()
-        stats = await uhm.get_stats()
-        metrics["coordinators"]["UnifiedHealthManager"] = {
-            "status": stats.get("status", "unknown"),
-            "total_errors": stats.get("total_errors", 0),
-            "errors_by_severity": stats.get("errors_by_severity", {}),
-            "recovery_attempts": stats.get("recovery_attempts", 0),
-            "successful_recoveries": stats.get("successful_recoveries", 0),
-            "failed_recoveries": stats.get("failed_recoveries", 0),
-            "recovery_rate": stats.get("recovery_rate", 0.0),
-            "uptime_seconds": stats.get("uptime_seconds", 0),
-        }
-        update_coordinator_status("UnifiedHealthManager", stats.get("status", "unknown"))
-        update_coordinator_uptime("UnifiedHealthManager", stats.get("uptime_seconds", 0))
-        update_recovery_stats(stats)
+        from app.routes.running_parts import running_health_manager
+
+        uhm = running_health_manager()
+        if uhm is not None:
+            stats = await uhm.get_stats()
+            metrics["coordinators"]["UnifiedHealthManager"] = {
+                "status": stats.get("status", "unknown"),
+                "total_errors": stats.get("total_errors", 0),
+                "errors_by_severity": stats.get("errors_by_severity", {}),
+                "recovery_attempts": stats.get("recovery_attempts", 0),
+                "successful_recoveries": stats.get("successful_recoveries", 0),
+                "failed_recoveries": stats.get("failed_recoveries", 0),
+                "recovery_rate": stats.get("recovery_rate", 0.0),
+                "uptime_seconds": stats.get("uptime_seconds", 0),
+            }
+            update_coordinator_status("UnifiedHealthManager", stats.get("status", "unknown"))
+            update_coordinator_uptime("UnifiedHealthManager", stats.get("uptime_seconds", 0))
+            update_recovery_stats(stats)
     except (ImportError, AttributeError, RuntimeError, TypeError) as e:
         logger.debug(f"Could not collect UnifiedHealthManager metrics: {e}")
 
-    # Try to get BandwidthManager stats
+    # Try to get BandwidthManager stats (only if already running)
     try:
-        from app.coordination.sync_bandwidth import get_bandwidth_manager
-        bm = get_bandwidth_manager()
-        stats = await bm.get_stats()
-        metrics["coordinators"]["BandwidthManager"] = stats
-        update_coordinator_status("BandwidthManager", stats.get("status", "unknown"))
-        update_coordinator_uptime("BandwidthManager", stats.get("uptime_seconds", 0))
-        update_bandwidth_stats(stats)
+        from app.routes.running_parts import running_bandwidth_manager
+
+        bm = running_bandwidth_manager()
+        if bm is not None:
+            stats = await bm.get_stats()
+            metrics["coordinators"]["BandwidthManager"] = stats
+            update_coordinator_status("BandwidthManager", stats.get("status", "unknown"))
+            update_coordinator_uptime("BandwidthManager", stats.get("uptime_seconds", 0))
+            update_bandwidth_stats(stats)
     except (ImportError, AttributeError, RuntimeError, TypeError) as e:
         logger.debug(f"Could not collect BandwidthManager metrics: {e}")
 
-    # Try to get SyncFacade stats (unified entry point for cluster sync)
+    # Try to get SyncFacade stats (only if already running)
     try:
-        from app.coordination.sync_facade import SyncFacade
-        sf = SyncFacade.get_instance()
-        stats = sf.get_stats()  # Sync method, safe to call in async context
-        metrics["coordinators"]["SyncFacade"] = stats
-        update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
-        update_coordinator_uptime("SyncFacade", stats.get("uptime_seconds", 0))
-        update_sync_stats(stats)
+        from app.routes.running_parts import running_sync_facade
+
+        sf = running_sync_facade()
+        if sf is not None:
+            stats = sf.get_stats()  # Sync method, safe to call in async context
+            metrics["coordinators"]["SyncFacade"] = stats
+            update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
+            update_coordinator_uptime("SyncFacade", stats.get("uptime_seconds", 0))
+            update_sync_stats(stats)
     except (ImportError, AttributeError, RuntimeError, TypeError) as e:
         logger.debug(f"Could not collect SyncFacade metrics: {e}")
 
@@ -356,58 +361,57 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
 
 
 def collect_all_coordinator_metrics_sync() -> dict[str, Any]:
-    """Synchronous wrapper for collect_all_coordinator_metrics."""
-    try:
-        asyncio.get_running_loop()
-        # If there's a running loop, use the sync versions
-        return _collect_sync()
-    except RuntimeError:
-        # No running loop, safe to create one
-        return asyncio.run(collect_all_coordinator_metrics())
+    """Synchronous collection of metrics from all already-running coordinators."""
+    return _collect_sync()
 
 
 def _collect_sync() -> dict[str, Any]:
-    """Synchronous collection using sync stat methods."""
+    """Synchronous collection using sync stat methods on already-running coordinators."""
     metrics = {"coordinators": {}}
 
     try:
-        # Use UnifiedHealthManager (consolidates RecoveryManager + ErrorRecoveryCoordinator)
-        from app.coordination.unified_health_manager import get_health_manager
-        uhm = get_health_manager()
-        stats = uhm.get_status()
-        metrics["coordinators"]["UnifiedHealthManager"] = {
-            "status": stats.get("status", "unknown"),
-            "total_errors": stats.get("total_errors", 0),
-            "errors_by_severity": stats.get("errors_by_severity", {}),
-            "recovery_attempts": stats.get("recovery_attempts", 0),
-            "successful_recoveries": stats.get("successful_recoveries", 0),
-            "failed_recoveries": stats.get("failed_recoveries", 0),
-            "recovery_rate": stats.get("recovery_rate", 0.0),
-            "uptime_seconds": round(uhm.uptime_seconds, 2),
-        }
-        update_coordinator_status("UnifiedHealthManager", stats.get("status", "unknown"))
-        update_coordinator_uptime("UnifiedHealthManager", round(uhm.uptime_seconds, 2))
-        update_recovery_stats(stats)
+        from app.routes.running_parts import running_health_manager
+
+        uhm = running_health_manager()
+        if uhm is not None:
+            stats = uhm.get_status()
+            metrics["coordinators"]["UnifiedHealthManager"] = {
+                "status": stats.get("status", "unknown"),
+                "total_errors": stats.get("total_errors", 0),
+                "errors_by_severity": stats.get("errors_by_severity", {}),
+                "recovery_attempts": stats.get("recovery_attempts", 0),
+                "successful_recoveries": stats.get("successful_recoveries", 0),
+                "failed_recoveries": stats.get("failed_recoveries", 0),
+                "recovery_rate": stats.get("recovery_rate", 0.0),
+                "uptime_seconds": round(uhm.uptime_seconds, 2),
+            }
+            update_coordinator_status("UnifiedHealthManager", stats.get("status", "unknown"))
+            update_coordinator_uptime("UnifiedHealthManager", round(uhm.uptime_seconds, 2))
+            update_recovery_stats(stats)
     except (ImportError, AttributeError, RuntimeError, TypeError) as e:
         logger.debug(f"Could not collect UnifiedHealthManager metrics (sync): {e}")
 
     try:
-        from app.coordination.sync_bandwidth import get_bandwidth_manager
-        bm = get_bandwidth_manager()
-        stats = bm.get_stats_sync()
-        metrics["coordinators"]["BandwidthManager"] = stats
-        update_coordinator_status("BandwidthManager", stats.get("status", "unknown"))
-        update_bandwidth_stats(stats)
+        from app.routes.running_parts import running_bandwidth_manager
+
+        bm = running_bandwidth_manager()
+        if bm is not None:
+            stats = bm.get_stats_sync()
+            metrics["coordinators"]["BandwidthManager"] = stats
+            update_coordinator_status("BandwidthManager", stats.get("status", "unknown"))
+            update_bandwidth_stats(stats)
     except (ImportError, AttributeError, RuntimeError, TypeError) as e:
         logger.debug(f"Could not collect BandwidthManager metrics (sync): {e}")
 
     try:
-        from app.coordination.sync_facade import SyncFacade
-        sf = SyncFacade.get_instance()
-        stats = sf.get_stats()
-        metrics["coordinators"]["SyncFacade"] = stats
-        update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
-        update_sync_stats(stats)
+        from app.routes.running_parts import running_sync_facade
+
+        sf = running_sync_facade()
+        if sf is not None:
+            stats = sf.get_stats()
+            metrics["coordinators"]["SyncFacade"] = stats
+            update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
+            update_sync_stats(stats)
     except (ImportError, AttributeError, RuntimeError, TypeError) as e:
         logger.debug(f"Could not collect SyncFacade metrics (sync): {e}")
 

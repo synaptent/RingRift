@@ -29,6 +29,7 @@ import json
 import os
 import sys
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -51,6 +52,7 @@ from app.ai.nnue_policy import (
 )
 from app.models import BoardType, GameState, Move
 from app.rules.default_engine import DefaultRulesEngine
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
@@ -293,158 +295,156 @@ def benchmark_on_database(
     rng: np.random.Generator,
 ) -> dict[str, Any]:
     """Benchmark policy model on a database."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
 
-    # Get games
-    board_type_str = board_type.value.lower()
-    query = """
-        SELECT game_id, winner, total_moves
-        FROM games
-        WHERE game_status = 'completed'
-          AND winner IS NOT NULL
-          AND board_type = ?
-          AND num_players = ?
-          AND total_moves >= 10
-        ORDER BY RANDOM()
-        LIMIT ?
-    """
-    cursor.execute(query, (board_type_str, num_players, max_games))
-    games = cursor.fetchall()
+        # Get games
+        board_type_str = board_type.value.lower()
+        query = """
+            SELECT game_id, winner, total_moves
+            FROM games
+            WHERE game_status = 'completed'
+              AND winner IS NOT NULL
+              AND board_type = ?
+              AND num_players = ?
+              AND total_moves >= 10
+            ORDER BY RANDOM()
+            LIMIT ?
+        """
+        cursor.execute(query, (board_type_str, num_players, max_games))
+        games = cursor.fetchall()
 
-    if not games:
-        logger.warning(f"No suitable games found in {db_path}")
-        conn.close()
-        return {}
+        if not games:
+            logger.warning(f"No suitable games found in {db_path}")
+            return {}
 
-    engine = DefaultRulesEngine()
-    results = {
-        "total_positions": 0,
-        "top_1_correct": 0,
-        "top_3_correct": 0,
-        "top_5_correct": 0,
-        "ranks": [],
-        "by_phase": defaultdict(lambda: {"total": 0, "top_1": 0, "top_3": 0}),
-        "by_move_type": defaultdict(lambda: {"total": 0, "top_1": 0, "top_3": 0}),
-    }
+        engine = DefaultRulesEngine()
+        results = {
+            "total_positions": 0,
+            "top_1_correct": 0,
+            "top_3_correct": 0,
+            "top_5_correct": 0,
+            "ranks": [],
+            "by_phase": defaultdict(lambda: {"total": 0, "top_1": 0, "top_3": 0}),
+            "by_move_type": defaultdict(lambda: {"total": 0, "top_1": 0, "top_3": 0}),
+        }
 
-    positions_evaluated = 0
+        positions_evaluated = 0
 
-    for game_row in games:
-        if positions_evaluated >= max_positions:
-            break
-
-        game_id = game_row['game_id']
-        total_moves = game_row['total_moves']
-
-        # Get initial state
-        cursor.execute(
-            "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
-            (game_id,)
-        )
-        initial_row = cursor.fetchone()
-        if not initial_row:
-            continue
-
-        initial_json = initial_row['initial_state_json']
-        if initial_row['compressed']:
-            initial_json = gzip.decompress(initial_json.encode()).decode()
-
-        try:
-            state_dict = json.loads(initial_json)
-            state = GameState(**state_dict)
-        except (json.JSONDecodeError, ValueError, TypeError, KeyError, OSError):
-            continue
-
-        # Get moves
-        cursor.execute(
-            "SELECT move_number, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
-            (game_id,)
-        )
-        moves = cursor.fetchall()
-
-        if not moves:
-            continue
-
-        # Replay and evaluate
-        for move_row in moves:
+        for game_row in games:
             if positions_evaluated >= max_positions:
                 break
 
-            move_number = move_row['move_number']
-            move_json_str = move_row['move_json']
+            game_id = game_row['game_id']
+            total_moves = game_row['total_moves']
 
-            # Sample ~50% of positions
-            if rng.random() > 0.5:
-                # Apply move and continue
-                try:
-                    move_dict = json.loads(move_json_str)
-                    move = Move(**move_dict)
-                    state = engine.apply_move(state, move)
-                except (json.JSONDecodeError, ValueError, TypeError, KeyError, RuntimeError):
-                    break
+            # Get initial state
+            cursor.execute(
+                "SELECT initial_state_json, compressed FROM game_initial_state WHERE game_id = ?",
+                (game_id,)
+            )
+            initial_row = cursor.fetchone()
+            if not initial_row:
                 continue
 
-            current_player = state.current_player or 1
+            initial_json = initial_row['initial_state_json']
+            if initial_row['compressed']:
+                initial_json = gzip.decompress(initial_json.encode()).decode()
 
             try:
-                legal_moves = engine.get_valid_moves(state, current_player)
-                if not legal_moves or len(legal_moves) < 2:
-                    # Skip trivial positions
-                    move_dict = json.loads(move_json_str)
-                    move = Move(**move_dict)
-                    state = engine.apply_move(state, move)
-                    continue
+                state_dict = json.loads(initial_json)
+                state = GameState(**state_dict)
+            except (json.JSONDecodeError, ValueError, TypeError, KeyError, OSError):
+                continue
 
-                move_dict = json.loads(move_json_str)
-                played_move = Move(**move_dict)
+            # Get moves
+            cursor.execute(
+                "SELECT move_number, move_json FROM game_moves WHERE game_id = ? ORDER BY move_number",
+                (game_id,)
+            )
+            moves = cursor.fetchall()
 
-                result = evaluate_position(
-                    model, state, legal_moves, played_move, board_type
-                )
+            if not moves:
+                continue
 
-                if result is not None:
-                    positions_evaluated += 1
-                    results["total_positions"] += 1
-                    results["ranks"].append(result["predicted_rank"])
-
-                    if result["top_1_correct"]:
-                        results["top_1_correct"] += 1
-                    if result["top_3_correct"]:
-                        results["top_3_correct"] += 1
-                    if result["top_5_correct"]:
-                        results["top_5_correct"] += 1
-
-                    # By phase
-                    phase = get_game_phase(state, move_number, total_moves)
-                    results["by_phase"][phase]["total"] += 1
-                    if result["top_1_correct"]:
-                        results["by_phase"][phase]["top_1"] += 1
-                    if result["top_3_correct"]:
-                        results["by_phase"][phase]["top_3"] += 1
-
-                    # By move type
-                    move_type = str(played_move.type.value if hasattr(played_move.type, 'value') else played_move.type)
-                    results["by_move_type"][move_type]["total"] += 1
-                    if result["top_1_correct"]:
-                        results["by_move_type"][move_type]["top_1"] += 1
-                    if result["top_3_correct"]:
-                        results["by_move_type"][move_type]["top_3"] += 1
-
-                # Apply move
-                state = engine.apply_move(state, played_move)
-
-            except Exception as e:
-                logger.debug(f"Error evaluating position: {e}")
-                try:
-                    move_dict = json.loads(move_json_str)
-                    move = Move(**move_dict)
-                    state = engine.apply_move(state, move)
-                except (json.JSONDecodeError, ValueError, TypeError, KeyError, RuntimeError):
+            # Replay and evaluate
+            for move_row in moves:
+                if positions_evaluated >= max_positions:
                     break
 
-    conn.close()
+                move_number = move_row['move_number']
+                move_json_str = move_row['move_json']
+
+                # Sample ~50% of positions
+                if rng.random() > 0.5:
+                    # Apply move and continue
+                    try:
+                        move_dict = json.loads(move_json_str)
+                        move = Move(**move_dict)
+                        state = engine.apply_move(state, move)
+                    except (json.JSONDecodeError, ValueError, TypeError, KeyError, RuntimeError):
+                        break
+                    continue
+
+                current_player = state.current_player or 1
+
+                try:
+                    legal_moves = engine.get_valid_moves(state, current_player)
+                    if not legal_moves or len(legal_moves) < 2:
+                        # Skip trivial positions
+                        move_dict = json.loads(move_json_str)
+                        move = Move(**move_dict)
+                        state = engine.apply_move(state, move)
+                        continue
+
+                    move_dict = json.loads(move_json_str)
+                    played_move = Move(**move_dict)
+
+                    result = evaluate_position(
+                        model, state, legal_moves, played_move, board_type
+                    )
+
+                    if result is not None:
+                        positions_evaluated += 1
+                        results["total_positions"] += 1
+                        results["ranks"].append(result["predicted_rank"])
+
+                        if result["top_1_correct"]:
+                            results["top_1_correct"] += 1
+                        if result["top_3_correct"]:
+                            results["top_3_correct"] += 1
+                        if result["top_5_correct"]:
+                            results["top_5_correct"] += 1
+
+                        # By phase
+                        phase = get_game_phase(state, move_number, total_moves)
+                        results["by_phase"][phase]["total"] += 1
+                        if result["top_1_correct"]:
+                            results["by_phase"][phase]["top_1"] += 1
+                        if result["top_3_correct"]:
+                            results["by_phase"][phase]["top_3"] += 1
+
+                        # By move type
+                        move_type = str(played_move.type.value if hasattr(played_move.type, 'value') else played_move.type)
+                        results["by_move_type"][move_type]["total"] += 1
+                        if result["top_1_correct"]:
+                            results["by_move_type"][move_type]["top_1"] += 1
+                        if result["top_3_correct"]:
+                            results["by_move_type"][move_type]["top_3"] += 1
+
+                    # Apply move
+                    state = engine.apply_move(state, played_move)
+
+                except Exception as e:
+                    logger.debug(f"Error evaluating position: {e}")
+                    try:
+                        move_dict = json.loads(move_json_str)
+                        move = Move(**move_dict)
+                        state = engine.apply_move(state, move)
+                    except (json.JSONDecodeError, ValueError, TypeError, KeyError, RuntimeError):
+                        break
+
     return results
 
 

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from app.models import BoardType, GameStatus
 from app.training.env import TrainingEnvConfig, make_env
+from scripts import ingest_policy_selfplay as ingest
 from scripts.ingest_policy_selfplay import ingest_policy_selfplay_files
 
 
@@ -93,3 +95,133 @@ def test_ingest_policy_selfplay_creates_supplemental_npz(tmp_path: Path, monkeyp
             num_players=2,
             completion_rate_threshold=0.0,
         )
+
+
+@pytest.mark.parametrize("bad_prob", [float("inf"), float("nan"), -0.25])
+def test_ingest_rejects_nonfinite_or_negative_policy_probabilities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_prob: float
+) -> None:
+    """Non-finite or negative policy weights must fail closed before conversion."""
+    jsonl_path = tmp_path / "bad_policy.jsonl"
+    record = {
+        "game_id": "bad-policy-1",
+        "board_type": "hex8",
+        "num_players": 2,
+        "status": "completed",
+        "moves": [
+            {"policy_target": True, "mcts_policy": {"0": bad_prob, "1": 0.5, "2": 0.5}},
+        ],
+    }
+    jsonl_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        ingest,
+        "convert_jsonl_to_npz",
+        lambda *_a, **_kw: pytest.fail("invalid policy weights bypassed quality gate"),
+    )
+
+    with pytest.raises(ValueError):
+        ingest_policy_selfplay_files(
+            input_paths=[jsonl_path],
+            output_dir=tmp_path / "out",
+            state_dir=tmp_path / "state",
+            board_type="hex8",
+            num_players=2,
+            policy_entropy_threshold=0.5,
+        )
+
+
+def test_ingest_rejects_nan_fingerprint_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NaN value_std or entropy in NPZ fingerprint must fail closed and publish nothing."""
+    jsonl_path = tmp_path / "nan_fp.jsonl"
+    record = {
+        "game_id": "nan-fp-1",
+        "board_type": "hex8",
+        "num_players": 2,
+        "status": "completed",
+        "moves": [{"policy_target": True, "mcts_policy": {"0": 0.5, "1": 0.5}}],
+    }
+    jsonl_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    def fake_convert(_files, candidate: Path, *_args, **_kwargs):
+        np.savez_compressed(candidate, features=np.zeros((2, 1), dtype=np.float32))
+        return SimpleNamespace(
+            games_skipped_error=0,
+            games_processed=1,
+            games_left_out={},
+            copies_left_out={},
+            positions_extracted=2,
+        )
+
+    monkeypatch.setattr(ingest, "convert_jsonl_to_npz", fake_convert)
+    monkeypatch.setattr(
+        ingest,
+        "compute_fingerprint",
+        lambda _path: SimpleNamespace(value_std=float("nan"), policy_entropy_median=0.8),
+    )
+
+    out_dir = tmp_path / "out"
+    state_dir = tmp_path / "state"
+    with pytest.raises(ValueError, match="Degenerate value targets"):
+        ingest_policy_selfplay_files(
+            input_paths=[jsonl_path],
+            output_dir=out_dir,
+            state_dir=state_dir,
+            board_type="hex8",
+            num_players=2,
+        )
+    assert not list(out_dir.glob("*.npz"))
+    assert not list(state_dir.glob("filtered_*.jsonl"))
+
+
+def test_ingest_summary_games_kept_matches_manifest_and_cleans_temp_jsonl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Summary games_kept must match post-filter manifest count and leave no temp JSONL in state_dir."""
+    jsonl_path = tmp_path / "two_games.jsonl"
+    records = [
+        {
+            "game_id": f"game-{i}",
+            "board_type": "hex8",
+            "num_players": 2,
+            "status": "completed",
+            "moves": [{"policy_target": True, "mcts_policy": {"0": 0.5, "1": 0.5}}],
+        }
+        for i in (1, 2)
+    ]
+    jsonl_path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    def fake_convert(_files, candidate: Path, *_args, **_kwargs):
+        np.savez_compressed(candidate, features=np.zeros((2, 1), dtype=np.float32))
+        return SimpleNamespace(
+            games_skipped_error=0,
+            games_processed=1,
+            games_left_out={"incomplete": 1},
+            copies_left_out={},
+            positions_extracted=2,
+        )
+
+    monkeypatch.setattr(ingest, "convert_jsonl_to_npz", fake_convert)
+    monkeypatch.setattr(
+        ingest,
+        "compute_fingerprint",
+        lambda _path: SimpleNamespace(value_std=0.5, policy_entropy_median=0.9),
+    )
+
+    out_dir = tmp_path / "out"
+    state_dir = tmp_path / "state"
+    summary = ingest_policy_selfplay_files(
+        input_paths=[jsonl_path],
+        output_dir=out_dir,
+        state_dir=state_dir,
+        board_type="hex8",
+        num_players=2,
+    )
+
+    with np.load(summary.output_npz, allow_pickle=True) as data:
+        manifest = json.loads(str(data["supplemental_manifest_json"]))
+    assert manifest["games_kept"] == 1
+    assert summary.games_kept == 1
+    assert not list(state_dir.glob("filtered_*.jsonl"))

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { SwapOffer } from '../SwapOffer';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
 import { didCurrentTurnIncludeRecoverySlide } from '../../../shared/engine/turnHistory';
 import {
@@ -15,14 +16,16 @@ import type { NO_ACTION_MOVE_TYPES } from '../../hooks/useAutoAdvancePhases';
 import type { PendingRingPlacement } from '../../hooks/useBackendBoardHandlers';
 import { preventRepeatedChoice, useChoiceRevision } from '../../hooks/useChoiceRevision';
 import { useTurnHelp, type RulesUxHelpContext } from '../../hooks/useTurnHelp';
+import { revealBesideBoard } from '../../hooks/useLineRewardVisibility';
 import { AIThinkTimeProgress } from '../AIThinkTimeProgress';
 import { TeachingOverlay } from '../TeachingOverlay';
 import { lineCostsRing } from '../../utils/lineRewardDisplay';
+import { describeChoiceTimeout } from '../../utils/choiceTimeout';
 import { LineRewardChoices } from '../game/LineRewardChoices';
 import {
   DECLINE_LABEL,
   areasOnOffer,
-  describeChain,
+  describeJumps,
   describeClaimCost,
   describeLandings,
   describeLastTurn,
@@ -47,6 +50,7 @@ export interface BackendTurnGuideProps {
   isConnected: boolean;
   /** The player's move has left, and the server has yet to answer. */
   isSendingMove: boolean;
+  onReconnect?: (() => void) | undefined;
   onRetryPass?: (() => void) | null;
   movingAutomatically?: boolean;
   /** Set once the game has ended. */
@@ -56,6 +60,7 @@ export interface BackendTurnGuideProps {
   onChoose: (choice: PlayerChoice, option: PlayerChoice['options'][number]) => void;
   selected: Position | undefined;
   landings: readonly Position[];
+  showValidTargets?: boolean;
   placement: PendingRingPlacement | null;
   onPlacementCount: (count: number) => void;
   onCancelPlacement: () => void;
@@ -64,6 +69,8 @@ export interface BackendTurnGuideProps {
   optionalStep: OptionalStep | null;
   onDecline: () => void;
   onSwapColours: (() => void) | undefined;
+  controlsOpen?: boolean;
+  guardDismiss?: (close: () => void) => (event?: React.MouseEvent) => void;
   /** Why the last press did nothing. */
   warning: string | null;
   /** The server is about to choose for the player. */
@@ -86,8 +93,7 @@ function ComputerProgress({
       isAiThinking
       thinkingStartedAt={startedAt}
       aiDifficulty={player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5}
-      boardType={gameState.boardType}
-      playerCount={gameState.players.length}
+      game={gameState}
     />
   );
 }
@@ -122,6 +128,7 @@ export function BackendTurnGuide({
   isMyTurn,
   isConnected,
   isSendingMove,
+  onReconnect,
   onRetryPass,
   movingAutomatically,
   result,
@@ -130,6 +137,7 @@ export function BackendTurnGuide({
   onChoose,
   selected,
   landings,
+  showValidTargets = true,
   placement,
   onPlacementCount,
   onCancelPlacement,
@@ -137,13 +145,20 @@ export function BackendTurnGuide({
   optionalStep,
   onDecline,
   onSwapColours,
+  controlsOpen,
+  guardDismiss = (close) => close,
   warning,
   isTimeNearlyUp,
   autoResolved,
   thinkingAI,
 }: BackendTurnGuideProps) {
-  const help = useTurnHelp(viewModel, helpContext, false);
   const { board, currentPhase: phase, currentPlayer, moveHistory } = gameState;
+  // Retire the card on a confirmed step, even between jumps in the same chain.
+  // A clock refresh or a rejected move leaves the player reading the same lesson.
+  const lessonKey = isMyTurn
+    ? [gameState.id, currentPlayer, phase, moveHistory.length].join(':')
+    : gameState.id;
+  const help = useTurnHelp(viewModel, helpContext, false, lessonKey);
   const nameOf = (player: number) =>
     viewModel.players.find((p) => p.playerNumber === player)?.username ?? `Player ${player}`;
   const isPlaying = mySeat !== undefined;
@@ -152,6 +167,60 @@ export function BackendTurnGuide({
     choice?.type === 'line_reward_option' && !lineCostsRing(gameState, choice.playerNumber);
   const revision = useChoiceRevision(choice);
   const canAct = isPlaying && isConnected && !result && (isMyTurn || !!choice);
+
+  // A game can reopen with a jump available and “Don't jump” below the screen.
+  // Only reveal it on arrival. A move during play must not shift the next landing.
+  const skipOnArrival = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const skip = skipOnArrival.current;
+    if (
+      skip &&
+      document.scrollingElement?.scrollTop === 0 &&
+      document.activeElement === document.body
+    ) {
+      revealBesideBoard(skip);
+    }
+  }, []);
+
+  // Even one opponent can push the running clock and ring counts off a phone.
+  // The swap offer handles its own scroll. Never move a board during placement.
+  const shown = useRef<string | null>(null);
+  const opening =
+    canAct &&
+    !choice &&
+    !placement &&
+    !selected &&
+    phase === 'ring_placement' &&
+    !onSwapColours &&
+    !isSendingMove &&
+    !moveHistory.some((move) => move.player === currentPlayer)
+      ? gameState.id
+      : null;
+  useLayoutEffect(() => {
+    if (!opening || shown.current === opening) return;
+    shown.current = opening;
+    const page = document.scrollingElement;
+    const table = document.querySelector('main .game-table');
+    const grid = table?.querySelector('[role="grid"]');
+    const guide = table?.querySelector('.game-table-guide');
+    if (
+      !page ||
+      page.scrollTop !== 0 ||
+      !grid ||
+      !guide ||
+      document.activeElement !== document.body ||
+      document.querySelector('[aria-modal="true"], dialog[open]')
+    )
+      return;
+
+    const board = grid.getBoundingClientRect();
+    const turn = guide.getBoundingClientRect();
+    // Leave side-by-side layouts alone and keep every playable row in view.
+    // Allow a little room for a returning browser bar before the first tap.
+    const below = Math.ceil(turn.bottom) + 16 - window.innerHeight;
+    if (turn.top < board.bottom || below <= 0) return;
+    page.scrollTop = Math.max(0, Math.min(Math.floor(board.top) - 8, below));
+  }, [opening]);
 
   const retryPass = canAct && !choice && onRetryPass;
   const only = validMoves.length === 1 ? validMoves[0] : undefined;
@@ -173,7 +242,9 @@ export function BackendTurnGuide({
     if (!isConnected) {
       return {
         title: isPlaying ? 'Moves are paused' : 'The picture is paused',
-        text: 'The game carries on when the connection is back.',
+        text: onReconnect
+          ? 'Check your connection, then rejoin the game.'
+          : 'The game carries on when the connection is back.',
         topic: null,
       };
     }
@@ -220,6 +291,7 @@ export function BackendTurnGuide({
       (placement?.currentCount ?? 0);
     return getTurnGuide({
       phase,
+      showValidTargets,
       actor: {
         name: nameOf(currentPlayer),
         kind: canAct ? 'you' : isComputer ? 'computer' : 'remote',
@@ -239,7 +311,7 @@ export function BackendTurnGuide({
         ),
       isSending: isSendingMove,
       mustSlide: validMoves.some((move) => move.type === 'recovery_slide'),
-      chain: describeChain(validMoves, board),
+      ...describeJumps(gameState, validMoves, choice),
       ...(mustPay && { owesRingsFor: PAYMENT_REASON[phase] ?? 'line' }),
       optionalStep,
       claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
@@ -250,13 +322,24 @@ export function BackendTurnGuide({
 
   const { topic } = guide;
   const showSwap = canAct && onSwapColours;
+  // An automatic move needs no landing tap. Keep its progress or retry instruction visible.
   const showHint =
-    isPlaying && isConnected && !result && gameState.gameStatus === 'active' && !passTitle;
+    isPlaying &&
+    isConnected &&
+    !result &&
+    gameState.gameStatus === 'active' &&
+    !passTitle &&
+    !movingAutomatically;
   return (
     <>
       <TimedTurnGuide
         phase={phase}
         guide={guide}
+        swapOffer={
+          showSwap && (
+            <SwapOffer compact onSwap={showSwap} covered={controlsOpen || !!help.overlay} />
+          )
+        }
         warning={showHint ? warning : null}
         lastTurn={
           !result && isConnected && !selected && !placement
@@ -269,24 +352,23 @@ export function BackendTurnGuide({
                 counts: placement.placeMovesAtPos.map((move) => move.placementCount ?? 1),
                 current: placement.currentCount,
                 onChoose: onPlacementCount,
+                ...(!retryPass && { onCancel: onCancelPlacement }),
               }
             : null
         }
         timed={canAct && !!choice && isAnsweredOnPage(choice)}
-        timeoutAction={choice?.timeoutAction}
+        timeoutAction={choice ? describeChoiceTimeout(choice, gameState.boardType) : undefined}
         onHelp={topic ? (event) => help.showTopic(topic, event) : undefined}
         actions={
           result?.onShow ? (
             <Button onClick={result.onShow}>See the result</Button>
+          ) : !isConnected && !result && onReconnect ? (
+            <Button onClick={onReconnect}>Reconnect</Button>
           ) : retryPass ? (
             <Button onClick={retryPass} onKeyDown={preventRepeatedChoice}>
               {movingAutomatically ? 'Retry move' : 'Retry pass'}
             </Button>
-          ) : canAct && placement ? (
-            <Button variant="outline" onClick={onCancelPlacement}>
-              Take it back
-            </Button>
-          ) : canAct && optionalStep ? (
+          ) : canAct && !placement && optionalStep ? (
             <Button
               variant="outline"
               key={JSON.stringify([
@@ -297,6 +379,7 @@ export function BackendTurnGuide({
                 optionalStep,
                 revision,
               ])}
+              ref={optionalStep === 'capture' ? skipOnArrival : undefined}
               onClick={onDecline}
               onKeyDown={preventRepeatedChoice}
               data-testid={`backend-skip-${optionalStep}-button`}
@@ -308,6 +391,7 @@ export function BackendTurnGuide({
       >
         {canAct && choice?.type === 'line_reward_option' && (
           <LineRewardChoices
+            guardDismiss={guardDismiss}
             waived={linePaymentWaived}
             boardType={gameState.boardType}
             choice={choice}
@@ -319,16 +403,6 @@ export function BackendTurnGuide({
           <p className="font-medium text-red-300">
             Time is nearly up. If you don't choose, the game chooses for you.
           </p>
-        )}
-        {showSwap && (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="text-soft">
-              Or take over the first player's position. You can only do this now.
-            </p>
-            <Button variant="outline" onKeyDown={preventRepeatedChoice} onClick={onSwapColours}>
-              Swap colours
-            </Button>
-          </div>
         )}
         {!result && isConnected && thinkingAI && (
           <ComputerProgress
@@ -366,7 +440,13 @@ export function BackendTurnGuide({
           </div>
         )}
       </TimedTurnGuide>
-      {help.overlay && <TeachingOverlay {...help.overlay} position="bottom-right" />}
+      {help.overlay && (
+        <TeachingOverlay
+          {...help.overlay}
+          onClose={guardDismiss(help.overlay.onClose)}
+          position="bottom-right"
+        />
+      )}
     </>
   );
 }

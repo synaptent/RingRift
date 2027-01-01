@@ -45,7 +45,6 @@ app/training/curriculum_feedback.py app.events.bus
 app/training/enhancements/training_facade.py app.training.enhancements.hot_buffer
 app/training/enhancements/training_facade.py app.training.enhancements.quality_bridge
 app/training/enhancements/training_facade.py app.training.training_enhancements:IntegratedEnhancementsManager
-app/training/evaluation_status.py app.config.thresholds:get_config_staleness_tier
 app/training/lifecycle_integration.py app.training.data_coordinator:DataCoordinator
 app/training/loss_monitor.py app.training.train_events
 app/training/post_epoch_handler.py app.monitoring.prometheus_metrics
@@ -110,7 +109,6 @@ scripts/run_massive_tournament.py scripts.launch_distributed_elo_tournament
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_elo_updated
 scripts/run_model_elo_tournament.py app.coordination.event_router:emit_error
 scripts/run_self_play_soak.py app.coordination.event_router:emit_new_games
-scripts/test_gpu_data_generation.py app.training.data_loader:RingRiftDataset
 scripts/unified_loop/data_collection.py scripts.p2p.resource
 scripts/unified_loop/training.py app.integration.feedback_accelerator
 scripts/unified_promotion_daemon.py scripts.elo_promotion_gate

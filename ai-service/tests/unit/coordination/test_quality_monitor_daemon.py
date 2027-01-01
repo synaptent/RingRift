@@ -707,21 +707,26 @@ class TestOnDemandQualityCheck:
     async def test_on_quality_check_requested_error(
         self, daemon: QualityMonitorDaemon
     ) -> None:
-        """Test error handling in on-demand check."""
+        """Test error handling in on-demand check emits QUALITY_CHECK_FAILED."""
         mock_event = MagicMock()
         mock_event.payload = {"config_key": "test"}
 
-        # Mock both _get_current_quality and _emit_quality_check_failed
-        with patch.object(
-            daemon, "_get_current_quality", new_callable=AsyncMock
-        ) as mock_quality:
-            mock_quality.side_effect = RuntimeError("Test error")
-
-            with patch.object(
+        with (
+            patch.object(
+                daemon, "_get_current_quality", new_callable=AsyncMock, side_effect=RuntimeError("Test error")
+            ) as mock_quality,
+            patch.object(
                 daemon, "_emit_quality_check_failed", new_callable=AsyncMock
-            ):
-                # Should not raise
-                await daemon._on_quality_check_requested(mock_event)
+            ) as mock_failed,
+        ):
+            await daemon._on_quality_check_requested(mock_event)
+
+        mock_quality.assert_awaited_once()
+        mock_failed.assert_awaited_once_with(
+            reason="Test error",
+            config_key="test",
+            check_type="on_demand",
+        )
 
 
 # ============================================================================
@@ -1041,23 +1046,24 @@ class TestEventEmissionEdgeCases:
     async def test_emit_quality_event_import_error(
         self, daemon: QualityMonitorDaemon
     ) -> None:
-        """Test event emission handles import error."""
+        """Test event emission leaves _last_event_time unchanged on ImportError."""
         daemon._last_event_time = 0
 
         with patch(
             "app.coordination.event_router.publish",
             side_effect=ImportError("No module"),
-        ):
-            # Jan 7, 2026: Updated to use QualityResult for Sprint 2.1
+        ) as mock_publish:
             quality_result = QualityResult(
                 quality_score=0.4, sample_count=50, variance=0.01
             )
-            # Should not raise
             await daemon._emit_quality_event(
                 quality_result=quality_result,
                 new_state=QualityState.POOR,
                 old_state=QualityState.GOOD,
             )
+
+        mock_publish.assert_awaited_once()
+        assert daemon._last_event_time == 0
 
     @pytest.mark.asyncio
     async def test_emit_quality_check_failed(
@@ -1099,19 +1105,21 @@ class TestOnDemandQualityCheckEdgeCases:
     async def test_on_quality_check_requested_no_payload(
         self, daemon: QualityMonitorDaemon
     ) -> None:
-        """Test on-demand check with no payload attribute."""
+        """Test on-demand check with no payload attribute still runs quality check and updates state."""
         mock_event = MagicMock(spec=[])  # No payload attribute
+        result = QualityResult(quality_score=0.8, sample_count=100, variance=0.01)
 
-        with patch.object(
-            daemon, "_get_current_quality", new_callable=AsyncMock
-        ) as mock_quality:
-            # Jan 7, 2026: Updated to return QualityResult for Sprint 2.1
-            mock_quality.return_value = QualityResult(
-                quality_score=0.8, sample_count=100, variance=0.01
-            )
-
-            # Should not raise
+        with (
+            patch.object(
+                daemon, "_get_current_quality", new_callable=AsyncMock, return_value=result
+            ) as mock_quality,
+            patch.object(daemon, "_emit_quality_event", new_callable=AsyncMock) as mock_emit,
+        ):
             await daemon._on_quality_check_requested(mock_event)
+
+        mock_quality.assert_awaited_once()
+        mock_emit.assert_awaited_once()
+        assert daemon.last_quality == pytest.approx(0.8)
 
     @pytest.mark.asyncio
     async def test_on_quality_check_requested_empty_config_key(

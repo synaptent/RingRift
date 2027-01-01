@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 if TYPE_CHECKING:
     from typing import Optional
 
@@ -203,9 +205,9 @@ class MoveDataValidator:
             )
 
         try:
-            conn = sqlite3.connect(str(db_path))
+            conn = open_readonly_sqlite(db_path)
             conn.row_factory = sqlite3.Row
-        except sqlite3.Error as e:
+        except (sqlite3.Error, OSError) as e:
             return DatabaseValidationResult(
                 db_path=db_path,
                 valid_count=0,
@@ -321,8 +323,7 @@ class MoveDataValidator:
         game_moves table can send the reader to the legacy games.moves fallback.
         This is a storage check, not a substitute for checking the games themselves.
         """
-        uri = Path(db_path).absolute().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as conn:
+        with closing(open_readonly_sqlite(db_path)) as conn:
             if MoveDataValidator.has_game_moves_table(conn):
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(game_moves)")}
                 if {"game_id", "move_number"} <= columns and (

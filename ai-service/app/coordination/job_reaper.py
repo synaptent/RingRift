@@ -30,6 +30,7 @@ import logging
 import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -250,7 +251,7 @@ class JobReaperDaemon:
         """
         try:
             self._BLACKLIST_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(self._BLACKLIST_DB_PATH) as conn:
+            with closing(sqlite3.connect(self._BLACKLIST_DB_PATH)) as conn, conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS blacklisted_nodes (
                         node_id TEXT PRIMARY KEY,
@@ -273,7 +274,7 @@ class JobReaperDaemon:
     def _load_blacklist_from_db(self) -> None:
         """Load non-expired blacklist entries from SQLite."""
         try:
-            with sqlite3.connect(self._BLACKLIST_DB_PATH) as conn:
+            with closing(sqlite3.connect(self._BLACKLIST_DB_PATH)) as conn, conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
                     "SELECT * FROM blacklisted_nodes WHERE expires_at > ?",
@@ -298,7 +299,7 @@ class JobReaperDaemon:
     def _persist_blacklist_entry(self, bl: BlacklistedNode) -> None:
         """Persist a single blacklist entry to SQLite."""
         try:
-            with sqlite3.connect(self._BLACKLIST_DB_PATH) as conn:
+            with closing(sqlite3.connect(self._BLACKLIST_DB_PATH)) as conn, conn:
                 conn.execute("""
                     INSERT OR REPLACE INTO blacklisted_nodes
                     (node_id, reason, blacklisted_at, expires_at, failure_count)
@@ -317,7 +318,7 @@ class JobReaperDaemon:
     def _remove_blacklist_entry(self, node_id: str) -> None:
         """Remove a blacklist entry from SQLite."""
         try:
-            with sqlite3.connect(self._BLACKLIST_DB_PATH) as conn:
+            with closing(sqlite3.connect(self._BLACKLIST_DB_PATH)) as conn, conn:
                 conn.execute(
                     "DELETE FROM blacklisted_nodes WHERE node_id = ?",
                     (node_id,)

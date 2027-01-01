@@ -23,9 +23,17 @@ Usage:
 
 import argparse
 import sqlite3
+import sys
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Move limits by board type
 MOVE_LIMITS = {
@@ -133,60 +141,58 @@ def quarantine_games(db_path: Path, dry_run: bool = True) -> dict:
         return stats
 
     try:
-        conn = sqlite3.connect(db_path, timeout=30)
-        cursor = conn.cursor()
+        conn_ctx = closing(
+            open_readonly_sqlite(db_path, timeout=30.0, recover_hot_journal=True)
+            if dry_run
+            else sqlite3.connect(db_path, timeout=30)
+        )
+        with conn_ctx as conn:
+            cursor = conn.cursor()
 
-        # Check if games table exists
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
-        if not cursor.fetchone():
-            return stats
+            # Check if games table exists
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
+            if not cursor.fetchone():
+                return stats
 
-        # Get total games
-        cursor.execute("SELECT COUNT(*) FROM games")
-        stats["total_games"] = cursor.fetchone()[0]
+            # Get total games
+            cursor.execute("SELECT COUNT(*) FROM games")
+            stats["total_games"] = cursor.fetchone()[0]
 
-        if stats["total_games"] == 0:
-            conn.close()
-            return stats
+            if stats["total_games"] == 0:
+                return stats
 
-        # Find problematic games
-        issues = get_problematic_games(conn)
+            # Find problematic games
+            issues = get_problematic_games(conn)
 
-        # Collect all unique game_ids to quarantine
-        all_bad_ids = set()
-        for issue_type, game_ids in issues.items():
-            stats["by_issue"][issue_type] = len(game_ids)
-            all_bad_ids.update(game_ids)
+            # Collect all unique game_ids to quarantine
+            all_bad_ids = set()
+            for issue_type, game_ids in issues.items():
+                stats["by_issue"][issue_type] = len(game_ids)
+                all_bad_ids.update(game_ids)
 
-        stats["quarantined"] = len(all_bad_ids)
+            stats["quarantined"] = len(all_bad_ids)
 
-        if dry_run:
-            conn.close()
-            return stats
+            if dry_run or not all_bad_ids:
+                return stats
 
-        if not all_bad_ids:
-            conn.close()
-            return stats
+            # Add excluded_from_training column if it doesn't exist
+            cursor.execute("PRAGMA table_info(games)")
+            cols = {row[1] for row in cursor.fetchall()}
+            if "excluded_from_training" not in cols:
+                cursor.execute("ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 0")
 
-        # Add excluded_from_training column if it doesn't exist
-        cursor.execute("PRAGMA table_info(games)")
-        cols = {row[1] for row in cursor.fetchall()}
-        if "excluded_from_training" not in cols:
-            cursor.execute("ALTER TABLE games ADD COLUMN excluded_from_training INTEGER DEFAULT 0")
+            # Mark games as excluded
+            game_id_list = list(all_bad_ids)
+            for i in range(0, len(game_id_list), 500):
+                batch = game_id_list[i:i+500]
+                placeholders = ",".join(["?"] * len(batch))
+                cursor.execute(f"""
+                    UPDATE games
+                    SET excluded_from_training = 1
+                    WHERE game_id IN ({placeholders})
+                """, batch)
 
-        # Mark games as excluded
-        game_id_list = list(all_bad_ids)
-        for i in range(0, len(game_id_list), 500):
-            batch = game_id_list[i:i+500]
-            placeholders = ",".join(["?"] * len(batch))
-            cursor.execute(f"""
-                UPDATE games
-                SET excluded_from_training = 1
-                WHERE game_id IN ({placeholders})
-            """, batch)
-
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     except Exception as e:
         stats["errors"].append(str(e))
@@ -211,45 +217,47 @@ def unquarantine_valid_games(db_path: Path, dry_run: bool = True) -> dict:
         return stats
 
     try:
-        conn = sqlite3.connect(db_path, timeout=30)
-        cursor = conn.cursor()
+        conn_ctx = closing(
+            open_readonly_sqlite(db_path, timeout=30.0, recover_hot_journal=True)
+            if dry_run
+            else sqlite3.connect(db_path, timeout=30)
+        )
+        with conn_ctx as conn:
+            cursor = conn.cursor()
 
-        # Check columns
-        cursor.execute("PRAGMA table_info(games)")
-        cols = {row[1] for row in cursor.fetchall()}
+            # Check columns
+            cursor.execute("PRAGMA table_info(games)")
+            cols = {row[1] for row in cursor.fetchall()}
 
-        if "excluded_from_training" not in cols:
-            conn.close()
-            return stats
+            if "excluded_from_training" not in cols:
+                return stats
 
-        # Find games that are excluded but completed normally
-        # These should be un-quarantined
-        cursor.execute("""
-            SELECT game_id FROM games
-            WHERE excluded_from_training = 1
-            AND winner IS NOT NULL AND winner > 0
-            AND termination_reason LIKE '%completed%'
-        """)
-        valid_game_ids = [row[0] for row in cursor.fetchall()]
+            # Find games that are excluded but completed normally
+            # These should be un-quarantined
+            cursor.execute("""
+                SELECT game_id FROM games
+                WHERE excluded_from_training = 1
+                AND winner IS NOT NULL AND winner > 0
+                AND termination_reason LIKE '%completed%'
+            """)
+            valid_game_ids = [row[0] for row in cursor.fetchall()]
 
-        stats["unquarantined"] = len(valid_game_ids)
+            stats["unquarantined"] = len(valid_game_ids)
 
-        if dry_run or not valid_game_ids:
-            conn.close()
-            return stats
+            if dry_run or not valid_game_ids:
+                return stats
 
-        # Clear the exclusion flag
-        for i in range(0, len(valid_game_ids), 500):
-            batch = valid_game_ids[i:i+500]
-            placeholders = ",".join(["?"] * len(batch))
-            cursor.execute(f"""
-                UPDATE games
-                SET excluded_from_training = 0
-                WHERE game_id IN ({placeholders})
-            """, batch)
+            # Clear the exclusion flag
+            for i in range(0, len(valid_game_ids), 500):
+                batch = valid_game_ids[i:i+500]
+                placeholders = ",".join(["?"] * len(batch))
+                cursor.execute(f"""
+                    UPDATE games
+                    SET excluded_from_training = 0
+                    WHERE game_id IN ({placeholders})
+                """, batch)
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     except Exception as e:
         stats["errors"].append(str(e))

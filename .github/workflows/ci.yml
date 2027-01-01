@@ -614,7 +614,8 @@ jobs:
           if git diff --quiet HEAD^1 -- \
             ../.github/workflows/ci.yml \
             app/ai/fast_turn_search.py app/ai/gumbel_mcts_ai.py app/ai/native \
-            scripts/export_replay_dataset.py scripts/generate_gumbel_selfplay.py \
+            app/training/replay_export.py scripts/export_replay_dataset.py \
+            scripts/generate_gumbel_selfplay.py \
             scripts/import_gpu_selfplay_to_db.py scripts/measure_game_quality.py \
             scripts/run_gpu_selfplay.py scripts/run_whole_turn_selfplay.py \
             tests/integration/test_small_trial.py
@@ -950,13 +951,21 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Check strength reporting
+        run: python -m pytest -q tests/scripts/test_strength_summary.py
+
       - name: Run strength regression gate (CI preset)
+        id: strength
         working-directory: ai-service
         run: |
           mkdir -p results
           python scripts/run_strength_regression_gate.py \
             --mode ci \
             --output-json results/ai_strength_regression_gate.json
+
+      - name: Show how many strength games actually ran
+        if: ${{ !cancelled() && steps.strength.outcome != 'skipped' }}
+        run: python scripts/strength_summary.py ai-service/results/ai_strength_regression_gate.json
 
       - name: Upload strength regression gate report
         if: always()

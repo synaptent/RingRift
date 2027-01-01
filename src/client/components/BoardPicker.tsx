@@ -115,9 +115,12 @@ export function BoardPicker({
   const name = useId();
   const boards = BOARD_CHOICES.filter(({ value }) => !online || !isPracticeOnlyBoard(value));
   return (
-    <fieldset className="min-w-0">
+    <fieldset className="@container min-w-0">
       <legend className="mb-3 font-display text-xl font-bold">Board</legend>
-      <div className={`grid grid-cols-2 gap-3 ${online ? 'lg:grid-cols-4' : 'lg:grid-cols-5'}`}>
+      {/* Leave room for the drawing and its label when the player enlarges the text. */}
+      <div
+        className={`grid grid-cols-1 gap-3 @min-[17rem]:grid-cols-2 ${online ? 'lg:@min-[37rem]:grid-cols-4' : 'lg:@min-[46rem]:grid-cols-5'}`}
+      >
         {boards.map((board) => (
           <label key={board.value} className="choice flex flex-col gap-3 p-3">
             <input
@@ -128,8 +131,11 @@ export function BoardPicker({
               onChange={() => onChange(board.value)}
               className="sr-only"
             />
-            <BoardThumb board={board.value} className="h-20 w-20 self-center sm:h-24 sm:w-24" />
-            <span>
+            <BoardThumb
+              board={board.value}
+              className="h-20 w-20 max-w-full self-center sm:h-24 sm:w-24 @max-[17rem]:size-14"
+            />
+            <span className="wrap-anywhere">
               <span className="block font-bold">{board.name}</span>
               <span className="block text-sm text-soft">
                 {BOARD_CONFIGS[board.value].totalSpaces} spaces. {board.note}.

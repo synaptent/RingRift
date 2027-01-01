@@ -188,8 +188,41 @@ describe.each(['square8', 'hex8'] as const)('%s automatic pass', (boardType) => 
     if (boardType === 'hex8') addCollapsedSpace(state.board, at(3), 2);
     const moves = getValidMoves(state);
     expect(moves).toMatchObject([{ type: 'continue_capture_segment', from, to, captureTarget }]);
-    return { state, move: moves[0], position: JSON.stringify({ from, to, captureTarget }) };
+    return {
+      state,
+      move: moves[0],
+      captureTarget,
+      position: JSON.stringify({ from, to, captureTarget }),
+    };
   }
+
+  it.each(['timer', 'press'] as const)(
+    'does not replace automatic jump or retry instructions after a missed tap (%s)',
+    (via) => {
+      const { state, move, captureTarget } = singleJump();
+      const { sent, container, refuse } = open(boardType, state);
+      const pressCell = ({ x, y }: { x: number; y: number }) => {
+        const cell = container.querySelector<HTMLElement>(`[data-x="${x}"][data-y="${y}"]`);
+        if (!cell) throw new Error(`No board cell at ${x},${y}`);
+        fireEvent.click(cell);
+      };
+      const guide = screen.getByTestId('turn-guide');
+      pressCell(captureTarget);
+      expect(sent).not.toHaveBeenCalled();
+      if (via === 'press') pressCell(move.to);
+      tick();
+      expect(sent).toHaveBeenCalledTimes(1);
+      pressCell(captureTarget);
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(guide).toHaveTextContent('The chain continues automatically.');
+      refuse();
+      expect(guide).toHaveTextContent('The jump was not confirmed. Try again.');
+      fireEvent.click(screen.getByRole('button', { name: 'Retry move' }));
+      tick();
+      expect(sent).toHaveBeenCalledTimes(2);
+      expect(sent.mock.calls[1]).toEqual(sent.mock.calls[0]);
+    }
+  );
 
   it.each(['timer', 'press'])('sends a mandatory jump once by %s, including the target', (via) => {
     const { state, move, position } = singleJump();

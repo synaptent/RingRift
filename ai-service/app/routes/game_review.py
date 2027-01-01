@@ -1,5 +1,6 @@
 """Internal, move-only review of finished two-player classic games."""
 
+import logging
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,7 @@ from app.ai.serving_checkpoint import checkpoint_digest, checkpoint_permitted
 from app.models import AIConfig, BoardType, GameState, GameStatus, Move
 from app.rules.history_contract import validate_canonical_move
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 _MODELS = Path(__file__).resolve().parents[2] / "models"
 
@@ -190,5 +192,6 @@ def review(request: ReviewRequest):
             **_trace(net, decisions, winner),
         }
     except Exception as exc:
+        logger.warning("Game review failed for %s: %s", request.board, exc, exc_info=True)
         # A model failure must not be reported as a heuristic or neutral trace.
         raise HTTPException(503, "Network review unavailable") from exc

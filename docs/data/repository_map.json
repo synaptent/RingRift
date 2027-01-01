@@ -178,7 +178,7 @@
     },
     {
       "name": "Archived Python",
-      "paths": ["ai-service/archive/", "ai-service/scripts/archive/", "ai-service/tests/archive/"],
+      "paths": ["ai-service/archive/", "ai-service/tests/archive/"],
       "use": "Archive; one file is linked into live code",
       "works": "Not checked",
       "verdict": "Keep the linked file, review the rest"

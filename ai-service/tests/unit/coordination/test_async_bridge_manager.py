@@ -692,9 +692,11 @@ class TestEdgeCases:
         # Shutdown without waiting
         await initialized_manager.shutdown(wait=False)
 
+        assert initialized_manager._shutting_down is True
+        assert initialized_manager._initialized is False
+        assert initialized_manager._executor is None
+
         # Cancel the pending task to clean up
         task.cancel()
-        try:
+        with pytest.raises(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass

@@ -457,15 +457,16 @@ class TestHandlerStatusMixin:
         assert "error" in status
 
     def test_record_without_init(self):
-        """Record methods gracefully handle uninitialized state."""
+        """Record methods safely no-op on uninitialized handlers without corrupting status."""
 
         class UninitializedHandler(HandlerStatusMixin):
             pass
 
         handler = UninitializedHandler()
-        # Should not raise
         handler._record_request("/test")
         handler._record_error("/test", "Error")
+        status = handler.get_handler_status()
+        assert "error" in status
 
 
 # =============================================================================

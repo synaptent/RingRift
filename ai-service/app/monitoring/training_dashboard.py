@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ from typing import Any
 import numpy as np
 
 from app.utils.datetime_utils import iso_now, time_ago, to_iso, utc_now
+from app.utils.sqlite_utils import open_readonly_sqlite
 from app.utils.optional_imports import (
     PROMETHEUS_AVAILABLE as HAS_PROMETHEUS,
     Gauge,
@@ -207,190 +209,184 @@ class MetricsDatabase:
 
     def _init_db(self):
         """Initialize database schema."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        # Training metrics table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS training_metrics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                epoch INTEGER,
-                step INTEGER,
-                loss REAL,
-                policy_loss REAL,
-                value_loss REAL,
-                accuracy REAL,
-                learning_rate REAL,
-                batch_size INTEGER,
-                samples_per_second REAL,
-                gpu_memory_mb REAL,
-                model_id TEXT
-            )
-        """)
+            # Training metrics table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS training_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    epoch INTEGER,
+                    step INTEGER,
+                    loss REAL,
+                    policy_loss REAL,
+                    value_loss REAL,
+                    accuracy REAL,
+                    learning_rate REAL,
+                    batch_size INTEGER,
+                    samples_per_second REAL,
+                    gpu_memory_mb REAL,
+                    model_id TEXT
+                )
+            """)
 
-        # Elo snapshots table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS elo_snapshots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                model_id TEXT NOT NULL,
-                elo REAL,
-                games_played INTEGER,
-                win_rate REAL,
-                board_type TEXT,
-                num_players INTEGER,
-                ci_low REAL,
-                ci_high REAL
-            )
-        """)
+            # Elo snapshots table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS elo_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    elo REAL,
+                    games_played INTEGER,
+                    win_rate REAL,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    ci_low REAL,
+                    ci_high REAL
+                )
+            """)
 
-        # Cluster metrics table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS cluster_metrics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                host_name TEXT NOT NULL,
-                cpu_percent REAL,
-                memory_percent REAL,
-                gpu_percent REAL,
-                gpu_memory_percent REAL,
-                disk_percent REAL,
-                active_jobs INTEGER,
-                selfplay_games_per_hour REAL
-            )
-        """)
+            # Cluster metrics table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS cluster_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    host_name TEXT NOT NULL,
+                    cpu_percent REAL,
+                    memory_percent REAL,
+                    gpu_percent REAL,
+                    gpu_memory_percent REAL,
+                    disk_percent REAL,
+                    active_jobs INTEGER,
+                    selfplay_games_per_hour REAL
+                )
+            """)
 
-        # Self-play metrics table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS selfplay_metrics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                board_type TEXT,
-                num_players INTEGER,
-                games_completed INTEGER,
-                games_per_hour REAL,
-                avg_game_length REAL,
-                draw_rate REAL,
-                first_player_win_rate REAL
-            )
-        """)
+            # Self-play metrics table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS selfplay_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    games_completed INTEGER,
+                    games_per_hour REAL,
+                    avg_game_length REAL,
+                    draw_rate REAL,
+                    first_player_win_rate REAL
+                )
+            """)
 
-        # Alerts table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS alerts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                severity TEXT,
-                category TEXT,
-                message TEXT,
-                details TEXT,
-                acknowledged INTEGER DEFAULT 0
-            )
-        """)
+            # Alerts table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    severity TEXT,
+                    category TEXT,
+                    message TEXT,
+                    details TEXT,
+                    acknowledged INTEGER DEFAULT 0
+                )
+            """)
 
-        # Create indexes
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_training_timestamp ON training_metrics(timestamp)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_elo_model ON elo_snapshots(model_id)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_cluster_host ON cluster_metrics(host_name)")
+            # Create indexes
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_training_timestamp ON training_metrics(timestamp)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_elo_model ON elo_snapshots(model_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_cluster_host ON cluster_metrics(host_name)")
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def insert_training_metrics(self, metrics: TrainingMetrics):
         """Insert training metrics."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT INTO training_metrics
-            (timestamp, epoch, step, loss, policy_loss, value_loss, accuracy,
-             learning_rate, batch_size, samples_per_second, gpu_memory_mb, model_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            metrics.timestamp, metrics.epoch, metrics.step, metrics.loss,
-            metrics.policy_loss, metrics.value_loss, metrics.accuracy,
-            metrics.learning_rate, metrics.batch_size, metrics.samples_per_second,
-            metrics.gpu_memory_mb, metrics.model_id
-        ))
+            cursor.execute("""
+                INSERT INTO training_metrics
+                (timestamp, epoch, step, loss, policy_loss, value_loss, accuracy,
+                 learning_rate, batch_size, samples_per_second, gpu_memory_mb, model_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                metrics.timestamp, metrics.epoch, metrics.step, metrics.loss,
+                metrics.policy_loss, metrics.value_loss, metrics.accuracy,
+                metrics.learning_rate, metrics.batch_size, metrics.samples_per_second,
+                metrics.gpu_memory_mb, metrics.model_id
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def insert_elo_snapshot(self, snapshot: EloSnapshot):
         """Insert Elo snapshot."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT INTO elo_snapshots
-            (timestamp, model_id, elo, games_played, win_rate, board_type,
-             num_players, ci_low, ci_high)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            snapshot.timestamp, snapshot.model_id, snapshot.elo,
-            snapshot.games_played, snapshot.win_rate, snapshot.board_type,
-            snapshot.num_players, snapshot.confidence_interval[0],
-            snapshot.confidence_interval[1]
-        ))
+            cursor.execute("""
+                INSERT INTO elo_snapshots
+                (timestamp, model_id, elo, games_played, win_rate, board_type,
+                 num_players, ci_low, ci_high)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                snapshot.timestamp, snapshot.model_id, snapshot.elo,
+                snapshot.games_played, snapshot.win_rate, snapshot.board_type,
+                snapshot.num_players, snapshot.confidence_interval[0],
+                snapshot.confidence_interval[1]
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def insert_cluster_metrics(self, metrics: ClusterMetrics):
         """Insert cluster metrics."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT INTO cluster_metrics
-            (timestamp, host_name, cpu_percent, memory_percent, gpu_percent,
-             gpu_memory_percent, disk_percent, active_jobs, selfplay_games_per_hour)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            metrics.timestamp, metrics.host_name, metrics.cpu_percent,
-            metrics.memory_percent, metrics.gpu_percent, metrics.gpu_memory_percent,
-            metrics.disk_percent, metrics.active_jobs, metrics.selfplay_games_per_hour
-        ))
+            cursor.execute("""
+                INSERT INTO cluster_metrics
+                (timestamp, host_name, cpu_percent, memory_percent, gpu_percent,
+                 gpu_memory_percent, disk_percent, active_jobs, selfplay_games_per_hour)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                metrics.timestamp, metrics.host_name, metrics.cpu_percent,
+                metrics.memory_percent, metrics.gpu_percent, metrics.gpu_memory_percent,
+                metrics.disk_percent, metrics.active_jobs, metrics.selfplay_games_per_hour
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def insert_selfplay_metrics(self, metrics: SelfPlayMetrics):
         """Insert self-play metrics."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT INTO selfplay_metrics
-            (timestamp, board_type, num_players, games_completed, games_per_hour,
-             avg_game_length, draw_rate, first_player_win_rate)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            metrics.timestamp, metrics.board_type, metrics.num_players,
-            metrics.games_completed, metrics.games_per_hour, metrics.avg_game_length,
-            metrics.draw_rate, metrics.first_player_win_rate
-        ))
+            cursor.execute("""
+                INSERT INTO selfplay_metrics
+                (timestamp, board_type, num_players, games_completed, games_per_hour,
+                 avg_game_length, draw_rate, first_player_win_rate)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                metrics.timestamp, metrics.board_type, metrics.num_players,
+                metrics.games_completed, metrics.games_per_hour, metrics.avg_game_length,
+                metrics.draw_rate, metrics.first_player_win_rate
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def insert_alert(self, alert: Alert):
         """Insert alert."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT INTO alerts
-            (timestamp, severity, category, message, details, acknowledged)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            alert.timestamp, alert.severity, alert.category,
-            alert.message, json.dumps(alert.details), 0
-        ))
+            cursor.execute("""
+                INSERT INTO alerts
+                (timestamp, severity, category, message, details, acknowledged)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                alert.timestamp, alert.severity, alert.category,
+                alert.message, json.dumps(alert.details), 0
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def get_training_metrics(
         self,
@@ -399,26 +395,25 @@ class MetricsDatabase:
         limit: int = 1000,
     ) -> list[TrainingMetrics]:
         """Query training metrics."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        query = "SELECT * FROM training_metrics WHERE 1=1"
-        params = []
+            query = "SELECT * FROM training_metrics WHERE 1=1"
+            params = []
 
-        if since:
-            query += " AND timestamp >= ?"
-            params.append(since.isoformat())
+            if since:
+                query += " AND timestamp >= ?"
+                params.append(since.isoformat())
 
-        if model_id:
-            query += " AND model_id = ?"
-            params.append(model_id)
+            if model_id:
+                query += " AND model_id = ?"
+                params.append(model_id)
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
-        params.append(limit)
+            query += " ORDER BY timestamp DESC LIMIT ?"
+            params.append(limit)
 
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-        conn.close()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
 
         return [TrainingMetrics(
             timestamp=row[1], epoch=row[2], step=row[3], loss=row[4],
@@ -435,30 +430,29 @@ class MetricsDatabase:
         limit: int = 1000,
     ) -> list[EloSnapshot]:
         """Query Elo history."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        query = "SELECT * FROM elo_snapshots WHERE 1=1"
-        params = []
+            query = "SELECT * FROM elo_snapshots WHERE 1=1"
+            params = []
 
-        if model_id:
-            query += " AND model_id = ?"
-            params.append(model_id)
+            if model_id:
+                query += " AND model_id = ?"
+                params.append(model_id)
 
-        if board_type:
-            query += " AND board_type = ?"
-            params.append(board_type)
+            if board_type:
+                query += " AND board_type = ?"
+                params.append(board_type)
 
-        if since:
-            query += " AND timestamp >= ?"
-            params.append(since.isoformat())
+            if since:
+                query += " AND timestamp >= ?"
+                params.append(since.isoformat())
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
-        params.append(limit)
+            query += " ORDER BY timestamp DESC LIMIT ?"
+            params.append(limit)
 
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-        conn.close()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
 
         return [EloSnapshot(
             timestamp=row[1], model_id=row[2], elo=row[3], games_played=row[4],
@@ -473,26 +467,25 @@ class MetricsDatabase:
         limit: int = 1000,
     ) -> list[ClusterMetrics]:
         """Query cluster metrics."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        query = "SELECT * FROM cluster_metrics WHERE 1=1"
-        params = []
+            query = "SELECT * FROM cluster_metrics WHERE 1=1"
+            params = []
 
-        if host_name:
-            query += " AND host_name = ?"
-            params.append(host_name)
+            if host_name:
+                query += " AND host_name = ?"
+                params.append(host_name)
 
-        if since:
-            query += " AND timestamp >= ?"
-            params.append(since.isoformat())
+            if since:
+                query += " AND timestamp >= ?"
+                params.append(since.isoformat())
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
-        params.append(limit)
+            query += " ORDER BY timestamp DESC LIMIT ?"
+            params.append(limit)
 
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-        conn.close()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
 
         return [ClusterMetrics(
             timestamp=row[1], host_name=row[2], cpu_percent=row[3],
@@ -508,29 +501,28 @@ class MetricsDatabase:
         limit: int = 100,
     ) -> list[Alert]:
         """Query alerts."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(self.db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        query = "SELECT * FROM alerts WHERE 1=1"
-        params = []
+            query = "SELECT * FROM alerts WHERE 1=1"
+            params = []
 
-        if severity:
-            query += " AND severity = ?"
-            params.append(severity)
+            if severity:
+                query += " AND severity = ?"
+                params.append(severity)
 
-        if category:
-            query += " AND category = ?"
-            params.append(category)
+            if category:
+                query += " AND category = ?"
+                params.append(category)
 
-        if unacknowledged_only:
-            query += " AND acknowledged = 0"
+            if unacknowledged_only:
+                query += " AND acknowledged = 0"
 
-        query += " ORDER BY timestamp DESC LIMIT ?"
-        params.append(limit)
+            query += " ORDER BY timestamp DESC LIMIT ?"
+            params.append(limit)
 
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-        conn.close()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
 
         return [Alert(
             timestamp=row[1], severity=row[2], category=row[3],

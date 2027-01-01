@@ -14,6 +14,10 @@ import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { reconstructStateAtMove } from '../../src/shared/engine/replayHelpers';
 import { CanonicalReplayEngine } from '../../src/shared/replay/CanonicalReplayEngine';
+import { RecordingError, replayRecordedActions } from '../../src/shared/replay/recordedActions';
+import { checkReplayVictory } from '../../src/shared/replay/replayVictory';
+import { createLpsTrackingState } from '../../src/shared/engine/lpsTracking';
+import { asOlderLastPlayerWin, trackTurnStartLps } from '../../src/shared/engine/turnStartLps';
 import type { BoardType, GameResult, GameState, Move } from '../../src/shared/types/game';
 import type { GameRecord } from '../../src/shared/types/gameRecord';
 import { rankingPlayers } from '../utils/finalRankingCases';
@@ -125,7 +129,24 @@ describe('random games with departures, shared with Python', () => {
         gameStatus: 'active',
       },
     });
-    for (const [i, move] of movesOf(game).entries()) {
+    const moves = movesOf(game);
+    const frames: string[] = [];
+    const final = replayRecordedActions(
+      {
+        initialState: serializeGameState(engine.getState() as GameState),
+        boardType: game.board,
+        numPlayers: game.players,
+        totalMoves: moves.length,
+        moves,
+        completed: true,
+        winner: game.winner,
+      },
+      moves.length,
+      (_before, _move, state) => frames.push(hashGameStateSHA256(state))
+    );
+    expect(frames).toEqual(game.hashes);
+    expect(finalRanking(final, game.winner)).toMatchObject({ ranks: ranksOf(game) });
+    for (const [i, move] of moves.entries()) {
       const result = await engine.applyMove(move);
       expect({ i, ok: result.success, error: result.error }).toEqual({ i, ok: true });
       expect({ i, hash: hashGameStateSHA256(engine.getState() as GameState) }).toEqual({
@@ -187,6 +208,71 @@ describe('random games with departures, shared with Python', () => {
 });
 
 describe('one departure', () => {
+  it.each([1, 2])('starts a fresh round count when seat %i leaves at a turn boundary', (seat) => {
+    const before = fresh();
+    const lps = createLpsTrackingState();
+    trackTurnStartLps({ ...before, currentPlayer: 3 }, lps);
+    trackTurnStartLps(before, lps);
+    const after = play(before, leave(seat, 1)).state;
+    const expected = createLpsTrackingState();
+    trackTurnStartLps(after, expected);
+    expect(checkReplayVictory(after, before, lps)).toEqual(after);
+    expect(lps).toEqual(expected);
+  });
+
+  it.each([
+    { departureProtocol: 'play-on-v1', boardEdges: 'joined', leaveRing: 'either' },
+    { departureProtocol: 'r185-v1', turnProtocol: 'explicit-v2' },
+  ] as const)('accepts only effective recorded departures under $departureProtocol', (rules) => {
+    const state = fresh(3, rules);
+    const move = leave(2, 1, 'timeout');
+    const record = {
+      initialState: serializeGameState(state),
+      boardType: state.board.type,
+      numPlayers: 3,
+      moves: [move],
+      totalMoves: 1,
+      completed: false,
+    };
+    const row = { moveNumber: 0, phase: 'ring_placement', player: 2, moveType: 'timeout' };
+    const after = replayRecordedActions({ ...record, rows: [row] });
+    expect(after.currentPlayer).toBe(1);
+    expect(after.board.edges).toBe(state.board.edges);
+    expect(after.rulesOptions).toMatchObject(rules);
+    expect(departedSeats(after)).toEqual([2]);
+    const placement = getValidMoves(state).find((m) => m.type === 'place_ring');
+    if (!placement) throw new Error('Expected a placement');
+    expect(replayRecordedActions({ ...record, moves: [placement] })).toMatchObject({
+      currentPlayer: 1,
+      currentPhase: 'movement',
+    });
+    const own = replayRecordedActions({
+      ...record,
+      moves: [placement, leave(1, 2)],
+      totalMoves: 2,
+      rows: [
+        { ...row, player: 1, moveType: 'place_ring' },
+        { moveNumber: 1, player: 1, phase: 'movement', moveType: 'resign' },
+      ],
+    });
+    expect(own.currentPlayer).toBe(2);
+    expect(departedSeats(own)).toEqual([1]);
+    for (const invalid of [
+      { ...record, rows: [{ ...row, player: 1 }] },
+      { ...record, rows: [{ ...row, phase: 'movement' }] },
+      { ...record, rows: [{ ...row, moveType: 'resign' }] },
+      { ...record, initialState: serializeGameState(fresh(3, {})) },
+      { ...record, moves: [{ ...placement, player: 2 }] },
+    ]) {
+      expect(() => replayRecordedActions(invalid)).toThrow(RecordingError);
+    }
+    for (const first of [placement, move]) {
+      expect(() =>
+        replayRecordedActions({ ...record, moves: [first, leave(2, 2)], totalMoves: 2 })
+      ).toThrow(/invalid action at step 2/);
+    }
+  });
+
   it('takes the rings off without credit and starts the next turn', () => {
     const state = fresh();
     put(state, '2,2', 1, 1, 2);
@@ -255,6 +341,48 @@ describe('one departure', () => {
     const after = play(state, leave(3, 1));
     expect(after.victory).toBeUndefined();
     expect(after.state.gameStatus).toBe('active');
+    // A play-on departure cannot be an old immediate last-player win.
+    expect(asOlderLastPlayerWin(after.state, { reason: 'last_player_standing', winner: 1 })).toBe(
+      after.state
+    );
+    const record = {
+      initialState: serializeGameState(state),
+      boardType: state.board.type,
+      numPlayers: 3,
+      totalMoves: 1,
+      moves: [leave(3, 1)],
+      completed: false,
+    };
+    expect(replayRecordedActions(record).gameStatus).toBe('active');
+    expect(() => replayRecordedActions({ ...record, completed: true, winner: 1 })).toThrow(
+      /recorded result/
+    );
+    // A truncated recording must not turn the first or second round into a win.
+    const moves: unknown[] = [...record.moves];
+    // Leave no capture or line decision between movement and turn end.
+    const placements = [
+      { x: 0, y: 0 },
+      { x: 2, y: 0 },
+      { x: 4, y: 5 },
+    ];
+    for (const [i, from] of placements.entries()) {
+      const turn = [
+        { type: 'place_ring', to: from, placementCount: 1 },
+        { type: 'move_stack', from, to: { x: from.x, y: from.y + 1 } },
+        { type: 'no_line_action' },
+        { type: 'no_territory_action' },
+      ];
+      for (const action of turn) moves.push({ ...action, player: 1, moveNumber: moves.length + 1 });
+      const end = { ...record, moves, totalMoves: moves.length, completed: true, winner: 1 };
+      if (i + 1 < 3) {
+        expect(
+          replayRecordedActions({ ...record, moves, totalMoves: moves.length }).gameStatus
+        ).toBe('active');
+        expect(() => replayRecordedActions(end)).toThrow(/recorded result/);
+      } else {
+        expect(replayRecordedActions(end)).toMatchObject({ gameStatus: 'completed', winner: 1 });
+      }
+    }
   });
 
   it('does not change older games or games for two', () => {

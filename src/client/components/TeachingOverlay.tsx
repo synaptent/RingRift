@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback, useId, type MouseEvent } from 'react';
-import type { BoardType, Move } from '../../shared/types/game';
+import type { BoardType, Move, RulesOptions } from '../../shared/types/game';
+import { mayLeaveRings } from '../../shared/engine/leaveRing';
 import { normalizeLegacyMoveType } from '../../shared/engine/legacy/legacyMoveTypes';
 import { getEffectiveLineLengthThreshold } from '../../shared/engine/rulesConfig';
 import type { RulesUxContext, RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
@@ -11,10 +12,12 @@ import {
 } from '../../shared/teaching/teachingScenarios';
 import { getRulesUxContextForTeachingScenario } from '../../shared/teaching/scenarioTelemetry';
 import {
+  describeStackMovement,
   logRulesUxEvent,
   newTeachingFlowId,
   TEACHING_TOPICS_COPY,
 } from '../utils/rulesUxTelemetry';
+import { usePressGuard } from '../hooks/useRematchPress';
 import { isPlainKey, isSidebarPlaybackBlocked, preventHeldEnter } from '../utils/playbackShortcuts';
 import { Dialog } from './ui/Dialog';
 
@@ -41,10 +44,11 @@ export interface TeachingContent {
   alsoKnownAs?: string;
 }
 
-/** Board + player count, when known, used to render board-specific rule numbers. */
+/** Use the current game's rules for movement choices and board-specific numbers. */
 export interface TeachingRulesContext {
   boardType?: BoardType | undefined;
   numPlayers?: number | undefined;
+  rulesOptions?: RulesOptions | undefined;
 }
 
 const isKnownBoardType = (value: string) =>
@@ -84,6 +88,11 @@ const card = (topic: string) => {
   return { title: heading, description: body };
 };
 
+const jumpLanding = [
+  'Landing on a marker costs your top ring. If a rival’s ring is now on top, they get the stack and your jumps end.',
+  'The ring you lose counts as one out. In a points game, that earns one point for each stack you own at the end of your turn.',
+];
+
 const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   ring_placement: {
     ...card('ring_placement'),
@@ -96,18 +105,21 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   stack_movement: {
     ...card('stack_movement'),
     tips: [
-      'You cannot pass through other stacks or territory. You can pass over markers.',
+      'Stacks block a normal move. A jump lands beyond one stack and takes its top ring.',
+      'Landing on any marker costs the stack its top ring. If that uncovers a rival’s ring, they get the stack.',
+      'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
+      'Territory blocks both moves. You can pass over markers.',
       'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
-      'Landing on any marker costs the stack its top ring. That ring counts as one you took out.',
     ],
   },
   capturing: {
     ...card('capturing'),
     alsoKnownAs: 'capture capturing overtaking cap height',
     tips: [
+      ...jumpLanding,
       'Count the rings of one colour at the top of each stack. You need at least as many as the stack you jump.',
       'The stack can be next to you or further away, and it can be one of your own. Other stacks and territory block the way, but markers do not.',
-      'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings. Landing on a marker costs your top ring.',
+      'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings.',
     ],
   },
   chain_capture: {
@@ -116,7 +128,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'Keep using the stack that just landed. If it can jump more than one stack, you choose which.',
       'You can change direction, and even jump back the way you came.',
-      'Look ahead before the first jump: the last one decides where your stack ends up.',
+      ...jumpLanding,
     ],
   },
   line_bonus: {
@@ -238,27 +250,22 @@ export interface WeirdStateOverlayContext {
   overlaySessionId: string;
 }
 
-export interface TeachingOverlayProps {
+export interface TeachingOverlayProps extends TeachingRulesContext {
   /** An explicit keyboard activation, distinct from automatic and pointer help. */
   focusRequest?: { opener: HTMLButtonElement } | undefined;
+  openingGuard?: ReturnType<typeof usePressGuard>['guard'];
   /** The topic to display */
   topic: TeachingTopic;
   /** Whether the overlay is visible */
   isOpen: boolean;
   /** Callback when overlay is closed */
-  onClose: () => void;
+  onClose: (event?: MouseEvent) => void;
   /** Position hint for the overlay */
   position?: 'center' | 'bottom-right';
   /** Additional CSS classes */
   className?: string;
   /** Optional weird-state context when opened from a weird-state help surface. */
   weirdStateOverlayContext?: WeirdStateOverlayContext | null;
-  /**
-   * Optional board type and player count of the current game. When both are
-   * known, board-specific numbers (such as the required line length) are shown.
-   */
-  boardType?: BoardType | undefined;
-  numPlayers?: number | undefined;
 }
 
 /**
@@ -270,6 +277,9 @@ export function getTeachingContent(
   ctx?: TeachingRulesContext | null
 ): TeachingContent {
   const base = TEACHING_CONTENT[topic];
+  if (topic === 'stack_movement' && ctx && mayLeaveRings(ctx)) {
+    return { ...base, description: describeStackMovement(true) };
+  }
   if (knownLineLength(ctx) === null) return base;
   const genericLine = describeLineLengthRequirement();
   const genericOverlength = describeOverlengthLineOptions();
@@ -285,12 +295,32 @@ export function getTeachingContent(
   };
 }
 
+// A phone can keep the guide in place on rotation and move the whole
+// board above the screen. Only recover a board that was visible beside it.
+function visibleLocalBoard() {
+  const board = document.querySelector<HTMLElement>('[data-local-game] .game-table-board');
+  if (!board || getComputedStyle(board).position !== 'sticky') return null;
+  const { top, bottom } = board.getBoundingClientRect();
+  return top >= 0 && bottom <= window.innerHeight ? board : null;
+}
+
+function restoreLocalBoard(board: HTMLElement | null) {
+  if (!board?.isConnected || getComputedStyle(board).position === 'sticky') return;
+  if (board.getBoundingClientRect().bottom > 0 || isSidebarPlaybackBlocked()) return;
+  // Leave the page alone if the player has scrolled on to scores or tools.
+  const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
+  if (guide && guide.getBoundingClientRect().bottom > 0) {
+    board.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+}
+
 /**
  * Overlay component that displays teaching content for game concepts.
  * Used during analysis, replay, or when players need help understanding a mechanic.
  */
 export function TeachingOverlay({
   focusRequest,
+  openingGuard,
   topic,
   isOpen,
   onClose,
@@ -299,6 +329,7 @@ export function TeachingOverlay({
   weirdStateOverlayContext,
   boardType,
   numPlayers,
+  rulesOptions,
 }: TeachingOverlayProps) {
   const effectiveBoardType = boardType ?? weirdStateOverlayContext?.boardType;
   const effectiveNumPlayers = numPlayers ?? weirdStateOverlayContext?.numPlayers;
@@ -307,8 +338,9 @@ export function TeachingOverlay({
       getTeachingContent(topic, {
         boardType: effectiveBoardType,
         numPlayers: effectiveNumPlayers,
+        rulesOptions,
       }),
-    [topic, effectiveBoardType, effectiveNumPlayers]
+    [topic, effectiveBoardType, effectiveNumPlayers, rulesOptions]
   );
 
   const relatedScenarios: TeachingScenarioMetadata[] = useMemo(() => {
@@ -467,6 +499,12 @@ export function TeachingOverlay({
   }
 
   const card = useRef<HTMLDivElement>(null);
+  const sideBoard = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    sideBoard.current =
+      isOpen && position !== 'center' && !focusRequest ? visibleLocalBoard() : null;
+  }, [focusRequest, isOpen, position]);
+
   useEffect(() => {
     if (!isOpen || position === 'center' || !focusRequest) return;
     if (document.activeElement === focusRequest.opener && !isSidebarPlaybackBlocked()) {
@@ -474,17 +512,22 @@ export function TeachingOverlay({
     }
   }, [focusRequest, isOpen, position]);
 
-  const dismiss = useCallback(() => {
-    // This card is nonmodal. A player can already be back on the board.
-    if (
-      focusRequest &&
-      card.current?.contains(document.activeElement) &&
-      !isSidebarPlaybackBlocked()
-    ) {
-      focusRequest.opener.focus();
-    }
-    onClose();
-  }, [focusRequest, onClose]);
+  const dismiss = useCallback(
+    (event?: MouseEvent) => {
+      // This card is nonmodal. A player can already be back on the board.
+      if (
+        focusRequest &&
+        card.current?.contains(document.activeElement) &&
+        !isSidebarPlaybackBlocked()
+      ) {
+        focusRequest.opener.focus();
+      } else if (event?.detail) {
+        restoreLocalBoard(sideBoard.current);
+      }
+      onClose(event);
+    },
+    [focusRequest, onClose]
+  );
 
   useEffect(() => {
     if (!isOpen || position === 'center') return;
@@ -510,40 +553,32 @@ export function TeachingOverlay({
 
   if (!isOpen || !content) return null;
 
-  const cardClasses = `w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-2xl bg-raised text-ink shadow-2xl ${className}`;
+  const cardClasses = `w-full min-w-0 max-w-md max-h-[85dvh] overflow-y-auto overscroll-contain wrap-anywhere rounded-2xl bg-raised text-ink shadow-2xl ${className}`;
 
   const cardBody = (
-    <div className="p-5 sm:p-6">
-      <div className="flex items-start justify-between gap-4">
+    <>
+      <div className="p-[min(5vw,1.25rem)] sm:p-6">
         <h2 id={titleId} className="text-2xl leading-tight font-bold">
           {content.title}
         </h2>
-        <button
-          ref={closeButtonRef}
-          type="button"
-          onKeyDown={preventHeldEnter}
-          onClick={dismiss}
-          className="-mt-2 -mr-2 grid size-11 shrink-0 place-items-center rounded-full text-soft hover:bg-deep hover:text-ink"
-          aria-label="Close"
-        >
-          <svg
-            className="size-5"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            aria-hidden="true"
-          >
-            <path strokeLinecap="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
+        <p className="mt-2 text-lg leading-snug">{content.description}</p>
+        <ul className="mt-4 list-disc space-y-2 pl-5 text-soft marker:text-line">
+          {content.tips.map((tip) => (
+            <li key={tip}>{tip}</li>
+          ))}
+        </ul>
       </div>
-      <p className="mt-2 text-lg leading-snug">{content.description}</p>
-      <ul className="mt-4 list-disc space-y-2 pl-5 text-soft marker:text-line">
-        {content.tips.map((tip) => (
-          <li key={tip}>{tip}</li>
-        ))}
-      </ul>
-    </div>
+      <button
+        ref={closeButtonRef}
+        type="button"
+        onKeyDown={preventHeldEnter}
+        onClick={dismiss}
+        aria-label="Close"
+        className="sticky bottom-0 min-h-11 w-full border-t border-line bg-raised text-ink hover:bg-deep py-2 font-semibold"
+      >
+        Close
+      </button>
+    </>
   );
 
   if (position === 'center') {
@@ -565,6 +600,7 @@ export function TeachingOverlay({
   return (
     <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-end">
       <div
+        {...openingGuard}
         ref={card}
         className={`pointer-events-auto ${cardClasses}`}
         role="dialog"
@@ -580,6 +616,8 @@ export function TeachingOverlay({
  * Hook to manage teaching overlay state
  */
 export function useTeachingOverlay(owner?: object | string | null) {
+  // On short screens the Close button can appear right under the tap that opened help.
+  const { guard: openingGuard, guardDismiss: guardOpening } = usePressGuard();
   const [lesson, setLesson] = useState<{
     owner: typeof owner;
     focusRequest: TeachingOverlayProps['focusRequest'];
@@ -591,7 +629,7 @@ export function useTeachingOverlay(owner?: object | string | null) {
   const currentTopic = lesson?.topic ?? null;
   const showTopic = (topic: TeachingTopic, event?: MouseEvent<HTMLButtonElement>) => {
     const focusRequest = event?.detail === 0 ? { opener: event.currentTarget } : undefined;
-    setLesson({ owner, topic, focusRequest });
+    guardOpening(() => setLesson({ owner, topic, focusRequest }))(event);
   };
   const hideTopic = () => setLesson(null);
 
@@ -599,6 +637,7 @@ export function useTeachingOverlay(owner?: object | string | null) {
     currentTopic,
     isOpen: currentTopic !== null,
     focusRequest: lesson?.focusRequest,
+    openingGuard,
     showTopic,
     hideTopic,
   };
