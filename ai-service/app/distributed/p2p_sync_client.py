@@ -382,7 +382,6 @@ class P2PSyncClient:
         errors = []
         checksums = {}
 
-        local_dir_resolved = local_dir.resolve()
         for remote_path in files:
             # Determine local path safely inside local_dir
             filename = _safe_local_filename(remote_path)
@@ -392,13 +391,6 @@ class P2PSyncClient:
                 errors.append(msg)
                 continue
             local_path = local_dir / filename
-            try:
-                local_path.resolve().relative_to(local_dir_resolved)
-            except ValueError:
-                msg = f"Remote path escapes local_dir: {remote_path!r}"
-                logger.warning(msg)
-                errors.append(msg)
-                continue
             if keep_existing and local_path.exists():
                 continue
 

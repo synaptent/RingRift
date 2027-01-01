@@ -306,3 +306,45 @@ class TestP2PSyncClientIntegrity:
         assert result.files_synced == 1
         assert result.success is False
         assert len(result.errors) == len(bad_paths)
+
+    @pytest.mark.asyncio
+    async def test_sync_from_peer_keep_existing_skips_linked_database_to_other_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """keep_existing=True must quietly skip a local symlink pointing to another drive/directory."""
+        client = p2p_sync_client.P2PSyncClient()
+        monkeypatch.setattr(client, "check_peer_health", lambda _h, _p: _async_return(True))
+
+        synced_targets: list[tuple[str, Path]] = []
+
+        async def fake_sync_file(
+            _host: str, _port: int, remote_path: str, local_path: Path
+        ) -> p2p_sync_client.SyncResult:
+            synced_targets.append((remote_path, local_path))
+            return p2p_sync_client.SyncResult(success=True, files_synced=1, bytes_transferred=10)
+
+        monkeypatch.setattr(client, "sync_file", fake_sync_file)
+
+        other_drive = tmp_path / "external_drive"
+        other_drive.mkdir()
+        external_db = other_drive / "canonical_hex8_2p.db"
+        conn = sqlite3.connect(external_db)
+        conn.execute("CREATE TABLE games (game_id TEXT)")
+        conn.close()
+
+        dest_dir = tmp_path / "synced"
+        dest_dir.mkdir()
+        (dest_dir / "canonical_hex8_2p.db").symlink_to(external_db)
+
+        result = await client.sync_from_peer(
+            peer_host="192.0.2.10",
+            peer_port=8770,
+            files=["data/games/canonical_hex8_2p.db"],
+            local_dir=dest_dir,
+            keep_existing=True,
+        )
+
+        assert result.success is True
+        assert result.errors == []
+        assert result.files_synced == 0
+        assert synced_targets == []
