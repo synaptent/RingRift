@@ -33,6 +33,7 @@ RESTORE_FOLDER = AI_SERVICE_ROOT / "data" / "restored_from_s3"
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
+from app.utils.file_utils import atomic_write
 
 # Paths to back up
 BACKUP_PATHS = {
@@ -217,8 +218,7 @@ def create_backup_manifest(dry_run: bool = False) -> None:
     manifest_path = AI_SERVICE_ROOT / "data" / "backup_manifest.json"
 
     if not dry_run:
-        manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(manifest_path, "w") as f:
+        with atomic_write(manifest_path, encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)
 
         # Upload manifest
