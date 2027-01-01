@@ -384,11 +384,13 @@ class TestRecoveryEngine:
 
     @pytest.mark.asyncio
     async def test_run_cycle_empty_queue(self) -> None:
-        """Test run cycle with empty queue."""
+        """Test run cycle with empty queue does not attempt recovery."""
         engine = RecoveryEngine()
+        engine._attempt_recovery = AsyncMock(return_value=None)
 
-        # Should not raise
         await engine._run_cycle()
+
+        engine._attempt_recovery.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_attempt_recovery_cooldown(self) -> None:
