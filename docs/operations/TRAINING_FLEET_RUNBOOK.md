@@ -1,12 +1,38 @@
 # Training Fleet Runbook
 
+## Status: no fleet is running
+
+The seven GH200 computers described here are no longer available, and no other
+fleet has replaced them. Nothing below can be run against them. The steps are
+kept for the case that computers are rented again.
+
+- The loop itself, `ai-service/scripts/minimal_alphazero_loop.py`, needs only one
+  machine with a GPU and a starting network. Start it with
+  `scripts/run_proven_experiment.sh`, see
+  [REPRODUCIBILITY.md](../REPRODUCIBILITY.md). How long it takes on an ordinary
+  GPU has not been measured.
+- Training supports only the classic rules, while new games are decided by
+  points. See [Where the rules work](../rules/STANDARD_RULES.md#where-the-rules-work).
+- The published ratings come from the old fleet. [RESULTS.md](../RESULTS.md)
+  gives their dates.
+
+Before using these steps with new computers, replace the old nodes in all of
+these places:
+
+- `NODES` in `ai-service/scripts/deploy_minimal_loops.sh`, which contains the old addresses
+- `SUPPORTED_NODES` in `ai-service/scripts/training_status.py`
+- `ai-service/config/node_roles.yaml` and `docs/data/training_fleet_manifest.json`
+- the private `ai-service/config/distributed_hosts.yaml`
+
+## About this runbook
+
 This runbook covers the checked-in operational path for RingRift training nodes.
 It is intentionally read-only guidance: do not restart or redeploy live nodes
 unless you are doing an explicit operational task.
 
 Use this with:
 
-- `docs/data/training_fleet_manifest.json` for the current role/config map.
+- `docs/data/training_fleet_manifest.json` for the role/config map of April 16, 2026.
 - `ai-service/config/node_roles.yaml` for checked-in workload roles.
 - `ai-service/config/distributed_hosts.yaml` for the private runtime host
   inventory used by role-aware deployment.
@@ -45,8 +71,8 @@ the risk is understood and documented.
 
 ## Minimal-Loop Canary Deployment
 
-`deploy_minimal_loops.sh` is the current supported canary path for selected
-minimal AlphaZero loops. It copies the minimal loop script, watchdog, and
+`deploy_minimal_loops.sh` is the canary path for selected minimal AlphaZero
+loops. It copies the minimal loop script, watchdog, and
 supervisor to selected nodes, stops matching old processes for the same work
 directory, then starts `minimal_loop_supervisor.sh` under `nohup`.
 
@@ -93,12 +119,12 @@ bash scripts/deploy_training_service.sh --only square8_2p --restart
 Systemd units include `Restart=always` and `[Install] WantedBy=multi-user.target`.
 They are boot-persistent when installed and enabled by the deployment flow.
 
-## Current Deployment Path Map
+## Deployment Path Map (April 16, 2026)
 
-Use `docs/data/training_fleet_manifest.json` as the checked-in orientation map.
-As of April 16, 2026:
+This is the last recorded state of the old fleet, as in
+`docs/data/training_fleet_manifest.json`:
 
-| Node              | Config / Role   | Current path        | Notes                                |
+| Node              | Config / Role   | Deployment path     | Notes                                |
 | ----------------- | --------------- | ------------------- | ------------------------------------ |
 | `gh200-8`         | `hex8_2p`       | minimal-loop canary | v4 plateau-break experiment target   |
 | `gh200-9`         | `square8_2p`    | minimal-loop canary | current strongest square8_2p trainer |

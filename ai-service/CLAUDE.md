@@ -2,26 +2,22 @@
 
 AI assistant context for the Python AI training service. Complements `AGENTS.md` with operational knowledge.
 
-**Last Updated**: April 12, 2026
+**Last Updated**: January 1, 2027
 
-## Infrastructure Health Snapshot
+## What Runs Today
 
-| Component                 | Status   | Evidence                                                                    |
-| ------------------------- | -------- | --------------------------------------------------------------------------- |
-| **P2P Control Plane**     | GREEN    | 7/7 GH200 fleet healthy with role-aware deployment and active sync/health   |
-| **Training Loop**         | GREEN    | 4 trainer nodes on `minimal_alphazero_loop.py` under systemd                |
-| **Policy Selfplay**       | GREEN    | 2 selfplay-worker nodes generating policy-bearing Gumbel JSONL              |
-| **Supplemental Pipeline** | PROVING  | Worker shard landing proven on trainers; trainer merge occurs on next cycle |
-| **Evaluator**             | ACTIVE   | 1 dedicated evaluator node in the fleet                                     |
-| **Code Quality**          | VERIFIED | 33k+ Python tests, cycle-free import audit, role-based autonomy runtime     |
+| Component             | Status      | Meaning                                                                      |
+| --------------------- | ----------- | ---------------------------------------------------------------------------- |
+| **AI service**        | In use      | `app/main.py` chooses the computer players' moves for the website            |
+| **Training fleet**    | Not running | The seven GH200 computers are no longer available, and nothing replaced them |
+| **P2P and daemons**   | Not in use  | The code is kept for a future fleet                                          |
+| **Training networks** | Possible    | `scripts/minimal_alphazero_loop.py` on one machine, classic rules only       |
 
-**Key Metrics:**
-
-- 7 GH200 nodes in active role-based deployment
-- 4 trainers, 2 selfplay workers, 1 evaluator
-- fixed learning rate `5e-5` is the current proven baseline on the supported path
-- `hex8_2p` reached `1979.8` Elo on the current minimal-loop line
-- 33k+ Python tests in the core suite
+- Don't plan work that needs the old fleet. Its instructions are kept in `../docs/operations/TRAINING_FLEET_RUNBOOK.md`.
+- New games are decided by points, which training does not support yet. See `../docs/rules/STANDARD_RULES.md`.
+- The fixed learning rate `5e-5` is the proven baseline of the training loop.
+- Published ratings and their dates are in `../docs/RESULTS.md`.
+- The core suite has 33k+ Python tests.
 
 ## Where To Start Reading
 
@@ -56,9 +52,7 @@ RingRift is a multiplayer territory control game. The Python `ai-service` mirror
 ## Quick Start
 
 ```bash
-# Deploy the role-based fleet runtime
 cd ai-service
-bash scripts/deploy_training_service.sh
 
 # Standalone trainer loop
 PYTHONPATH=. python scripts/minimal_alphazero_loop.py \
@@ -68,11 +62,18 @@ PYTHONPATH=. python scripts/minimal_alphazero_loop.py \
 # Standalone policy selfplay worker
 PYTHONPATH=. python scripts/policy_selfplay_worker.py --help
 
-# Fleet status
-PYTHONPATH=. python scripts/autonomy_fleet_check.py
-
 # TS ↔ Python parity
 PYTHONPATH=. python scripts/check_ts_python_replay_parity.py --db data/games/canonical_hex8_2p.db
+```
+
+With a fleet only, and there is none now:
+
+```bash
+# Deploy the role-based fleet runtime
+bash scripts/deploy_training_service.sh
+
+# Fleet status
+PYTHONPATH=. python scripts/autonomy_fleet_check.py
 ```
 
 ## Verifying NN Strength Improvement
@@ -142,11 +143,12 @@ curl "http://localhost:8770/progress?config=hex8_2p" | jq '.'
 
 ## Cluster Infrastructure
 
-Active runtime fleet:
+No fleet is running now. This was the last one, as of April 16, 2026. Its seven GH200 computers, the trainers and
+selfplay workers, are no longer available:
 
 | Role            | Nodes | Workload                                                    |
 | --------------- | ----- | ----------------------------------------------------------- |
-| Trainer         | 4     | `minimal_alphazero_loop.py` with `--supplemental-data-dir`  |
+| Trainer         | 5     | `minimal_alphazero_loop.py` with `--supplemental-data-dir`  |
 | Selfplay worker | 2     | `policy_selfplay_worker.py` generating Gumbel policy shards |
 | Evaluator       | 1     | evaluation / gauntlet services                              |
 
@@ -307,7 +309,7 @@ emit_event(DataEventType.TRAINING_COMPLETED, {"config_key": "hex8_2p", "model_pa
 
 ### Checking Game Progress (Cluster-Wide)
 
-**ALWAYS use cluster-wide counts** - the coordinator has minimal local data.
+**With a running cluster, ALWAYS use cluster-wide counts** - the coordinator has minimal local data.
 
 ```bash
 # Correct - cluster-wide view (Local + Cluster + OWC + S3)
@@ -408,7 +410,7 @@ everything else needs the cluster token (`Authorization: Bearer <token>`, see
 
 ## 48-Hour Autonomous Operation
 
-The cluster can run unattended for 48+ hours with these daemons:
+No cluster is running now. One can run unattended for 48+ hours with these daemons:
 
 | Daemon              | Purpose                                  |
 | ------------------- | ---------------------------------------- |
