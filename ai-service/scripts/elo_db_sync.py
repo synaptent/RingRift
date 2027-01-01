@@ -68,6 +68,7 @@ sys.path.insert(0, str(ROOT))
 from app.config.cluster_auth import load_cluster_auth_token
 from app.config.cluster_listener import ClusterTokenHandler, serve_private_http
 from app.distributed.aria2_transport import data_server_headers
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 from app.training.elo_aliases import resolve_participant_alias
 from app.training.elo_match_layout import iso_timestamp, normalize_match, table_columns
@@ -307,8 +308,7 @@ def get_last_sync_timestamp() -> float:
 def save_sync_timestamp(ts: float):
     """Save timestamp of last sync."""
     state = {'last_sync_timestamp': ts, 'synced_at': datetime.now().isoformat()}
-    SYNC_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(SYNC_STATE_FILE, 'w') as f:
+    with atomic_write(SYNC_STATE_FILE, mode="w", encoding="utf-8") as f:
         json.dump(state, f)
 
 
