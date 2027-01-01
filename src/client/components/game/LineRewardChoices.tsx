@@ -21,10 +21,10 @@ function Swatch({ className }: { className: string }) {
 
 const count = (n: number | undefined) => (n ? `${n} ${n === 1 ? 'space' : 'spaces'}` : null);
 
-// Keep both free ranges in view at large text sizes without shrinking
-// the label, swatch or 44px touch target.
+// Narrow columns keep the count, price, range and colour together. Leave
+// the full instruction in the accessible name when the count is known.
 const lineButtonClass =
-  'justify-start! text-left @max-[10rem]:gap-1! @max-[10rem]:px-1! @max-[10rem]:py-1! @max-[10rem]:leading-snug!';
+  'justify-start! text-left @max-[10rem]:gap-1! @max-[10rem]:px-1! @max-[10rem]:py-1! @max-[10rem]:leading-tight!';
 
 // Show the price once when a long list would hide the later choices.
 // Keep the full cost and coordinates on every button for screen readers.
@@ -98,6 +98,7 @@ export function LineRewardChoices({
   return (
     <div
       ref={choices}
+      data-line-reward=""
       tabIndex={-1}
       aria-description="Choose a button. One marker can belong to several options."
       key={boardType + '-' + revision + '-' + waived}
@@ -112,7 +113,10 @@ export function LineRewardChoices({
           onClick={choose(whole?.optionId ?? 'option_1_collapse_all_and_eliminate')}
         >
           <Swatch className="line-segment-collapse-all" />
-          {'Take all ' + (wholeCount ?? 'of it') + ' for ' + (waived ? 'free' : 'a ring')}
+          <span>
+            <span className={wholeCount ? '@max-[10rem]:sr-only' : undefined}>Take all </span>
+            {(wholeCount ?? 'of it') + ' for ' + (waived ? 'free' : 'a ring')}
+          </span>
         </Button>
       )}
       {freeRangeGrid(parts, boardType, choose) ??
@@ -124,10 +128,15 @@ export function LineRewardChoices({
             onClick={choose(part.optionId)}
           >
             <Swatch className={PART_CLASS[Math.min(index, 2)]} />
-            {`Take ${count(part.positions?.length) ?? 'part of it'} for free`}
-            {part.positions?.length
-              ? ' (' + lineRange(part.positions, boardType) + ')'
-              : parts.length > 1 && ` (part ${index + 1})`}
+            <span>
+              <span className={part.positions?.length ? '@max-[10rem]:sr-only' : undefined}>
+                Take{' '}
+              </span>
+              {`${count(part.positions?.length) ?? 'part of it'} for free`}
+              {part.positions?.length
+                ? ' (' + lineRange(part.positions, boardType) + ')'
+                : parts.length > 1 && ` (part ${index + 1})`}
+            </span>
           </Button>
         ))}
       {!segments.length && (

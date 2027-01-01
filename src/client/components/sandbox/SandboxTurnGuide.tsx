@@ -162,7 +162,8 @@ function useLocalGuide(
   const choosing =
     !!engine &&
     human &&
-    !playing &&
+    // Line choices already accept input while the landing finishes.
+    (!playing || phase === 'line_processing') &&
     !helpOpen &&
     (jump ||
       scoring ||
@@ -171,6 +172,7 @@ function useLocalGuide(
   useLayoutEffect(() => {
     if (!choosing) return;
     const layout = window.matchMedia(SIDE_BY_SIDE);
+    let resize: ResizeObserver | undefined;
     const restore = () => {
       if (
         layout.matches ||
@@ -181,14 +183,45 @@ function useLocalGuide(
       // Leave the reader at a focused control or further down at the scores.
       if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
       const table = guide.closest<HTMLElement>('.game-table');
-      // A choice made in the guide itself (such as a line reward) should stay in view.
+      const focus = document.activeElement;
+      const readingBoard = focus === document.body || focus?.closest('.game-table-board');
       if (
         scoring &&
         !table?.querySelector('.decision-pulse-territory, .decision-pulse-elimination')
-      )
+      ) {
+        // A shared marker can have several answers in the guide. Keep the
+        // price and free ranges together when they fit on the upright screen.
+        const menu = guide.querySelector<HTMLElement>('[data-line-reward]');
+        if (
+          !menu ||
+          (!readingBoard && focus !== menu) ||
+          document.querySelector('[aria-modal="true"], dialog[open]')
+        )
+          return;
+        const { top, bottom, height } = menu.getBoundingClientRect();
+        const room = window.innerHeight;
+        if (top >= room || bottom <= 0) return;
+        if (height > room) {
+          // The labels can still span an extra row after both frames.
+          // Recheck the same offer once it fits, unless the reader moved.
+          if (typeof ResizeObserver === 'undefined') return;
+          const start = window.scrollY;
+          resize = new ResizeObserver((_, observer) => {
+            if (!menu.isConnected || window.scrollY !== start) {
+              observer.disconnect();
+            } else if (menu.getBoundingClientRect().height <= window.innerHeight) {
+              observer.disconnect();
+              restore();
+            }
+          });
+          resize.observe(menu);
+        } else if (top < 0 || bottom > room) {
+          // Leave a little room on either side for late layout shifts.
+          window.scrollBy({ top: (top + bottom - room) / 2, behavior: 'instant' });
+        }
         return;
-      const focus = document.activeElement;
-      if (focus === document.body || focus?.closest('.game-table-board')) {
+      }
+      if (readingBoard) {
         revealLocalBoard({ current: table });
       } else if (
         guide.contains(focus) &&
@@ -204,6 +237,7 @@ function useLocalGuide(
     // portrait layout and browser scroll anchoring finish before aligning.
     let frame: number | undefined;
     const rotate = () => {
+      resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (layout.matches) return;
       frame = requestAnimationFrame(() => {
@@ -213,6 +247,7 @@ function useLocalGuide(
     layout.addEventListener('change', rotate);
     return () => {
       layout.removeEventListener('change', rotate);
+      resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
   }, [choosing, scoring]);
