@@ -10,7 +10,7 @@
 - **Three and four players**, since the decisions of 29 December 2026, have [a land target of their
   own](#three-and-four-players), and [a lost single ring](#a-lost-single-ring) is not a real move. On every board except `hexagonal`
   they also have [the claim rule](#three-and-four-players). Their points targets and the 18 rings on `hex8` go with these rules.
-- **Two players** play as before, except on [joined sides](#joined-sides-to-51), where a stack may leave a ring behind and a
+- **Two players** play as before, except on [joined sides](#joined-sides-to-54), where a stack may leave a ring behind and a
   lost single ring is not a real move. Elsewhere both are options in a local copy.
 - **A tested option, for the practice board only:** [a 10x10 board](#a-tested-option-the-10x10-board).
 - **"Classic"** is the whole set of earlier rules, with 18 rings on the small boards and without points.
@@ -18,7 +18,7 @@
 | Board, players                      | Rings | Points that win | State                            |
 | ----------------------------------- | ----: | --------------: | -------------------------------- |
 | `square8`, 2                        |    24 |              48 | **default**, decided             |
-| `square8`, 2, joined sides          |    24 |              51 | option, decided                  |
+| `square8`, 2, joined sides          |    24 |              54 | option, decided                  |
 | `square8`, 2, joined sides, corners |    24 |              60 | option, target being tested      |
 | `square8`, 3 / 4                    |    24 |         30 / 27 | decided                          |
 | `square19`, 2                       |    72 |             120 | decided                          |
@@ -158,25 +158,25 @@ The two default games were counted again on 28 December 2026 from games in which
 from an empty board. `hex8` to 60 stays within the aim when any one kind of player is left out. `square8` to 48 misses it
 only without the learning bots, with 29% points. On joined edges the same count gave 48 / 33 / 20 at 36 with joined sides,
 just within the aim, and 32 / 45 / 24 at 60 with corners, outside it. So the target with corners may still move.
-Since then the rules for joined sides have changed, and they go to 51.
+Since then the rules for joined sides have changed, and they go to 54.
 
 Single kinds of player can be far from the average. In particular, strong tree search ends more `hex8` games by territory, and learning bots end more by points.
 With three or four players the seat after a much weaker player wins most games, at any target.
 
-### Joined sides to 51
+### Joined sides to 54
 
-On 30 December 2026 the project owner decided that settings which test best, also with the learning bot, become the default.
-On joined sides these are 24 rings, **51 points**, [leaving a ring behind](#an-option-leaving-a-ring-behind) at moves and jumps with
+The project owner chose 54 points on 31 December 2026, for the more even mix of endings and because they like the number.
+On joined sides a new game has 24 rings, **54 points**, [leaving a ring behind](#an-option-leaving-a-ring-behind) at moves and jumps with
 any number of rings a turn, and the rule for [a lost single ring](#a-lost-single-ring). Endings are territory / points / other in percent:
 
-| Rules                                | Average over kinds of player | Learning bot             | Long games of strong players |
-| ------------------------------------ | ---------------------------- | ------------------------ | ---------------------------- |
-| **Leaving a ring, to 51 (new game)** | 37 / 51 / 13                 | 41 / 50 / 9, 35 / 60 / 5 | 32 / 61 / 8 (200 games)      |
-| Leaving a ring, to 54                | 44 / 39 / 17                 | 51 / 33 / 16             | 45 / 44 / 11                 |
-| Only markers, to 40 (before)         | 40 / 40 / 21                 | 47 / 34 / 19             |                              |
+| Rules                                | Average over kinds of player | Strong players |
+| ------------------------------------ | ---------------------------- | -------------- |
+| **Leaving a ring, to 54 (new game)** | 43 / 40 / 17                 | 40 / 48 / 12   |
+| Leaving a ring, to 51                | 38 / 49 / 14                 | 34 / 59 / 7    |
+| Only markers, to 40 (before)         | 40 / 40 / 21                 |                |
 
-The aim is 30 to 60% by territory, 30 to 60% by points and few other endings. **51 is acceptable and provisional:** the long games end
-1% too often by points. 54 is acceptable too, with more other endings on average. Players that only search end more games by points, 27 / 68 / 5.
+The aim is 30 to 60% by territory, 30 to 60% by points and few other endings. Both targets meet it. 51 has fewer other endings, and 54 is
+more even between territory and points. The games to 40 are from an earlier study with another mix of players.
 A game started before keeps its rules and its target.
 
 ### Joined sides to 40, the rules before
@@ -207,7 +207,7 @@ A claim in a recovery turn is not limited: it is paid with a buried ring, by a p
 ## A lost single ring
 
 The project owner decided this on 29 December 2026 (RR-CANON-R174), for every board. Every new game with three or four
-players has it (`rulesOptions.realMoves: 'played'`), and since 30 December every new game on [joined sides](#joined-sides-to-51). It is
+players has it (`rulesOptions.realMoves: 'played'`), and since 30 December every new game on [joined sides](#joined-sides-to-54). It is
 meant for all games of two players, but elsewhere it is still an option in a local copy. "Classic" keeps the earlier rules.
 
 You may place one ring on an empty space and move it onto a marker. The ring is lost, and it still scores. **But that turn is not a real move**,
@@ -313,7 +313,7 @@ board only the simple computer in the browser plays it, and games are not saved.
 
 ## An option: leaving a ring behind
 
-`rulesOptions.leaveRing: 'either'`. New games on [joined sides](#joined-sides-to-51) have it, with **51 points** to win. For `square8`
+`rulesOptions.leaveRing: 'either'`. New games on [joined sides](#joined-sides-to-54) have it, with **54 points** to win. For `square8`
 with two players and normal edges it is not in the game yet and switched off, with **72 points** to win. Both have 24 rings each.
 `rulesForNewGame` writes it for no other board.
 

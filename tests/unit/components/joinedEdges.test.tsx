@@ -367,14 +367,16 @@ describe('drawing a move over an edge', () => {
 
 describe('the local computer players', () => {
   it.each([
-    ['corners', 1],
-    ['corners', 2],
-    ['corners', 3],
-    ['sides', 1],
-    ['sides', 2],
+    ['corners', 1, undefined],
+    ['corners', 2, undefined],
+    ['corners', 3, undefined],
+    ['sides', 1, undefined],
+    ['sides', 2, undefined],
+    ['sides', 1, 'best_of_2'],
+    ['sides', 2, 'best_of_2'],
   ] as const)(
-    'finish a game on joined edges with %s (seed %i)',
-    async (edges, seed) => {
+    'finish a game on joined edges with %s (seed %i, %s)',
+    async (edges, seed, practice) => {
       resetSandboxAIStallCounters();
       const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
       const warnings = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -382,7 +384,7 @@ describe('the local computer players', () => {
       const rng = () => ((z = (z * 48271) % 2147483647), z / 2147483647);
       try {
         const engine = newGame('ai', seed, edges);
-        engine.configureOpponents(true);
+        engine.configureOpponents(true, practice);
         for (let i = 0; i < 1500 && engine.getGameState().gameStatus === 'active'; i++) {
           await engine.maybeRunAITurn(rng);
         }

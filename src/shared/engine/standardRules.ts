@@ -55,7 +55,7 @@ export const claimsNeedOneOwner = (boardType: BoardType, numPlayers: number): bo
 
 const JOINED_TARGET = { sides: 40, corners: 60 } as const;
 /** Leaving rings makes more stacks, so points come faster. */
-const LEAVE_RING_TARGET = { normal: 72, sides: 51 } as const;
+const LEAVE_RING_TARGET = { normal: 72, sides: 54 } as const;
 
 /** Joined edges exist for two players on the small square board. */
 export const canJoinEdges = (boardType: BoardType, numPlayers: number): boolean =>

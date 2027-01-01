@@ -270,7 +270,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
     | Board                                                                    | Rings | Points | Claims (RR-CANON-R143) | State         |
     | ------------------------------------------------------------------------ | ----: | -----: | ---------------------- | ------------- |
     | `square8`                                                                |    24 |     48 | keep a stack           | default       |
-    | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     51 | keep a stack           | decided       |
+    | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     54 | keep a stack           | decided       |
     | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | claim decided |
     | `square19`                                                               |    72 |    120 | keep a stack           | decided       |
     | `hex8`                                                                   |    24 |     60 | keep a stack           | default       |
