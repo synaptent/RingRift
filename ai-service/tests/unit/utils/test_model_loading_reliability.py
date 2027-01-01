@@ -303,7 +303,7 @@ class TestUnifiedLoaderChecksumVerification:
 
     def test_loader_verifies_checksum_when_sidecar_exists(self, tmp_path: Path) -> None:
         """Loader should verify checksum when sidecar file exists."""
-        from app.ai.unified_loader import UnifiedModelLoader, reset_loading_stats
+        from app.ai.unified_loader import UnifiedModelLoader, get_loading_stats, reset_loading_stats
         from app.utils.torch_utils import write_checksum_file
 
         reset_loading_stats()
@@ -314,13 +314,15 @@ class TestUnifiedLoaderChecksumVerification:
         torch.save(checkpoint, model_file)
         write_checksum_file(model_file)
 
-        # Loader should verify and load successfully
+        # Loader should verify and load without checksum failure
         loader = UnifiedModelLoader(device="cpu")
-        with patch.object(loader, '_create_fresh_model') as mock_fresh:
-            # Allow fresh fallback
+        with patch.object(loader, '_create_fresh_model'):
             result = loader.load(model_file, allow_fresh=True)
-            # If loading succeeded, fresh model wasn't needed
-            # (architecture may not be detected, but that's a different issue)
+
+        assert result is not None
+        stats = get_loading_stats()
+        assert stats["corruption"] == 0
+        assert stats["checksum_fail"] == 0
 
     def test_loader_skips_verification_without_sidecar(self, tmp_path: Path) -> None:
         """Loader should skip verification when no sidecar exists."""
