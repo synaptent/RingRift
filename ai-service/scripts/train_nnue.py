@@ -72,6 +72,7 @@ from app.ai.nnue import (
     without_spectral_norm,
 )
 from app.models import BoardType
+from app.utils.file_utils import atomic_write
 from app.training.distributed import (
     cleanup_distributed,
     get_device_for_rank,
@@ -5011,7 +5012,8 @@ def train_nnue(
                 if value_whitener is not None:
                     checkpoint["value_whitening_stats"] = value_whitener.get_stats()
 
-                torch.save(checkpoint, save_path)
+                with atomic_write(save_path, mode="wb") as f:
+                    torch.save(checkpoint, f)
                 logger.info(f"Saved best model to {save_path}")
 
                 # Also save EMA model separately for direct deployment
@@ -5028,7 +5030,8 @@ def train_nnue(
                         **nnue_checkpoint_metadata(board_type, num_players),
                         "is_ema": True,
                     }
-                    torch.save(ema_checkpoint, ema_path)
+                    with atomic_write(ema_path, mode="wb") as f:
+                        torch.save(ema_checkpoint, f)
                     logger.info(f"Saved EMA model to {ema_path}")
         else:
             epochs_without_improvement += 1
@@ -5075,7 +5078,8 @@ def train_nnue(
                 "quantized": True,
                 "qat_trained": True,
             }
-            torch.save(checkpoint, qat_model_path)
+            with atomic_write(qat_model_path, mode="wb") as f:
+                torch.save(checkpoint, f)
             logger.info(f"Saved QAT-trained quantized model to {qat_model_path}")
         except Exception as e:
             logger.warning(f"Failed to save QAT model: {e}")
@@ -5167,14 +5171,15 @@ def train_nnue(
 
         # Save pruned model
         pruned_path = companion_path(save_path, "_pruned")
-        torch.save({
-            "state_dict": pruned_model.state_dict(),
-            "feature_dim": get_feature_dim(board_type),
-            "hidden_dim": hidden_dim,
-            "num_hidden_layers": num_hidden_layers,
-            "prune_stats": prune_stats,
-            **nnue_checkpoint_metadata(board_type, num_players),
-        }, pruned_path)
+        with atomic_write(pruned_path, mode="wb") as f:
+            torch.save({
+                "state_dict": pruned_model.state_dict(),
+                "feature_dim": get_feature_dim(board_type),
+                "hidden_dim": hidden_dim,
+                "num_hidden_layers": num_hidden_layers,
+                "prune_stats": prune_stats,
+                **nnue_checkpoint_metadata(board_type, num_players),
+            }, f)
         logger.info(f"Pruned model saved to {pruned_path}")
         report["pruned_model_path"] = pruned_path
         report["prune_stats"] = prune_stats
@@ -5543,7 +5548,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Save report
     report_path = os.path.join(run_dir, "nnue_training_report.json")
-    with open(report_path, "w") as f:
+    with atomic_write(report_path, mode="w", encoding="utf-8") as f:
         # Convert numpy types for JSON serialization
         def convert(obj):
             if isinstance(obj, np.ndarray):
