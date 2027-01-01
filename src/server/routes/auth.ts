@@ -13,7 +13,7 @@ import type { AuthenticatedRequest } from '../middleware/auth';
 import { createError, asyncHandler } from '../middleware/errorHandler';
 import { readCookie } from '../utils/cookies';
 import { authRegisterRateLimiter, authPasswordResetRateLimiter } from '../middleware/rateLimiter';
-import { logger, httpLogger, redactEmail } from '../utils/logger';
+import { httpLogger, redactEmail } from '../utils/logger';
 import { p2002Target } from '../utils/prismaErrors';
 import { usernameIgnoringCase } from '../utils/usernames';
 import {
@@ -22,11 +22,8 @@ import {
   auditLoginFailed,
   auditLogout,
   auditTokenRefresh,
-  auditLockout,
   auditRegister,
 } from '../utils/auditLogger';
-import type { PrismaClient } from '@prisma/client';
-import { sendVerificationEmail, sendPasswordResetEmail } from '../utils/email';
 import {
   RegisterSchema,
   LoginSchema,
@@ -37,380 +34,32 @@ import {
   normalizeEmail,
 } from '../../shared/validation/schemas';
 import { validateBody } from '../middleware/validateRequest';
-import { getCacheService, CacheKeys } from '../cache/redis';
 import { config, parseDurationToSeconds } from '../config';
+import {
+  isEmailLockedOut,
+  recordFailedLoginAttempt,
+  resetLoginFailures,
+} from '../services/loginLockout';
+import {
+  VERIFICATION_TOKEN_EXPIRY_MS,
+  deliverPasswordResetEmail,
+  deliverVerificationEmail,
+} from './auth/accountEmails';
+import {
+  REFRESH_TOKEN_EXPIRY_MS,
+  REMEMBER_ME_EXPIRY_MS,
+  formatTimestampIso,
+  generateFamilyId,
+  getClearRefreshTokenCookieOptions,
+  getRefreshTokenCookieOptions,
+  hashRefreshToken,
+  parseTimestampMs,
+} from './auth/refreshTokens';
+
+// Used by the route tests.
+export { __testResetLoginLockoutState, __testGetLoginStateSizes } from '../services/loginLockout';
 
 const router = Router();
-
-/**
- * Refresh token expiry in milliseconds (7 days).
- * This is used consistently across all token creation points.
- */
-const REFRESH_TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * Extended refresh token expiry in milliseconds (30 days).
- * Used when the user selects "Remember me" during login.
- */
-const REMEMBER_ME_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
-
-/**
- * Confirmation link expiry in milliseconds (7 days). As long as an unverified
- * account is kept by default, so that the link works until the account goes.
- */
-const VERIFICATION_TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
-
-/** Password reset link expiry in milliseconds (1 hour). */
-const PASSWORD_RESET_TOKEN_EXPIRY_MS = 60 * 60 * 1000;
-
-/**
- * Send the confirmation email and record that it was sent. Only recorded
- * accounts are removed for staying unverified. Never rejects.
- */
-async function deliverVerificationEmail(
-  req: Request,
-  prisma: PrismaClient,
-  user: { id: string; email: string },
-  token: string
-): Promise<void> {
-  try {
-    if (!(await sendVerificationEmail(user.email, token))) {
-      throw new Error('Email was not sent');
-    }
-    await prisma.user.updateMany({
-      where: { id: user.id, verificationToken: token },
-      data: { verificationEmailSentAt: new Date() },
-    });
-  } catch (error) {
-    httpLogger.error(req, 'Failed to send verification email', {
-      userId: user.id,
-      email: redactEmail(user.email),
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-/**
- * Email a password reset link. Its token is stored only once the email was
- * accepted, so an unsent link never replaces one the owner already has. It is
- * stored only if the account still has the address it was sent to. Never rejects.
- */
-async function deliverPasswordResetEmail(
-  req: Request,
-  prisma: PrismaClient,
-  user: { id: string; email: string }
-): Promise<void> {
-  try {
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    if (!(await sendPasswordResetEmail(user.email, resetToken))) {
-      throw new Error('Email was not sent');
-    }
-    await prisma.user.updateMany({
-      where: { id: user.id, email: user.email },
-      data: {
-        passwordResetToken: resetToken,
-        passwordResetExpires: new Date(Date.now() + PASSWORD_RESET_TOKEN_EXPIRY_MS),
-      },
-    });
-  } catch (error) {
-    httpLogger.error(req, 'Failed to send password reset email', {
-      userId: user.id,
-      email: redactEmail(user.email),
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-/**
- * Cookie options for secure refresh token handling.
- * In production: httpOnly, secure (HTTPS only), sameSite=strict
- * In development: httpOnly, sameSite=lax (allows localhost testing)
- *
- * @param expiryMs - Custom expiry in milliseconds (defaults to REFRESH_TOKEN_EXPIRY_MS)
- */
-const getRefreshTokenCookieOptions = (
-  expiryMs: number = REFRESH_TOKEN_EXPIRY_MS
-): {
-  httpOnly: boolean;
-  secure: boolean;
-  sameSite: 'strict' | 'lax' | 'none';
-  maxAge: number;
-  path: string;
-} => ({
-  httpOnly: true,
-  secure: config.isProduction,
-  sameSite: config.isProduction ? 'strict' : 'lax',
-  maxAge: expiryMs,
-  path: '/api/auth', // Only send cookie to auth endpoints
-});
-
-const getClearRefreshTokenCookieOptions = (): {
-  httpOnly: boolean;
-  secure: boolean;
-  sameSite: 'strict' | 'lax' | 'none';
-  path: string;
-} => ({
-  httpOnly: true,
-  secure: config.isProduction,
-  sameSite: config.isProduction ? 'strict' : 'lax',
-  path: '/api/auth',
-});
-
-const parseTimestampMs = (value: unknown): number => {
-  if (value instanceof Date) {
-    return value.getTime();
-  }
-  if (typeof value === 'number') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    return Date.parse(value);
-  }
-  return Number.NaN;
-};
-
-const formatTimestampIso = (value: unknown): string => {
-  const ms = parseTimestampMs(value);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : String(value);
-};
-
-const MAX_IN_MEMORY_LOGIN_RECORDS = 10_000;
-
-/**
- * Generate a new token family ID for tracking refresh token chains.
- * Each login creates a new family; rotated tokens inherit the family.
- */
-const generateFamilyId = (): string => crypto.randomUUID();
-
-type FailedLoginRecord = {
-  count: number;
-  firstFailureAt: number;
-};
-
-const inMemoryFailedLogins = new Map<string, FailedLoginRecord>();
-const inMemoryLockouts = new Map<string, number>();
-let lastLoginStatePruneAt = 0;
-
-/**
- * Drop expired in-memory login state: failure records whose window has ended
- * and lockouts whose expiry has passed. Runs at most once per window so the
- * cost is amortised; map size stays bounded by recent activity.
- */
-const pruneExpiredLoginState = (now: number, windowMs: number, force = false): void => {
-  if (!force && now - lastLoginStatePruneAt < windowMs) {
-    return;
-  }
-  lastLoginStatePruneAt = now;
-  for (const [email, record] of inMemoryFailedLogins) {
-    if (now - record.firstFailureAt > windowMs) {
-      inMemoryFailedLogins.delete(email);
-    }
-  }
-  for (const [email, lockoutUntil] of inMemoryLockouts) {
-    if (lockoutUntil <= now) {
-      inMemoryLockouts.delete(email);
-    }
-  }
-};
-
-const enforceMapCapacity = <K, V>(map: Map<K, V>, maxSize: number): void => {
-  while (map.size >= maxSize) {
-    const oldestKey = map.keys().next().value;
-    if (oldestKey === undefined) {
-      break;
-    }
-    map.delete(oldestKey);
-  }
-};
-
-/**
- * Hash raw refresh tokens before persisting them, so that a database leak
- * does not expose long-lived bearer tokens directly. The JWT itself is still
- * returned to the client; only the hash is stored server-side.
- */
-const hashRefreshToken = (token: string): string =>
-  crypto.createHash('sha256').update(token).digest('hex');
-
-const normalizeEmailForLockout = normalizeEmail;
-
-const isLoginLockoutEnabled = (): boolean => config.auth.loginLockoutEnabled;
-
-/**
- * Check whether a given email is currently locked out from logging in.
- * Uses Redis when available, otherwise falls back to in-memory state.
- */
-const isEmailLockedOut = async (email: string, ip?: string): Promise<boolean> => {
-  if (!isLoginLockoutEnabled()) {
-    return false;
-  }
-
-  const normalizedEmail = normalizeEmailForLockout(email);
-  const now = Date.now();
-  const cache = getCacheService();
-
-  if (cache) {
-    const lockoutKey = CacheKeys.authLoginLockout(normalizedEmail);
-    const locked = await cache.exists(lockoutKey);
-    if (locked) {
-      logger.warn('Login attempt while email is locked out', {
-        event: 'auth_lockout_attempt',
-        email: redactEmail(normalizedEmail),
-        ip,
-      });
-      return true;
-    }
-    return false;
-  }
-
-  const lockoutUntil = inMemoryLockouts.get(normalizedEmail);
-  if (lockoutUntil && lockoutUntil > now) {
-    logger.warn('Login attempt while email is locked out (in-memory)', {
-      event: 'auth_lockout_attempt',
-      email: redactEmail(normalizedEmail),
-      ip,
-    });
-    return true;
-  }
-
-  if (lockoutUntil && lockoutUntil <= now) {
-    inMemoryLockouts.delete(normalizedEmail);
-  }
-
-  return false;
-};
-
-/**
- * Record a failed login attempt for an email, potentially triggering
- * a temporary lockout when the configured threshold is exceeded
- * within the sliding window.
- */
-const recordFailedLoginAttempt = async (email: string, ip?: string): Promise<void> => {
-  if (!isLoginLockoutEnabled()) {
-    return;
-  }
-
-  const normalizedEmail = normalizeEmailForLockout(email);
-  const now = Date.now();
-  const { maxFailedLoginAttempts, failedLoginWindowSeconds, lockoutDurationSeconds } = config.auth;
-  const windowMs = failedLoginWindowSeconds * 1000;
-
-  const cache = getCacheService();
-
-  if (cache) {
-    const failuresKey = CacheKeys.authLoginFailures(normalizedEmail);
-    const lockoutKey = CacheKeys.authLoginLockout(normalizedEmail);
-
-    const existing = (await cache.get<FailedLoginRecord>(failuresKey)) || {
-      count: 0,
-      firstFailureAt: now,
-    };
-
-    let record = existing;
-    if (now - existing.firstFailureAt > windowMs) {
-      record = { count: 0, firstFailureAt: now };
-    }
-
-    record = { ...record, count: record.count + 1 };
-
-    if (record.count >= maxFailedLoginAttempts) {
-      await cache.set(
-        lockoutKey,
-        {
-          lockedAt: now,
-          attempts: record.count,
-        },
-        lockoutDurationSeconds
-      );
-      await cache.del(failuresKey);
-
-      logger.warn('Auth login lockout triggered', {
-        event: 'auth_lockout',
-        email: redactEmail(normalizedEmail),
-        ip,
-        attempts: record.count,
-        lockoutDurationSeconds,
-      });
-
-      // Audit log the lockout
-      auditLockout(normalizedEmail, ip ? { ip, headers: {} } : undefined, {
-        attempts: record.count,
-        lockoutDuration: lockoutDurationSeconds,
-      });
-    } else {
-      await cache.set(failuresKey, record, failedLoginWindowSeconds);
-    }
-
-    return;
-  }
-
-  // In-memory fallback when Redis is not available.
-  pruneExpiredLoginState(now, windowMs);
-  const existingRecord = inMemoryFailedLogins.get(normalizedEmail);
-  let record: FailedLoginRecord;
-
-  if (!existingRecord || now - existingRecord.firstFailureAt > windowMs) {
-    record = { count: 1, firstFailureAt: now };
-  } else {
-    record = { ...existingRecord, count: existingRecord.count + 1 };
-  }
-
-  if (record.count >= maxFailedLoginAttempts) {
-    if (
-      !inMemoryLockouts.has(normalizedEmail) &&
-      inMemoryLockouts.size >= MAX_IN_MEMORY_LOGIN_RECORDS
-    ) {
-      pruneExpiredLoginState(now, windowMs, true);
-      enforceMapCapacity(inMemoryLockouts, MAX_IN_MEMORY_LOGIN_RECORDS);
-    }
-    inMemoryLockouts.set(normalizedEmail, now + lockoutDurationSeconds * 1000);
-    inMemoryFailedLogins.delete(normalizedEmail);
-
-    logger.warn('Auth login lockout triggered (in-memory)', {
-      event: 'auth_lockout',
-      email: redactEmail(normalizedEmail),
-      ip,
-      attempts: record.count,
-      lockoutDurationSeconds,
-    });
-
-    // Audit log the lockout
-    auditLockout(normalizedEmail, ip ? { ip, headers: {} } : undefined, {
-      attempts: record.count,
-      lockoutDuration: lockoutDurationSeconds,
-    });
-  } else {
-    if (
-      !inMemoryFailedLogins.has(normalizedEmail) &&
-      inMemoryFailedLogins.size >= MAX_IN_MEMORY_LOGIN_RECORDS
-    ) {
-      pruneExpiredLoginState(now, windowMs, true);
-      enforceMapCapacity(inMemoryFailedLogins, MAX_IN_MEMORY_LOGIN_RECORDS);
-    }
-    inMemoryFailedLogins.set(normalizedEmail, record);
-  }
-};
-
-/**
- * Clear failure/lockout state after a successful login so that
- * occasional mistakes do not accumulate into a lockout.
- */
-const resetLoginFailures = async (email: string): Promise<void> => {
-  if (!isLoginLockoutEnabled()) {
-    return;
-  }
-
-  const normalizedEmail = normalizeEmailForLockout(email);
-  const cache = getCacheService();
-
-  if (cache) {
-    await cache.del(CacheKeys.authLoginFailures(normalizedEmail));
-    await cache.del(CacheKeys.authLoginLockout(normalizedEmail));
-    return;
-  }
-
-  inMemoryFailedLogins.delete(normalizedEmail);
-  inMemoryLockouts.delete(normalizedEmail);
-};
 
 /**
  * @openapi
@@ -1712,16 +1361,5 @@ router.post(
     });
   })
 );
-
-export const __testResetLoginLockoutState = () => {
-  inMemoryFailedLogins.clear();
-  inMemoryLockouts.clear();
-  lastLoginStatePruneAt = 0;
-};
-
-export const __testGetLoginStateSizes = () => ({
-  failures: inMemoryFailedLogins.size,
-  lockouts: inMemoryLockouts.size,
-});
 
 export default router;
