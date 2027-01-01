@@ -135,3 +135,121 @@ def test_hybrid_policy_dataset_closes_safe_load_npz_handle(
     assert len(ds) == 2
     assert len(opened) == 1
     assert opened[0].closed is True
+
+
+def test_train_gnn_policy_main_reads_globals_before_closing_npz(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """train_gnn_policy.main must run past GNNPolicyNet construction after closing the NPZ."""
+    import sys
+
+    import torch.nn as nn
+
+    import app.training.train_gnn_policy as mod
+
+    npz_path = tmp_path / "gnn_main.npz"
+    _write_minimal_npz(npz_path)
+
+    real_load = mod.safe_load_npz
+    opened: list[_TrackedNpz] = []
+
+    def _tracking_load(p, *a, **kw):
+        wrapped = _TrackedNpz(real_load(p, *a, **kw))
+        opened.append(wrapped)
+        return wrapped
+
+    captured: dict[str, int] = {}
+
+    class _DummyModel(nn.Module):
+        def __init__(self, **kwargs):
+            super().__init__()
+            captured["global_feature_dim"] = kwargs["global_feature_dim"]
+            self.w = nn.Linear(1, 1)
+
+    monkeypatch.setattr(mod, "HAS_PYG", True)
+    monkeypatch.setattr(mod, "PyGDataLoader", lambda ds, **_kw: ds, raising=False)
+    monkeypatch.setattr(mod, "safe_load_npz", _tracking_load)
+    monkeypatch.setattr(mod, "GNNPolicyNet", _DummyModel)
+    monkeypatch.setattr(mod, "train_epoch", lambda *_a, **_kw: {"accuracy": 0.0, "policy_loss": 0.0})
+    monkeypatch.setattr(mod, "validate", lambda *_a, **_kw: 0.0)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_gnn_policy.py",
+            "--data-path",
+            str(npz_path),
+            "--output-dir",
+            str(tmp_path / "out_gnn"),
+            "--epochs",
+            "1",
+            "--device",
+            "cpu",
+            "--allow-unchecked-games",
+        ],
+    )
+
+    mod.main()
+
+    assert captured["global_feature_dim"] == 20
+    assert len(opened) == 2
+    assert all(handle.closed for handle in opened)
+
+
+def test_train_hybrid_main_reads_globals_before_closing_npz(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """train_hybrid.main must run past HybridPolicyNet construction after closing the NPZ."""
+    import sys
+
+    import torch.nn as nn
+
+    import app.training.train_hybrid as mod
+
+    npz_path = tmp_path / "hybrid_main.npz"
+    _write_minimal_npz(npz_path)
+
+    real_load = mod.safe_load_npz
+    opened: list[_TrackedNpz] = []
+
+    def _tracking_load(p, *a, **kw):
+        wrapped = _TrackedNpz(real_load(p, *a, **kw))
+        opened.append(wrapped)
+        return wrapped
+
+    captured: dict[str, int] = {}
+
+    class _DummyModel(nn.Module):
+        def __init__(self, **kwargs):
+            super().__init__()
+            captured["global_features"] = kwargs["global_features"]
+            self.w = nn.Linear(1, 1)
+
+    monkeypatch.setattr(mod, "safe_load_npz", _tracking_load)
+    monkeypatch.setattr(mod, "HybridPolicyNet", _DummyModel)
+    monkeypatch.setattr(mod, "train_epoch", lambda *_a, **_kw: {"accuracy": 0.0, "policy_loss": 0.0})
+    monkeypatch.setattr(mod, "validate", lambda *_a, **_kw: 0.0)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_hybrid.py",
+            "--data-path",
+            str(npz_path),
+            "--output-dir",
+            str(tmp_path / "out_hybrid"),
+            "--epochs",
+            "1",
+            "--num-workers",
+            "0",
+            "--device",
+            "cpu",
+            "--allow-unchecked-games",
+        ],
+    )
+
+    mod.main()
+
+    assert captured["global_features"] == 20
+    assert len(opened) == 2
+    assert all(handle.closed for handle in opened)

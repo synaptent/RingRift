@@ -341,6 +341,7 @@ def main():
 
     with safe_load_npz(args.data_path) as data:
         board_size = int(data["board_size"])
+        global_feature_dim = data["globals"].shape[1]
 
         # Infer action space size
         max_idx = 0
@@ -388,7 +389,7 @@ def main():
         num_layers=args.num_layers,
         conv_type=args.conv_type,
         action_space_size=action_space_size,
-        global_feature_dim=data["globals"].shape[1],
+        global_feature_dim=global_feature_dim,
     ).to(args.device)
 
     n_params = sum(p.numel() for p in model.parameters())

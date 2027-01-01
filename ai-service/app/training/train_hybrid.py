@@ -189,6 +189,7 @@ def main():
     with safe_load_npz(args.data_path) as data:
         board_size = int(data["board_size"])
         in_channels = data["features"].shape[1]
+        global_features = data["globals"].shape[1]
 
         # Infer action space size
         max_idx = 0
@@ -231,7 +232,7 @@ def main():
     is_hex = args.board_type in ("hex8", "hexagonal")
     model = HybridPolicyNet(
         in_channels=in_channels,
-        global_features=data["globals"].shape[1],
+        global_features=global_features,
         hidden_channels=args.hidden_channels,
         cnn_blocks=args.cnn_blocks,
         gnn_layers=args.gnn_layers,
