@@ -335,8 +335,10 @@ class TestTailscaleRecoveryLoop:
         loop._last_recovery["node-2"] = time.time()
 
         await loop._run_once()
-        # Should not attempt recovery due to cooldown
-        # (only node-3 should be attempted if no cooldown set)
+        # node-2 should be skipped due to cooldown; only node-3 should be attempted
+        called_nodes = [call.args[0] for call in ssh_mock.call_args_list]
+        assert "node-2" not in called_nodes
+        assert "node-3" in called_nodes
 
     @pytest.mark.asyncio
     async def test_max_attempts_limit(self, mock_tailscale_status: dict[str, dict[str, Any]]):
@@ -354,7 +356,11 @@ class TestTailscaleRecoveryLoop:
         loop._recovery_attempts["node-2"] = 3
 
         await loop._run_once()
-        # node-2 should be skipped, only node-3 might be attempted
+        # node-2 should be skipped after reaching max attempts; only node-3 should be attempted
+        called_nodes = [call.args[0] for call in ssh_mock.call_args_list]
+        assert "node-2" not in called_nodes
+        assert "node-3" in called_nodes
+        assert loop._recovery_attempts["node-2"] == 3
 
     @pytest.mark.asyncio
     async def test_on_recovery_failed_callback(
