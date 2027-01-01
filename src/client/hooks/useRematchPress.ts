@@ -45,7 +45,8 @@ export function useRematchPress(start: () => void, playing: boolean) {
   useEffect(() => {
     let tablePress: ReturnType<typeof remember> = null;
     let blocked: Element | null = null;
-    const selector = playing ? '[data-rematch-choice]' : '[data-game-start], [data-rematch-choice]';
+    // Load and Reset can start a position while a game is already on screen.
+    const selector = '[data-game-start], [data-rematch-choice]';
     const button = (event: Event) =>
       event.target instanceof Element ? event.target.closest(selector) : null;
     const down = (event: globalThis.PointerEvent) => {
