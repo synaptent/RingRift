@@ -73,14 +73,17 @@ class TestCoordinatorHealthSummary:
         assert summary.cluster_health_pct == 100.0
 
     def test_health_calculation(self):
-        """Test health percentage calculation."""
+        """Test health summary dataclass fields and defaults."""
         summary = CoordinatorHealthSummary(
             total_count=10,
             healthy_count=8,
             unhealthy_count=2,
         )
-        # Note: cluster_health_pct is calculated in get_health_summary()
-        # This tests the dataclass defaults
+        assert summary.total_count == 10
+        assert summary.healthy_count == 8
+        assert summary.unhealthy_count == 2
+        assert summary.cluster_healthy is True
+        assert summary.cluster_health_pct == 100.0
 
 
 class TestCoordinatorHealthMonitorDaemon:
