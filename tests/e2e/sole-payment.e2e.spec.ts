@@ -144,7 +144,7 @@ async function openLandscapeMenu(page: Page) {
   return { board, menu, buttons };
 }
 
-test('the line choices fit after a late resize in portrait', async ({ page }) => {
+async function rotateWithTallMenu(page: Page) {
   const { menu } = await openLandscapeMenu(page);
   // Keep the menu taller than the screen through the rotation frames,
   // as when the labels have yet to wrap to the new column width.
@@ -152,12 +152,59 @@ test('the line choices fit after a late resize in portrait', async ({ page }) =>
     el.style.minHeight = 'calc(100vh + 44px)';
   });
   await page.setViewportSize({ width: 320, height: 480 });
-  await menu.evaluate(async (el) => {
+  await page.evaluate(async () => {
     for (let i = 0; i < 4; i++) {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     }
-    el.style.removeProperty('min-height');
   });
+  return menu;
+}
+
+test('the line choices fit after a late resize in portrait', async ({ page }) => {
+  const menu = await rotateWithTallMenu(page);
+  await menu.evaluate((el) => el.style.removeProperty('min-height'));
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+test('scroll anchoring keeps the same line choices in view after rotation', async ({ page }) => {
+  const menu = await rotateWithTallMenu(page);
+  const shift = await menu.evaluate((el) => {
+    // Reflow above the menu changes the scroll offset but leaves the offer in place.
+    const top = el.getBoundingClientRect().top;
+    const y = window.scrollY;
+    document.body.style.paddingTop = '80px';
+    window.scrollTo({ top: y + 80, behavior: 'instant' });
+    el.style.removeProperty('min-height');
+    return Math.abs(el.getBoundingClientRect().top - top);
+  });
+  expect(shift).toBeLessThanOrEqual(1);
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+test('a late resize leaves the reader where they scrolled after rotation', async ({ page }) => {
+  const menu = await rotateWithTallMenu(page);
+  const movement = await menu.evaluate(async (el) => {
+    window.scrollBy({ top: 80, behavior: 'instant' });
+    const y = window.scrollY;
+    el.style.removeProperty('min-height');
+    // Let the resize observer run before checking for an unwanted scroll.
+    for (let i = 0; i < 2; i++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    return window.scrollY - y;
+  });
+  expect(movement).toBe(0);
+});
+
+test('turning upright recovers an offer pushed below the screen by the board', async ({ page }) => {
+  const { menu } = await openLandscapeMenu(page);
+  await page.addStyleTag({
+    content: `@media (orientation: portrait) {
+      html { overflow-anchor: none }
+      .game-table-board { min-height: 130vh }
+    }`,
+  });
+  await page.setViewportSize({ width: 320, height: 480 });
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
