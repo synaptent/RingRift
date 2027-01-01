@@ -96,15 +96,18 @@
   /* The clock already sits above the heading when space is tight.
      Keep the first instruction at least as large as the body text. */
   @container local-guide (width < 16rem) {
-    .game-table-guide:has([data-line-reward]) h2,
-    .game-table-guide :is([data-phase='ring_placement'], [data-phase='movement']) h2 {
+    .game-table-guide
+      :is([data-phase='ring_placement'], [data-phase='movement'], [data-phase='line_processing'])
+      h2 {
       font-size: clamp(1rem, 10cqi, 1.6rem);
       line-height: 1;
     }
   }
 
   /* At double text size the clock gets a line of its own. */
-  [data-local-game] .game-table:has([data-phase='capture']) [data-turn-clock],
+  [data-local-game]
+    .game-table:has(:is([data-phase='capture'], [data-phase='line_processing']))
+    [data-turn-clock],
   [data-local-game] .game-table:has(h2 + fieldset[aria-live='off']) [data-turn-clock] {
     line-height: 1;
   }
@@ -113,7 +116,7 @@
      could hide the top rows of legal landings. Keep the label and
      buttons together. The accessible name remains "Rings to place". */
   @container local-guide (width < 16rem) {
-    .game-table-guide [data-phase='capture'] [role='status'],
+    .game-table-guide :is([data-phase='capture'], [data-phase='line_processing']) [role='status'],
     .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
       row-gap: 4px;
     }
@@ -152,7 +155,15 @@
   }
 
   @container local-guide (width < 10rem) {
-    .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2,
+    /* Leave room for “Press a marked stack.” under the payment heading. */
+    .game-table-guide [data-phase='line_processing'] [role='status'] p {
+      line-height: 1.15;
+    }
+
+    .game-table:has([data-turn-clock])
+      .game-table-guide
+      :is([data-phase='capture'], [data-phase='line_processing'])
+      h2,
     .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       padding-top: calc(1rem + 4px);
     }
