@@ -162,3 +162,47 @@ class TestSyncDurabilityConnectionPool:
 
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             worker_conns[0].execute("SELECT 1")
+
+    def test_two_writes_in_a_row_survive_auto_closing_connect_patch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _AutoClosingConnection(sqlite3.Connection):
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                try:
+                    if exc_type is None:
+                        self.commit()
+                    else:
+                        self.rollback()
+                finally:
+                    self.close()
+                return False
+
+        original_connect = sqlite3.connect
+
+        def _patched_connect(*args, **kwargs):
+            kwargs.setdefault("factory", _AutoClosingConnection)
+            return original_connect(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", _patched_connect)
+
+        db = EloDatabase(db_path=tmp_path / "elo_auto.db")
+        try:
+            db.register_participant("m1")
+            db.register_participant("m2")
+            db.update_rating(UnifiedEloRating("m1", "hex8", 2, 1510.0))
+            db.update_rating(UnifiedEloRating("m2", "hex8", 2, 1520.0))
+            assert db.get_participant("m2") is not None
+        finally:
+            db.close()
+
+        pool = ConnectionPool(db_path=tmp_path / "wal_auto.db")
+        try:
+            with pool.get_connection() as conn, conn:
+                conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)")
+                conn.execute("INSERT INTO items (v) VALUES ('one')")
+            with pool.get_connection() as conn, conn:
+                conn.execute("INSERT INTO items (v) VALUES ('two')")
+            with pool.get_connection() as conn:
+                assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 2
+        finally:
+            pool.close_all()

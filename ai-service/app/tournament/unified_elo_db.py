@@ -255,7 +255,11 @@ class EloDatabase:
                 self._local.conn = None
 
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            conn = sqlite3.connect(str(self.db_path), timeout=float(SQLITE_TIMEOUT))
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=float(SQLITE_TIMEOUT),
+                factory=sqlite3.Connection,
+            )
             try:
                 conn.row_factory = sqlite3.Row
 
