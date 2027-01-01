@@ -45,6 +45,7 @@ jest.mock('../../src/server/middleware/rateLimiter', () => ({
 
 // Silence HTTP route logging for these tests.
 jest.mock('../../src/server/utils/logger', () => ({
+  ...jest.requireActual('../../src/server/utils/logger'),
   logger: {
     info: jest.fn(),
     error: jest.fn(),
@@ -54,10 +55,13 @@ jest.mock('../../src/server/utils/logger', () => ({
   httpLogger: {
     info: jest.fn(),
     error: jest.fn(),
+    warn: jest.fn(),
   },
 }));
 
 import gameRoutes, { setWebSocketServer } from '../../src/server/routes/game';
+import { config } from '../../src/server/config';
+import { ErrorCodeMessages, type ErrorCode } from '../../src/server/errors';
 
 interface WebSocketServerMock {
   handlePlayerMoveFromHttp: jest.Mock;
@@ -235,5 +239,69 @@ describe('HTTP move harness route POST /api/games/:gameId/moves', () => {
 
     expect(res.body.success).toBe(false);
     expect(res.body.error.code).toBe('GAME_NOT_YOUR_TURN');
+  });
+
+  describe('answers to a refused move', () => {
+    const NOT_VALID = 'Move was not valid in the current game state';
+    const send = (gameId = '550e8400-e29b-41d4-a716-446655440055') =>
+      request(createHarnessApp(wsServerMock))
+        .post(`/api/games/${gameId}/moves`)
+        .send({ moveType: 'place_ring', position: { to: { x: 1, y: 1 } } });
+
+    it.each<[string, number, ErrorCode, string?]>([
+      ['Database not available', 503, 'SERVER_DATABASE_UNAVAILABLE'],
+      ['Game not found', 404, 'GAME_NOT_FOUND'],
+      ['Game is not active', 400, 'GAME_ALREADY_ENDED'],
+      ['Spectators cannot make moves', 403, 'RESOURCE_ACCESS_DENIED'],
+      ['Current user is not a player in this game', 403, 'RESOURCE_ACCESS_DENIED'],
+      ['Current socket user is not a player in this game', 403, 'RESOURCE_ACCESS_DENIED'],
+      ['It is NOT YOUR TURN yet', 400, 'GAME_NOT_YOUR_TURN'],
+      ['Invalid move position payload', 400, 'GAME_INVALID_MOVE'],
+      ['Move destination is required', 400, 'GAME_INVALID_MOVE'],
+      ['Some secret detail', 400, 'GAME_INVALID_MOVE', NOT_VALID],
+    ])('"%s" gives %i %s', async (reason, status, code, message = ErrorCodeMessages[code]) => {
+      wsServerMock.handlePlayerMoveFromHttp.mockRejectedValue(new Error(reason));
+      const res = await send();
+      expect(res.status).toBe(status);
+      expect(res.body).toEqual({ success: false, error: { code, message } });
+    });
+
+    it.each([
+      [{ success: false, error: 'No ring left' }, 'No ring left'],
+      [{ success: false }, NOT_VALID],
+      [undefined, NOT_VALID],
+    ])('the result %j gives 400 GAME_INVALID_MOVE', async (result, message) => {
+      wsServerMock.handlePlayerMoveFromHttp.mockResolvedValue(result);
+      const res = await send();
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ success: false, error: { code: 'GAME_INVALID_MOVE', message } });
+    });
+
+    it('gives 504 when the game does not answer in time', async () => {
+      const harness = config.featureFlags.httpMoveHarness as { timeoutMs: number };
+      const before = harness.timeoutMs;
+      harness.timeoutMs = 20;
+      try {
+        wsServerMock.handlePlayerMoveFromHttp.mockReturnValue(new Promise(() => {}));
+        const res = await send();
+        expect(res.status).toBe(504);
+        expect(res.body).toEqual({
+          success: false,
+          error: {
+            code: 'SERVER_GATEWAY_TIMEOUT',
+            message: ErrorCodeMessages.SERVER_GATEWAY_TIMEOUT,
+          },
+        });
+      } finally {
+        harness.timeoutMs = before;
+      }
+    });
+
+    it('does not ask the game for an invalid game ID', async () => {
+      const res = await send('not-a-game');
+      expect(res.status).toBe(400);
+      expect(res.body.error.message).toBe('Invalid game ID format');
+      expect(wsServerMock.handlePlayerMoveFromHttp).not.toHaveBeenCalled();
+    });
   });
 });
