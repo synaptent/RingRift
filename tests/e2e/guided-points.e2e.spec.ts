@@ -350,6 +350,9 @@ for (const boardType of ['square8', 'hex8'] as const) {
     const board = page.getByTestId('board-view');
     const cell = ({ x, y }: { x: number; y: number }) =>
       board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    // The old game stays playable while the opponent is checked. A tap there
+    // would go to that game and cancel the load.
+    await expect(cell(start)).toHaveAccessibleName(/Stack height 2, cap 2, player 1/);
     await cell(start).tap();
     await expect(cell(marker)).toHaveClass(/valid-move-cell/);
     await cell(marker).tap();
