@@ -402,7 +402,14 @@ test.describe('First turn on a landscape phone', () => {
       expect(await board.boundingBox()).toEqual(before);
       await target.tap();
       await expect(decline).toHaveCount(0);
-      await expect(guide.getByRole('heading')).toContainText('Player 1: place');
+
+      // After the landing, both ways to begin the next turn must fit
+      // without sliding a different cell under a second tap.
+      const title = guide.getByRole('heading');
+      await expect(title).toHaveText('Player 1: place a ring or move a stack');
+      await expect(title).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
     });
 
     test(`${preset} shows the choice to decline a jump beside the pinned board`, async ({
