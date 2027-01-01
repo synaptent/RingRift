@@ -27,8 +27,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
 import subprocess
+import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +40,11 @@ from app.config.s3_switch import s3_enabled
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.utils.retry import RetryConfig
 from app.utils.paths import AWS_CLI
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    sqlite_effective_mtime,
+    write_sqlite_snapshot_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +278,7 @@ class S3PushDaemon(HandlerBase):
             return False
 
         try:
-            mtime = local_path.stat().st_mtime
+            mtime = sqlite_effective_mtime(local_path)
             last_push = self._last_push_times.get(str(local_path), 0)
 
             if mtime <= last_push:
@@ -315,102 +323,121 @@ class S3PushDaemon(HandlerBase):
                     self._last_push_times[str(local_path)] = mtime
                     return False
 
-            # January 2026: Retry loop with exponential backoff
-            last_error: str | None = None
-            for attempt in S3_RETRY_CONFIG.attempts():
-                try:
-                    # Run aws s3 cp in a thread to not block
-                    result = await asyncio.to_thread(
-                        subprocess.run,
-                        [
-                            "aws",
-                            "s3",
-                            "cp",
-                            str(local_path),
-                            s3_uri,
-                            "--storage-class",
-                            self.config.storage_class,
-                            "--region",
-                            self.config.region,
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=300,  # 5 minute timeout for large files
+            with ExitStack() as stack:
+                upload_path = local_path
+                if has_nonempty_sqlite_journal(local_path):
+                    tmp_dir = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix="s3-push-snap-")
                     )
-
-                    if result.returncode == 0:
-                        self._last_push_times[str(local_path)] = mtime
-                        self._push_stats.total_files_pushed += 1
-                        self._push_stats.total_bytes_pushed += file_size
-                        if attempt.number > 1:
-                            logger.info(
-                                f"[S3PushDaemon] Pushed {local_path.name} to {s3_uri} "
-                                f"({file_size / (1024*1024):.1f} MB) - succeeded on attempt {attempt.number}"
-                            )
-                        else:
-                            logger.info(
-                                f"[S3PushDaemon] Pushed {local_path.name} to {s3_uri} "
-                                f"({file_size / (1024*1024):.1f} MB)"
-                            )
-                        return True
-
-                    # Non-zero return code - retryable error
-                    last_error = result.stderr or f"aws s3 cp failed with code {result.returncode}"
-
-                    # Check if error is retryable (transient errors)
-                    is_retryable = any(
-                        err in last_error.lower()
-                        for err in [
-                            "service unavailable", "timeout", "connection",
-                            "throttl", "slowdown", "internal error", "503",
-                            "500", "network", "socket", "reset",
-                        ]
-                    )
-
-                    if not is_retryable:
-                        # Permanent error (e.g., access denied, no such bucket)
+                    upload_path = Path(tmp_dir) / local_path.name
+                    try:
+                        file_size = await asyncio.to_thread(
+                            write_sqlite_snapshot_file, local_path, upload_path
+                        )
+                    except (sqlite3.Error, OSError) as e:
                         logger.warning(
-                            f"[S3PushDaemon] Permanent error pushing {local_path.name}: {last_error}"
+                            f"[S3PushDaemon] Failed to snapshot {local_path.name} for S3 push: {e}"
                         )
                         self._push_stats.push_errors += 1
-                        self._push_stats.last_error = last_error
+                        self._push_stats.last_error = str(e)
                         return False
 
-                    if attempt.should_retry:
-                        delay = attempt.delay
-                        logger.warning(
-                            f"[S3PushDaemon] Push {local_path.name} failed "
-                            f"(attempt {attempt.number}/{S3_RETRY_CONFIG.max_attempts}): {last_error[:100]}. "
-                            f"Retrying in {delay:.1f}s"
-                        )
-                        await attempt.wait_async()
-                    else:
-                        # Final attempt failed
-                        logger.warning(
-                            f"[S3PushDaemon] Push {local_path.name} failed after "
-                            f"{S3_RETRY_CONFIG.max_attempts} attempts: {last_error[:200]}"
-                        )
-
-                except subprocess.TimeoutExpired:
-                    last_error = "Timeout (>5 min)"
-                    if attempt.should_retry:
-                        delay = attempt.delay
-                        logger.warning(
-                            f"[S3PushDaemon] Push {local_path.name} timed out "
-                            f"(attempt {attempt.number}/{S3_RETRY_CONFIG.max_attempts}). "
-                            f"Retrying in {delay:.1f}s"
-                        )
-                        await attempt.wait_async()
-                    else:
-                        logger.warning(
-                            f"[S3PushDaemon] Push {local_path.name} timed out after "
-                            f"{S3_RETRY_CONFIG.max_attempts} attempts"
+                # January 2026: Retry loop with exponential backoff
+                last_error: str | None = None
+                for attempt in S3_RETRY_CONFIG.attempts():
+                    try:
+                        # Run aws s3 cp in a thread to not block
+                        result = await asyncio.to_thread(
+                            subprocess.run,
+                            [
+                                "aws",
+                                "s3",
+                                "cp",
+                                str(upload_path),
+                                s3_uri,
+                                "--storage-class",
+                                self.config.storage_class,
+                                "--region",
+                                self.config.region,
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=300,  # 5 minute timeout for large files
                         )
 
-            # All retries exhausted
-            self._push_stats.push_errors += 1
-            self._push_stats.last_error = last_error
-            return False
+                        if result.returncode == 0:
+                            self._last_push_times[str(local_path)] = mtime
+                            self._push_stats.total_files_pushed += 1
+                            self._push_stats.total_bytes_pushed += file_size
+                            if attempt.number > 1:
+                                logger.info(
+                                    f"[S3PushDaemon] Pushed {local_path.name} to {s3_uri} "
+                                    f"({file_size / (1024*1024):.1f} MB) - succeeded on attempt {attempt.number}"
+                                )
+                            else:
+                                logger.info(
+                                    f"[S3PushDaemon] Pushed {local_path.name} to {s3_uri} "
+                                    f"({file_size / (1024*1024):.1f} MB)"
+                                )
+                            return True
+
+                        # Non-zero return code - retryable error
+                        last_error = result.stderr or f"aws s3 cp failed with code {result.returncode}"
+
+                        # Check if error is retryable (transient errors)
+                        is_retryable = any(
+                            err in last_error.lower()
+                            for err in [
+                                "service unavailable", "timeout", "connection",
+                                "throttl", "slowdown", "internal error", "503",
+                                "500", "network", "socket", "reset",
+                            ]
+                        )
+
+                        if not is_retryable:
+                            # Permanent error (e.g., access denied, no such bucket)
+                            logger.warning(
+                                f"[S3PushDaemon] Permanent error pushing {local_path.name}: {last_error}"
+                            )
+                            self._push_stats.push_errors += 1
+                            self._push_stats.last_error = last_error
+                            return False
+
+                        if attempt.should_retry:
+                            delay = attempt.delay
+                            logger.warning(
+                                f"[S3PushDaemon] Push {local_path.name} failed "
+                                f"(attempt {attempt.number}/{S3_RETRY_CONFIG.max_attempts}): {last_error[:100]}. "
+                                f"Retrying in {delay:.1f}s"
+                            )
+                            await attempt.wait_async()
+                        else:
+                            # Final attempt failed
+                            logger.warning(
+                                f"[S3PushDaemon] Push {local_path.name} failed after "
+                                f"{S3_RETRY_CONFIG.max_attempts} attempts: {last_error[:200]}"
+                            )
+
+                    except subprocess.TimeoutExpired:
+                        last_error = "Timeout (>5 min)"
+                        if attempt.should_retry:
+                            delay = attempt.delay
+                            logger.warning(
+                                f"[S3PushDaemon] Push {local_path.name} timed out "
+                                f"(attempt {attempt.number}/{S3_RETRY_CONFIG.max_attempts}). "
+                                f"Retrying in {delay:.1f}s"
+                            )
+                            await attempt.wait_async()
+                        else:
+                            logger.warning(
+                                f"[S3PushDaemon] Push {local_path.name} timed out after "
+                                f"{S3_RETRY_CONFIG.max_attempts} attempts"
+                            )
+
+                # All retries exhausted
+                self._push_stats.push_errors += 1
+                self._push_stats.last_error = last_error
+                return False
 
         except (OSError, ValueError) as e:
             # Non-retryable local errors (file not found, invalid path, etc.)

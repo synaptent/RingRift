@@ -33,8 +33,11 @@ import asyncio
 import logging
 import os
 import shlex
+import sqlite3
 import subprocess
+import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,6 +46,10 @@ from app.config.s3_switch import s3_enabled
 from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase
 from app.coordination.contracts import HealthCheckResult, CoordinatorStatus
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    write_sqlite_snapshot_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -372,34 +379,54 @@ class UnifiedBackupDaemon(HandlerBase):
 
             s3_uri = f"s3://{self.config.s3_bucket}/{s3_key}"
 
-            # Use STANDARD_IA for cost-effective infrequent access
-            cmd = [
-                "aws", "s3", "cp",
-                str(db_path), s3_uri,
-                "--storage-class", "STANDARD_IA",
-                "--region", self.config.s3_region,
-            ]
+            with ExitStack() as stack:
+                upload_path = db_path
+                upload_size: int | None = None
+                if has_nonempty_sqlite_journal(db_path):
+                    tmp_dir = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix="unified-backup-snap-")
+                    )
+                    upload_path = Path(tmp_dir) / db_path.name
+                    try:
+                        upload_size = await asyncio.to_thread(
+                            write_sqlite_snapshot_file, db_path, upload_path
+                        )
+                    except (sqlite3.Error, OSError) as e:
+                        logger.warning(
+                            f"[UnifiedBackup] Failed to snapshot {db_path.name} for S3 push: {e}"
+                        )
+                        return None
 
-            result = await asyncio.to_thread(
-                subprocess.run,
-                cmd,
-                capture_output=True,
-                timeout=self.config.rsync_timeout,
-            )
+                # Use STANDARD_IA for cost-effective infrequent access
+                cmd = [
+                    "aws", "s3", "cp",
+                    str(upload_path), s3_uri,
+                    "--storage-class", "STANDARD_IA",
+                    "--region", self.config.s3_region,
+                ]
 
-            if result.returncode == 0:
-                logger.debug(f"[UnifiedBackup] Pushed {db_path.name} to S3")
-                # Track file size
-                try:
-                    self._backup_stats.total_bytes_synced += db_path.stat().st_size
-                except OSError:
-                    pass
-                return s3_key
-            else:
-                logger.warning(
-                    f"[UnifiedBackup] S3 push failed: {result.stderr.decode()[:200]}"
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    cmd,
+                    capture_output=True,
+                    timeout=self.config.rsync_timeout,
                 )
-                return None
+
+                if result.returncode == 0:
+                    logger.debug(f"[UnifiedBackup] Pushed {db_path.name} to S3")
+                    # Track file size
+                    try:
+                        self._backup_stats.total_bytes_synced += (
+                            upload_size if upload_size is not None else db_path.stat().st_size
+                        )
+                    except OSError:
+                        pass
+                    return s3_key
+                else:
+                    logger.warning(
+                        f"[UnifiedBackup] S3 push failed: {result.stderr.decode()[:200]}"
+                    )
+                    return None
 
         except subprocess.TimeoutExpired:
             logger.warning(f"[UnifiedBackup] S3 push timed out for {db_path.name}")
