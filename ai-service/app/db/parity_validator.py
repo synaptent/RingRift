@@ -1441,6 +1441,7 @@ def store_ts_hashes(
     stored = 0
 
     try:
+        pending = 0
         with db._get_conn() as conn:
             # Clear any existing hashes for this game
             conn.execute(
@@ -1469,9 +1470,10 @@ def store_ts_hashes(
                         now,
                     ),
                 )
-                stored += 1
+                pending += 1
 
             conn.commit()
+            stored = pending
 
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to store TS hashes for {game_id}: {e}")
@@ -1813,6 +1815,7 @@ def validate_database_with_ts_hashes(
             }
 
         # Get games that have TS hashes
+        total_db_games = db.get_game_count()
         limit = max_games if max_games else 100_000
         games = db.query_games(limit=limit, require_moves=True)
         game_ids = [g["game_id"] for g in games]
@@ -1869,7 +1872,11 @@ def validate_database_with_ts_hashes(
             if failed:
                 gate_status = "failed"
             else:
-                gate_status = "passed" if len(games_to_check) == len(game_ids) else "partial"
+                gate_status = (
+                    "passed"
+                    if total_db_games > 0 and passed == total_db_games
+                    else "partial"
+                )
             _update_database_parity_gate(db, gate_status, passed, failed)
 
     total_checked = passed + failed
@@ -1913,7 +1920,15 @@ def populate_ts_hashes_for_game(
     if not total_moves_ts:
         raise ValueError("the TypeScript replay reported no moves")
 
+    expected_hashes = sum(
+        1 for summary in ts_summaries.values() if summary.state_hash is not None
+    )
     stored = store_ts_hashes(db, game_id, ts_summaries)
+    if expected_hashes > 0 and stored != expected_hashes:
+        raise RuntimeError(
+            f"Failed to store TypeScript reference hashes for {game_id} "
+            f"({stored}/{expected_hashes} persisted)"
+        )
     # That TypeScript could replay it says nothing about Python
     divergence = _find_divergence(db, db_path, game_id, moves, total_moves_ts, ts_summaries)
     if divergence is None:
@@ -1959,6 +1974,7 @@ def populate_ts_hashes_from_validation(
     db_path = Path(db_path)
     with contextlib.closing(GameReplayDB(str(db_path))) as db:
         # Get games to validate
+        total_db_games = db.get_game_count()
         limit = max_games if max_games else 100_000
         games = db.query_games(limit=limit, require_moves=True)
         game_ids = [g["game_id"] for g in games]
@@ -2011,7 +2027,7 @@ def populate_ts_hashes_from_validation(
         elapsed = time.time() - start_time
 
         # Update database-level status
-        if failed == 0:
+        if failed == 0 and total_db_games > 0 and passed == total_db_games:
             gate_status = "passed"
         else:
             gate_status = "partial" if passed else "failed"
