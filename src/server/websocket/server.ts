@@ -3,44 +3,35 @@ import {
   announceReconnection,
   chatPayload,
   observePreview,
-  offerRematch,
   restoreRematch,
   socketPlayer,
 } from './roomEvents';
 import { subscribeToRoom } from './roomSubscription';
-import { personalLobbyRoom, notifyPersonalLobbies } from './personalLobby';
+import { LOBBY_ROOM, notifyPersonalLobbies } from './personalLobby';
+import { registerChatHandlers } from './handlers/chat';
+import { registerMatchmakingHandlers } from './handlers/matchmaking';
+import { registerMoveHandlers } from './handlers/moves';
+import { registerRematchHandlers } from './handlers/rematch';
+import { registerRoomHandlers } from './handlers/rooms';
+import { emitError } from './socketErrors';
 import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
 import { Socket } from 'socket.io';
-import { ZodError } from 'zod';
 import { getDatabaseClient } from '../database/connection';
-import {
-  checkChatRateLimit,
-  checkMatchmakingRateLimit,
-  checkDiagnosticRateLimit,
-  sweepExpiredInMemoryRateLimitCounters,
-} from './rateLimits';
+import { checkChatRateLimit, sweepExpiredInMemoryRateLimitCounters } from './rateLimits';
 export { sweepExpiredInMemoryRateLimitCounters, __testInMemoryCounters } from './rateLimits';
 import { withDisplayName } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
-import { PlayerChoiceResponse, GameState } from '../../shared/types/game';
-import { GameSaveError } from '../game/GameSaveError';
+import { GameState } from '../../shared/types/game';
 import { isBeatenSeat } from '../game/seatStatus';
 import { GameSessionManager } from '../game/GameSessionManager';
 import type { RulesResult } from '../game/RulesBackendFacade';
 import { config } from '../config';
+import { PlayerMovePayload, ChatMessagePayload } from '../../shared/validation/websocketSchemas';
 import {
-  WebSocketPayloadSchemas,
-  rematchIdForAttempt,
-  PlayerMovePayload,
-  ChatMessagePayload,
-} from '../../shared/validation/websocketSchemas';
-import {
-  WebSocketErrorCode,
   WebSocketErrorPayload,
   ClientToServerEvents,
   ServerToClientEvents,
-  DiagnosticPongPayload,
 } from '../../shared/types/websocket';
 import { webSocketConnectionsGauge } from '../utils/rulesParityMetrics';
 import { getMetricsService } from '../services/MetricsService';
@@ -52,10 +43,7 @@ import {
   markDisconnectedPendingReconnect,
 } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
-import { getRematchService } from '../services/RematchService';
-import { rematchSetup, seatSelection } from '../services/rematchSetup';
-import { hostedTimeControl } from '../services/hostedTimeControl';
-import { generateGameSeed } from '../../shared/utils/rng';
+import { seatSelection } from '../services/rematchSetup';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { isPlayersTurn, toClientState } from '../game/clientState';
@@ -91,7 +79,6 @@ export class WebSocketServer {
   private userSockets: Map<string, string> = new Map();
   private sessionManager: GameSessionManager;
   private matchmakingService: PersistentMatchmakingService;
-  private static LOBBY_ROOM = 'lobby';
 
   // Track users who have disconnected but might reconnect
   // Key: `${gameId}:${userId}`, Value: { timeout, playerNumber, gameId, userId }
@@ -368,754 +355,23 @@ export class WebSocketServer {
         this.userSockets.set(socket.userId, socket.id);
       }
 
-      // Join game room
-      socket.on('join_game', async (data: unknown) => {
-        try {
-          const { gameId, rematchRequestId } = WebSocketPayloadSchemas.join_game.parse(data);
-          await this.handleJoinGame(socket, gameId, rematchRequestId);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'join_game', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (message === 'Game not found') {
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'join_game');
-          } else if (message === 'Access denied') {
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to join this game',
-              'join_game'
-            );
-          } else {
-            logger.error('Error joining game', {
-              gameId: socket.gameId,
-              socketId: socket.id,
-              userId: socket.userId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            this.emitError(socket, 'INTERNAL_ERROR', 'Failed to join game', 'join_game');
-          }
-        }
+      registerRoomHandlers(socket, {
+        join: (gameId, rematchRequestId) => this.handleJoinGame(socket, gameId, rematchRequestId),
+        leave: (gameId) => this.leaveGame(socket, gameId),
       });
-
-      // Leave game room
-      socket.on('leave_game', async (data: unknown) => {
-        try {
-          const { gameId } = WebSocketPayloadSchemas.leave_game.parse(data);
-          await this.leaveGame(socket, gameId);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'leave_game', error);
-            return;
-          }
-          logger.error('Error leaving game', {
-            gameId: socket.gameId,
-            socketId: socket.id,
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          this.emitError(socket, 'INTERNAL_ERROR', 'Failed to leave game', 'leave_game');
-        }
+      registerMatchmakingHandlers(socket, this.matchmakingService);
+      registerMoveHandlers(socket, this.sessionManager, {
+        play: (payload) => this.handlePlayerMove(socket, payload),
+        playById: (payload) => this.handlePlayerMoveById(socket, payload),
       });
-
-      // Lobby subscription handlers
-      socket.on('lobby:subscribe', () => {
-        socket.join(WebSocketServer.LOBBY_ROOM);
-        if (socket.userId) socket.join(personalLobbyRoom(socket.userId));
-        logger.info('Client subscribed to lobby updates', {
-          socketId: socket.id,
-          userId: socket.userId,
-        });
-      });
-
-      socket.on('lobby:unsubscribe', () => {
-        socket.leave(WebSocketServer.LOBBY_ROOM);
-        if (socket.userId) socket.leave(personalLobbyRoom(socket.userId));
-        logger.info('Client unsubscribed from lobby updates', {
-          socketId: socket.id,
-          userId: socket.userId,
-        });
-      });
-
-      // A leave can arrive while the rating query is pending.
-      let searchRequest = 0;
-      socket.on('matchmaking:join', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas['matchmaking:join'].parse(data);
-          const request = ++searchRequest;
-
-          if (!socket.userId) {
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'Authentication required to join matchmaking',
-              'matchmaking:join'
-            );
-            return;
-          }
-
-          // Rate limit matchmaking join attempts to prevent queue flooding
-          const allowed = await checkMatchmakingRateLimit(socket);
-          if (!allowed) {
-            this.emitError(
-              socket,
-              'RATE_LIMITED',
-              'Too many matchmaking attempts. Please wait before trying again.',
-              'matchmaking:join'
-            );
-            return;
-          }
-
-          // Get user rating from database with timeout protection.
-          // Falls back to default rating (1200) if DB is slow or unavailable.
-          const DB_QUERY_TIMEOUT_MS = 5000;
-          const prisma = getDatabaseClient();
-          let rating = 1200; // Default rating
-
-          if (prisma) {
-            const DB_QUERY_TIMED_OUT = Symbol('db_query_timed_out');
-            let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-            try {
-              const timeoutPromise = new Promise<typeof DB_QUERY_TIMED_OUT>((resolve) => {
-                timeoutHandle = setTimeout(() => resolve(DB_QUERY_TIMED_OUT), DB_QUERY_TIMEOUT_MS);
-              });
-              const queryPromise = prisma.user.findUnique({
-                where: { id: socket.userId },
-                select: { rating: true },
-              });
-
-              const user = await Promise.race([queryPromise, timeoutPromise]);
-              if (user === DB_QUERY_TIMED_OUT) {
-                logger.warn('Matchmaking DB query timed out, using default rating', {
-                  userId: socket.userId,
-                  timeoutMs: DB_QUERY_TIMEOUT_MS,
-                });
-              } else if (typeof user?.rating === 'number' && Number.isFinite(user.rating)) {
-                rating = user.rating;
-              }
-            } catch (dbError) {
-              logger.warn('Matchmaking DB query failed, using default rating', {
-                userId: socket.userId,
-                error: dbError instanceof Error ? dbError.message : String(dbError),
-              });
-            } finally {
-              if (timeoutHandle !== undefined) {
-                clearTimeout(timeoutHandle);
-              }
-            }
-          }
-
-          if (request !== searchRequest || socket.connected === false) return;
-          await this.matchmakingService.addToQueue(
-            socket.userId,
-            socket.id,
-            payload.preferences,
-            rating
-          );
-
-          logger.info('User joined matchmaking queue', {
-            userId: socket.userId,
-            preferences: payload.preferences,
-          });
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'matchmaking:join', error);
-            return;
-          }
-
-          logger.error('Failed to join matchmaking queue', {
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          this.emitError(
-            socket,
-            'INTERNAL_ERROR',
-            'Failed to join matchmaking queue',
-            'matchmaking:join'
-          );
-        }
-      });
-
-      socket.on('matchmaking:leave', async () => {
-        if (socket.userId) {
-          searchRequest++;
-          try {
-            await this.matchmakingService.removeFromQueue(socket.userId, socket.id);
-          } catch (error) {
-            logger.warn('Queue cancellation failed', { error });
-            this.emitError(
-              socket,
-              'INTERNAL_ERROR',
-              'Queue cancellation could not be confirmed.',
-              'matchmaking:leave'
-            );
-            return;
-          }
-          logger.info('User left matchmaking queue', { userId: socket.userId });
-        }
-      });
-
-      socket.on('ai_fallback_response', async (data: unknown) => {
-        const parsed = WebSocketPayloadSchemas.ai_fallback_response.safeParse(data);
-        if (!parsed.success || !socket.userId || socket.gameId !== parsed.data.gameId) {
-          this.emitError(
-            socket,
-            'ACCESS_DENIED',
-            'Invalid opponent response',
-            'ai_fallback_response'
-          );
-          return;
-        }
-        const { gameId, offerId, action } = parsed.data;
-        const userId = socket.userId;
-        try {
-          await this.sessionManager.withGameLock(gameId, async () => {
-            const session = this.sessionManager.getSession(gameId);
-            if (!session || !(await session.respondToAIFallback(userId, offerId, action))) {
-              this.emitError(
-                socket,
-                'ACCESS_DENIED',
-                'Opponent offer expired or unavailable',
-                'ai_fallback_response'
-              );
-            }
-          });
-        } catch (err) {
-          logger.error('Failed to resume AI turn', { gameId, err });
-          this.emitError(
-            socket,
-            'INTERNAL_ERROR',
-            'Unable to resume AI turn',
-            'ai_fallback_response'
-          );
-        }
-      });
-
-      // Handle player moves (geometry-based)
-      socket.on('player_move', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas.player_move.parse(data);
-          await this.handlePlayerMove(socket, payload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'player_move', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (error instanceof GameSaveError) return; // The session notified the entire room.
-          if (message === 'Database not available') {
-            logger.error('Error handling player move (database not available)', {
-              gameId: socket.gameId,
-              socketId: socket.id,
-              userId: socket.userId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            getMetricsService().recordMoveRejected('db_unavailable');
-            this.emitError(socket, 'INTERNAL_ERROR', 'Unable to process move', 'player_move');
-          } else if (message === 'Game not found') {
-            getMetricsService().recordMoveRejected('game_not_found');
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'player_move');
-          } else if (message === 'Game is not active') {
-            getMetricsService().recordMoveRejected('game_not_active');
-            this.emitError(socket, 'INTERNAL_ERROR', 'Game is not active', 'player_move');
-          } else if (
-            message === 'Spectators cannot make moves' ||
-            message === 'Current socket user is not a player in this game' ||
-            message === 'Not in game room'
-          ) {
-            getMetricsService().recordMoveRejected('authz');
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to make moves in this game',
-              'player_move'
-            );
-          } else if (
-            message === 'Invalid move position payload' ||
-            message === 'Move destination is required'
-          ) {
-            getMetricsService().recordMoveRejected('invalid_payload');
-            this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid move payload', 'player_move');
-          } else {
-            // Default: treat as a rules-engine rejection of an illegal move.
-            logger.warn('Engine rejected move', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              message,
-            });
-            getMetricsService().recordMoveRejected('rules_invalid');
-            this.emitError(
-              socket,
-              'MOVE_REJECTED',
-              'Move was not valid in the current game state',
-              'player_move'
-            );
-          }
-        }
-      });
-
-      // Handle canonical Move selection by id. This allows clients to:
-      //   1. Fetch legal moves via game_state.validMoves (including advanced
-      //      decision phases such as line_processing / territory_processing),
-      //   2. Choose a Move.id on the client,
-      //   3. Send { gameId, moveId } to have the backend resolve and apply
-      //      the selected Move via GameEngine.makeMoveById.
-      socket.on('player_move_by_id', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas.player_move_by_id.parse(data);
-          await this.handlePlayerMoveById(socket, payload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'player_move_by_id', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (error instanceof GameSaveError) return; // The session notified the entire room.
-          if (message === 'Database not available') {
-            logger.error('Error handling player move by id (database not available)', {
-              gameId: socket.gameId,
-              socketId: socket.id,
-              userId: socket.userId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            getMetricsService().recordMoveRejected('db_unavailable');
-            this.emitError(
-              socket,
-              'INTERNAL_ERROR',
-              'Unable to process move selection',
-              'player_move_by_id'
-            );
-          } else if (message === 'Game not found') {
-            getMetricsService().recordMoveRejected('game_not_found');
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'player_move_by_id');
-          } else if (message === 'Game is not active') {
-            getMetricsService().recordMoveRejected('game_not_active');
-            this.emitError(socket, 'INTERNAL_ERROR', 'Game is not active', 'player_move_by_id');
-          } else if (
-            message === 'Spectators cannot make moves' ||
-            message === 'Current socket user is not a player in this game' ||
-            message === 'Not in game room'
-          ) {
-            getMetricsService().recordMoveRejected('authz');
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to make moves in this game',
-              'player_move_by_id'
-            );
-          } else {
-            // Default: treat as a rules-engine rejection of an illegal move selection.
-            logger.warn('Engine rejected move by id', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              message,
-            });
-            getMetricsService().recordMoveRejected('rules_invalid');
-            this.emitError(
-              socket,
-              'MOVE_REJECTED',
-              'Move selection was not valid in the current game state',
-              'player_move_by_id'
-            );
-          }
-        }
-      });
-
-      // Handle chat messages
-      socket.on('chat_message', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas.chat_message.parse(data);
-          await this.handleChatMessage(socket, payload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'chat_message', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (message === 'User not in game room') {
-            // Authorization invariant: only sockets that have successfully joined
-            // the game room (via join_game) may send chat messages for that game.
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to chat in this game',
-              'chat_message'
-            );
-          } else {
-            logger.error('Error handling chat message', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              error: message,
-            });
-            this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid chat message', 'chat_message');
-          }
-        }
-      });
-
-      // Lightweight diagnostic ping/pong channel used by load tests.
-      // This is intentionally transport-only and does not touch game
-      // state, the rules engine, or the database.
-      socket.on('diagnostic:ping', (data: unknown) => {
-        // Rate limit to prevent abuse while allowing legitimate load testing
-        if (!checkDiagnosticRateLimit(socket)) {
-          this.emitError(
-            socket,
-            'RATE_LIMITED',
-            'Too many diagnostic pings. Please slow down.',
-            'diagnostic:ping'
-          );
-          return;
-        }
-
-        try {
-          const payload = WebSocketPayloadSchemas['diagnostic:ping'].parse(data);
-
-          // Echo the payload back with a server-side timestamp so clients
-          // (including k6) can compute round-trip latency.
-          const pongPayload: DiagnosticPongPayload = {
-            timestamp: payload.timestamp,
-            serverTimestamp: new Date().toISOString(),
-            ...(payload.vu !== undefined && { vu: payload.vu }),
-            ...(typeof payload.sequence === 'number' && { sequence: payload.sequence }),
-          };
-
-          socket.emit('diagnostic:pong', pongPayload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'diagnostic:ping', error);
-            return;
-          }
-
-          logger.warn('Error handling diagnostic:ping', {
-            socketId: socket.id,
-            userId: socket.userId,
-            gameId: socket.gameId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-
-          this.emitError(
-            socket,
-            'INVALID_PAYLOAD',
-            'Invalid diagnostic ping payload',
-            'diagnostic:ping'
-          );
-        }
-      });
-
-      // Handle player choice responses
-      socket.on('player_choice_response', (data: unknown) => {
-        try {
-          const response = WebSocketPayloadSchemas.player_choice_response.parse(
-            data
-          ) as PlayerChoiceResponse<unknown>;
-
-          const gameId = socket.gameId;
-          if (!gameId) {
-            throw new Error('player_choice_response received without an active gameId');
-          }
-
-          const session = this.sessionManager.getSession(gameId);
-          if (!session) {
-            throw new Error(`No active session found for gameId=${gameId}`);
-          }
-
-          // Game-level authorization: ensure that the responding socket
-          // belongs to the human player associated with response.playerNumber.
-          const gameState = session.getGameState();
-
-          if (gameState.gameStatus !== 'active') {
-            throw new Error('Game is not active');
-          }
-
-          // Spectator enforcement: strictly reject choice responses from spectators
-          if (socket.userId && gameState.spectators.includes(socket.userId)) {
-            throw new Error('Spectators cannot respond to player choices');
-          }
-
-          const player = gameState.players.find((p) => p.playerNumber === response.playerNumber);
-
-          if (!player || player.type !== 'human' || player.id !== socket.userId) {
-            throw new Error('Current socket user is not the player for this choice');
-          }
-
-          if (!session.getInteractionHandler().handleChoiceResponse(response, socket.id)) {
-            this.emitError(
-              socket,
-              'CHOICE_REJECTED',
-              'This reply does not match your current choice.',
-              'player_choice_response'
-            );
-          }
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'player_choice_response', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (message === 'Spectators cannot respond to player choices') {
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'Spectators cannot respond to player choices',
-              'player_choice_response'
-            );
-          } else if (
-            message === 'Game is not active' ||
-            message.startsWith('playerNumber mismatch for choice') ||
-            message.startsWith('Invalid selectedOption for choice')
-          ) {
-            this.emitError(
-              socket,
-              'CHOICE_REJECTED',
-              'Choice response was not valid for the current game state',
-              'player_choice_response'
-            );
-          } else if (message === 'Current socket user is not the player for this choice') {
-            this.emitError(
-              socket,
-              'CHOICE_REJECTED',
-              'You are not allowed to respond to this choice',
-              'player_choice_response'
-            );
-          } else if (message.includes('No active session found')) {
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'player_choice_response');
-          } else {
-            logger.error('Error handling player_choice_response', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            this.emitError(
-              socket,
-              'INTERNAL_ERROR',
-              'Invalid choice response',
-              'player_choice_response'
-            );
-          }
-        }
-      });
-
-      // Handle rematch requests
-      socket.on('rematch_request', async (data: unknown) => {
-        let requestId: string | undefined;
-        const rejectRequest = (code: WebSocketErrorCode, message: string) =>
-          this.emitError(socket, code, message, 'rematch_request', requestId);
-        try {
-          const { gameId, attemptId } = WebSocketPayloadSchemas.rematch_request.parse(data);
-
-          if (!socket.userId) {
-            rejectRequest('ACCESS_DENIED', 'User not authenticated');
-            return;
-          }
-
-          if (attemptId) requestId = rematchIdForAttempt(socket.userId, attemptId);
-          const service = getRematchService();
-          const result = await service.createRematchRequest(gameId, socket.userId, attemptId);
-
-          if (!result.success || !result.request) {
-            rejectRequest('INVALID_PAYLOAD', result.error || 'Failed to create rematch request');
-            return;
-          }
-
-          // Broadcast to all players in the game room
-          offerRematch(this.io.to(gameId), result.request);
-
-          logger.info('Rematch request broadcast', {
-            requestId: result.request.id,
-            gameId,
-            requesterId: socket.userId,
-          });
-        } catch (error) {
-          if (!requestId && error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'rematch_request', error);
-            return;
-          }
-
-          logger.error('Error handling rematch_request', {
-            socketId: socket.id,
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          rejectRequest('INTERNAL_ERROR', 'Failed to process rematch request');
-        }
-      });
-
-      // Handle rematch responses (accept/decline)
-      socket.on('rematch_respond', async (data: unknown) => {
-        let requestId: string | undefined;
-        const rejectVote = (code: WebSocketErrorCode, message: string) =>
-          this.emitError(socket, code, message, 'rematch_respond', requestId);
-        try {
-          const payload = WebSocketPayloadSchemas.rematch_respond.parse(data);
-          requestId = payload.requestId;
-
-          if (!socket.userId) {
-            rejectVote('ACCESS_DENIED', 'User not authenticated');
-            return;
-          }
-
-          const rematchService = getRematchService();
-
-          if (payload.accept) {
-            // The last required reply creates the new game.
-            const result = await rematchService.acceptRematch(
-              payload.requestId,
-              socket.userId,
-              async (originalGameId, prisma) => {
-                // Use the same transaction that claims the rematch.
-                const originalGame = await prisma.game.findUnique({
-                  where: { id: originalGameId },
-                  select: {
-                    boardType: true,
-                    maxPlayers: true,
-                    timeControl: true,
-                    gameState: true,
-                    isRated: true,
-                    allowSpectators: true,
-                    ...seatSelection,
-                  },
-                });
-
-                if (!originalGame) {
-                  throw new Error('Original game not found');
-                }
-
-                const setup = rematchSetup(originalGame);
-                if (!setup) throw new Error('Original rematch lineup is no longer available');
-                const newGame = await prisma.game.create({
-                  data: {
-                    boardType: originalGame.boardType,
-                    maxPlayers: originalGame.maxPlayers,
-                    timeControl: { ...hostedTimeControl(originalGame.timeControl, 'rematch') },
-                    isRated: originalGame.isRated,
-                    allowSpectators: originalGame.allowSpectators,
-                    status: 'waiting',
-                    ...setup,
-                    rngSeed: generateGameSeed(),
-                  },
-                });
-
-                return newGame.id;
-              }
-            );
-
-            if (!result.success || !result.request) {
-              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to accept rematch');
-              return;
-            }
-
-            if (!result.newGameId) return offerRematch(socket, result.request); // Confirm this vote only.
-            this.io.to(result.request.gameId).emit('rematch_response', {
-              requestId: payload.requestId,
-              gameId: result.request.gameId,
-              status: 'accepted' as const,
-              newGameId: result.newGameId,
-            });
-
-            logger.info('Rematch accepted', {
-              requestId: payload.requestId,
-              accepterId: socket.userId,
-              newGameId: result.newGameId,
-            });
-          } else {
-            // Decline rematch
-            const result = await rematchService.declineRematch(payload.requestId, socket.userId);
-
-            if (!result.success || !result.request) {
-              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to decline rematch');
-              return;
-            }
-
-            // Broadcast decline to all players
-            this.io.to(result.request.gameId).emit('rematch_response', {
-              requestId: payload.requestId,
-              gameId: result.request.gameId,
-              status: 'declined' as const,
-            });
-
-            logger.info('Rematch declined', {
-              requestId: payload.requestId,
-              declinerId: socket.userId,
-            });
-          }
-        } catch (error) {
-          if (requestId === undefined && error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'rematch_respond', error);
-            return;
-          }
-
-          logger.error('Error handling rematch_respond', {
-            socketId: socket.id,
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          rejectVote('INTERNAL_ERROR', 'Failed to process rematch response');
-        }
-      });
+      registerChatHandlers(socket, (payload) => this.handleChatMessage(socket, payload));
+      registerRematchHandlers(this.io, socket);
 
       // Handle disconnection
       socket.on('disconnect', () => {
         this.handleDisconnect(socket);
       });
     });
-  }
-
-  private emitError(
-    socket: AuthenticatedSocket,
-    code: WebSocketErrorCode,
-    message: string,
-    event?: string,
-    rematchRequestId?: string
-  ): void {
-    logger.warn('WebSocket error', {
-      code,
-      event,
-      socketId: socket.id,
-      userId: socket.userId,
-      gameId: socket.gameId,
-    });
-
-    const payload: WebSocketErrorPayload = {
-      type: 'error',
-      code,
-      message,
-      ...(event ? { event } : {}),
-      ...(rematchRequestId !== undefined && { rematchRequestId }),
-    };
-
-    socket.emit('error', payload);
-  }
-
-  private handleWebSocketValidationError(
-    socket: AuthenticatedSocket,
-    eventName: string,
-    error: unknown
-  ) {
-    logger.warn('Rejected WebSocket payload due to validation error', {
-      eventName,
-      socketId: socket.id,
-      userId: socket.userId,
-      gameId: socket.gameId,
-      error: error instanceof Error ? { name: error.name, message: error.message } : error,
-    });
-
-    this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid payload', eventName);
   }
 
   /** Reconstruct missed presence events only for the joining socket.
@@ -1775,7 +1031,7 @@ export class WebSocketServer {
     // abuse without impacting normal play.
     const allowed = await checkChatRateLimit(socket, gameId);
     if (!allowed) {
-      this.emitError(socket, 'RATE_LIMITED', 'Chat rate limit exceeded', 'chat_message');
+      emitError(socket, 'RATE_LIMITED', 'Chat rate limit exceeded', 'chat_message');
       return;
     }
 
@@ -2462,11 +1718,8 @@ export class WebSocketServer {
     data: Parameters<ServerToClientEvents[E]>[0]
   ) {
     // Type assertion needed due to socket.io's complex DecorateAcknowledgements type
-    (this.io.to(WebSocketServer.LOBBY_ROOM) as { emit: (ev: E, d: typeof data) => void }).emit(
-      event,
-      data
-    );
-    logger.debug('Broadcast lobby event', { event, lobbyRoom: WebSocketServer.LOBBY_ROOM });
+    (this.io.to(LOBBY_ROOM) as { emit: (ev: E, d: typeof data) => void }).emit(event, data);
+    logger.debug('Broadcast lobby event', { event, lobbyRoom: LOBBY_ROOM });
   }
 
   /** Returns lightweight stats for the public /api/stats endpoint. */
