@@ -539,15 +539,26 @@ class TestHealthChangeCallback:
         assert callback_called[0] == OverallHealthLevel.CRITICAL
 
     def test_callback_error_handling(self):
-        """Test callback errors don't break coordinator."""
+        """Test callback errors don't break coordinator or block subsequent callbacks."""
         coordinator = HealthCoordinator(node_id="test-node")
+        bad_calls = 0
+        good_levels = []
 
         def bad_callback(state):
+            nonlocal bad_calls
+            bad_calls += 1
             raise ValueError("Callback error")
 
-        coordinator.register_health_change_callback(bad_callback)
+        def good_callback(state):
+            good_levels.append(state.overall_health)
 
-        # Should not raise
+        coordinator.register_health_change_callback(bad_callback)
+        coordinator.register_health_change_callback(good_callback)
+
         coordinator.get_cluster_health(force_refresh=True)
         coordinator.update_cluster_state(quorum_health=QuorumHealthLevel.LOST)
-        coordinator.get_cluster_health(force_refresh=True)
+        health = coordinator.get_cluster_health(force_refresh=True)
+
+        assert bad_calls >= 1
+        assert len(good_levels) >= 1
+        assert good_levels[-1] == health.overall_health

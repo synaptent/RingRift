@@ -454,16 +454,22 @@ class TestLogRequest:
     def handler(self):
         return ConcreteHandler(node_id="log-test")
 
-    def test_log_request_no_error(self, handler):
-        """Log request doesn't raise."""
+    def test_log_request_no_error(self, handler, caplog):
+        """Log request records request details without raising."""
+        import logging
+
         request = MockRequest(
             headers={"X-Forwarded-For": "10.0.0.1"},
         )
         request.method = "POST"
         request.path = "/api/test"
 
-        # Should not raise
-        handler.log_request(request, "Test message")
+        with caplog.at_level(logging.DEBUG):
+            result = handler.log_request(request, "Test message")
+
+        assert result is None
+        assert "Test message" in caplog.text
+        assert "/api/test" in caplog.text
 
 
 # =============================================================================
