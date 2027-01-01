@@ -1324,13 +1324,15 @@ class DiskSpaceManagerDaemon(HandlerBase):
         bucket = "ringrift-models-20251214"
         path = Path(file_path)
         file_name = path.name
-        try:
-            local_size = path.stat().st_size
-        except OSError as e:
-            logger.debug(f"[{self.name}] Cannot stat {file_name} for S3 verification: {e}")
-            return False
-        if local_size <= 0:
-            return False
+        local_size: int | None = None
+        if path.exists():
+            try:
+                local_size = path.stat().st_size
+            except OSError as e:
+                logger.debug(f"[{self.name}] Cannot stat {file_name} for S3 verification: {e}")
+                return False
+            if local_size <= 0:
+                return False
 
         # Determine S3 key based on file type
         if file_name.endswith(".npz"):
@@ -1364,14 +1366,20 @@ class DiskSpaceManagerDaemon(HandlerBase):
                 if (
                     not isinstance(content_length, int)
                     or isinstance(content_length, bool)
-                    or content_length != local_size
+                    or content_length <= 0
                 ):
+                    logger.warning(
+                        f"[{self.name}] Invalid S3 ContentLength for {file_name}: "
+                        f"{content_length!r}; keeping local copy"
+                    )
+                    return False
+                if local_size is not None and content_length != local_size:
                     logger.warning(
                         f"[{self.name}] S3 size mismatch for {file_name}: "
                         f"remote={content_length}, local={local_size}; keeping local copy"
                     )
                     return False
-                logger.debug(f"[{self.name}] Verified in S3: s3://{bucket}/{key} ({local_size}B)")
+                logger.debug(f"[{self.name}] Verified in S3: s3://{bucket}/{key} ({content_length}B)")
                 return True
             logger.debug(
                 f"[{self.name}] Not in S3: s3://{bucket}/{key} "
