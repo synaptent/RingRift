@@ -659,8 +659,10 @@ class TestRunPodCheckerClose:
         """Test close when no session exists."""
         checker = RunPodChecker(api_key="test-key")
 
-        # Should not raise
-        await checker.close()
+        result = await checker.close()
+
+        assert result is None
+        assert checker._http_session is None
 
 
 class TestProviderUnreachable:

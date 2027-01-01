@@ -616,5 +616,7 @@ class TestLambdaProviderClose:
         config = LambdaConfig(api_key="test-key")
         provider = LambdaProvider(config=config)
 
-        # Should not raise
-        await provider.close()
+        result = await provider.close()
+
+        assert result is None
+        assert provider._session is None
