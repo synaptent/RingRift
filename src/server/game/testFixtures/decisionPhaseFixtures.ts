@@ -258,7 +258,7 @@ function seedLineProcessingDecisionPhase(engine: GameEngine): void {
   // Ensure the game is active and in the desired decision phase.
   state.gameStatus = 'active';
   state.currentPlayer = activePlayerNumber;
-  (state as unknown as Record<string, unknown>).currentPhase = 'line_processing';
+  state.currentPhase = 'line_processing';
 }
 
 /**
@@ -477,7 +477,7 @@ function seedNearVictoryEliminationState(engine: GameEngine): void {
   // ring, credits Player 1, and reaches the canonical threshold.
   state.gameStatus = 'active';
   state.currentPlayer = activePlayerNumber;
-  (state as unknown as Record<string, unknown>).currentPhase = 'movement';
+  state.currentPhase = 'movement';
 }
 
 /**

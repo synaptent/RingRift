@@ -187,7 +187,7 @@ export class ApiError extends Error {
     }
     const error = new ApiError(opts);
     // Override timestamp to preserve original
-    (error as unknown as { timestamp: Date }).timestamp = this.timestamp;
+    (error as { timestamp: Date }).timestamp = this.timestamp;
     return error;
   }
 

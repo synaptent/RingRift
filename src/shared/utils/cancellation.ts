@@ -86,7 +86,7 @@ export function createCancellationSource(): CancellationSource {
       const message = `Operation canceled${detail}`;
       const error = new Error(message);
       // Preserve the original reason on the error object for richer logging.
-      (error as unknown as { cancellationReason: CancellationReason }).cancellationReason = reason;
+      (error as Error & { cancellationReason: CancellationReason }).cancellationReason = reason;
       throw error;
     },
   };

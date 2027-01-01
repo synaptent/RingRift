@@ -18,6 +18,7 @@ import {
   type LocalGameRecord,
 } from './LocalGameStorage';
 import { getReplayService } from './ReplayService';
+import type { Move } from '../../shared/types/game';
 
 const SYNC_INTERVAL_MS = 30_000; // 30 seconds
 const MAX_BACKOFF_MS = 300_000; // 5 minutes max
@@ -324,7 +325,7 @@ class GameSyncServiceImpl {
             : { ...game.initialState, id: gameId },
         finalState:
           game.finalState.id === gameId ? game.finalState : { ...game.finalState, id: gameId },
-        moves: game.moves as Record<string, unknown>[],
+        moves: game.moves as Move[],
         metadata: {
           ...game.metadata,
           gameId,

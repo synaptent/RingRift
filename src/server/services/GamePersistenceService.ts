@@ -1109,9 +1109,8 @@ export class GamePersistenceService {
    * Map domain MoveType to Prisma MoveType
    */
   private static mapMoveType(type: MoveType): PrismaMoveType {
-    // Cast directly since we've aligned the Prisma enum with domain types
-    // The Prisma enum now contains all the same values as the domain MoveType
-    return type as unknown as PrismaMoveType;
+    // Without a cast, a move type the Prisma enum lacks is a compile error here.
+    return type;
   }
 
   /**

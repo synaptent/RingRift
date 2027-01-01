@@ -69,7 +69,7 @@ class FreezeDebuggerClass {
     // This singleton loads with the sandbox, even when diagnostics are off.
     if (typeof window !== 'undefined') {
       // Expose globally for console access
-      (window as unknown as { __FREEZE_DEBUGGER__: FreezeDebuggerClass }).__FREEZE_DEBUGGER__ =
+      (window as typeof window & { __FREEZE_DEBUGGER__: FreezeDebuggerClass }).__FREEZE_DEBUGGER__ =
         this;
 
       // Try to open IndexedDB

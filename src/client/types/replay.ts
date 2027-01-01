@@ -8,7 +8,7 @@
  * See: ai-service/app/routes/replay.py
  */
 
-import type { AIControlMode, BoardType, GameState } from '../../shared/types/game';
+import type { AIControlMode, BoardType, GameState, Move } from '../../shared/types/game';
 
 // =============================================================================
 // Player Metadata
@@ -151,7 +151,7 @@ export interface StoreGameRequest {
   gameId?: string;
   initialState: GameState;
   finalState: GameState;
-  moves: Record<string, unknown>[];
+  moves: Move[];
   choices?: Record<string, unknown>[];
   metadata?: Record<string, unknown>;
 }

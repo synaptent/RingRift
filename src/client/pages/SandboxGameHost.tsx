@@ -1029,8 +1029,7 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     const positions =
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- duck-typing for optional engine method
-      typeof (sandboxEngine as any).consumeRecentLineHighlights === 'function'
+      typeof sandboxEngine.consumeRecentLineHighlights === 'function'
         ? sandboxEngine.consumeRecentLineHighlights()
         : [];
 
@@ -1386,7 +1385,7 @@ export const SandboxGameHost: React.FC = () => {
         gameId: sandboxGameState.id,
         initialState,
         finalState: sandboxGameState,
-        moves: sandboxGameState.moveHistory as unknown as Record<string, unknown>[],
+        moves: sandboxGameState.moveHistory,
         metadata: {
           source: 'human_vs_ai',
           submissionIntent: 'replay_review',
