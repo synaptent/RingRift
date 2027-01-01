@@ -293,94 +293,94 @@ class QueueMonitor:
         now = time.time()
         host = host or socket.gethostname()
 
-        # Record metric
-        conn.execute(
-            'INSERT INTO queue_metrics (queue_type, depth, host, timestamp) VALUES (?, ?, ?, ?)',
-            (queue_type.value, depth, host, now)
-        )
-
-        # Calculate trend (compare to 5 minutes ago)
-        cursor = conn.execute(
-            '''SELECT AVG(depth) as avg_depth FROM queue_metrics
-               WHERE queue_type = ? AND timestamp > ? AND timestamp < ?''',
-            (queue_type.value, now - 600, now - 300)
-        )
-        old_row = cursor.fetchone()
-        old_avg = old_row["avg_depth"] if old_row and old_row["avg_depth"] else depth
-
-        if depth > old_avg * 1.1:
-            trend = "rising"
-        elif depth < old_avg * 0.9:
-            trend = "falling"
-        else:
-            trend = "stable"
-
-        # Calculate backpressure level
-        # January 10, 2026: Enhanced to use graduated levels for smoother throttling
-        # This prevents oscillation between full speed and hard stop.
-        config = self.config.get(queue_type, {})
-        soft_limit = config.get("soft_limit", 10000)
-        hard_limit = config.get("hard_limit", 50000)
-
-        # Graduated backpressure levels:
-        # - NONE: depth < 25% of soft_limit (full speed)
-        # - LOW: 25-50% of soft_limit (slight throttle)
-        # - SOFT: 50-100% of soft_limit (moderate throttle)
-        # - MEDIUM: soft_limit to 50% of hard_limit (significant throttle)
-        # - HARD: 50-75% of hard_limit (heavy throttle)
-        # - HIGH: 75-90% of hard_limit (near-stop)
-        # - CRITICAL: 90-100% of hard_limit (emergency)
-        # - STOP: at or above hard_limit (complete stop)
-        if depth >= hard_limit:
-            backpressure = BackpressureLevel.STOP
-        elif depth >= hard_limit * 0.90:
-            backpressure = BackpressureLevel.CRITICAL
-        elif depth >= hard_limit * 0.75:
-            backpressure = BackpressureLevel.HIGH
-        elif depth >= hard_limit * 0.50:
-            backpressure = BackpressureLevel.HARD
-        elif depth >= soft_limit:
-            backpressure = BackpressureLevel.MEDIUM
-        elif depth >= soft_limit * 0.75:
-            backpressure = BackpressureLevel.SOFT
-        elif depth >= soft_limit * 0.50:
-            backpressure = BackpressureLevel.LOW
-        else:
-            backpressure = BackpressureLevel.NONE
-
-        # Update status
-        cursor = conn.execute(
-            'SELECT backpressure FROM queue_status WHERE queue_type = ?',
-            (queue_type.value,)
-        )
-        old_status = cursor.fetchone()
-        old_level = BackpressureLevel(old_status["backpressure"]) if old_status else BackpressureLevel.NONE
-
-        conn.execute(
-            '''INSERT OR REPLACE INTO queue_status
-               (queue_type, current_depth, backpressure, last_updated, trend)
-               VALUES (?, ?, ?, ?, ?)''',
-            (queue_type.value, depth, backpressure.value, now, trend)
-        )
-
-        # Record backpressure change event
-        if backpressure != old_level:
+        with conn:
+            # Record metric
             conn.execute(
-                '''INSERT INTO backpressure_events
-                   (queue_type, old_level, new_level, depth, timestamp)
-                   VALUES (?, ?, ?, ?, ?)''',
-                (queue_type.value, old_level.value, backpressure.value, depth, now)
+                'INSERT INTO queue_metrics (queue_type, depth, host, timestamp) VALUES (?, ?, ?, ?)',
+                (queue_type.value, depth, host, now)
             )
 
-            # Notify callbacks
-            if queue_type in self._backpressure_callbacks:
-                for callback in self._backpressure_callbacks[queue_type]:
-                    try:
-                        callback(backpressure)
-                    except Exception as e:
-                        logger.error(f"Callback error: {e}")
+            # Calculate trend (compare to 5 minutes ago)
+            cursor = conn.execute(
+                '''SELECT AVG(depth) as avg_depth FROM queue_metrics
+                   WHERE queue_type = ? AND timestamp > ? AND timestamp < ?''',
+                (queue_type.value, now - 600, now - 300)
+            )
+            old_row = cursor.fetchone()
+            old_avg = old_row["avg_depth"] if old_row and old_row["avg_depth"] else depth
 
-        conn.commit()
+            if depth > old_avg * 1.1:
+                trend = "rising"
+            elif depth < old_avg * 0.9:
+                trend = "falling"
+            else:
+                trend = "stable"
+
+            # Calculate backpressure level
+            # January 10, 2026: Enhanced to use graduated levels for smoother throttling
+            # This prevents oscillation between full speed and hard stop.
+            config = self.config.get(queue_type, {})
+            soft_limit = config.get("soft_limit", 10000)
+            hard_limit = config.get("hard_limit", 50000)
+
+            # Graduated backpressure levels:
+            # - NONE: depth < 25% of soft_limit (full speed)
+            # - LOW: 25-50% of soft_limit (slight throttle)
+            # - SOFT: 50-100% of soft_limit (moderate throttle)
+            # - MEDIUM: soft_limit to 50% of hard_limit (significant throttle)
+            # - HARD: 50-75% of hard_limit (heavy throttle)
+            # - HIGH: 75-90% of hard_limit (near-stop)
+            # - CRITICAL: 90-100% of hard_limit (emergency)
+            # - STOP: at or above hard_limit (complete stop)
+            if depth >= hard_limit:
+                backpressure = BackpressureLevel.STOP
+            elif depth >= hard_limit * 0.90:
+                backpressure = BackpressureLevel.CRITICAL
+            elif depth >= hard_limit * 0.75:
+                backpressure = BackpressureLevel.HIGH
+            elif depth >= hard_limit * 0.50:
+                backpressure = BackpressureLevel.HARD
+            elif depth >= soft_limit:
+                backpressure = BackpressureLevel.MEDIUM
+            elif depth >= soft_limit * 0.75:
+                backpressure = BackpressureLevel.SOFT
+            elif depth >= soft_limit * 0.50:
+                backpressure = BackpressureLevel.LOW
+            else:
+                backpressure = BackpressureLevel.NONE
+
+            # Update status
+            cursor = conn.execute(
+                'SELECT backpressure FROM queue_status WHERE queue_type = ?',
+                (queue_type.value,)
+            )
+            old_status = cursor.fetchone()
+            old_level = BackpressureLevel(old_status["backpressure"]) if old_status else BackpressureLevel.NONE
+
+            conn.execute(
+                '''INSERT OR REPLACE INTO queue_status
+                   (queue_type, current_depth, backpressure, last_updated, trend)
+                   VALUES (?, ?, ?, ?, ?)''',
+                (queue_type.value, depth, backpressure.value, now, trend)
+            )
+
+            # Record backpressure change event
+            if backpressure != old_level:
+                conn.execute(
+                    '''INSERT INTO backpressure_events
+                       (queue_type, old_level, new_level, depth, timestamp)
+                       VALUES (?, ?, ?, ?, ?)''',
+                    (queue_type.value, old_level.value, backpressure.value, depth, now)
+                )
+
+        # Notify callbacks after transaction commits so listeners observe committed state
+        if backpressure != old_level and queue_type in self._backpressure_callbacks:
+            for callback in self._backpressure_callbacks[queue_type]:
+                try:
+                    callback(backpressure)
+                except Exception as e:
+                    logger.error(f"Callback error: {e}")
+
         return backpressure
 
     def get_status(self, queue_type: QueueType) -> QueueStatus | None:
@@ -506,8 +506,8 @@ class QueueMonitor:
         """Clean up old metrics (default: 7 days)."""
         conn = self._get_connection()
         cutoff = time.time() - (max_age_hours * 3600)
-        cursor = conn.execute('DELETE FROM queue_metrics WHERE timestamp < ?', (cutoff,))
-        conn.commit()
+        with conn:
+            cursor = conn.execute('DELETE FROM queue_metrics WHERE timestamp < ?', (cutoff,))
         return cursor.rowcount
 
     def get_stats(self) -> dict[str, Any]:
