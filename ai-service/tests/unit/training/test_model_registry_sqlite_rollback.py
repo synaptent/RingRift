@@ -159,3 +159,41 @@ class TestRegistryDatabaseTransactionRollback:
             assert db.conn.in_transaction is False
         finally:
             db.close()
+
+    def test_two_writes_in_a_row_survive_auto_closing_connect_patch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_connect = sqlite3.connect
+
+        class _AutoClosingConnection(sqlite3.Connection):
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                try:
+                    return super().__exit__(exc_type, exc_val, exc_tb)
+                finally:
+                    self.close()
+
+        def _patched_connect(*args, **kwargs):
+            kwargs.setdefault("factory", _AutoClosingConnection)
+            return real_connect(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", _patched_connect)
+
+        db = RegistryDatabase(tmp_path / "registry_auto_close.db")
+        try:
+            db.create_model("m1", "Model 1", ModelType.POLICY_VALUE)
+            db.create_version(
+                "m1",
+                1,
+                ModelStage.DEVELOPMENT,
+                "models/m1_v1.pth",
+                "abc123",
+                1024,
+                ModelMetrics(),
+                TrainingConfig(),
+            )
+            db.update_stage("m1", 1, ModelStage.STAGING, reason="promote")
+            ver = db.get_version("m1", 1)
+            assert ver is not None
+            assert ver["stage"] == ModelStage.STAGING.value
+        finally:
+            db.close()

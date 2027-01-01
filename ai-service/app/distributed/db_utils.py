@@ -788,6 +788,7 @@ def get_db_connection(
     quick: bool = False,
     timeout: float | None = None,
     row_factory: bool = True,
+    factory: type[sqlite3.Connection] | None = None,
 ) -> sqlite3.Connection:
     """Get a SQLite connection with standardized timeout.
 
@@ -799,6 +800,7 @@ def get_db_connection(
         quick: If True, use short timeout for quick checks (10s default)
         timeout: Override timeout (use sparingly, prefer quick=True/False)
         row_factory: If True, set row_factory to sqlite3.Row for dict-like access
+        factory: Optional sqlite3.Connection subclass/class to pass as factory
 
     Returns:
         SQLite connection with appropriate timeout
@@ -817,7 +819,10 @@ def get_db_connection(
     else:
         timeout = _validate_timeout(timeout, "timeout")
 
-    conn = sqlite3.connect(str(db_path), timeout=timeout)
+    connect_kwargs: dict[str, Any] = {"timeout": timeout}
+    if factory is not None:
+        connect_kwargs["factory"] = factory
+    conn = sqlite3.connect(str(db_path), **connect_kwargs)
     if row_factory:
         conn.row_factory = sqlite3.Row
     return conn

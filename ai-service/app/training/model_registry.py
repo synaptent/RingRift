@@ -204,9 +204,11 @@ class RegistryDatabase:
     def conn(self) -> sqlite3.Connection:
         if not hasattr(self._local, 'conn'):
             if get_db_connection is not None:
-                self._local.conn = get_db_connection(self.db_path)
+                self._local.conn = get_db_connection(self.db_path, factory=sqlite3.Connection)
             else:
-                self._local.conn = sqlite3.connect(str(self.db_path), timeout=30)
+                self._local.conn = sqlite3.connect(
+                    str(self.db_path), timeout=30, factory=sqlite3.Connection
+                )
                 self._local.conn.row_factory = sqlite3.Row
         return self._local.conn
 
