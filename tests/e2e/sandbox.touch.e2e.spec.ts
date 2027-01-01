@@ -420,6 +420,58 @@ test.describe('First turn on a landscape phone', () => {
     expect(await board.boundingBox()).toEqual(start);
   });
 
+  test('keeps the board after reading the computer reply and choosing two rings', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const from = { x: 7, y: 6 };
+    const to = { x: 7, y: 7 };
+    await page.route('**/sandbox/ai/move', (route) => {
+      const move =
+        route.request().postDataJSON().state.currentPhase === 'ring_placement'
+          ? { type: 'place_ring', player: 2, to: from, placementCount: 1 }
+          : { type: 'move_stack', player: 2, from, to };
+      return route.fulfill({ json: { move } });
+    });
+    await startAgainstLevel2(page, 'square8');
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await expect(heading).toContainText('Your turn: place');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await cell(3, 4).tap();
+    await cell(3, 2).tap();
+    await expect(cell(7, 7)).toHaveAccessibleName(/stack height 1, cap 1, player 2/i);
+    await expect(heading).toContainText('Your turn: place');
+
+    const readAndRotate = async () => {
+      await page.getByTestId('turn-guide-help').evaluate((el) => {
+        el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(heading).not.toBeInViewport();
+      await page.setViewportSize({ width: 320, height: 568 });
+      // Check before tapping. Locator taps scroll the board back into view.
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    };
+    await readAndRotate();
+    await cell(1, 4).tap();
+    const two = page
+      .getByRole('group', { name: 'Rings to place' })
+      .getByRole('button', { name: '2' });
+    await two.tap();
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await page.setViewportSize({ width: 568, height: 320 });
+    await readAndRotate();
+    await expect(two).toBeInViewport({ ratio: 1 });
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await expect(cell(1, 2)).toHaveClass(/valid-move-cell/);
+  });
+
   test('keeps the landing in view when turning upright after reading the hint', async ({
     page,
   }) => {

@@ -156,17 +156,17 @@ function useLocalGuide(
     }
   }, [engine, helpOpen, history, human, moves, phase, playing, seat, title]);
 
-  // The landscape board stays beside a long hint. When the phone turns
-  // upright the browser can keep the hint but lose every possible landing.
-  const landing =
+  // Turning upright can keep a long reply or hint in view but lose the
+  // board beside it, before either a placement or its required landing.
+  const choosing =
     !!engine &&
     human &&
     !playing &&
     !helpOpen &&
-    phase === 'movement' &&
-    history[moves - 1]?.type === 'place_ring';
+    (phase === 'ring_placement' ||
+      (phase === 'movement' && history[moves - 1]?.type === 'place_ring'));
   useLayoutEffect(() => {
-    if (!landing) return;
+    if (!choosing) return;
     const layout = window.matchMedia(SIDE_BY_SIDE);
     const restore = () => {
       if (
@@ -178,12 +178,21 @@ function useLocalGuide(
       // Leave the reader at a focused control or further down at the scores.
       if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
       const focus = document.activeElement;
-      if (focus !== document.body && !focus?.closest('.game-table-board')) return;
-      revealLocalBoard({ current: guide.closest<HTMLElement>('.game-table') });
+      if (focus === document.body || focus?.closest('.game-table-board')) {
+        revealLocalBoard({ current: guide.closest<HTMLElement>('.game-table') });
+      } else if (
+        guide.contains(focus) &&
+        focus?.matches('fieldset button[aria-pressed="true"]') &&
+        !document.querySelector('[aria-modal="true"], dialog[open]')
+      ) {
+        // A tapped count keeps focus. Put it at the bottom so the board
+        // fits above it without leaving the chosen count off screen.
+        focus.scrollIntoView({ block: 'end', inline: 'nearest', behavior: 'instant' });
+      }
     };
     layout.addEventListener('change', restore);
     return () => layout.removeEventListener('change', restore);
-  }, [landing]);
+  }, [choosing]);
   return panel;
 }
 
