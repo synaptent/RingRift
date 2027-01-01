@@ -123,6 +123,34 @@ test('guest review explains the whole 24-point turn, not just its last payment',
   await review.getByRole('button', { name: 'Step forward' }).tap();
   await expect(step).toContainText(gain);
   await expect(review.getByText('Colour 2: 54', { exact: true })).toBeVisible();
+
+  const jump = review.getByRole('button', { name: 'Step 141 · Colour 2 +24', exact: true });
+  await review.getByRole('button', { name: 'Jump to start' }).tap();
+  await jump.scrollIntoViewIfNeeded();
+  await jump.focus();
+  await page.keyboard.press('Enter');
+  await expect(step).toContainText(gain);
+  await expect(jump).toBeFocused();
+  await expect(jump).toBeInViewport({ ratio: 1 });
+
+  await review.getByRole('button', { name: 'Step back' }).tap();
+  await expect(step).not.toContainText('Winning turn');
+  await jump.tap();
+  await expect(step).toContainText(gain);
+  await expect(step).toBeInViewport({ ratio: 1 });
+  const board = review.getByTestId('board-view');
+  await expect(board).toBeInViewport({ ratio: 1 });
+  // Intersection alone misses a sticky header covering the top rank.
+  expect(
+    await board.evaluate((el) => {
+      const { left, top, width } = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(left + width / 2, top + 1));
+    })
+  ).toBe(true);
+  await info.attach('score-jump-board', {
+    body: await page.screenshot({ animations: 'disabled' }),
+    contentType: 'image/png',
+  });
   await review.getByRole('button', { name: 'Back to saves' }).tap();
   await expect(review).toBeHidden();
   await assertNoErrors(page);
