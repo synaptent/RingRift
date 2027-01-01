@@ -95,7 +95,11 @@ export interface TurnGuide {
   topic: TeachingTopic | null;
 }
 
-const MARKER_COST = 'Landing on a marker costs your top ring.';
+// Leaving a ring behind can put a rival's ring on top before landing.
+const markerCost = (leaving: TurnGuideInput['leaving']) =>
+  leaving
+    ? 'A marker removes the top ring of the stack that lands. It counts for you.'
+    : 'Landing on a marker costs your top ring.';
 
 const sentences = (...parts: Array<string | false | null | undefined>) =>
   parts.filter(Boolean).join(' ');
@@ -250,6 +254,7 @@ function forChoice(
   {
     claimReason,
     jumpOnMarker,
+    leaving,
     lastStackClaims,
     claimAfterSlide,
     linePaymentWaived,
@@ -294,7 +299,7 @@ function forChoice(
           showValidTargets === false || jumpOnMarker
             ? 'Choose where to land beyond the stack. You take its top ring.'
             : 'Press a marked space. You take the top ring of the stack you jump.',
-          jumpOnMarker && MARKER_COST
+          jumpOnMarker && markerCost(leaving)
         ),
         topic: 'capturing',
       };
@@ -338,7 +343,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       : `Once you start, you jump until there is nothing left to take. Press ${landing}.`;
     return {
       title: 'Keep jumping',
-      text: sentences(action, input.jumpOnMarker && MARKER_COST),
+      text: sentences(action, input.jumpOnMarker && markerCost(input.leaving)),
       topic: 'chain_capture',
     };
   }
@@ -349,7 +354,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
         input.jumpOnMarker
           ? 'Press beyond the stack to take its top ring.'
           : `Press ${landing} to jump over a stack and take its top ring.`,
-        input.jumpOnMarker && MARKER_COST,
+        input.jumpOnMarker && markerCost(input.leaving),
         input.leaving
       ),
       topic: 'capturing',
@@ -424,7 +429,7 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       };
     }
     const details = sentences(
-      picked.canLandOnMarker && MARKER_COST,
+      picked.canLandOnMarker && markerCost(input.leaving),
       input.leaving,
       input.canAddRing && 'To add a ring instead, press the stack again.'
     );
