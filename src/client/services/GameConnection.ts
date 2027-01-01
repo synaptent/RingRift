@@ -668,7 +668,7 @@ export class SocketGameConnection implements GameConnection {
 
   // Rematch updates are broadcast to the room. A restored transport
   // can send before it has rejoined and would miss its own response.
-  requestRematch(): boolean {
+  requestRematch(attemptId?: string): boolean {
     const socket = this.socketForSend();
     if (!socket || !this._gameId || this.status !== 'connected') {
       console.warn('requestRematch called without active socket/game');
@@ -677,6 +677,7 @@ export class SocketGameConnection implements GameConnection {
 
     const payload: RematchRequestClientPayload = {
       gameId: this._gameId,
+      ...(attemptId && { attemptId }),
     };
 
     return emitNow(socket, 'rematch_request', payload);

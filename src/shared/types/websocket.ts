@@ -443,6 +443,7 @@ export interface RematchResponsePayload {
  */
 export interface RematchRequestClientPayload {
   gameId: string;
+  attemptId?: string;
 }
 
 /**

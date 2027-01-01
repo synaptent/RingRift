@@ -347,7 +347,8 @@ describe('WebSocket Server - Error Paths', () => {
       );
     });
 
-    it('should emit INVALID_PAYLOAD error for malformed rematch_request payload', async () => {
+    const invalidAsks = [{}, { gameId: 'game-1', attemptId: 'not-a-uuid' }];
+    it.each(invalidAsks)('rejects malformed rematch_request %#', async (payload) => {
       if (connectionHandler) {
         connectionHandler(socket);
       }
@@ -359,8 +360,8 @@ describe('WebSocket Server - Error Paths', () => {
         throw new Error('rematch_request handler not registered');
       }
 
-      // Call with invalid payload (missing gameId)
-      await rematchHandler({});
+      await rematchHandler(payload);
+      expect(mockRematchService.createRematchRequest).not.toHaveBeenCalled();
 
       expect(socket.emit).toHaveBeenCalledWith(
         'error',
@@ -963,7 +964,8 @@ describe('WebSocket Server - Error Paths', () => {
   });
 
   describe('Rematch Events', () => {
-    it('should delegate rematch_request to RematchService and broadcast rematch_requested', async () => {
+    const attempts = [undefined, '0303e160-dead-4cf3-a8dc-34a56bec38cf'];
+    it.each(attempts)('creates and broadcasts a rematch request %#', async (attemptId) => {
       const expiresAt = new Date('2025-12-01T00:00:00.000Z');
 
       mockRematchService.createRematchRequest.mockResolvedValue({
@@ -992,9 +994,13 @@ describe('WebSocket Server - Error Paths', () => {
         throw new Error('rematch_request handler not registered');
       }
 
-      await rematchHandler({ gameId });
+      await rematchHandler(attemptId ? { gameId, attemptId } : { gameId });
 
-      expect(mockRematchService.createRematchRequest).toHaveBeenCalledWith(gameId, userId);
+      expect(mockRematchService.createRematchRequest).toHaveBeenCalledWith(
+        gameId,
+        userId,
+        attemptId
+      );
       expect(io.to).toHaveBeenCalledWith(gameId);
       expect(roomEmitter.emit).toHaveBeenCalledWith(
         'rematch_requested',

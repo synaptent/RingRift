@@ -913,15 +913,15 @@ export class WebSocketServer {
       // Handle rematch requests
       socket.on('rematch_request', async (data: unknown) => {
         try {
-          const payload = WebSocketPayloadSchemas.rematch_request.parse(data);
+          const { gameId, attemptId } = WebSocketPayloadSchemas.rematch_request.parse(data);
 
           if (!socket.userId) {
             this.emitError(socket, 'ACCESS_DENIED', 'User not authenticated', 'rematch_request');
             return;
           }
 
-          const rematchService = getRematchService();
-          const result = await rematchService.createRematchRequest(payload.gameId, socket.userId);
+          const service = getRematchService();
+          const result = await service.createRematchRequest(gameId, socket.userId, attemptId);
 
           if (!result.success || !result.request) {
             this.emitError(
@@ -934,11 +934,11 @@ export class WebSocketServer {
           }
 
           // Broadcast to all players in the game room
-          offerRematch(this.io.to(payload.gameId), result.request);
+          offerRematch(this.io.to(gameId), result.request);
 
           logger.info('Rematch request broadcast', {
             requestId: result.request.id,
-            gameId: payload.gameId,
+            gameId,
             requesterId: socket.userId,
           });
         } catch (error) {
