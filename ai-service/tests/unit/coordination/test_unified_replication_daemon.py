@@ -476,7 +476,11 @@ class TestMonitoringLoop:
 
         with patch.object(daemon, "_get_cluster_manifest", return_value={}):
             await daemon._check_replication()
-            # Should not raise
+
+        assert daemon._stats.total_games == 0
+        assert daemon._stats.single_copy_games == 0
+        assert daemon._stats.under_replicated_games == 0
+        assert daemon._under_replicated_since == {}
 
     @pytest.mark.asyncio
     async def test_check_replication_tracks_under_replicated_since(self):
@@ -1082,9 +1086,12 @@ class TestEdgeCases:
         with patch(
             "app.coordination.unified_replication_daemon.UnifiedReplicationDaemon._get_cluster_manifest",
             side_effect=ImportError("Module not available"),
-        ):
-            # Should not raise
+        ) as mock_get_manifest:
             await daemon._check_replication()
+
+        mock_get_manifest.assert_called_once()
+        assert daemon._stats.total_games == 0
+        assert daemon._under_replicated_since == {}
 
     def test_health_score_with_zero_games(self):
         """Health score should handle zero games."""

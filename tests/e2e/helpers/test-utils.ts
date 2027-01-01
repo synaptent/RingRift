@@ -544,6 +544,10 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
   } else {
     await expect(setupHeading.or(boardView)).toBeVisible({ timeout: 30_000 });
   }
+
+  // The web fonts can change where lines break. If they arrive between a touch and its
+  // click, the button has moved and the click misses it.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 /**

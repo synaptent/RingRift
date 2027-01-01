@@ -34,6 +34,7 @@ from typing import Any
 from app.ai.feature_versions import refuse_mixed_files
 from app.training.checked_games import MARKS, JoinedGames
 from app.utils.checksum_utils import compute_string_checksum
+from app.utils.file_utils import atomic_write
 
 # Cache directory
 from app.utils.paths import DATA_DIR, ensure_dir
@@ -319,9 +320,9 @@ class ExportCache:
             return None
 
     def _save_cache_entry(self, cache_key: str, entry: ExportCacheEntry) -> None:
-        """Save a cache entry."""
+        """Save a cache entry atomically."""
         cache_file = self.cache_dir / f"export_{cache_key}.json"
-        with open(cache_file, "w") as f:
+        with atomic_write(cache_file) as f:
             json.dump(entry.to_dict(), f, indent=2)
 
     def needs_export(

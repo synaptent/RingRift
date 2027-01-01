@@ -72,12 +72,12 @@ const SIDE_BY_SIDE = '(35rem <= width < 64rem) and (orientation: landscape)';
 
 // A player can keep tapping the pinned board after scrolling past
 // the next instruction or the next player's name and clock.
-function revealInstruction(panel: HTMLElement | null, declined: boolean) {
+function revealInstruction(panel: HTMLElement | null, makeRoom: boolean) {
   const guide = panel?.closest<HTMLElement>('.game-table-guide');
   const board = guide?.closest('.game-table')?.querySelector<HTMLElement>('.game-table-board');
   if (!panel || !guide || !board) return;
   const top = guide.getBoundingClientRect().top;
-  if (top >= 0 && !declined) return;
+  if (top >= 0 && !makeRoom) return;
   if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
   if (document.activeElement !== document.body && !board.contains(document.activeElement)) return;
 
@@ -132,9 +132,10 @@ function useLocalGuide(
 
   useLayoutEffect(() => {
     const before = previous.current;
-    // Wait until the player can see the instruction and choose a landing.
-    // During a jump animation the guide only explains how to skip ahead.
-    if ((helpOpen || (jump && playing)) && human && before?.engine === engine) return;
+    // Keep the outgoing computer seat until the full instruction replaces
+    // the short animation heading. Only then can we tell whether it fits.
+    const reply = before && !before.human && phase === 'ring_placement';
+    if ((helpOpen || (playing && (jump || reply))) && human && before?.engine === engine) return;
 
     // Declining a jump can end the computer's turn without another animation.
     // Remember the outgoing seat even when only the next player is human.
@@ -151,8 +152,8 @@ function useLocalGuide(
     // Consecutive jumps can have the same heading but different choices.
     const nextJump = jump && moves > before.moves;
     if (handoff || newStep || nextJump) {
-      const declined = handoff && before.human && history[before.moves]?.type === 'skip_capture';
-      revealInstruction(panel.current, declined);
+      const makeRoom = handoff && (!before.human || history[before.moves]?.type === 'skip_capture');
+      revealInstruction(panel.current, makeRoom);
     }
   }, [engine, helpOpen, history, human, jump, moves, phase, playing, seat, title]);
 

@@ -317,32 +317,51 @@ class TestSelfHealingLoop:
     @pytest.mark.asyncio
     async def test_run_once_without_health_manager(self):
         """Test graceful handling when health manager unavailable."""
+        cleanup_calls = 0
+
+        def mock_cleanup():
+            nonlocal cleanup_calls
+            cleanup_calls += 1
+            return 0
+
         loop = SelfHealingLoop(
             is_leader=lambda: True,
             get_health_manager=lambda: None,  # Returns None
             get_work_queue=lambda: MockWorkQueue(),
-            cleanup_stale_processes=lambda: 0,
+            cleanup_stale_processes=mock_cleanup,
             config=SelfHealingConfig(stale_process_check_interval_seconds=0.01),
         )
 
-        # Should not raise
         await loop._run_once()
+
+        assert cleanup_calls == 1
+        assert loop._stuck_jobs_recovered == 0
+        assert loop.get_healing_stats()["stale_processes_cleaned"] == 0
 
     @pytest.mark.asyncio
     async def test_run_once_without_work_queue(self):
         """Test graceful handling when work queue unavailable."""
         health_manager = MockHealthManager()
+        cleanup_calls = 0
+
+        def mock_cleanup():
+            nonlocal cleanup_calls
+            cleanup_calls += 1
+            return 0
 
         loop = SelfHealingLoop(
             is_leader=lambda: True,
             get_health_manager=lambda: health_manager,
             get_work_queue=lambda: None,  # Returns None
-            cleanup_stale_processes=lambda: 0,
+            cleanup_stale_processes=mock_cleanup,
             config=SelfHealingConfig(stale_process_check_interval_seconds=0.01),
         )
 
-        # Should not raise
         await loop._run_once()
+
+        assert cleanup_calls == 1
+        assert health_manager.work_queue is None
+        assert loop._stuck_jobs_recovered == 0
 
     def test_get_healing_stats(self):
         """Test stats retrieval."""

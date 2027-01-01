@@ -568,8 +568,9 @@ class TestModelArchiving:
                 training_thresholds=MockTrainingThresholds(),
             )
 
-            # Should not raise
-            await coord._archive_failed_model("", "hex8", 2, "test_reason")
+            result = await coord._archive_failed_model("", "hex8", 2, "test_reason")
+            assert result is None
+            assert not (Path(tmpdir) / "ai-service" / "models" / "archived").exists()
 
     @pytest.mark.asyncio
     async def test_archive_failed_model_nonexistent_path(self):
@@ -586,10 +587,11 @@ class TestModelArchiving:
                 training_thresholds=MockTrainingThresholds(),
             )
 
-            # Should not raise
-            await coord._archive_failed_model(
+            result = await coord._archive_failed_model(
                 "/nonexistent/model.pth", "hex8", 2, "test_reason"
             )
+            assert result is None
+            assert not (Path(tmpdir) / "ai-service" / "models" / "archived").exists()
 
     @pytest.mark.asyncio
     async def test_archive_failed_model_moves_file(self):

@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -215,8 +216,6 @@ def iterate_db_trajectories(
     Yields:
         GameTrajectory objects reconstructed from the database
     """
-    db = GameReplayDB(db_path)
-
     # Map string board type to enum if provided
     bt_enum = BOARD_TYPE_MAP.get(board_type) if board_type else None
 
@@ -226,12 +225,13 @@ def iterate_db_trajectories(
     if bt_enum is not None:
         filters["board_type"] = bt_enum
 
-    for count, (game_meta, initial_state, moves) in enumerate(db.iterate_games(**filters)):
-        if count >= limit:
-            break
-        yield load_trajectory_from_db(db, game_meta, initial_state, moves)
-    if db.unreadable_games:
-        print(f"Left out {len(db.unreadable_games)} games whose moves can't be read")
+    with contextlib.closing(GameReplayDB(db_path)) as db:
+        for count, (game_meta, initial_state, moves) in enumerate(db.iterate_games(**filters)):
+            if count >= limit:
+                break
+            yield load_trajectory_from_db(db, game_meta, initial_state, moves)
+        if db.unreadable_games:
+            print(f"Left out {len(db.unreadable_games)} games whose moves can't be read")
 
 
 def extract_critical_positions(

@@ -359,35 +359,54 @@ class TestEventBuffer:
         await buffer.stop()
 
     @pytest.mark.asyncio
-    async def test_flush_handler_timeout(self):
-        """Test flush handler timeout handling."""
-        async def slow_handler(_events):
-            await asyncio.sleep(10)
+    async def test_flush_handler_timeout(self, caplog):
+        """Test flush handler timeout cancels the slow handler and logs a warning."""
+        import logging
 
-        config = BatchConfig(max_batch_publish_time=0.1)
+        cancelled = False
+
+        async def slow_handler(_events):
+            nonlocal cancelled
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+        config = BatchConfig(max_batch_publish_time=0.05)
         buffer = EventBuffer(config=config, on_flush=slow_handler)
 
         await buffer.start()
         await buffer.add("EVENT", {})
 
-        # Should handle timeout gracefully
-        await buffer.flush()  # Should not hang
+        with caplog.at_level(logging.WARNING, logger="app.coordination.event_batch_buffer"):
+            flushed = await buffer.flush()
 
         await buffer.stop()
 
+        assert flushed == 1
+        assert cancelled is True
+        assert "EventBuffer flush handler timed out (1 events)" in caplog.text
+
     @pytest.mark.asyncio
-    async def test_flush_handler_exception(self):
-        """Test flush handler exception handling."""
+    async def test_flush_handler_exception(self, caplog):
+        """Test flush handler exception is caught and logged without raising."""
+        import logging
+
         error_handler = AsyncMock(side_effect=RuntimeError("Test error"))
         buffer = EventBuffer(on_flush=error_handler)
 
         await buffer.start()
         await buffer.add("EVENT", {})
 
-        # Should handle exception gracefully
-        await buffer.flush()  # Should not raise
+        with caplog.at_level(logging.ERROR, logger="app.coordination.event_batch_buffer"):
+            flushed = await buffer.flush()
 
         await buffer.stop()
+
+        assert flushed == 1
+        error_handler.assert_awaited_once()
+        assert "EventBuffer flush handler error: Test error" in caplog.text
 
 
 # =============================================================================
@@ -684,12 +703,19 @@ class TestBatchPublisherSingleton:
 
     @pytest.mark.asyncio
     async def test_double_shutdown_safe(self):
-        """Test double shutdown is safe."""
+        """Test double shutdown clears singleton and remains safe on repeat."""
+        import app.coordination.event_batch_buffer as module
+
         await shutdown_batch_publisher()  # Clean state
 
         await initialize_batch_publisher()
+        assert module._batch_publisher is not None
+
         await shutdown_batch_publisher()
-        await shutdown_batch_publisher()  # Should not raise
+        assert module._batch_publisher is None
+
+        await shutdown_batch_publisher()
+        assert module._batch_publisher is None
 
     @pytest.mark.asyncio
     async def test_initialize_with_config(self):

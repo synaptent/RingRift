@@ -22,6 +22,7 @@ from app.db import GameReplayDB
 from app.db.move_data_validator import MoveDataValidator
 from app.models import AIConfig, BoardType, GameState, Move
 from app.training.encoding import get_encoder_for_board_type
+from app.utils.file_utils import atomic_write
 from scripts.export_replay_dataset import (
     BOARD_TYPE_MAP,
     compute_multi_player_values,
@@ -382,22 +383,23 @@ def reanalyze_replay_dataset(
         return
 
     policy_encoding = "board_aware" if use_board_aware_encoding else "legacy_max_n"
-    np.savez_compressed(
-        output_path,
-        features=np.stack(features_list, axis=0).astype(np.float32),
-        globals=np.stack(globals_list, axis=0).astype(np.float32),
-        values=np.array(values_list, dtype=np.float32),
-        policy_indices=np.array(policy_indices_list, dtype=object),
-        policy_values=np.array(policy_values_list, dtype=object),
-        values_mp=np.stack(values_mp_list, axis=0).astype(np.float32),
-        num_players=np.array(num_players_list, dtype=np.int32),
-        move_numbers=np.array(move_numbers_list, dtype=np.int32),
-        total_game_moves=np.array(total_game_moves_list, dtype=np.int32),
-        phases=np.array(phases_list, dtype=object),
-        history_length=np.asarray(int(history_length)),
-        feature_version=np.asarray(int(feature_version)),
-        policy_encoding=np.asarray(policy_encoding),
-    )
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez_compressed(
+            handle,
+            features=np.stack(features_list, axis=0).astype(np.float32),
+            globals=np.stack(globals_list, axis=0).astype(np.float32),
+            values=np.array(values_list, dtype=np.float32),
+            policy_indices=np.array(policy_indices_list, dtype=object),
+            policy_values=np.array(policy_values_list, dtype=object),
+            values_mp=np.stack(values_mp_list, axis=0).astype(np.float32),
+            num_players=np.array(num_players_list, dtype=np.int32),
+            move_numbers=np.array(move_numbers_list, dtype=np.int32),
+            total_game_moves=np.array(total_game_moves_list, dtype=np.int32),
+            phases=np.array(phases_list, dtype=object),
+            history_length=np.asarray(int(history_length)),
+            feature_version=np.asarray(int(feature_version)),
+            policy_encoding=np.asarray(policy_encoding),
+        )
 
     print(
         f"Reanalyzed export: {len(features_list)} samples from {games_processed} games into {output_path}"

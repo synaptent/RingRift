@@ -137,12 +137,14 @@ class TestManagerFactory:
         assert "manager_a" not in factory._creating
 
     def test_done_creating_safe_for_missing(self):
-        """Test _done_creating is safe when manager not in set."""
+        """Test _done_creating is safe when manager not in set and keeps other entries."""
         config = ManagerConfig()
         factory = ManagerFactory(config)
+        factory._creating.add("existing_manager")
 
-        # Should not raise
         factory._done_creating("nonexistent")
+
+        assert factory._creating == {"existing_manager"}
 
     @patch("scripts.p2p.managers.StateManager")
     def test_state_manager_lazy_creation(self, mock_state_manager_class):
@@ -412,10 +414,11 @@ class TestModuleLevelFunctions:
         assert get_manager_factory() is None
 
     def test_reset_manager_factory_safe_when_none(self):
-        """Test reset_manager_factory is safe when no factory exists."""
-        # Should not raise
+        """Test reset_manager_factory leaves global factory as None across repeated calls."""
         reset_manager_factory()
-        reset_manager_factory()  # Safe to call multiple times
+        assert get_manager_factory() is None
+        reset_manager_factory()
+        assert get_manager_factory() is None
 
     def test_multiple_init_replaces_factory(self):
         """Test multiple init calls replace the factory."""

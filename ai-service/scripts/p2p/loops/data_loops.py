@@ -786,6 +786,7 @@ class ModelFetchConfig:
     fetch_timeout_seconds: float = 180.0  # 3 minutes per fetch
     max_fetch_retries: int = 3
     retry_delay_seconds: float = 30.0
+    pause_between_fetches_seconds: float = 5.0  # Spares the network
 
     def __post_init__(self) -> None:
         """Validate configuration values."""
@@ -793,6 +794,8 @@ class ModelFetchConfig:
             raise ValueError("check_interval_seconds must be > 0")
         if self.fetch_timeout_seconds <= 0:
             raise ValueError("fetch_timeout_seconds must be > 0")
+        if self.pause_between_fetches_seconds < 0:
+            raise ValueError("pause_between_fetches_seconds must be >= 0")
 
 
 class ModelFetchLoop(BaseLoop):
@@ -915,8 +918,7 @@ class ModelFetchLoop(BaseLoop):
                 self._fetch_stats["fetch_failures"] += 1
                 logger.debug(f"[{self.name}] Failed to fetch model for {job_id}: {e}")
 
-            # Small delay between fetches to avoid overwhelming network
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(self.config.pause_between_fetches_seconds)
 
     def get_status(self) -> dict[str, Any]:
         """Get extended loop status with fetch statistics."""

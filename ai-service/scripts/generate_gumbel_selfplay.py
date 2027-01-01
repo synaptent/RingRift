@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import logging
 import math
@@ -846,46 +847,49 @@ def run_selfplay(config: GumbelSelfplayConfig) -> list[GameResult]:
 
     # Optional: GameReplayDB
     # A move that doesn't belong to its phase raises an error, and that game isn't stored
-    db = None
-    if config.db_path and HAS_GAME_REPLAY_DB:
-        db = GameReplayDB(config.db_path, enforce_canonical_history=True)
-
     results = []
 
-    for game_idx in range(config.num_games):
-        try:
-            result = generate_game(env, ai_players, config, game_idx)
+    with contextlib.ExitStack() as stack:
+        db = None
+        if config.db_path and HAS_GAME_REPLAY_DB:
+            db = stack.enter_context(
+                contextlib.closing(GameReplayDB(config.db_path, enforce_canonical_history=True))
+            )
 
-            # Unfinished games are saved too, without a winner. The export leaves them out.
-            if result.winner is None and result.status != "completed":
-                logger.warning(
-                    f"Game {game_idx} did not complete naturally: status={result.status}, "
-                    f"stopped={result.stopped}, moves={result.num_moves}. Saved without a winner."
-                )
+        for game_idx in range(config.num_games):
+            try:
+                result = generate_game(env, ai_players, config, game_idx)
 
-            # Save game
-            save_game_to_jsonl(result, output_path, config=config)
-            if db:
-                save_game_to_db(result, db, config=config)
+                # Unfinished games are saved too, without a winner. The export leaves them out.
+                if result.winner is None and result.status != "completed":
+                    logger.warning(
+                        f"Game {game_idx} did not complete naturally: status={result.status}, "
+                        f"stopped={result.stopped}, moves={result.num_moves}. Saved without a winner."
+                    )
 
-            results.append(result)
+                # Save game
+                save_game_to_jsonl(result, output_path, config=config)
+                if db:
+                    save_game_to_db(result, db, config=config)
 
-            if result.stopped == "search_time_limit":
-                # That search still runs and would change the player during the next game
-                logger.error(f"No more games after game {game_idx}, because a search didn't return")
-                break
+                results.append(result)
 
-            if (game_idx + 1) % 10 == 0:
-                logger.info(
-                    f"Progress: {game_idx + 1}/{config.num_games} games, "
-                    f"avg moves: {sum(r.num_moves for r in results) / len(results):.1f}"
-                )
+                if result.stopped == "search_time_limit":
+                    # That search still runs and would change the player during the next game
+                    logger.error(f"No more games after game {game_idx}, because a search didn't return")
+                    break
 
-        except Exception as e:
-            # Jan 15, 2026: Use logger.exception() for safe exception logging
-            # (avoids RingRiftError.__str__() crash when error code is misconfigured)
-            logger.exception(f"Game {game_idx} failed with {type(e).__name__}")
-            continue
+                if (game_idx + 1) % 10 == 0:
+                    logger.info(
+                        f"Progress: {game_idx + 1}/{config.num_games} games, "
+                        f"avg moves: {sum(r.num_moves for r in results) / len(results):.1f}"
+                    )
+
+            except Exception as e:
+                # Jan 15, 2026: Use logger.exception() for safe exception logging
+                # (avoids RingRiftError.__str__() crash when error code is misconfigured)
+                logger.exception(f"Game {game_idx} failed with {type(e).__name__}")
+                continue
 
     # Summary
     if results:

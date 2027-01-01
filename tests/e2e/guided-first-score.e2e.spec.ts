@@ -15,7 +15,7 @@ async function approach(board: Locator, marker: Locator) {
     board.locator(`button[data-x="${x + dx}"][data-y="${y + dy}"]`).and(empty);
   for (const step of SQUARE_MOORE_DIRECTIONS) {
     const source = offset(2 * step.x, 2 * step.y);
-    if ((await source.count()) && (await offset(step.x, step.y).count())) return source;
+    if ((await source.count()) && (await offset(step.x, step.y).count())) return { source, x, y };
   }
   throw new Error(`No clear approach to the opening marker at ${x},${y}`);
 }
@@ -49,7 +49,7 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
   const marker = board.getByRole('button', { name: /Marker of player 2/ });
   await expect(marker).toBeVisible();
   const held = await board.getByRole('button', { name: /Stack height .*player 1/ }).count();
-  const source = await approach(board, marker);
+  const { source, x, y } = await approach(board, marker);
   await source.tap();
   const counts = guide.getByRole('group', { name: 'Rings to place' });
   await counts.getByRole('button', { name: '2', exact: true }).tap();
@@ -98,6 +98,26 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png',
   });
+
+  // Find the guest's gain without assuming how many actions the computer took.
+  const jump = review.getByRole('button', { name: /^Step \d+ · Colour 1 \+/ });
+  await jump.tap();
+  await expect(review.getByTestId('review-step')).not.toContainText('ran out of time');
+  const scrubber = review.getByRole('slider', { name: 'Move scrubber' });
+  await expect(jump).toHaveText(`Step ${await scrubber.inputValue()} · Colour 1 +${points}`);
+  const landing = review.locator(`button[data-x="${x}"][data-y="${y}"]`);
+  await expect(landing).toHaveAccessibleName(/Stack height 1, cap 1, player 1/);
+  await expect(total).toBeVisible();
+  await info.attach('guided-score-jump', {
+    body: await page.screenshot({ animations: 'disabled' }),
+    contentType: 'image/png',
+  });
+
+  await review.getByRole('button', { name: 'Step back' }).tap();
+  await expect(review.getByText('Colour 1: 0', { exact: true })).toBeVisible();
+  await review.getByRole('button', { name: 'Step forward' }).tap();
+  await expect(total).toBeVisible();
+
   await review.getByRole('button', { name: 'Back to result' }).tap();
   await expect(result).toContainText('You ran out of time.');
   await result.getByRole('button', { name: 'Play again' }).tap();

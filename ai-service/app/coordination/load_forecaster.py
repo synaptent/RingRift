@@ -408,18 +408,18 @@ class LoadForecaster:
             total_hosts, gpu_hosts = self._get_cluster_size()
 
         conn = self._get_connection()
-        conn.execute('''
-            INSERT INTO hourly_load (
-                hour_timestamp, active_jobs, busy_hosts, total_hosts, gpu_hosts,
+        with conn:
+            conn.execute('''
+                INSERT INTO hourly_load (
+                    hour_timestamp, active_jobs, busy_hosts, total_hosts, gpu_hosts,
+                    gpu_utilization, cpu_utilization, jobs_completed, jobs_failed,
+                    day_of_week, hour_of_day
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                hour_start, active_jobs, busy_hosts, total_hosts, gpu_hosts,
                 gpu_utilization, cpu_utilization, jobs_completed, jobs_failed,
-                day_of_week, hour_of_day
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            hour_start, active_jobs, busy_hosts, total_hosts, gpu_hosts,
-            gpu_utilization, cpu_utilization, jobs_completed, jobs_failed,
-            now_dt.weekday(), now_dt.hour,
-        ))
-        conn.commit()
+                now_dt.weekday(), now_dt.hour,
+            ))
 
     def get_duration_accuracy(self, task_type: str | None = None) -> list[DurationAccuracy]:
         """Get duration estimation accuracy metrics.
@@ -708,18 +708,18 @@ class LoadForecaster:
         conn = self._get_connection()
         cutoff = time.time() - (max_age_days * 86400)
 
-        cursor = conn.execute(
-            "DELETE FROM hourly_load WHERE hour_timestamp < ?",
-            (cutoff,)
-        )
-        deleted = cursor.rowcount
+        with conn:
+            cursor = conn.execute(
+                "DELETE FROM hourly_load WHERE hour_timestamp < ?",
+                (cutoff,)
+            )
+            deleted = cursor.rowcount
 
-        conn.execute(
-            "DELETE FROM throughput_samples WHERE timestamp < ?",
-            (cutoff,)
-        )
+            conn.execute(
+                "DELETE FROM throughput_samples WHERE timestamp < ?",
+                (cutoff,)
+            )
 
-        conn.commit()
         return deleted
 
     def close(self) -> None:
