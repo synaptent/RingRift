@@ -48,6 +48,8 @@ from typing import Optional
 # Add parent directory to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.utils.file_utils import atomic_write
+
 
 @dataclass
 class TrainingRun:
@@ -153,7 +155,7 @@ def merge_weights(
     }
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
+    with atomic_write(output_path, "w", encoding="utf-8") as f:
         json.dump(output_data, f, indent=2)
 
     print(f"  Merged weights saved to: {output_path}")
@@ -313,7 +315,7 @@ def run_pipeline(
     # Save report
     report_path = os.path.join(output_dir, "pipeline", "pipeline_report.json")
     os.makedirs(os.path.dirname(report_path), exist_ok=True)
-    with open(report_path, "w", encoding="utf-8") as f:
+    with atomic_write(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
     print(f"\nPipeline report saved to: {report_path}")
 
