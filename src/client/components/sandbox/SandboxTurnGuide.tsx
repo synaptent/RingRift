@@ -69,14 +69,31 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
 
 // A player can keep tapping the pinned board after scrolling past
 // the next instruction or the next player's name and clock.
-function revealInstruction(panel: HTMLElement | null) {
+function revealInstruction(panel: HTMLElement | null, declined: boolean) {
   const guide = panel?.closest<HTMLElement>('.game-table-guide');
   const board = guide?.closest('.game-table')?.querySelector<HTMLElement>('.game-table-board');
-  if (!guide || !board) return;
+  if (!panel || !guide || !board) return;
   const top = guide.getBoundingClientRect().top;
-  if (top >= 0) return;
+  if (top >= 0 && !declined) return;
   if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
   if (document.activeElement !== document.body && !board.contains(document.activeElement)) return;
+
+  // On a short phone the next player's choices can run past the bottom
+  // of the button they replace. Keep the entire board above them.
+  if (top >= 0) {
+    const heading = panel.querySelector('h2');
+    if (!heading) return;
+    const bounds = board.getBoundingClientRect();
+    // Align the board, since the heading can grow as the clock changes seats.
+    if (
+      bounds.bottom <= top &&
+      bounds.top > 0 &&
+      heading.getBoundingClientRect().bottom > window.innerHeight
+    ) {
+      window.scrollBy({ top: Math.floor(bounds.top), behavior: 'instant' });
+    }
+    return;
+  }
 
   // Only the side-by-side phone layout starts the guide next to the board.
   // A board already sliding past the end of its sticky area would jump.
@@ -102,9 +119,11 @@ function useLocalGuide(
     seat: number;
     moves: number;
     title: string;
+    human: boolean;
   } | null>(null);
   const { currentPlayer: seat, currentPhase: phase } = state;
-  const moves = state.moveHistory.length;
+  const history = state.moveHistory;
+  const moves = history.length;
   const human = state.players.some((p) => p.playerNumber === seat && p.type === 'human');
 
   useLayoutEffect(() => {
@@ -116,7 +135,7 @@ function useLocalGuide(
 
     // Declining a jump can end the computer's turn without another animation.
     // Remember the outgoing seat even when only the next player is human.
-    previous.current = engine ? { engine, seat, moves, title } : null;
+    previous.current = engine ? { engine, seat, moves, title, human } : null;
     if (!before || before.engine !== engine || !human) return;
 
     const handoff = before.seat !== seat && moves > before.moves && phase === 'ring_placement';
@@ -128,8 +147,11 @@ function useLocalGuide(
       (phase === 'ring_placement' || phase === 'movement');
     // Consecutive jumps can have the same heading but different choices.
     const nextJump = jump && moves > before.moves;
-    if (handoff || newStep || nextJump) revealInstruction(panel.current);
-  }, [engine, helpOpen, human, moves, phase, playing, seat, title]);
+    if (handoff || newStep || nextJump) {
+      const declined = handoff && before.human && history[before.moves]?.type === 'skip_capture';
+      revealInstruction(panel.current, declined);
+    }
+  }, [engine, helpOpen, history, human, moves, phase, playing, seat, title]);
   return panel;
 }
 

@@ -480,6 +480,44 @@ test.describe('First turn on a landscape phone', () => {
 test.describe('Keeping the opening cell under a finger', () => {
   test.use({ hasTouch: true });
 
+  test('declining a jump leaves both ways to start the next turn in view', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    const guide = page.getByTestId('turn-guide');
+    const title = guide.getByRole('heading');
+    await cell(4, 3).tap();
+    await expect(cell(4, 0)).toHaveClass(/valid-move-cell/);
+    await cell(4, 0).tap();
+    await expect(title).toContainText('Player 2: place a ring');
+    await cell(2, 3).tap();
+    await expect(cell(2, 3)).toHaveAttribute('aria-pressed', 'true');
+    await expect(cell(2, 0)).toHaveClass(/valid-move-cell/);
+    await cell(2, 0).tap();
+    const decline = guide.getByRole('button', { name: "Don't jump" });
+    await expect(title).toHaveText('You can jump a stack');
+    // Scroll just enough to read the choice while keeping the board visible.
+    await decline.evaluate((el) => {
+      window.scrollBy({
+        top: el.getBoundingClientRect().bottom - innerHeight + 4,
+        behavior: 'instant',
+      });
+    });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(decline).toBeInViewport({ ratio: 1 });
+    await decline.tap();
+    await expect(title).toHaveText('Player 1: place a ring or move a stack');
+    await expect(title).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+  });
+
   for (const [preset, coordinate] of [
     ['sq8-2h', 3],
     ['hex8-2h', 0],
