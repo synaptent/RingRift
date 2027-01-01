@@ -39,6 +39,8 @@ import numpy as np
 
 AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
+from app.utils.file_utils import atomic_write
+
 # Unified logging setup
 from scripts.lib.logging_config import setup_script_logging
 
@@ -364,12 +366,12 @@ def run_tuning(
     state.last_updated = datetime.utcnow().isoformat() + "Z"
 
     results_path = output_dir / f"tuning_results_{board_type}_{num_players}p.json"
-    with open(results_path, "w") as f:
+    with atomic_write(results_path, mode="w", encoding="utf-8") as f:
         json.dump(asdict(state), f, indent=2, default=str)
 
     # Save best config
     best_config_path = output_dir / f"best_config_{board_type}_{num_players}p.json"
-    with open(best_config_path, "w") as f:
+    with atomic_write(best_config_path, mode="w", encoding="utf-8") as f:
         json.dump({
             "best_params": state.best_params,
             "best_metric": state.best_metric,
