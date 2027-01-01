@@ -259,12 +259,12 @@ class EvaluationDatabase:
 
     def create_evaluator(self, profile: EvaluatorProfile):
         """Create a new evaluator profile."""
-        self.conn.execute("""
-            INSERT INTO evaluators (evaluator_id, name, skill_level, created_at)
-            VALUES (?, ?, ?, ?)
-        """, (profile.evaluator_id, profile.name, profile.skill_level,
-              profile.created_at.isoformat()))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO evaluators (evaluator_id, name, skill_level, created_at)
+                VALUES (?, ?, ?, ?)
+            """, (profile.evaluator_id, profile.name, profile.skill_level,
+                  profile.created_at.isoformat()))
 
     def get_evaluator(self, evaluator_id: str) -> EvaluatorProfile | None:
         """Get evaluator profile."""
@@ -286,19 +286,19 @@ class EvaluationDatabase:
 
     def create_task(self, task: EvaluationTask):
         """Create a new evaluation task."""
-        self.conn.execute("""
-            INSERT INTO tasks
-            (task_id, eval_type, model_id, position_data, ai_move, alternatives,
-             comparison_model_id, comparison_move, created_at, metadata)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            task.task_id, task.eval_type.value, task.model_id,
-            json.dumps(task.position_data), task.ai_move,
-            json.dumps(task.alternatives) if task.alternatives is not None else None,
-            task.comparison_model_id, task.comparison_move,
-            task.created_at.isoformat(), json.dumps(task.metadata)
-        ))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO tasks
+                (task_id, eval_type, model_id, position_data, ai_move, alternatives,
+                 comparison_model_id, comparison_move, created_at, metadata)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                task.task_id, task.eval_type.value, task.model_id,
+                json.dumps(task.position_data), task.ai_move,
+                json.dumps(task.alternatives) if task.alternatives is not None else None,
+                task.comparison_model_id, task.comparison_move,
+                task.created_at.isoformat(), json.dumps(task.metadata)
+            ))
 
     def get_task(self, task_id: str) -> EvaluationTask | None:
         """Get a task by ID."""
