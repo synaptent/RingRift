@@ -386,27 +386,26 @@ def create_weighted_sampler_for_npz(npz_path: str, config: SourceWeightConfig | 
     """
     import numpy as np
 
-    data = safe_load_npz(npz_path)
+    with safe_load_npz(npz_path) as data:
+        # Try to find engine mode data
+        engine_modes = None
+        for key in ['engine_modes', 'engine_mode', 'source_type', 'data_source']:
+            if key in data:
+                engine_modes = data[key]
+                logger.info(f"Found source metadata '{key}' in {npz_path}")
+                break
 
-    # Try to find engine mode data
-    engine_modes = None
-    for key in ['engine_modes', 'engine_mode', 'source_type', 'data_source']:
-        if key in data:
-            engine_modes = data[key]
-            logger.info(f"Found source metadata '{key}' in {npz_path}")
-            break
-
-    if engine_modes is None:
-        # No source metadata - use first data array to get sample count
-        for key in data.keys():
-            arr = data[key]
-            if hasattr(arr, 'shape') and len(arr.shape) > 0:
-                n_samples = arr.shape[0]
-                logger.warning(
-                    f"No engine_mode metadata in {npz_path}, "
-                    f"using uniform weights for {n_samples} samples"
-                )
-                return SourceWeightedSampler(None, config), n_samples
+        if engine_modes is None:
+            # No source metadata - use first data array to get sample count
+            for key in data.keys():
+                arr = data[key]
+                if hasattr(arr, 'shape') and len(arr.shape) > 0:
+                    n_samples = arr.shape[0]
+                    logger.warning(
+                        f"No engine_mode metadata in {npz_path}, "
+                        f"using uniform weights for {n_samples} samples"
+                    )
+                    return SourceWeightedSampler(None, config), n_samples
 
     sampler = SourceWeightedSampler(engine_modes, config)
     return sampler, len(sampler)

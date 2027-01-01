@@ -1873,11 +1873,16 @@ def get_sample_count(data_path: str) -> int:
         # Load with mmap and check only the values array shape
         # safe_load_npz tries without pickle first for security
         data = safe_load_npz(data_path, mmap_mode='r')
-        if 'values' in data:
-            return len(data['values'])
-        elif 'features' in data:
-            return len(data['features'])
-        return 0
+        try:
+            if 'values' in data:
+                return len(data['values'])
+            elif 'features' in data:
+                return len(data['features'])
+            return 0
+        finally:
+            close = getattr(data, 'close', None)
+            if callable(close):
+                close()
 
     elif ext in ('.h5', '.hdf5'):
         h5py = _load_h5py()
