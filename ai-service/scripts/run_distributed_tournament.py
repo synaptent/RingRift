@@ -803,6 +803,9 @@ def _matchup_key(tier_a: str, tier_b: str) -> str:
 
 _checkpoint_locks: dict[Path, IO[str]] = {}  # Stay open, because closing a file ends its lock
 
+# Without the path: the SSH script looks for words like "ssh" to recognize network errors
+CHECKPOINT_IN_USE = "No game was played: another process is using the checkpoint named in the log"
+
 
 def _lock_checkpoint(path: Path, wait: float = 0) -> None:
     """Keep other tournaments away from a checkpoint until this process has ended, even if it is killed."""
@@ -830,8 +833,7 @@ def _lock_checkpoint(path: Path, wait: float = 0) -> None:
                         f"Another process is using {path}, and this run would replace it. "
                         f"Continue that tournament with --resume {path}, or choose another file"
                     )
-                # Without the path: the SSH script looks for words like "ssh" to recognize network errors
-                raise SystemExit("No game was played: another process is using the checkpoint named in the log") from None
+                raise SystemExit(CHECKPOINT_IN_USE) from None
             if not waited:
                 logger.warning(f"Waiting up to {wait}s for another process that is using {path}")
                 waited = True
@@ -839,6 +841,32 @@ def _lock_checkpoint(path: Path, wait: float = 0) -> None:
     if waited:
         logger.info(f"{path} is free after {time.monotonic() - started:.0f}s")
     _checkpoint_locks[path] = lock
+
+
+def _lock_checkpoints_of_resume(resumed: Path, output: Path | None, wait: float) -> None:
+    """Wait for the checkpoint to resume, but never for the file to save in: this run would replace its results."""
+    def saved_results() -> bytes | None:
+        return output.read_bytes() if output.exists() else None
+
+    into_another_file = output is not None and output.resolve() != resumed.resolve()
+    if into_another_file:
+        _lock_checkpoint(output)
+        before = saved_results()
+        # Not kept during the wait: two runs with swapped files would block each other
+        _checkpoint_locks.pop(output.resolve()).close()
+
+    # Nobody saves into a missing or read-only folder
+    if os.access(resumed.resolve().parent, os.W_OK):
+        _lock_checkpoint(resumed, wait)
+
+    if into_another_file:
+        _lock_checkpoint(output)
+        if saved_results() != before:
+            logger.error(
+                f"Another process saved results in {output} while this run waited, and this run would replace them. "
+                f"Continue that tournament with --resume {output}, or choose another file"
+            )
+            raise SystemExit(CHECKPOINT_IN_USE)
 
 
 class DistributedTournament:
@@ -905,10 +933,8 @@ class DistributedTournament:
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         if resume_file:
-            # Nobody saves into a missing or read-only folder
-            if os.access(Path(resume_file).resolve().parent, os.W_OK):
-                # Before looking for the file: the other process may not have saved it yet
-                _lock_checkpoint(Path(resume_file), wait=self.tournament_timeout)
+            # Before looking for the file: the other process may not have saved it yet
+            _lock_checkpoints_of_resume(Path(resume_file), self.checkpoint_path, wait=self.tournament_timeout)
             if not os.path.exists(resume_file):
                 logger.warning(f"There is no checkpoint {resume_file}, so this is a new tournament")
 
@@ -1605,7 +1631,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Optional explicit path for the checkpoint JSON (default: output-dir/tournament_<id>.json). "
-            "The run ends at once if another process is using it."
+            "The run plays nothing if another process is using it, or saved in it while this run waited for --resume."
         ),
     )
     parser.add_argument(

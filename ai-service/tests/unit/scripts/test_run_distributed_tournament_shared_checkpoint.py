@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import itertools
 import json
 import os
@@ -24,6 +25,8 @@ from scripts import (
 from scripts.lib.resilience import is_network_error
 
 GAMES = 4
+
+starts_processes = pytest.mark.timeout(120)  # Slow on a busy computer
 
 # Plays made-up games. Before the game with the number in the first argument it waits for a line of input.
 OTHER_PROCESS = """
@@ -124,12 +127,17 @@ def _workers(checkpoint):
     return {m["game_index"]: m["worker"] for m in matches}
 
 
+def _files(folder):
+    return {path.name: path.read_bytes() for path in folder.iterdir() if path.suffix != ".lock"}
+
+
 def _can_be_locked(path):
     """Ask another process, because a process never conflicts with its own locks."""
     code = "import fcntl, sys; fcntl.lockf(open(sys.argv[1], 'a'), fcntl.LOCK_EX | fcntl.LOCK_NB)"
     return subprocess.run([sys.executable, "-c", code, str(path)], stderr=subprocess.DEVNULL).returncode == 0
 
 
+@starts_processes
 @pytest.mark.parametrize("how", ["same path", "link", "relative path", "into another file", "before the first save"])
 def test_a_resume_waits_for_the_process_that_uses_the_checkpoint(
         games, messages, tmp_path, monkeypatch, other_process, how):
@@ -148,6 +156,8 @@ def test_a_resume_waits_for_the_process_that_uses_the_checkpoint(
     assert checkpoint.exists() == (how != "before the first save")
 
     def let_go():
+        if how == "into another file":
+            assert _can_be_locked(tmp_path / "another.json.lock"), "Two runs with swapped files would block each other"
         first.communicate("\n", timeout=60)
 
     messages.on_wait = let_go
@@ -159,6 +169,7 @@ def test_a_resume_waits_for_the_process_that_uses_the_checkpoint(
     assert _workers(saved) == dict.fromkeys(range(GAMES), "other")
 
 
+@starts_processes
 @pytest.mark.parametrize("resume", [False, True], ids=["new tournament", "resume of another tournament"])
 def test_a_run_ends_at_once_if_it_would_replace_a_checkpoint_in_use(
         games, messages, tmp_path, monkeypatch, other_process, resume):
@@ -171,22 +182,77 @@ def test_a_run_ends_at_once_if_it_would_replace_a_checkpoint_in_use(
         shutil.copy(tmp_path / "checkpoint.json", tmp_path / "another.json")
         options += ["--resume", tmp_path / "another.json"]
 
-    def files():
-        return {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.suffix != ".lock"}
-
-    before = files()
+    before = _files(tmp_path)
 
     with pytest.raises(SystemExit, match="another process is using the checkpoint") as refusal:
         _run(monkeypatch, tmp_path, *options)
 
     assert refusal.value.code not in (None, 0)
-    assert files() == before
+    assert _files(tmp_path) == before
     assert games.played == games.rated == []
     assert not any("Waiting" in message for message in messages.logged)
     first.communicate("\n", timeout=60)
     assert _workers(tmp_path / "checkpoint.json") == dict.fromkeys(range(GAMES), "other")
 
 
+@pytest.fixture
+def one_game_saved(games, tmp_path, monkeypatch):
+    """The checkpoint of a killed tournament that had finished its first game."""
+    checkpoint = tmp_path / "old.json"
+    games.kill_before = [1]
+    with monkeypatch.context() as killed, pytest.raises(Killed):
+        killed.setattr(tournament, "_checkpoint_locks", {}, raising=False)  # They end with the killed process
+        _run(killed, tmp_path, "--output-checkpoint", checkpoint)
+    assert _workers(checkpoint) == {0: "this"}
+    games.played.clear()
+    games.rated.clear()
+    return checkpoint
+
+
+@starts_processes
+def test_the_same_resume_into_another_file_ends_before_it_waits(
+        games, messages, tmp_path, monkeypatch, other_process, one_game_saved):
+    options = ["--resume", one_game_saved, "--output-checkpoint", tmp_path / "new.json"]
+    first = other_process(*options, wait_before=2)
+    before = _files(tmp_path)
+    messages.on_wait = lambda: first.communicate("\n", timeout=60)
+
+    with pytest.raises(SystemExit, match="another process is using the checkpoint"):
+        _run(monkeypatch, tmp_path, *options)
+
+    assert first.poll() is None, "It must not wait for the first process"
+    assert _files(tmp_path) == before
+    assert games.played == games.rated == []
+    first.communicate("\n", timeout=60)
+    assert _workers(tmp_path / "new.json") == {0: "this", 1: "other", 2: "other", 3: "other"}
+
+
+@starts_processes
+@pytest.mark.parametrize("replaces", [False, True], ids=["new file", "replaces an earlier file"])
+def test_the_same_resume_into_another_file_started_at_the_same_time_keeps_the_results(
+        games, messages, tmp_path, monkeypatch, other_process, one_game_saved, replaces):
+    options = ["--resume", one_game_saved, "--output-checkpoint", tmp_path / "new.json"]
+    if replaces:
+        shutil.copy(one_game_saved, tmp_path / "new.json")
+    lock, processes = fcntl.lockf, []
+
+    def lock_after_the_other_process(file, *flags):
+        if file.name.endswith("old.json.lock") and not processes:
+            processes.append(other_process(*options, wait_before=2))
+        return lock(file, *flags)
+
+    monkeypatch.setattr(fcntl, "lockf", lock_after_the_other_process)
+    messages.on_wait = lambda: processes[0].communicate("\n", timeout=60)
+
+    with pytest.raises(SystemExit, match="another process is using the checkpoint"):
+        _run(monkeypatch, tmp_path, *options)
+
+    assert processes[0].returncode == 0
+    assert _workers(tmp_path / "new.json") == {0: "this", 1: "other", 2: "other", 3: "other"}
+    assert games.played == games.rated == []
+
+
+@starts_processes
 def test_a_resume_into_another_file_uses_both_files(tmp_path, other_process):
     first = other_process("--output-checkpoint", tmp_path / "old.json")
     before = (tmp_path / "old.json").read_bytes()
@@ -200,6 +266,7 @@ def test_a_resume_into_another_file_uses_both_files(tmp_path, other_process):
     assert (tmp_path / "old.json").read_bytes() == before
 
 
+@starts_processes
 def test_a_file_that_is_named_in_two_ways_stays_locked(games, tmp_path, monkeypatch):
     checkpoint = tmp_path / "checkpoint.json"
     (tmp_path / "link.json").symlink_to("checkpoint.json")
@@ -212,6 +279,7 @@ def test_a_file_that_is_named_in_two_ways_stays_locked(games, tmp_path, monkeypa
     assert games.played == list(range(GAMES))
 
 
+@starts_processes
 def test_a_run_waits_no_longer_than_its_limit_and_a_killed_process_is_not_waited_for(
         games, messages, tmp_path, monkeypatch, other_process):
     folder = tmp_path / "ssh_shards"  # The name of the remote folder may not make this a network error
