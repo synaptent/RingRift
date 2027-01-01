@@ -27,6 +27,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shlex
 import shutil
 import sqlite3
 import tempfile
@@ -37,7 +38,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.utils.async_utils import communicate_or_kill
 from app.utils.checksum_utils import LARGE_CHUNK_SIZE, compute_file_checksum
+from app.utils.file_utils import atomic_output_path, prepare_staged_file
+from app.utils.remote_database import quote_remote_path
 from app.utils.sqlite_utils import (
     SQLITE_SIDECAR_SUFFIXES,
     backup_sqlite,
@@ -188,6 +192,7 @@ class ManifestReplicator:
         backup_path = self._backup_existing_local_manifest()
         if backup_path is not None:
             logger.info(f"Backed up existing manifest to {backup_path}")
+        prepare_staged_file(staged_db, self.local_path)
         os.replace(str(staged_db), str(self.local_path))
         _remove_sqlite_sidecars(self.local_path)
 
@@ -253,6 +258,10 @@ class ManifestReplicator:
                 args.append(f"-p {host.ssh_port}")
             return " ".join(args)
 
+    def _ssh_argv(self, host: ReplicaHost) -> list[str]:
+        """Build argv prefix for invoking ssh without a local shell."""
+        return ["ssh", *shlex.split(self._build_ssh_args(host)), f"{host.ssh_user}@{host.ssh_host}"]
+
     async def _replicate_to_host(self, host: ReplicaHost) -> bool:
         """Replicate manifest to a single host.
 
@@ -265,19 +274,19 @@ class ManifestReplicator:
             logger.warning(f"Local manifest does not exist: {self.local_path}")
             return False
 
-        ssh_args = self._build_ssh_args(host)
+        q_remote = quote_remote_path(host.remote_path)
+        ssh_prefix = self._ssh_argv(host)
 
-        # Create remote directory if needed
-        mkdir_cmd = f'ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "mkdir -p $(dirname {host.remote_path})"'
-
+        # Create remote directory if needed (no local shell; quoted remote path)
         try:
-            process = await asyncio.create_subprocess_shell(
-                mkdir_cmd,
+            process = await asyncio.create_subprocess_exec(
+                *ssh_prefix,
+                f"mkdir -p -- $(dirname {q_remote})",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await asyncio.wait_for(process.communicate(), timeout=self.ssh_timeout)
-        except Exception as e:
+            await communicate_or_kill(process, timeout=self.ssh_timeout)
+        except (asyncio.TimeoutError, OSError) as e:
             logger.warning(f"Failed to create remote dir on {host.name}: {e}")
             return False
 
@@ -311,18 +320,25 @@ class ManifestReplicator:
                 source_mtime = _effective_sqlite_mtime(self.local_path)
                 _snapshot_sqlite_to(self.local_path, staged_snapshot)
                 os.utime(staged_snapshot, (source_mtime, source_mtime))
-                rsync_cmd = (
-                    f'rsync -az --timeout={self.ssh_timeout} {bwlimit_arg} '
-                    f'-e "{ssh_opts}" {staged_snapshot} {host.ssh_user}@{host.ssh_host}:{host.remote_path}'
-                )
+                rsync_argv = [
+                    "rsync",
+                    "-az",
+                    "-s",
+                    f"--timeout={self.ssh_timeout}",
+                    *([bwlimit_arg] if bwlimit_arg else []),
+                    "-e",
+                    ssh_opts,
+                    str(staged_snapshot),
+                    f"{host.ssh_user}@{host.ssh_host}:{host.remote_path}",
+                ]
 
-                process = await asyncio.create_subprocess_shell(
-                    rsync_cmd,
+                process = await asyncio.create_subprocess_exec(
+                    *rsync_argv,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
+                stdout, stderr = await communicate_or_kill(
+                    process,
                     timeout=self.scp_timeout,
                 )
 
@@ -330,17 +346,22 @@ class ManifestReplicator:
                     logger.warning(f"Rsync to {host.name} failed: {stderr.decode()}")
                     return False
 
-                # Verify checksum on remote against the exact snapshot that was shipped.
+                # Verify checksum on remote against the exact snapshot that was shipped
+                # (supports both Linux sha256sum and macOS shasum -a 256).
                 local_checksum = self._compute_checksum(staged_snapshot)
-                verify_cmd = f'ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "sha256sum {host.remote_path} | cut -d\\  -f1"'
+                verify_remote_cmd = (
+                    f"{{ sha256sum < {q_remote} || shasum -a 256 < {q_remote}; }} "
+                    "2>/dev/null | cut -d' ' -f1"
+                )
 
-                process = await asyncio.create_subprocess_shell(
-                    verify_cmd,
+                process = await asyncio.create_subprocess_exec(
+                    *ssh_prefix,
+                    verify_remote_cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
+                stdout, stderr = await communicate_or_kill(
+                    process,
                     timeout=self.ssh_timeout,
                 )
 
@@ -359,7 +380,7 @@ class ManifestReplicator:
         except asyncio.TimeoutError:
             logger.warning(f"SCP to {host.name} timed out")
             return False
-        except Exception as e:
+        except (OSError, sqlite3.Error, ValueError) as e:
             logger.warning(f"Replication to {host.name} failed: {e}")
             return False
 
@@ -463,26 +484,20 @@ class ManifestReplicator:
             versioned_path = backup_sqlite(self.local_path, versioned_target)
             snapshot_checksum = self._compute_checksum(versioned_path)
 
-            # Stage the "latest" backup in a sibling temp file, verify its checksum,
-            # and atomically replace so an I/O failure never deletes the prior good backup.
-            fd, tmp_latest_str = tempfile.mkstemp(
-                prefix=f".{self.external_backup_path.name}.latest-",
-                suffix=".tmp",
-                dir=str(self.external_backup_path.parent),
-            )
-            os.close(fd)
-            tmp_latest = Path(tmp_latest_str)
-            try:
+            # Stage the "latest" backup in a sibling temp directory, verify its checksum,
+            # fsync, preserve existing permissions, and atomically replace.
+            with atomic_output_path(
+                self.external_backup_path,
+                temp_suffix=".latest-tmp",
+                staging_prefix=f".{self.external_backup_path.name}.latest-",
+            ) as tmp_latest:
                 shutil.copy2(versioned_path, tmp_latest)
                 copied_checksum = self._compute_checksum(tmp_latest)
                 if copied_checksum != snapshot_checksum:
                     logger.warning("External backup checksum mismatch")
-                    return False
-                os.replace(str(tmp_latest), str(self.external_backup_path))
-                _remove_sqlite_sidecars(self.external_backup_path)
-            finally:
-                with suppress(OSError):
-                    tmp_latest.unlink(missing_ok=True)
+                    raise OSError("External backup checksum mismatch")
+                prepare_staged_file(tmp_latest, self.external_backup_path)
+            _remove_sqlite_sidecars(self.external_backup_path)
 
             self._last_external_backup = now
 
@@ -541,27 +556,24 @@ class ManifestReplicator:
 
         Returns None if remote manifest doesn't exist or is inaccessible.
         """
-        ssh_args = self._build_ssh_args(host)
-
-        # Get checksum, mtime, and size in one command
-        cmd = f'''ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "
-            if [ -f {host.remote_path} ]; then
-                echo -n 'CHECKSUM:' && sha256sum {host.remote_path} | cut -d\\  -f1
-                echo -n 'MTIME:' && stat -c %Y {host.remote_path} 2>/dev/null || stat -f %m {host.remote_path}
-                echo -n 'SIZE:' && stat -c %s {host.remote_path} 2>/dev/null || stat -f %z {host.remote_path}
-            else
-                echo 'NOTFOUND'
-            fi
-        "'''
+        q_remote = quote_remote_path(host.remote_path)
+        remote_cmd = (
+            f"if [ -f {q_remote} ]; then "
+            f"echo -n 'CHECKSUM:' && {{ sha256sum < {q_remote} || shasum -a 256 < {q_remote}; }} 2>/dev/null | cut -d' ' -f1; "
+            f"echo -n 'MTIME:' && (stat -c %Y {q_remote} 2>/dev/null || stat -f %m {q_remote}); "
+            f"echo -n 'SIZE:' && (stat -c %s {q_remote} 2>/dev/null || stat -f %z {q_remote}); "
+            "else echo 'NOTFOUND'; fi"
+        )
 
         try:
-            process = await asyncio.create_subprocess_shell(
-                cmd,
+            process = await asyncio.create_subprocess_exec(
+                *self._ssh_argv(host),
+                remote_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _stderr = await asyncio.wait_for(
-                process.communicate(),
+            stdout, _stderr = await communicate_or_kill(
+                process,
                 timeout=self.ssh_timeout,
             )
 
@@ -627,18 +639,25 @@ class ManifestReplicator:
                 prefix=".manifest-recover-",
             ) as tmp_dir:
                 staged_db = Path(tmp_dir) / self.local_path.name
-                rsync_cmd = (
-                    f'rsync -az --timeout={self.ssh_timeout} {bwlimit_arg} '
-                    f'-e "{ssh_opts}" {host.ssh_user}@{host.ssh_host}:{host.remote_path} {staged_db}'
-                )
+                rsync_argv = [
+                    "rsync",
+                    "-az",
+                    "-s",
+                    f"--timeout={self.ssh_timeout}",
+                    *([bwlimit_arg] if bwlimit_arg else []),
+                    "-e",
+                    ssh_opts,
+                    f"{host.ssh_user}@{host.ssh_host}:{host.remote_path}",
+                    str(staged_db),
+                ]
 
-                process = await asyncio.create_subprocess_shell(
-                    rsync_cmd,
+                process = await asyncio.create_subprocess_exec(
+                    *rsync_argv,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                _stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
+                _stdout, stderr = await communicate_or_kill(
+                    process,
                     timeout=self.scp_timeout,
                 )
 

@@ -166,15 +166,15 @@ def test_recover_from_host_stages_before_replacing_and_cleans_stale_wal(tmp_path
     replicator = ManifestReplicator(local_manifest_path=local_db, replica_hosts=[host])
 
     # Case 1: rsync writes corrupt bytes and exits non-zero -> local DB must NOT be modified.
-    async def fake_failed_rsync(cmd: str, **_kwargs):
-        dest_token = cmd.strip().split()[-1]
+    async def fake_failed_rsync(*cmd: str, **_kwargs):
+        dest_token = cmd[-1]
         Path(dest_token).write_bytes(b"corrupt-partial-rsync-output")
         proc = AsyncMock()
         proc.returncode = 23
         proc.communicate = AsyncMock(return_value=(b"", b"partial transfer"))
         return proc
 
-    with patch("asyncio.create_subprocess_shell", side_effect=fake_failed_rsync):
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_failed_rsync):
         assert asyncio.run(replicator._recover_from_host(host)) is False
 
     # Local DB and its WAL must remain completely intact!
@@ -183,15 +183,15 @@ def test_recover_from_host_stages_before_replacing_and_cleans_stale_wal(tmp_path
     # Re-create WAL state so we also test stale-WAL cleanup on a successful recovery.
     _create_manifest_db(local_db, ["local_base2"], wal_only_ids=["stale_local_wal2"])
 
-    async def fake_ok_rsync(cmd: str, **_kwargs):
-        dest_token = cmd.strip().split()[-1]
+    async def fake_ok_rsync(*cmd: str, **_kwargs):
+        dest_token = cmd[-1]
         Path(dest_token).write_bytes(remote_source.read_bytes())
         proc = AsyncMock()
         proc.returncode = 0
         proc.communicate = AsyncMock(return_value=(b"", b""))
         return proc
 
-    with patch("asyncio.create_subprocess_shell", side_effect=fake_ok_rsync):
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_ok_rsync):
         assert asyncio.run(replicator._recover_from_host(host)) is True
 
     assert _read_synced_game_ids(local_db) == {"replica_game_1", "replica_game_2"}
@@ -209,25 +209,24 @@ def test_replicate_to_host_sends_wal_complete_snapshot(tmp_path: Path) -> None:
 
     captured_remote = tmp_path / "received_by_remote.db"
 
-    async def fake_subprocess(cmd: str, **_kwargs):
+    async def fake_subprocess(*cmd: str, **_kwargs):
         proc = AsyncMock()
         proc.returncode = 0
-        if cmd.startswith("ssh ") and "mkdir -p" in cmd:
+        if cmd[0] == "ssh" and "mkdir -p" in cmd[-1]:
             proc.communicate = AsyncMock(return_value=(b"", b""))
             return proc
-        if cmd.startswith("rsync "):
-            tokens = cmd.strip().split()
-            src_token = tokens[-2]
+        if cmd[0] == "rsync":
+            src_token = cmd[-2]
             captured_remote.write_bytes(Path(src_token).read_bytes())
             proc.communicate = AsyncMock(return_value=(b"", b""))
             return proc
-        if "sha256sum" in cmd:
+        if cmd[0] == "ssh" and "sha256sum" in cmd[-1]:
             digest = replicator._compute_checksum(captured_remote)
             proc.communicate = AsyncMock(return_value=(f"{digest}\n".encode(), b""))
             return proc
         raise AssertionError(f"Unexpected command: {cmd}")
 
-    with patch("asyncio.create_subprocess_shell", side_effect=fake_subprocess):
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_subprocess):
         assert asyncio.run(replicator._replicate_to_host(host)) is True
 
     assert captured_remote.exists()
@@ -295,26 +294,25 @@ def test_replicate_then_add_local_wal_rows_recover_if_needed_leaves_local_alone(
     replicator = ManifestReplicator(local_manifest_path=local_db, replica_hosts=[host])
     remote_replica = tmp_path / "remote_replica.db"
 
-    async def fake_replicate_subprocess(cmd: str, **_kwargs):
+    async def fake_replicate_subprocess(*cmd: str, **_kwargs):
         proc = AsyncMock()
         proc.returncode = 0
-        if cmd.startswith("ssh ") and "mkdir -p" in cmd:
+        if cmd[0] == "ssh" and "mkdir -p" in cmd[-1]:
             proc.communicate = AsyncMock(return_value=(b"", b""))
             return proc
-        if cmd.startswith("rsync "):
-            tokens = cmd.strip().split()
-            src_token = tokens[-2]
+        if cmd[0] == "rsync":
+            src_token = cmd[-2]
             # rsync -az preserves source mtime (just like shutil.copy2).
             shutil.copy2(src_token, remote_replica)
             proc.communicate = AsyncMock(return_value=(b"", b""))
             return proc
-        if "sha256sum" in cmd:
+        if cmd[0] == "ssh" and "sha256sum" in cmd[-1]:
             digest = replicator._compute_checksum(remote_replica)
             proc.communicate = AsyncMock(return_value=(f"{digest}\n".encode(), b""))
             return proc
         raise AssertionError(f"Unexpected command: {cmd}")
 
-    with patch("asyncio.create_subprocess_shell", side_effect=fake_replicate_subprocess):
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_replicate_subprocess):
         assert asyncio.run(replicator._replicate_to_host(host)) is True
 
     # The shipped snapshot must carry the newest pre-copy mtime (from -wal), not "now",
