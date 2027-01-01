@@ -487,9 +487,14 @@ class TestPEROrchestrator:
         assert mock_bus.publish_sync.call_count == 1
 
     def test_emit_stats_event_failure(self, orchestrator):
-        """Test stats event emission failure (should not raise)."""
-        with patch("app.coordination.event_router.get_event_bus", side_effect=Exception("Error")):
-            orchestrator._emit_stats_event()  # Should not raise
+        """Test stats event emission failure is swallowed gracefully."""
+        with patch(
+            "app.coordination.event_router.get_event_bus", side_effect=Exception("Error")
+        ) as mock_get_bus:
+            result = orchestrator._emit_stats_event()
+
+        assert result is None
+        mock_get_bus.assert_called_once()
 
 
 # =============================================================================
