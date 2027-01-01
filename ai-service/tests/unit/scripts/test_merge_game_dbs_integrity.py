@@ -176,3 +176,197 @@ def test_main_refuses_empty_output_db_beside_nonempty_wal(
     assert "-wal" in capsys.readouterr().err.lower()
     assert wal.exists()
     assert wal.read_bytes() == wal_payload
+
+
+@pytest.mark.parametrize(
+    "source_numbers",
+    [
+        [1, 2, 3, 4, 5, 6],
+        [10, 20, 30, 40, 50, 60],
+    ],
+)
+def test_merge_remaps_one_based_and_gapped_move_numbers_for_extras_and_choices(
+    tmp_path: Path, source_numbers: list[int]
+) -> None:
+    """Extras and choices from 1-based or gapped source move_numbers must land on 0..n-1 positions."""
+    src_path = _make_rich_db(tmp_path / "src_non_zero.db", "offset-game-1")
+    first_src, last_src = source_numbers[0], source_numbers[-1]
+
+    # Renumber source game_moves and game_choices to 1-based or gapped numbering,
+    # and place extras + choices on both the first and last source move.
+    with closing(sqlite3.connect(str(src_path))) as conn, conn:
+        # Shift to negative temp numbers first to avoid UNIQUE(game_id, move_number) collisions.
+        for idx in range(len(source_numbers)):
+            conn.execute(
+                "UPDATE game_moves SET move_number = ? WHERE game_id = ? AND move_number = ?",
+                (-(idx + 1), "offset-game-1", idx),
+            )
+        for idx, new_num in enumerate(source_numbers):
+            conn.execute(
+                "UPDATE game_moves SET move_number = ? WHERE game_id = ? AND move_number = ?",
+                (new_num, "offset-game-1", -(idx + 1)),
+            )
+        conn.execute(
+            """
+            UPDATE game_moves
+            SET move_probs = ?,
+                search_stats_json = ?,
+                heuristic_features = ?,
+                engine_eval = ?,
+                engine_depth = ?
+            WHERE game_id = ? AND move_number = ?
+            """,
+            (
+                json.dumps({"place:2,2": 1.0}),
+                json.dumps({"visits": 64, "root_value": -0.1}),
+                b"\x09\x08\x07\x06",
+                -0.25,
+                4,
+                "offset-game-1",
+                last_src,
+            ),
+        )
+        conn.execute(
+            "UPDATE game_choices SET move_number = ? WHERE game_id = ? AND move_number = 0",
+            (first_src, "offset-game-1"),
+        )
+        conn.execute(
+            """
+            INSERT INTO game_choices
+                (game_id, move_number, choice_type, player, options_json, selected_option_json, ai_reasoning)
+            VALUES (?, ?, 'region_order', 2, '[{"id":"r1"}]', '{"id":"r1"}', 'last move choice')
+            """,
+            ("offset-game-1", last_src),
+        )
+
+    out_path = tmp_path / "merged_remapped.db"
+    with GameReplayDB(str(out_path)) as dest_db:
+        stats = merge_game_dbs._merge_single_db(
+            dest_db,
+            str(src_path),
+            store_history_entries=False,
+            compress_states=True,
+        )
+
+    assert stats["merged"] == 1
+    assert stats["errors"] == 0
+    with GameReplayDB(str(out_path)) as merged_db:
+        probs = merged_db.get_move_probs_batch(["offset-game-1"]).get("offset-game-1", {})
+        assert probs.get(0) == {"place:0,0": 0.75, "place:1,1": 0.25}
+        assert probs.get(5) == {"place:2,2": 1.0}
+        assert 1 not in probs
+        assert first_src not in probs or first_src == 0
+        assert last_src not in probs
+
+        first_choices = merged_db.get_choices_at_move("offset-game-1", 0)
+        assert len(first_choices) == 1
+        assert first_choices[0]["choice_type"] == "line_order"
+        last_choices = merged_db.get_choices_at_move("offset-game-1", 5)
+        assert len(last_choices) == 1
+        assert last_choices[0]["choice_type"] == "region_order"
+        assert last_choices[0]["reasoning"] == "last move choice"
+
+    with closing(sqlite3.connect(str(out_path))) as conn:
+        row_first = conn.execute(
+            "SELECT search_stats_json, heuristic_features, engine_eval, engine_depth "
+            "FROM game_moves WHERE game_id = 'offset-game-1' AND move_number = 0"
+        ).fetchone()
+        row_last = conn.execute(
+            "SELECT search_stats_json, heuristic_features, engine_eval, engine_depth "
+            "FROM game_moves WHERE game_id = 'offset-game-1' AND move_number = 5"
+        ).fetchone()
+        assert row_first is not None and json.loads(row_first[0]) == {"visits": 128, "root_value": 0.42}
+        assert row_first[1] == b"\x01\x02\x03\x04"
+        assert row_last is not None and json.loads(row_last[0]) == {"visits": 64, "root_value": -0.1}
+        assert row_last[1] == b"\x09\x08\x07\x06"
+        assert row_last[2] == pytest.approx(-0.25)
+        assert row_last[3] == 4
+
+
+def test_merge_refuses_game_when_move_row_count_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If game_moves row count disagrees with loaded moves, merge must refuse the game."""
+    src_path = _make_rich_db(tmp_path / "src_mismatch.db", "mismatch-game-1")
+    out_path = tmp_path / "merged_mismatch.db"
+
+    real_iterate = GameReplayDB.iterate_games
+
+    def _truncated_iterate(self, *args, **kwargs):
+        for meta, initial_state, moves in real_iterate(self, *args, **kwargs):
+            yield meta, initial_state, moves[:-1]
+
+    monkeypatch.setattr(GameReplayDB, "iterate_games", _truncated_iterate)
+
+    with GameReplayDB(str(out_path)) as dest_db:
+        stats = merge_game_dbs._merge_single_db(
+            dest_db,
+            str(src_path),
+            store_history_entries=False,
+            compress_states=True,
+        )
+        assert dest_db.get_game_metadata("mismatch-game-1") is None
+
+    assert stats["merged"] == 0
+    assert stats["errors"] == 1
+
+
+def test_merge_refuses_game_when_choice_references_unmapped_move_number(tmp_path: Path) -> None:
+    """A choice referencing a move_number absent from game_moves must refuse the game."""
+    src_path = _make_rich_db(tmp_path / "src_bad_choice.db", "bad-choice-game-1")
+    with closing(sqlite3.connect(str(src_path))) as conn, conn:
+        conn.execute(
+            "UPDATE game_choices SET move_number = 99 WHERE game_id = 'bad-choice-game-1'"
+        )
+
+    out_path = tmp_path / "merged_bad_choice.db"
+    with GameReplayDB(str(out_path)) as dest_db:
+        stats = merge_game_dbs._merge_single_db(
+            dest_db,
+            str(src_path),
+            store_history_entries=False,
+            compress_states=True,
+        )
+        assert dest_db.get_game_metadata("bad-choice-game-1") is None
+
+    assert stats["merged"] == 0
+    assert stats["errors"] == 1
+
+
+def test_merge_refuses_game_when_extra_update_hits_zero_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If an UPDATE in _copy_move_extras misses its destination row, merge must fail and clean up."""
+    src_path = _make_rich_db(tmp_path / "src_miss_update.db", "miss-update-game-1")
+    out_path = tmp_path / "merged_miss_update.db"
+
+    # Direct unit check: updating a nonexistent destination move_number raises ValueError.
+    with GameReplayDB(str(out_path)) as dest_db, pytest.raises(ValueError, match="move_number=99"):
+        merge_game_dbs._copy_move_extras(
+            dest_db,
+            "miss-update-game-1",
+            ("engine_eval",),
+            [(99, (0.5,))],
+        )
+
+    # End-to-end check: if extras include a missing destination row, merge refuses & deletes the game.
+    real_load = merge_game_dbs._load_move_extras_and_mapping
+
+    def _bad_mapping(src_db, game_id, columns, expected_moves):
+        mapping, extras = real_load(src_db, game_id, columns, expected_moves)
+        extras.append((99, tuple(None for _ in columns)))
+        return mapping, extras
+
+    monkeypatch.setattr(merge_game_dbs, "_load_move_extras_and_mapping", _bad_mapping)
+
+    with GameReplayDB(str(out_path)) as dest_db:
+        stats = merge_game_dbs._merge_single_db(
+            dest_db,
+            str(src_path),
+            store_history_entries=False,
+            compress_states=True,
+        )
+        assert dest_db.get_game_metadata("miss-update-game-1") is None
+
+    assert stats["merged"] == 0
+    assert stats["errors"] == 1

@@ -112,8 +112,13 @@ def _table_columns(db: GameReplayDB, table: str) -> set[str]:
     return {row[1] for row in rows}
 
 
-def _load_game_choices(src_db: GameReplayDB, game_id: str, has_choices_table: bool) -> list[dict[str, Any]]:
-    """Read all recorded game_choices rows for *game_id*."""
+def _load_game_choices(
+    src_db: GameReplayDB,
+    game_id: str,
+    has_choices_table: bool,
+    move_number_map: dict[int, int],
+) -> list[dict[str, Any]]:
+    """Read all recorded game_choices rows for *game_id*, remapped to destination 0..n-1 positions."""
     if not has_choices_table:
         return []
     with src_db._get_conn() as conn:
@@ -128,9 +133,14 @@ def _load_game_choices(src_db: GameReplayDB, game_id: str, has_choices_table: bo
         ).fetchall()
     choices: list[dict[str, Any]] = []
     for row in rows:
+        raw_move_number = row["move_number"]
+        if type(raw_move_number) is not int or raw_move_number not in move_number_map:
+            raise ValueError(
+                f"Choice for game {game_id} references unmapped move_number {raw_move_number!r}"
+            )
         choices.append(
             {
-                "move_number": row["move_number"],
+                "move_number": move_number_map[raw_move_number],
                 "choice_type": row["choice_type"],
                 "player": row["player"],
                 "options": json.loads(row["options_json"]) if row["options_json"] is not None else [],
@@ -141,22 +151,43 @@ def _load_game_choices(src_db: GameReplayDB, game_id: str, has_choices_table: bo
     return choices
 
 
-def _load_move_extras(
+def _load_move_extras_and_mapping(
     src_db: GameReplayDB,
     game_id: str,
     columns: tuple[str, ...],
-) -> list[tuple[int, tuple[Any, ...]]]:
-    """Read non-NULL extra per-move columns (move_probs, search_stats, heuristics, eval)."""
-    if not columns:
-        return []
-    col_sql = ", ".join(columns)
-    non_null_sql = " OR ".join(f"{col} IS NOT NULL" for col in columns)
+    expected_moves: int,
+) -> tuple[dict[int, int], list[tuple[int, tuple[Any, ...]]]]:
+    """Map source move_number -> destination 0..n-1 index and collect non-NULL per-move extras.
+
+    Uses the exact same ``ORDER BY move_number`` ordering that ``get_moves_batch`` uses
+    so non-zero-based or gapped source move numbers pair cleanly with ``store_game()``.
+    """
+    extra_sql = f", {', '.join(columns)}" if columns else ""
     with src_db._get_conn() as conn:
         rows = conn.execute(
-            f"SELECT move_number, {col_sql} FROM game_moves WHERE game_id = ? AND ({non_null_sql}) ORDER BY move_number",
+            f"SELECT move_number{extra_sql} FROM game_moves WHERE game_id = ? ORDER BY move_number",
             (game_id,),
         ).fetchall()
-    return [(int(row[0]), tuple(row[idx + 1] for idx in range(len(columns)))) for row in rows]
+    if len(rows) != expected_moves:
+        raise ValueError(
+            f"game_moves row count ({len(rows)}) does not match loaded moves ({expected_moves}) "
+            f"for game {game_id}"
+        )
+    move_number_map: dict[int, int] = {}
+    extras: list[tuple[int, tuple[Any, ...]]] = []
+    num_cols = len(columns)
+    for dest_idx, row in enumerate(rows):
+        raw_move_number = row[0]
+        if type(raw_move_number) is not int or raw_move_number in move_number_map:
+            raise ValueError(
+                f"Invalid or duplicate source move_number {raw_move_number!r} for game {game_id}"
+            )
+        move_number_map[raw_move_number] = dest_idx
+        if num_cols:
+            values = tuple(row[idx + 1] for idx in range(num_cols))
+            if any(v is not None for v in values):
+                extras.append((dest_idx, values))
+    return move_number_map, extras
 
 
 def _copy_move_extras(
@@ -170,9 +201,14 @@ def _copy_move_extras(
         return
     set_sql = ", ".join(f"{col} = ?" for col in columns)
     sql = f"UPDATE game_moves SET {set_sql} WHERE game_id = ? AND move_number = ?"
-    params = [(*values, game_id, move_number) for move_number, values in rows]
     with dest_db._get_conn() as conn:
-        conn.executemany(sql, params)
+        for move_number, values in rows:
+            cursor = conn.execute(sql, (*values, game_id, move_number))
+            if cursor.rowcount != 1:
+                raise ValueError(
+                    f"Expected to update 1 game_moves row for game {game_id} "
+                    f"move_number={move_number}, updated {cursor.rowcount}"
+                )
 
 
 def _reject_empty_db_with_wal(db_path: Path) -> None:
@@ -391,8 +427,18 @@ def _merge_single_db(
                     initial_state,
                     moves,
                 )
-                choices = _load_game_choices(src_db, original_game_id, has_choices_table)
-                move_extras = _load_move_extras(src_db, original_game_id, shared_extra_cols)
+                move_number_map, move_extras = _load_move_extras_and_mapping(
+                    src_db,
+                    original_game_id,
+                    shared_extra_cols,
+                    len(moves),
+                )
+                choices = _load_game_choices(
+                    src_db,
+                    original_game_id,
+                    has_choices_table,
+                    move_number_map,
+                )
                 dest_db.store_game(
                     game_id=game_id,
                     initial_state=initial_state,
