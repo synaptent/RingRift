@@ -373,14 +373,18 @@ test.describe('First turn on a landscape phone', () => {
     ['sq8-2h', [4, 3], [4, 0], [2, 3], [2, 0]],
     ['hex8-2h', [0, -2], [0, 0], [-2, 2], [-2, 0]],
   ] as const) {
-    test(`${preset} restores the first instruction and ring choices after closing help`, async ({
-      page,
-    }) => {
+    const startWithLargeText = async (page: Page) => {
       await goToSandbox(page, `/sandbox?preset=${preset}`);
       await page.evaluate(() => {
         document.documentElement.style.fontSize = '200%';
       });
-      const board = page.getByTestId('board-view');
+      return page.getByTestId('board-view');
+    };
+
+    test(`${preset} restores the first instruction and ring choices after closing help`, async ({
+      page,
+    }) => {
+      const board = await startWithLargeText(page);
       await readTurnHelp(page);
       await board.locator(`button[data-x="${first[0]}"][data-y="${first[1]}"]`).tap();
       const counts = page.getByRole('group', { name: 'Rings to place' });
@@ -391,13 +395,23 @@ test.describe('First turn on a landscape phone', () => {
       await expect(two).toHaveAttribute('aria-pressed', 'true');
     });
 
+    test(`${preset} restores the landing cells after reading help upright`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const board = await startWithLargeText(page);
+      await board.locator(`button[data-x="${first[0]}"][data-y="${first[1]}"]`).tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      const three = counts.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await readTurnHelp(page);
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
     const offerJump = async (page: Page) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      await goToSandbox(page, `/sandbox?preset=${preset}`);
-      await page.evaluate(() => {
-        document.documentElement.style.fontSize = '200%';
-      });
-      const board = page.getByTestId('board-view');
+      const board = await startWithLargeText(page);
       const guide = page.getByTestId('turn-guide');
       const cell = ([x, y]: readonly [number, number]) =>
         board.locator(`button[data-x="${x}"][data-y="${y}"]`).first();

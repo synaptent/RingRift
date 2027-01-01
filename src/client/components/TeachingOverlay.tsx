@@ -303,18 +303,24 @@ function visibleLocalBoard() {
 }
 
 function restoreLocalBoard(sideBoard: HTMLElement | null) {
-  // A jump, area or payment can appear while the help card is open.
   const board =
-    sideBoard ??
-    document
-      .querySelector(
-        '[data-local-game] :is(.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory)'
-      )
-      ?.closest<HTMLElement>('.game-table-board');
+    sideBoard ?? document.querySelector<HTMLElement>('[data-local-game] .game-table-board');
   if (!board?.isConnected || isSidebarPlaybackBlocked()) return;
   // Leave the page alone if the player has scrolled on to scores or tools.
   const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
   if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
+
+  if (!sideBoard) {
+    // On an upright phone, reading Help can hide every legal cell, even
+    // before the first placement. Leave a line menu in the guide alone.
+    const turn =
+      window.matchMedia('(width < 35rem)').matches &&
+      guide.querySelector('[data-phase="ring_placement"], [data-phase="movement"]');
+    const marked = board.querySelector(
+      '.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory'
+    );
+    if (!turn && !marked) return;
+  }
 
   if (getComputedStyle(board).position === 'sticky') {
     // Even on the first placement, reading Help can leave the opponent's
