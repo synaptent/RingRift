@@ -583,9 +583,11 @@ class TestEventEmissionHelpers:
 
         # Should not raise, just log and skip
         # December 27, 2025: Migration to BaseEventHandler
-        await controller._on_evaluation_completed(event)
+        before_errors = controller._stats.errors_count
+        result = await controller._on_evaluation_completed(event)
 
-        # No crash means success
+        assert result is None
+        assert controller._stats.errors_count == before_errors
 
     @pytest.mark.asyncio
     async def test_handles_dict_event(self, controller):

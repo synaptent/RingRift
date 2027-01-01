@@ -1361,22 +1361,16 @@ class TestEdgeCases:
 
     @pytest.mark.asyncio
     async def test_http_request_aiohttp_not_available(self):
-        """http_request should handle missing aiohttp gracefully."""
+        """http_request should return a failed TransportResult when aiohttp is unavailable."""
         transport = ClusterTransport()
         node = NodeConfig(hostname="test-host")
 
         with patch.dict("sys.modules", {"aiohttp": None}):
-            # Force ImportError by patching import
-            original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__
+            result = await transport.http_request(node, "/health", method="GET")
 
-            def mock_import(name, *args, **kwargs):
-                if name == "aiohttp":
-                    raise ImportError("No module named 'aiohttp'")
-                return original_import(name, *args, **kwargs)
-
-            # This test verifies the error handling exists in the code
-            # The actual import happens at method call time
-            # We verify the error message pattern
+        assert result.success is False
+        assert result.error is not None
+        assert "aiohttp" in result.error.lower()
 
     @pytest.mark.asyncio
     async def test_http_request_with_failover_no_tailscale(self):
