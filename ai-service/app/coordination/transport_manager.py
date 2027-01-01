@@ -38,7 +38,9 @@ import base64
 import hashlib
 import logging
 import os
+import shlex
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -692,74 +694,98 @@ class TransportManager:
         """Transfer via S3 (upload from source, download to target)."""
         if not s3_enabled():
             return TransportResult(success=False, transport_used=Transport.S3, error=f"{S3_SWITCH} is off")
+
+        source_ssh = self._get_ssh_target(source_node) if source_node != "s3" else None
+        if source_node != "s3" and not source_ssh:
+            return TransportResult(
+                success=False,
+                transport_used=Transport.S3,
+                error=f"Unknown SSH target for source node: {source_node}",
+            )
+
+        target_ssh = self._get_ssh_target(target_node) if target_node != "s3" else None
+        if target_node != "s3" and not target_ssh:
+            return TransportResult(
+                success=False,
+                transport_used=Transport.S3,
+                error=f"Unknown SSH target for target node: {target_node}",
+            )
+
         s3_key = f"transfers/{Path(source_path).name}"
         s3_uri = f"s3://{self.config.s3_bucket}/{s3_key}"
+        q_source = shlex.quote(source_path)
+        q_s3_uri = shlex.quote(s3_uri)
 
         # Upload from source
-        if source_node != "s3":
-            source_ssh = self._get_ssh_target(source_node)
-            if source_ssh:
-                upload_cmd = f"aws s3 cp {source_path} {s3_uri}"
-                ssh_cmd = [
-                    "ssh",
-                    *self.config.ssh_options,
-                    "-i",
-                    str(Path(self.config.ssh_key_path).expanduser()),
-                    source_ssh,
-                    upload_cmd,
-                ]
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        *ssh_cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
-                    if process.returncode != 0:
-                        return TransportResult(
-                            success=False,
-                            transport_used=Transport.S3,
-                            error=f"S3 upload failed: {stderr.decode()[:100]}",
-                        )
-                except asyncio.TimeoutError:
+        if source_ssh:
+            upload_cmd = f"aws s3 cp {q_source} {q_s3_uri}"
+            ssh_cmd = [
+                "ssh",
+                *self.config.ssh_options,
+                "-i",
+                str(Path(self.config.ssh_key_path).expanduser()),
+                source_ssh,
+                upload_cmd,
+            ]
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *ssh_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
+                if process.returncode != 0:
                     return TransportResult(
                         success=False,
                         transport_used=Transport.S3,
-                        error="S3 upload timeout",
+                        error=f"S3 upload failed: {stderr.decode()[:100]}",
                     )
+            except asyncio.TimeoutError:
+                return TransportResult(
+                    success=False,
+                    transport_used=Transport.S3,
+                    error="S3 upload timeout",
+                )
 
-        # Download to target
-        if target_node != "s3":
-            target_ssh = self._get_ssh_target(target_node)
-            if target_ssh:
-                download_cmd = f"mkdir -p $(dirname {target_path}) && aws s3 cp {s3_uri} {target_path}"
-                ssh_cmd = [
-                    "ssh",
-                    *self.config.ssh_options,
-                    "-i",
-                    str(Path(self.config.ssh_key_path).expanduser()),
-                    target_ssh,
-                    download_cmd,
-                ]
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        *ssh_cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
-                    if process.returncode != 0:
-                        return TransportResult(
-                            success=False,
-                            transport_used=Transport.S3,
-                            error=f"S3 download failed: {stderr.decode()[:100]}",
-                        )
-                except asyncio.TimeoutError:
+        # Download to target via atomic sibling temp staging
+        if target_ssh:
+            target_dir = str(Path(target_path).parent)
+            staged_path = f"{target_path}.tmp.{uuid.uuid4().hex[:8]}"
+            q_target_dir = shlex.quote(target_dir)
+            q_staged = shlex.quote(staged_path)
+            q_target = shlex.quote(target_path)
+            download_cmd = (
+                f"mkdir -p {q_target_dir} && "
+                f"(aws s3 cp {q_s3_uri} {q_staged} && mv -f {q_staged} {q_target} "
+                f"|| {{ rm -f {q_staged}; exit 1; }})"
+            )
+            ssh_cmd = [
+                "ssh",
+                *self.config.ssh_options,
+                "-i",
+                str(Path(self.config.ssh_key_path).expanduser()),
+                target_ssh,
+                download_cmd,
+            ]
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *ssh_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
+                if process.returncode != 0:
                     return TransportResult(
                         success=False,
                         transport_used=Transport.S3,
-                        error="S3 download timeout",
+                        error=f"S3 download failed: {stderr.decode()[:100]}",
                     )
+            except asyncio.TimeoutError:
+                return TransportResult(
+                    success=False,
+                    transport_used=Transport.S3,
+                    error="S3 download timeout",
+                )
 
         return TransportResult(
             success=True,
@@ -787,14 +813,25 @@ class TransportManager:
                 error="Unknown node SSH target",
             )
 
-        # Pipe: cat on source | base64 | ssh target | base64 -d > file
+        q_opts = " ".join(shlex.quote(opt) for opt in self.config.ssh_options)
+        q_key = shlex.quote(str(Path(self.config.ssh_key_path).expanduser()))
+        q_src_host = shlex.quote(source_ssh)
+        q_dst_host = shlex.quote(target_ssh)
+
+        target_dir = str(Path(target_path).parent)
+        staged_path = f"{target_path}.tmp.{uuid.uuid4().hex[:8]}"
+        remote_src = f"cat {shlex.quote(source_path)} | base64"
+        remote_dst = (
+            f"mkdir -p {shlex.quote(target_dir)} && "
+            f"(base64 -d > {shlex.quote(staged_path)} && "
+            f"mv -f {shlex.quote(staged_path)} {shlex.quote(target_path)} "
+            f"|| {{ rm -f {shlex.quote(staged_path)}; exit 1; }})"
+        )
+
+        # Pipe: cat on source | base64 | ssh target | base64 -d > staged && mv -f staged target
         cmd = (
-            f"ssh {' '.join(self.config.ssh_options)} "
-            f"-i {Path(self.config.ssh_key_path).expanduser()} "
-            f"{source_ssh} 'cat {source_path} | base64' | "
-            f"ssh {' '.join(self.config.ssh_options)} "
-            f"-i {Path(self.config.ssh_key_path).expanduser()} "
-            f"{target_ssh} 'mkdir -p $(dirname {target_path}) && base64 -d > {target_path}'"
+            f"ssh {q_opts} -i {q_key} {q_src_host} {shlex.quote(remote_src)} | "
+            f"ssh {q_opts} -i {q_key} {q_dst_host} {shlex.quote(remote_dst)}"
         )
 
         try:

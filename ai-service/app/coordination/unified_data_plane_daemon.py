@@ -45,8 +45,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import socket
+import sqlite3
+import tempfile
 import time
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -63,6 +67,43 @@ from app.coordination.sync_planner_v2 import (
     SyncPriority,
     get_sync_planner,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
+
+_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+
+
+def _has_nonempty_wal_or_journal(db_path: Path) -> bool:
+    if db_path.suffix.lower() != ".db":
+        return False
+    for suffix in ("-wal", "-journal"):
+        try:
+            if db_path.with_name(f"{db_path.name}{suffix}").stat().st_size > 0:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _build_sqlite_snapshot(source: Path, destination: Path) -> int:
+    required_bytes = source.stat().st_size + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
+    for suffix in ("-wal", "-journal"):
+        try:
+            required_bytes += source.with_name(f"{source.name}{suffix}").stat().st_size
+        except OSError:
+            pass
+    free_bytes = shutil.disk_usage(destination.parent).free
+    if free_bytes < required_bytes:
+        raise OSError(
+            f"Insufficient temp space for snapshot of {source.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
+    destination.touch(mode=0o600)
+    with (
+        closing(open_readonly_sqlite(source, recover_hot_journal=True)) as src_conn,
+        closing(sqlite3.connect(str(destination))) as dst_conn,
+    ):
+        write_sqlite_snapshot(src_conn, dst_conn)
+    return destination.stat().st_size
 from app.coordination.transport_manager import (
     TransportManager,
     Transport,
@@ -869,26 +910,44 @@ class UnifiedDataPlaneDaemon(HandlerBase, CoordinatorProtocol):
                 # Build S3 path
                 s3_path = f"s3://{self._config.s3_bucket}/{self._config.s3_prefix}{entry.path}"
 
-                # December 30, 2025: Wrap subprocess.run in asyncio.to_thread()
-                # to avoid blocking the event loop during S3 upload
-                def _run_s3_upload() -> subprocess.CompletedProcess[bytes]:
-                    return subprocess.run(
-                        ["aws", "s3", "cp", str(local_path), s3_path],
-                        capture_output=True,
-                        timeout=300,
-                    )
+                with ExitStack() as stack:
+                    upload_path = local_path
+                    uploaded_size = entry.size_bytes
+                    if _has_nonempty_wal_or_journal(local_path):
+                        tmp_dir = stack.enter_context(
+                            tempfile.TemporaryDirectory(prefix="udp-s3-snap-")
+                        )
+                        upload_path = Path(tmp_dir) / local_path.name
+                        try:
+                            uploaded_size = await asyncio.to_thread(
+                                _build_sqlite_snapshot, local_path, upload_path
+                            )
+                        except (sqlite3.Error, OSError) as e:
+                            logger.warning(
+                                f"[UnifiedDataPlane] Failed to snapshot {local_path.name} for S3 backup: {e}"
+                            )
+                            continue
 
-                result = await asyncio.to_thread(_run_s3_upload)
+                    # December 30, 2025: Wrap subprocess.run in asyncio.to_thread()
+                    # to avoid blocking the event loop during S3 upload
+                    def _run_s3_upload(src: Path = upload_path, dst: str = s3_path) -> subprocess.CompletedProcess[bytes]:
+                        return subprocess.run(
+                            ["aws", "s3", "cp", str(src), dst],
+                            capture_output=True,
+                            timeout=300,
+                        )
 
-                if result.returncode == 0:
-                    self._stats.s3_backups += 1
-                    self._stats.s3_bytes += entry.size_bytes
-                    self._stats.last_s3_backup = time.time()
+                    result = await asyncio.to_thread(_run_s3_upload)
 
-                    # Mark as having S3 location
-                    self._catalog.mark_synced(entry.path, "s3")
+                    if result.returncode == 0:
+                        self._stats.s3_backups += 1
+                        self._stats.s3_bytes += uploaded_size
+                        self._stats.last_s3_backup = time.time()
 
-                    logger.info(f"[UnifiedDataPlane] S3 backup: {entry.path}")
+                        # Mark as having S3 location
+                        self._catalog.mark_synced(entry.path, "s3")
+
+                        logger.info(f"[UnifiedDataPlane] S3 backup: {entry.path}")
 
             except subprocess.TimeoutExpired:
                 logger.warning(f"[UnifiedDataPlane] S3 backup timeout: {entry.path}")
