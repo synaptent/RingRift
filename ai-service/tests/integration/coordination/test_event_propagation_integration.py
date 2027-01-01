@@ -28,19 +28,13 @@ import pytest
 @pytest.fixture
 def reset_event_router():
     """Reset event router before and after each test."""
-    try:
-        from app.coordination.event_router import reset_router
-        reset_router()
-    except (ImportError, AttributeError):
-        pass
+    from app.coordination.event_router import reset_router
+    reset_router()
 
     yield
 
-    try:
-        from app.coordination.event_router import reset_router
-        reset_router()
-    except (ImportError, AttributeError):
-        pass
+    from app.coordination.event_router import reset_router
+    reset_router()
 
 
 @pytest.fixture
@@ -245,8 +239,6 @@ class TestDeadLetterQueueIntegration:
     @pytest.mark.asyncio
     async def test_failed_event_captured_in_dlq(self, reset_event_router, tmp_path):
         """Verify failed events are captured in dead letter queue."""
-        pytest.importorskip("app.coordination.dead_letter_queue")
-
         from app.coordination.dead_letter_queue import DeadLetterQueue
 
         # Create DLQ with temp path storage
@@ -270,8 +262,6 @@ class TestDeadLetterQueueIntegration:
     @pytest.mark.asyncio
     async def test_dlq_retry_with_backoff(self, reset_event_router, tmp_path):
         """Verify DLQ retry respects backoff timing."""
-        pytest.importorskip("app.coordination.dead_letter_queue")
-
         from app.coordination.dead_letter_queue import DeadLetterQueue
 
         dlq = DeadLetterQueue(db_path=tmp_path / "dlq.db")
@@ -293,8 +283,6 @@ class TestDeadLetterQueueIntegration:
     @pytest.mark.asyncio
     async def test_dlq_health_check(self, reset_event_router, tmp_path):
         """Verify DLQ health check returns valid status."""
-        pytest.importorskip("app.coordination.dead_letter_queue")
-
         from app.coordination.dead_letter_queue import DeadLetterQueue
 
         dlq = DeadLetterQueue(db_path=tmp_path / "dlq.db")
@@ -316,8 +304,6 @@ class TestCircuitBreakerIntegration:
     @pytest.mark.asyncio
     async def test_circuit_breaker_concept_exists(self, reset_event_router):
         """Verify circuit breaker infrastructure is available."""
-        pytest.importorskip("app.coordination.transport_base")
-
         from app.coordination.transport_base import (
             CircuitBreakerConfig,
             TransportState,
@@ -336,8 +322,6 @@ class TestCircuitBreakerIntegration:
     @pytest.mark.asyncio
     async def test_circuit_breaker_config_factory_methods(self, reset_event_router):
         """Verify circuit breaker factory methods work."""
-        pytest.importorskip("app.coordination.transport_base")
-
         from app.coordination.transport_base import CircuitBreakerConfig
 
         # Test factory methods
@@ -359,8 +343,6 @@ class TestEventChainPropagation:
     @pytest.mark.asyncio
     async def test_sync_to_export_to_training_chain(self, reset_event_router):
         """Test full chain: DATA_SYNC -> TRAINING event flow."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Verify key events in the chain exist
@@ -481,8 +463,6 @@ class TestCrossSystemEventFlow:
     @pytest.mark.asyncio
     async def test_p2p_events_reach_coordination(self, mock_event_bus):
         """Verify P2P events (HOST_ONLINE/OFFLINE) reach coordination layer."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Verify P2P events exist
@@ -499,8 +479,6 @@ class TestCrossSystemEventFlow:
     @pytest.mark.asyncio
     async def test_daemon_lifecycle_events_emitted(self, mock_event_bus):
         """Verify daemon lifecycle events are available."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         lifecycle_events = [
@@ -515,8 +493,6 @@ class TestCrossSystemEventFlow:
     @pytest.mark.asyncio
     async def test_event_mappings_are_consistent(self, reset_event_router):
         """Verify event mappings are consistent across buses."""
-        pytest.importorskip("app.coordination.event_mappings")
-
         from app.coordination.event_mappings import (
             DATA_TO_CROSS_PROCESS_MAP,
             validate_mappings,

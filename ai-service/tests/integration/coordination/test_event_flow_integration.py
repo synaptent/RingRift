@@ -30,21 +30,15 @@ import pytest
 @pytest.fixture
 def reset_event_router():
     """Reset event router before and after each test."""
-    try:
-        from app.coordination.event_router import reset_router
+    from app.coordination.event_router import reset_router
 
-        reset_router()
-    except ImportError:
-        pass
+    reset_router()
 
     yield
 
-    try:
-        from app.coordination.event_router import reset_router
+    from app.coordination.event_router import reset_router
 
-        reset_router()
-    except ImportError:
-        pass
+    reset_router()
 
 
 @pytest.fixture
@@ -129,9 +123,6 @@ class TestDataSyncToPipelineFlow:
     @pytest.mark.asyncio
     async def test_sync_complete_transitions_to_export_stage(self, reset_event_router):
         """DATA_SYNC_COMPLETED should transition to NPZ_EXPORT stage."""
-        # Skip if DataPipelineOrchestrator not available
-        pytest.importorskip("app.coordination.data_pipeline_orchestrator")
-
         from app.coordination.data_pipeline_orchestrator import (
             DataPipelineOrchestrator,
             PipelineStage,
@@ -210,8 +201,6 @@ class TestTrainingToEvaluationFlow:
 
     def test_training_complete_triggers_evaluation(self, reset_event_router):
         """TRAINING_COMPLETED should trigger gauntlet evaluation when accuracy is high."""
-        pytest.importorskip("app.coordination.feedback_loop_controller")
-
         from app.coordination.feedback_loop_controller import FeedbackLoopController
 
         # Create controller with mocked evaluation trigger
@@ -250,8 +239,6 @@ class TestTrainingToEvaluationFlow:
         self, reset_event_router
     ):
         """Low accuracy training should NOT trigger evaluation."""
-        pytest.importorskip("app.coordination.feedback_loop_controller")
-
         from app.coordination.feedback_loop_controller import FeedbackLoopController
 
         controller = FeedbackLoopController()
@@ -291,8 +278,6 @@ class TestEvaluationToCurriculumFlow:
     @pytest.mark.asyncio
     async def test_evaluation_complete_transitions_to_promotion(self, reset_event_router):
         """EVALUATION_COMPLETED should transition to PROMOTION stage."""
-        pytest.importorskip("app.coordination.data_pipeline_orchestrator")
-
         import time as time_module
 
         from app.coordination.data_pipeline_orchestrator import (
@@ -363,46 +348,33 @@ class TestEvaluationToCurriculumFlow:
 class TestDaemonStartupOrder:
     """Tests for daemon startup order (subscribers before emitters)."""
 
-    def test_startup_order_data_pipeline_before_auto_sync(self):
-        """DATA_PIPELINE daemon should start before AUTO_SYNC daemon."""
-        pytest.importorskip("app.coordination.daemon_manager")
+    @pytest.fixture(params=["minimal", "standard"])
+    def start_position(self, request, monkeypatch):
+        """Each daemon's place in the order in which the master loop starts them."""
+        from app.config.env import env
+        from scripts.master_loop import MasterLoopController
 
+        monkeypatch.setattr(env, "is_coordinator", False, raising=False)
+        monkeypatch.setattr(env, "is_standby_coordinator", False, raising=False)
+        # Without __init__, which opens the state databases
+        controller = object.__new__(MasterLoopController)
+        controller.daemon_profile = request.param
+        controller._has_aws_credentials = lambda: False
+        controller._has_npx = lambda: False
+        return {daemon: i for i, daemon in enumerate(controller._get_daemons_for_profile())}
+
+    def test_startup_order_data_pipeline_before_auto_sync(self, start_position):
+        """DATA_PIPELINE daemon should start before AUTO_SYNC daemon."""
         from app.coordination.daemon_manager import DaemonType
 
-        # The order should have DATA_PIPELINE before AUTO_SYNC
-        # This is tested by checking the recommended startup order
-        # Verify enum exists
-        assert DaemonType.DATA_PIPELINE is not None
-        assert DaemonType.AUTO_SYNC is not None
+        assert start_position[DaemonType.DATA_PIPELINE] < start_position[DaemonType.AUTO_SYNC]
 
-    def test_feedback_loop_before_sync_daemons(self):
+    def test_feedback_loop_before_sync_daemons(self, start_position):
         """FEEDBACK_LOOP should start before sync daemons."""
-        pytest.importorskip("scripts.master_loop")
+        from app.coordination.daemon_manager import DaemonType
 
-        # The master_loop.py should start FEEDBACK_LOOP before AUTO_SYNC
-        # This test verifies the expected order documented in the code
-        try:
-            from scripts.master_loop import CRITICAL_DAEMON_ORDER
-
-            # Find positions
-            feedback_pos = None
-            auto_sync_pos = None
-            for i, daemon_type in enumerate(CRITICAL_DAEMON_ORDER):
-                name = daemon_type.name if hasattr(daemon_type, "name") else str(
-                    daemon_type
-                )
-                if "FEEDBACK" in name:
-                    feedback_pos = i
-                if "AUTO_SYNC" in name:
-                    auto_sync_pos = i
-
-            if feedback_pos is not None and auto_sync_pos is not None:
-                assert (
-                    feedback_pos < auto_sync_pos
-                ), "FEEDBACK_LOOP must start before AUTO_SYNC"
-        except (ImportError, AttributeError):
-            # If order not explicitly defined, test passes (order is handled elsewhere)
-            pass
+        for sync_daemon in (DaemonType.AUTO_SYNC, DaemonType.CONFIG_SYNC, DaemonType.ELO_SYNC):
+            assert start_position[DaemonType.FEEDBACK_LOOP] < start_position[sync_daemon]
 
 
 # =============================================================================
@@ -416,8 +388,6 @@ class TestP2PToCoordinationFlow:
     @pytest.mark.asyncio
     async def test_host_online_updates_coordination_state(self, mock_event_bus):
         """HOST_ONLINE event should update coordination layer state."""
-        pytest.importorskip("app.coordination.task_lifecycle_coordinator")
-
         from app.coordination.task_lifecycle_coordinator import TaskLifecycleCoordinator
 
         # Create coordinator
@@ -443,8 +413,6 @@ class TestP2PToCoordinationFlow:
     @pytest.mark.asyncio
     async def test_host_offline_updates_coordination_state(self, mock_event_bus):
         """HOST_OFFLINE event should update coordination layer state."""
-        pytest.importorskip("app.coordination.task_lifecycle_coordinator")
-
         from app.coordination.task_lifecycle_coordinator import TaskLifecycleCoordinator
 
         coordinator = TaskLifecycleCoordinator()
@@ -472,8 +440,6 @@ class TestP2PToCoordinationFlow:
     @pytest.mark.asyncio
     async def test_node_recovered_clears_failing_state(self, mock_event_bus):
         """NODE_RECOVERED event should update node state."""
-        pytest.importorskip("app.coordination.task_lifecycle_coordinator")
-
         from app.coordination.task_lifecycle_coordinator import TaskLifecycleCoordinator
 
         coordinator = TaskLifecycleCoordinator()
@@ -510,8 +476,6 @@ class TestEventEmitterHelper:
 
     def test_get_timestamp_helper_exists(self):
         """_get_timestamp helper should exist and return valid timestamp."""
-        pytest.importorskip("app.coordination.event_emitters")
-
         from app.coordination.event_emitters import _get_timestamp
 
         timestamp = _get_timestamp()
@@ -526,8 +490,6 @@ class TestEventEmitterHelper:
     @pytest.mark.asyncio
     async def test_emit_data_event_returns_false_on_no_bus(self):
         """_emit_data_event should return False if no bus available."""
-        pytest.importorskip("app.coordination.event_emitters")
-
         import app.coordination.event_emitters as emitters_module
         from app.distributed.data_events import DataEventType
 
@@ -547,8 +509,6 @@ class TestEventEmitterHelper:
 
     def test_emit_data_event_helper_signature(self):
         """_emit_data_event should have correct signature for consolidation."""
-        pytest.importorskip("app.coordination.event_emitters")
-
         import inspect
 
         from app.coordination.event_emitters import _emit_data_event
@@ -576,8 +536,6 @@ class TestCompleteEventChain:
     async def test_selfplay_to_training_to_evaluation_chain(self, reset_event_router):
         """Test complete chain: selfplay → sync → export → train → evaluate."""
         # This test verifies the conceptual flow without actual execution
-        pytest.importorskip("app.coordination.data_pipeline_orchestrator")
-
         from app.coordination.data_pipeline_orchestrator import PipelineStage
 
         # Verify all stages exist in expected order
@@ -598,8 +556,6 @@ class TestCompleteEventChain:
     @pytest.mark.asyncio
     async def test_event_types_for_pipeline_exist(self):
         """Verify all required event types exist for pipeline coordination."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         required_events = [
@@ -632,8 +588,6 @@ class TestCoordinatorSubscriptionVerification:
 
     def test_all_enabled_coordinators_subscribed(self, reset_event_router):
         """Verify all enabled coordinators report subscribed=True."""
-        pytest.importorskip("app.coordination.coordination_bootstrap")
-
         from app.coordination.coordination_bootstrap import (
             bootstrap_coordination,
             get_bootstrap_status,
@@ -675,8 +629,6 @@ class TestCoordinatorSubscriptionVerification:
 
     def test_smoke_test_catches_unsubscribed_coordinators(self, reset_event_router):
         """Verify smoke test check detects unsubscribed coordinators."""
-        pytest.importorskip("app.coordination.coordination_bootstrap")
-
         from app.coordination.coordination_bootstrap import (
             reset_bootstrap_state,
             run_bootstrap_smoke_test,
@@ -707,9 +659,6 @@ class TestSyncRouterWiringVerification:
 
     def test_sync_router_wires_to_event_router(self, reset_event_router):
         """Verify SyncRouter.wire_to_event_router() is called during bootstrap."""
-        pytest.importorskip("app.coordination.sync_router")
-        pytest.importorskip("app.coordination.coordination_bootstrap")
-
         from app.coordination.coordination_bootstrap import (
             bootstrap_coordination,
             reset_bootstrap_state,
@@ -722,12 +671,9 @@ class TestSyncRouterWiringVerification:
         bootstrap_coordination()
 
         # Verify SyncRouter is available and wired
-        try:
-            router = get_sync_router()
-            # Check if the router has been wired (should have event subscriptions)
-            assert router is not None, "SyncRouter should be initialized"
-        except ImportError:
-            pytest.skip("sync_router module not available")
+        router = get_sync_router()
+        # Check if the router has been wired (should have event subscriptions)
+        assert router is not None, "SyncRouter should be initialized"
 
 
 class TestSelfplayToSyncChain:
@@ -736,8 +682,6 @@ class TestSelfplayToSyncChain:
     @pytest.mark.asyncio
     async def test_selfplay_complete_event_structure(self, mock_event_bus):
         """Verify SELFPLAY_COMPLETE event has required fields for sync trigger."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Create a SELFPLAY_COMPLETE event with expected payload
@@ -762,8 +706,6 @@ class TestSelfplayToSyncChain:
         self, reset_event_router, mock_event_bus
     ):
         """Verify DATA_SYNC_COMPLETED event triggers export readiness check."""
-        pytest.importorskip("app.coordination.data_pipeline_orchestrator")
-
         from app.coordination.data_pipeline_orchestrator import (
             DataPipelineOrchestrator,
             PipelineStage,

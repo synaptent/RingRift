@@ -10,9 +10,6 @@ import time
 
 import pytest
 
-# Skip if coordination modules not available
-pytest.importorskip("app.coordination")
-
 
 class TestTaskCoordinator:
     """Tests for TaskCoordinator."""

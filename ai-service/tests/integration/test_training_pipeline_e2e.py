@@ -1661,13 +1661,10 @@ class TestRealModelIntegration:
         - Auxiliary task loss computation works
         - Batch scheduling integration works
         """
-        try:
-            from app.training.integrated_enhancements import (
-                IntegratedEnhancementsConfig,
-                IntegratedTrainingManager,
-            )
-        except ImportError:
-            pytest.skip("IntegratedTrainingManager not available")
+        from app.training.integrated_enhancements import (
+            IntegratedEnhancementsConfig,
+            IntegratedTrainingManager,
+        )
 
         # Create config with all enhancements enabled
         config = IntegratedEnhancementsConfig(
@@ -1723,14 +1720,11 @@ class TestRealModelIntegration:
         """
         Verify parallel selfplay module is importable and has expected exports.
         """
-        try:
-            from app.training.parallel_selfplay import (
-                GameResult,
-                SelfplayConfig,
-                generate_dataset_parallel,
-            )
-        except ImportError:
-            pytest.skip("parallel_selfplay module not available")
+        from app.training.parallel_selfplay import (
+            GameResult,
+            SelfplayConfig,
+            generate_dataset_parallel,
+        )
 
         # Verify config has expected fields
         config = SelfplayConfig()

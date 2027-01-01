@@ -15,10 +15,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-# Skip if coordination modules not available
-pytest.importorskip("app.coordination")
-
-
 # =============================================================================
 # Pipeline Actions Tests
 # =============================================================================

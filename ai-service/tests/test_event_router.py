@@ -425,23 +425,20 @@ class TestIntegrationWithDataEvents:
     @pytest.mark.asyncio
     async def test_data_event_type_subscription(self, router, received_events):
         """Should be able to subscribe to DataEventType values."""
-        try:
-            from app.distributed.data_events import DataEventType
+        from app.distributed.data_events import DataEventType
 
-            def callback(event):
-                received_events.append(event)
+        def callback(event):
+            received_events.append(event)
 
-            router.subscribe(DataEventType.TRAINING_COMPLETED, callback)
+        router.subscribe(DataEventType.TRAINING_COMPLETED, callback)
 
-            await router.publish(
-                DataEventType.TRAINING_COMPLETED,
-                {"config": "test"},
-                "test",
-            )
+        await router.publish(
+            DataEventType.TRAINING_COMPLETED,
+            {"config": "test"},
+            "test",
+        )
 
-            assert len(received_events) == 1
-        except ImportError:
-            pytest.skip("data_events not available")
+        assert len(received_events) == 1
 
 
 class TestIntegrationWithStageEvents:
@@ -450,25 +447,22 @@ class TestIntegrationWithStageEvents:
     @pytest.mark.asyncio
     async def test_stage_event_subscription(self, router, received_events):
         """Should be able to subscribe to StageEvent values."""
-        try:
-            from app.coordination.stage_events import StageEvent
+        from app.coordination.stage_events import StageEvent
 
-            def callback(event):
-                received_events.append(event)
+        def callback(event):
+            received_events.append(event)
 
-            router.subscribe(StageEvent.SELFPLAY_COMPLETE, callback)
+        router.subscribe(StageEvent.SELFPLAY_COMPLETE, callback)
 
-            await router.publish(
-                StageEvent.SELFPLAY_COMPLETE,
-                {"games": 100},
-                "test",
-            )
+        await router.publish(
+            StageEvent.SELFPLAY_COMPLETE,
+            {"games": 100},
+            "test",
+        )
 
-            # May receive multiple events due to bidirectional routing
-            # (router -> stage bus -> router). Check that we received at least one.
-            assert len(received_events) >= 1
-            # Router normalizes event types to canonical UPPERCASE forms.
-            event_types = [e.event_type for e in received_events]
-            assert "SELFPLAY_COMPLETE" in event_types
-        except ImportError:
-            pytest.skip("stage_events not available")
+        # May receive multiple events due to bidirectional routing
+        # (router -> stage bus -> router). Check that we received at least one.
+        assert len(received_events) >= 1
+        # Router normalizes event types to canonical UPPERCASE forms.
+        event_types = [e.event_type for e in received_events]
+        assert "SELFPLAY_COMPLETE" in event_types

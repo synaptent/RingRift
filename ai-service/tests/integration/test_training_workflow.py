@@ -375,14 +375,11 @@ class TestEventBusIntegration:
     @pytest.mark.asyncio
     async def test_event_emission_and_handling(self):
         """Test event can be emitted and handled."""
-        try:
-            from app.distributed.data_events import (
-                DataEvent,
-                DataEventType,
-                get_event_bus,
-            )
-        except ImportError:
-            pytest.skip("Event bus not available")
+        from app.distributed.data_events import (
+            DataEvent,
+            DataEventType,
+            get_event_bus,
+        )
 
         bus = get_event_bus()
         received = []
