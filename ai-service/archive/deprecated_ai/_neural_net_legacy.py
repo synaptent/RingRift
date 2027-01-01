@@ -182,27 +182,27 @@ def _runtime_feature_version(model_path: str, digest: str) -> int:
     return _inspect_runtime_checkpoint_contract(model_path).get("feature_version") or 1
 
 
-def _inspect_runtime_checkpoint_contract(model_path: str | os.PathLike[str]) -> dict[str, int]:
-    """Best-effort checkpoint contract used before eager runtime model init.
-
-    Search AIs can initialize from a board type before a full GameState is
-    available, so ``num_players`` may be unknown. For v4/v5 checkpoints the
-    value head shape is the reliable source of truth; defaulting to 2p causes
-    strict-load failures for 3p/4p candidates during probes and evaluation.
-    """
-    path = os.fspath(model_path)
-    contract: dict[str, int] = {}
-    if not path or not os.path.exists(path):
-        return contract
-
+@lru_cache(maxsize=64)
+def _cached_inferred_model_version(resolved_path: str, digest: str) -> str | None:
+    """Infer 'v5-heavy' / 'v5-heavy-large' once per (resolved_path, sha256 digest)."""
+    del digest  # Content-addressed cache key
     try:
-        checkpoint = safe_load_checkpoint(path, map_location="cpu", warn_on_unsafe=False)
-    except TypeError:
-        checkpoint = safe_load_checkpoint(path, map_location="cpu")
-    except Exception as exc:  # noqa: BLE001 - metadata peeks must not mask load errors
-        logger.warning("Could not inspect checkpoint contract for %s: %s", path, exc)
-        return contract
+        ckpt = torch.load(resolved_path, map_location="cpu", weights_only=True)
+    except Exception as e:  # noqa: BLE001 - inference is best effort
+        logger.debug("Could not read %s to infer architecture: %s", resolved_path, e)
+        return None
+    meta = ckpt.get("_versioning_metadata") if isinstance(ckpt, dict) else None
+    model_class = str((meta or {}).get("model_class", ""))
+    if "v5_Heavy_Large" in model_class:
+        return "v5-heavy-large"
+    if "v5_Heavy" in model_class:
+        return "v5-heavy"
+    return None
 
+
+def _extract_runtime_checkpoint_contract(checkpoint: Any) -> dict[str, int]:
+    """Extract num_players, feature_version, in_channels, and num_heuristics from a loaded checkpoint."""
+    contract: dict[str, int] = {}
     if not isinstance(checkpoint, dict):
         return contract
 
@@ -255,6 +255,29 @@ def _inspect_runtime_checkpoint_contract(model_path: str | os.PathLike[str]) -> 
             break
 
     return contract
+
+
+def _inspect_runtime_checkpoint_contract(model_path: str | os.PathLike[str]) -> dict[str, int]:
+    """Best-effort checkpoint contract used before eager runtime model init.
+
+    Search AIs can initialize from a board type before a full GameState is
+    available, so ``num_players`` may be unknown. For v4/v5 checkpoints the
+    value head shape is the reliable source of truth; defaulting to 2p causes
+    strict-load failures for 3p/4p candidates during probes and evaluation.
+    """
+    path = os.fspath(model_path)
+    if not path or not os.path.exists(path):
+        return {}
+
+    try:
+        checkpoint = safe_load_checkpoint(path, map_location="cpu", warn_on_unsafe=False)
+    except TypeError:
+        checkpoint = safe_load_checkpoint(path, map_location="cpu")
+    except Exception as exc:  # noqa: BLE001 - metadata peeks must not mask load errors
+        logger.warning("Could not inspect checkpoint contract for %s: %s", path, exc)
+        return {}
+
+    return _extract_runtime_checkpoint_contract(checkpoint)
 
 # Import all constants from canonical SSoT module to avoid duplication.
 # Use importlib to load constants.py directly, bypassing neural_net/__init__.py
@@ -3412,13 +3435,23 @@ class NeuralNetAI(BaseAI):
     # The version recorded in the loaded checkpoint, 1 if it records none; None without a checkpoint
     _network_feature_version: int | None = None
 
-    def _record_loaded_checkpoint(self, path: str, digest: str | None) -> None:
+    def _record_loaded_checkpoint(
+        self,
+        path: str,
+        digest: str | None,
+        *,
+        feature_version: int | None = None,
+    ) -> None:
         """Keep the identity of the weights that entered this module."""
         if not digest or _runtime_digest(path) != digest:
             raise RuntimeError("Neural checkpoint changed during load")
         self.loaded_checkpoint_path = str(path)
         self.loaded_checkpoint_sha256 = digest
-        self._network_feature_version = _runtime_feature_version(str(path), digest)
+        self._network_feature_version = (
+            int(feature_version)
+            if feature_version is not None
+            else _runtime_feature_version(str(path), digest)
+        )
         asked = getattr(self.config, "feature_version", None)
         if asked is not None:
             refuse_feature_version_mix(asked, self._network_feature_version, f"Network {path}")
@@ -4531,18 +4564,10 @@ class NeuralNetAI(BaseAI):
             path = next((c for c in candidates if os.path.isfile(c)), None)
         if path is None or not os.path.isfile(path):
             return None
-        try:
-            ckpt = torch.load(path, map_location="cpu", weights_only=True)
-        except Exception as e:  # noqa: BLE001 - inference is best effort
-            logger.debug("Could not read %s to infer architecture: %s", path, e)
+        digest = _runtime_digest(path)
+        if not digest:
             return None
-        meta = ckpt.get("_versioning_metadata") if isinstance(ckpt, dict) else None
-        model_class = str((meta or {}).get("model_class", ""))
-        if "v5_Heavy_Large" in model_class:
-            return "v5-heavy-large"
-        if "v5_Heavy" in model_class:
-            return "v5-heavy"
-        return None
+        return _cached_inferred_model_version(os.path.realpath(path), digest)
 
     def _init_v5_heavy_model(
         self,
@@ -4602,104 +4627,138 @@ class NeuralNetAI(BaseAI):
 
         logger.info("V5-Heavy model path: %s", model_path)
         digest = _runtime_digest(model_path)
-        checkpoint_contract = _inspect_runtime_checkpoint_contract(model_path)
-
-        # Create the model
-        board_name_str = board_type.name.lower()
-        players = num_players or checkpoint_contract.get("num_players") or 2
-        if num_players is None and checkpoint_contract.get("num_players"):
-            logger.info(
-                "V5-Heavy checkpoint value head indicates num_players=%d",
-                players,
+        board_key = board_type.value if hasattr(board_type, "value") else str(board_type)
+        cache_key = (
+            f"{model_version.lower()}:{num_players or 'auto'}",
+            str(self.device),
+            os.path.realpath(model_path),
+            digest,
+            board_key,
+        )
+        cached_model = _get_cached_model(cache_key) if digest else None
+        if cached_model is not None:
+            self.model = cached_model
+            cached_feature_version = getattr(self.model, "_ringrift_feature_version", None)
+            self._record_loaded_checkpoint(
+                model_path,
+                digest,
+                feature_version=cached_feature_version,
             )
-
-        if (
-            getattr(self.config, "feature_version", None) is None
-            and checkpoint_contract.get("feature_version") is not None
-        ):
-            self.feature_version = int(checkpoint_contract["feature_version"])
-            logger.info(
-                "V5-Heavy checkpoint metadata indicates feature_version=%d",
-                self.feature_version,
-            )
-
-        # Inspect the checkpoint (if present) and build the model with
-        # matching input channels. Previously this hardcoded 40ch, which
-        # silently broke the minimal-loop v5-heavy pipeline: the loop
-        # exports 64ch NPZ (v3 encoder) for hex under --model-version
-        # v5-heavy, and the runtime would then refuse the 64ch checkpoint
-        # at strict load_state_dict. Falling back to 40ch when no
-        # checkpoint exists preserves the pre-existing default.
-        in_channels = checkpoint_contract.get("in_channels", 40)
-        if checkpoint_contract.get("in_channels") is not None:
-            logger.info(
-                "V5-Heavy checkpoint conv1 indicates in_channels=%d",
-                in_channels,
-            )
-
-        # Checkpoints trained with the 21-feature "fast" heuristics could not
-        # be loaded because 49 was hard-coded here.
-        num_heuristics = checkpoint_contract.get("num_heuristics", 49)
-        if variant == "large":
-            self.model = create_v5_heavy_large(
-                board_type=board_name_str,
-                num_players=players,
-                variant="large",
-                num_heuristics=num_heuristics,
-                dropout=0.0,
-                in_channels=in_channels,
-            )
+            if (
+                getattr(self.config, "feature_version", None) is None
+                and cached_feature_version is not None
+            ):
+                self.feature_version = int(cached_feature_version)
         else:
-            from .neural_net.v5_heavy import create_v5_heavy_model
-            self.model = create_v5_heavy_model(
-                board_type=board_name_str,
-                num_players=players,
-                num_heuristics=num_heuristics,
-                dropout=0.0,
-                in_channels=in_channels,
-            )
+            checkpoint: Any = None
+            checkpoint_contract: dict[str, int] = {}
+            has_checkpoint = os.path.exists(model_path)
+            if has_checkpoint:
+                from ..utils.torch_utils import safe_load_checkpoint
+                checkpoint = safe_load_checkpoint(model_path, map_location=self.device)
+                checkpoint_contract = _extract_runtime_checkpoint_contract(checkpoint)
 
-        self.model.to(self.device)
-
-        # Load weights if checkpoint exists
-        if os.path.exists(model_path):
-            from ..utils.torch_utils import safe_load_checkpoint
-            checkpoint = safe_load_checkpoint(model_path, map_location=self.device)
-
-            # Handle versioned checkpoint format
-            if 'model_state_dict' in checkpoint:
-                state_dict = checkpoint['model_state_dict']
-            elif 'state_dict' in checkpoint:
-                state_dict = checkpoint['state_dict']
-            else:
-                state_dict = checkpoint
-
-            # Strip module prefix (DDP compatibility)
-            state_dict = _strip_module_prefix(state_dict)
-
-            # Load weights — strict only. Non-strict loading silently accepts
-            # wrong architectures, leaving random-initialized layers. (Mar 30, 2026)
-            try:
-                load_network_weights(self.model, state_dict, strict=True)
-                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
-                self._record_loaded_checkpoint(model_path, digest)
-                logger.info("Loaded V5-Heavy weights from %s", model_path)
-            except RuntimeError as e:
-                logger.error("V5-Heavy strict loading FAILED: %s — refusing non-strict fallback", e)
-                raise
-
-            self.model.to(self.device)  # Fix MPS CPU/GPU type mismatch
-            self.model.eval()
-        else:
-            allow_fresh = getattr(self.config, "allow_fresh_weights", False)
-            if allow_fresh:
-                logger.info("V5-Heavy checkpoint not found at %s; using fresh weights", model_path)
-                self.model.eval()
-            else:
-                raise FileNotFoundError(
-                    f"V5-Heavy checkpoint not found: {model_path}. "
-                    "Set AIConfig.allow_fresh_weights=True to use random weights."
+            # Create the model
+            board_name_str = board_type.name.lower()
+            players = num_players or checkpoint_contract.get("num_players") or 2
+            if num_players is None and checkpoint_contract.get("num_players"):
+                logger.info(
+                    "V5-Heavy checkpoint value head indicates num_players=%d",
+                    players,
                 )
+
+            if (
+                getattr(self.config, "feature_version", None) is None
+                and checkpoint_contract.get("feature_version") is not None
+            ):
+                self.feature_version = int(checkpoint_contract["feature_version"])
+                logger.info(
+                    "V5-Heavy checkpoint metadata indicates feature_version=%d",
+                    self.feature_version,
+                )
+
+            # Inspect the checkpoint (if present) and build the model with
+            # matching input channels. Previously this hardcoded 40ch, which
+            # silently broke the minimal-loop v5-heavy pipeline: the loop
+            # exports 64ch NPZ (v3 encoder) for hex under --model-version
+            # v5-heavy, and the runtime would then refuse the 64ch checkpoint
+            # at strict load_state_dict. Falling back to 40ch when no
+            # checkpoint exists preserves the pre-existing default.
+            in_channels = checkpoint_contract.get("in_channels", 40)
+            if checkpoint_contract.get("in_channels") is not None:
+                logger.info(
+                    "V5-Heavy checkpoint conv1 indicates in_channels=%d",
+                    in_channels,
+                )
+
+            # Checkpoints trained with the 21-feature "fast" heuristics could not
+            # be loaded because 49 was hard-coded here.
+            num_heuristics = checkpoint_contract.get("num_heuristics", 49)
+            if variant == "large":
+                self.model = create_v5_heavy_large(
+                    board_type=board_name_str,
+                    num_players=players,
+                    variant="large",
+                    num_heuristics=num_heuristics,
+                    dropout=0.0,
+                    in_channels=in_channels,
+                )
+            else:
+                from .neural_net.v5_heavy import create_v5_heavy_model
+                self.model = create_v5_heavy_model(
+                    board_type=board_name_str,
+                    num_players=players,
+                    num_heuristics=num_heuristics,
+                    dropout=0.0,
+                    in_channels=in_channels,
+                )
+
+            self.model.to(self.device)
+
+            # Load weights if checkpoint exists
+            if has_checkpoint:
+                # Handle versioned checkpoint format
+                if 'model_state_dict' in checkpoint:
+                    state_dict = checkpoint['model_state_dict']
+                elif 'state_dict' in checkpoint:
+                    state_dict = checkpoint['state_dict']
+                else:
+                    state_dict = checkpoint
+
+                # Strip module prefix (DDP compatibility)
+                state_dict = _strip_module_prefix(state_dict)
+
+                # Load weights — strict only. Non-strict loading silently accepts
+                # wrong architectures, leaving random-initialized layers. (Mar 30, 2026)
+                try:
+                    load_network_weights(self.model, state_dict, strict=True)
+                    self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
+                    recorded_fv = checkpoint_contract.get("feature_version") or 1
+                    self._record_loaded_checkpoint(
+                        model_path,
+                        digest,
+                        feature_version=recorded_fv,
+                    )
+                    logger.info("Loaded V5-Heavy weights from %s", model_path)
+                except RuntimeError as e:
+                    logger.error("V5-Heavy strict loading FAILED: %s — refusing non-strict fallback", e)
+                    raise
+
+                self.model.to(self.device)  # Fix MPS CPU/GPU type mismatch
+                self.model.eval()
+                if digest:
+                    self.model._ringrift_feature_version = recorded_fv
+                    _put_cached_model(cache_key, self.model)
+            else:
+                allow_fresh = getattr(self.config, "allow_fresh_weights", False)
+                if allow_fresh:
+                    logger.info("V5-Heavy checkpoint not found at %s; using fresh weights", model_path)
+                    self.model.eval()
+                else:
+                    raise FileNotFoundError(
+                        f"V5-Heavy checkpoint not found: {model_path}. "
+                        "Set AIConfig.allow_fresh_weights=True to use random weights."
+                    )
 
         # Initialize the hex encoder to match the actual checkpoint contract.
         #
