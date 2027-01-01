@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, configure, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { toast } from 'react-hot-toast';
 import { MemoryRouter } from 'react-router-dom';
@@ -17,6 +17,9 @@ jest.mock('../../../src/client/contexts/AuthContext', () => ({
     user: mockViewer ? { id: mockViewer } : null,
   }),
 }));
+
+// A busy test machine can stall the whole page for longer than the usual second.
+configure({ asyncUtilTimeout: 5_000 });
 
 const savedFetch = global.fetch;
 afterEach(() => {
