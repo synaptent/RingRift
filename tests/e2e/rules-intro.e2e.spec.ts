@@ -4,6 +4,42 @@ import { goToSandbox } from './helpers/test-utils';
 test.describe.configure({ retries: 0 });
 test.use({ hasTouch: true });
 
+test('changing lessons keeps the keyboard in the introduction', async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await goToSandbox(page);
+  await page.getByRole('button', { name: 'See the rules first' }).click();
+  const intro = page.getByRole('dialog', { name: 'RingRift onboarding' });
+  const lesson = intro.getByRole('region');
+  const next = intro.getByRole('button', { name: 'Next' });
+  const back = intro.getByRole('button', { name: 'Back' });
+  const scrollTop = () => lesson.evaluate((el) => el.scrollTop);
+
+  await expect(next).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(lesson).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(lesson.getByText('How a turn goes')).toBeInViewport({ ratio: 1 });
+  await expect(lesson).toBeFocused();
+  await page.keyboard.press('PageDown');
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  await page.keyboard.press('End');
+  await expect(lesson.getByText(/Use arrow keys to navigate/)).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Enter');
+  await expect(lesson.getByText('Three ways to win')).toBeInViewport({ ratio: 1 });
+  await expect(lesson).toBeFocused();
+  await expect.poll(scrollTop).toBe(0);
+
+  await page.keyboard.press('Tab');
+  await expect(lesson.getByRole('button', { name: /^Points/ })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(lesson).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(back).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(back).toBeDisabled();
+  await expect(next).toBeFocused();
+});
+
 for (const [width, height, size] of [
   [568, 320, '100%'],
   [568, 320, '200%'],
