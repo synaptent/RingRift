@@ -269,7 +269,8 @@ class TrainingCoordinator(TrainingProtocolMixin):
             conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=float(SQLITE_TIMEOUT),
-                check_same_thread=False
+                check_same_thread=False,
+                factory=sqlite3.Connection,
             )
             try:
                 conn.row_factory = sqlite3.Row
@@ -997,13 +998,13 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         # Mark job as paused in database
         conn = self._get_connection()
-        conn.execute(
-            '''UPDATE training_jobs
-               SET status = 'paused', metadata = json_set(metadata, '$.pause_reason', ?)
-               WHERE job_id = ? AND status = 'running' ''',
-            (reason, job.job_id)
-        )
-        conn.commit()
+        with conn:
+            conn.execute(
+                '''UPDATE training_jobs
+                   SET status = 'paused', metadata = json_set(metadata, '$.pause_reason', ?)
+                   WHERE job_id = ? AND status = 'running' ''',
+                (reason, job.job_id)
+            )
 
         logger.warning(
             f"[TrainingCoordinator] Paused training job {job.job_id} for {config_key}: {reason}"
@@ -1047,13 +1048,13 @@ class TrainingCoordinator(TrainingProtocolMixin):
 
         job_id = row["job_id"]
         # Mark job as running again
-        update_cursor = conn.execute(
-            """UPDATE training_jobs
-               SET status = 'running', metadata = json_set(metadata, '$.resumed_at', ?)
-               WHERE job_id = ? AND status = 'paused' """,
-            (time.time(), job_id),
-        )
-        conn.commit()
+        with conn:
+            update_cursor = conn.execute(
+                """UPDATE training_jobs
+                   SET status = 'running', metadata = json_set(metadata, '$.resumed_at', ?)
+                   WHERE job_id = ? AND status = 'paused' """,
+                (time.time(), job_id),
+            )
         if update_cursor.rowcount <= 0:
             return False
 
