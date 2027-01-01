@@ -182,6 +182,26 @@ test.describe('First turn on a landscape phone', () => {
     await expect(board).toBeInViewport({ ratio: 1 });
   });
 
+  test('shows both ways to start the next turn before anyone scrolls', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await cell(3, 3).tap();
+    await cell(4, 3).tap();
+    await expect(cell(0, 1)).toHaveClass(/valid-move-cell/);
+    // Leave the first stack in play. Its owner can now move it without adding a ring.
+    await cell(0, 1).tap();
+    await cell(1, 1).tap();
+    await expect(heading).toContainText('place a ring or move a stack');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+  });
+
   test('a scrolled phone shows the next player without moving the board', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
     await page.evaluate(() => {
