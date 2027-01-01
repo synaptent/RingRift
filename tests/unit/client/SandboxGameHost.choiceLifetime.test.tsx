@@ -482,6 +482,25 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.fromScenario()).toBe(false);
   });
 
+  it('shows a saved position name only with its own board', async () => {
+    const { open, finish } = heldReplay();
+    const game = setup(2, true);
+    await game.restore(false);
+    const title = 'Scenario: Territory';
+    expect(screen.getByText(title)).toBeVisible();
+    await open();
+    expect(screen.getByText(title)).toBeVisible();
+    await act(async () => finish());
+    expect(game.view().boardState.type).toBe('hex8');
+    expect(screen.queryByText(title)).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Exit Replay' }));
+    });
+    expect(game.view().boardState.type).toBe('square8');
+    expect(screen.getByText(title)).toBeVisible();
+  });
+
   it('keeps the practice lesson with its original board across replay', async () => {
     const { open, finish } = heldReplay();
     const lesson = 'Close the square along the top edge.';

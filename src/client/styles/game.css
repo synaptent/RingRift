@@ -52,6 +52,19 @@
     container: local-guide / inline-size;
   }
 
+  /* On narrow guides the calculation can be below the screen after a
+     reply. Show the gain beside the clock and keep the full explanation. */
+  @container local-guide (width < 16rem) {
+    .game-table-guide [data-turn-gain] {
+      display: block;
+    }
+
+    .game-table:has([data-turn-clock]) .game-table-guide [data-turn-gain] + h2 {
+      padding-top: 0;
+      margin-inline-end: 0;
+    }
+  }
+
   @container local-guide (width < 10rem) {
     .game-table:has([data-turn-clock]) .game-table-guide h2 {
       margin-inline-end: 0;
@@ -62,6 +75,12 @@
       float: none;
       margin-right: 0;
     }
+  }
+}
+
+@media (width < 22rem) and (height < 33rem) {
+  .game-table-guide [data-turn-gain] {
+    display: block;
   }
 }
 
@@ -213,6 +232,15 @@
     }
   }
 
+  /* With the player's name, a fixed-width movement heading can push
+     the distance below the screen. Use Lattice's own body typeface
+     in a narrow guide without shrinking the text or moving the board. */
+  @container local-guide (width < 18rem) {
+    html[data-look='lattice'] [data-phase='movement'] h2 {
+      font-family: var(--font-sans);
+    }
+  }
+
   /* At double text size the clock gets a line of its own. */
   [data-local-game]
     .game-table:has(:is([data-phase='capture'], [data-phase='line_processing']))
@@ -281,6 +309,40 @@
   /* Let a jump, area offer or the next instruction wrap under
      the clock. Scrolling can put another cell under the same finger. */
   @media (height < 32rem) {
+    /* A shared phone adds the seat to the movement heading. Leave space
+     for the ring buttons without moving the cells under the finger. */
+    @container local-table (width <= 20rem) {
+      .game-table:has([data-turn-clock])
+        .game-table-guide:has([data-phase='movement'] h2 + fieldset[aria-live='off']) {
+        margin-inline: -0.625rem;
+      }
+
+      [data-local-game]
+        .game-table:has([data-phase='movement'] h2 + fieldset[aria-live='off'])
+        [data-turn-clock] {
+        right: -0.25rem;
+        font-size: clamp(16px, 0.875rem, 7.5vw);
+      }
+
+      .game-table:has(.player-panel [role='timer'])
+        .game-table-guide
+        [data-phase='movement']
+        h2:first-child:has(+ fieldset[aria-live='off']) {
+        text-wrap: pretty;
+        padding-top: 0;
+        margin-inline-end: 0;
+        font-size: clamp(18px, 0.875rem, 7.5vw);
+        line-height: 1;
+
+        &::before {
+          content: '';
+          float: right;
+          width: 3.5em;
+          height: 1em;
+        }
+      }
+    }
+
     @container local-table (width <= 11rem) {
       /* The next player's instruction is measured before paint. Even
          a reduced-motion transition can leave the jump size in place. */
@@ -600,6 +662,18 @@
 
 body:has(.room-reconnected) .choice-connection {
   visibility: visible;
+}
+
+/* On phones a load confirmation can cover a stack or its price. Keep the
+   status announcement, show the name by the tools and leave room for errors. */
+@media (width < 64rem) {
+  body .scenario-loaded {
+    max-height: 1px;
+    overflow: hidden;
+    padding-block: 0;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
 }
 
 /* A local save can finish before or after review opens. Keep its announcement

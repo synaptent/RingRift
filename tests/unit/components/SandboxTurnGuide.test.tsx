@@ -37,9 +37,10 @@ it('explains a marker payment after a complete reply including automatic phase r
     await game.handleHumanCellClick({ x: toX, y: toY });
   }
   expect(game.getGameState().currentPlayer).toBe(1);
-  expect(lastTurnScore(game.getGameState(), (step) => game.getStateAtMoveIndex(step))).toBe(
-    'Your last turn: 1 ring out × 1 stack = 1 point.'
-  );
+  expect(lastTurnScore(game.getGameState(), (step) => game.getStateAtMoveIndex(step))).toEqual({
+    points: 1,
+    text: 'Your last turn: 1 ring out × 1 stack = 1 point.',
+  });
 });
 
 function position(rings = 2, stacks = 3) {
@@ -85,6 +86,8 @@ it('shows the pre-reply calculation alongside the computer turn only when guidin
   const guide = screen.getByTestId('turn-guide');
   expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
   expect(guide).toHaveTextContent('Your last turn: 2 rings out × 3 stacks = 6 points.');
+  // The total is 10. The phone cue reports only the six points just earned.
+  expect(screen.getByText('+6 pts')).toHaveAttribute('aria-hidden', 'true');
   const gain = screen.getByText(/^Your last turn:/);
   const reply = screen.getByText(/^Computer placed/);
   expect(
@@ -93,6 +96,7 @@ it('shows the pre-reply calculation alongside the computer turn only when guidin
   expect(gain.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   rerender(<SandboxTurnGuide {...props} beginner={false} />);
   expect(guide).not.toHaveTextContent('Your last turn');
+  expect(screen.queryByText('+6 pts')).toBeNull();
   expect(guide).toHaveTextContent('Computer placed 1 ring and moved a stack.');
   rerender(<SandboxTurnGuide {...props} playing />);
   expect(guide).not.toHaveTextContent('Your last turn');
@@ -163,7 +167,10 @@ it('uses singular units and follows the seat across reordered snapshots', () => 
   const { live, at, after } = position(1, 1);
   after.players.reverse();
   after.turnPoints?.points.reverse();
-  expect(lastTurnScore(live, at)).toBe('Your last turn: 1 ring out × 1 stack = 1 point.');
+  expect(lastTurnScore(live, at)).toEqual({
+    points: 1,
+    text: 'Your last turn: 1 ring out × 1 stack = 1 point.',
+  });
 });
 
 it('omits a missing or inconsistent score instead of guessing', () => {

@@ -267,7 +267,7 @@ One panel beside the board tells the player the next step, in online games and i
 - **Movement:** `"Now move 2 or more spaces"`, `"Press a marked space. Landing on a marker costs your top ring."` Costs are named only when they apply.
 - **Capture:** `"You can jump a stack"`, `"Press a marked space to jump over a stack and take its top ring."`
 - **Chain capture:** `"Keep jumping"`, and which stack has to jump over what.
-- **Extra-long line:** `"Take all of it as territory and give up a ring, or take part of it for free."`
+- **Extra-long line:** `"Take all or part?"`, `"You made an extra-long line. Give up a ring to take it all as territory, or take part for free."`
 - **Claim:** `"Press a marked area to make it your territory. You pay with the rings you have on top of one stack outside it."` After a marker slide the price is `"one of your rings inside a stack outside it"`.
 - **Forced elimination:** `"You are stuck"`, `"None of your stacks can move. Press a marked stack. All your rings on top of it leave the board."`
 

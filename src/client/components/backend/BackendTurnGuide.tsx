@@ -336,9 +336,7 @@ export function BackendTurnGuide({
         phase={phase}
         guide={guide}
         swapOffer={
-          showSwap && (
-            <SwapOffer compact onSwap={showSwap} covered={controlsOpen || !!help.overlay} />
-          )
+          showSwap && <SwapOffer onSwap={showSwap} covered={controlsOpen || !!help.overlay} />
         }
         warning={showHint ? warning : null}
         lastTurn={
