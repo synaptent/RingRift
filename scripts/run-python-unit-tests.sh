@@ -31,17 +31,21 @@ isolated() {
     return
   fi
   # Making a namespace needs root; setpriv then goes back to the normal user.
-  # The folders are on disk, since tests check for free space. This sudo has no -E.
+  # The folders are on disk, since tests check for free space. Nobody needs them after
+  # the run, so "volatile" answers at once when a program asks to wait until the disk
+  # has stored its data. SQLite asks that at every commit. This sudo has no -E.
   local -a environment
   local private
   mapfile -d '' environment < <(env -0)
   private=$(mktemp -d)
-  mkdir "$private/tmp" "$private/home" "$private/work"
+  mkdir "$private"/{empty,tmp,tmp-work,home,home-work}
   # shellcheck disable=SC2016
   sudo env "${environment[@]}" "PRIVATE=$private" unshare --mount --net sh -c '
     mount -t overlay overlay \
-      -o "lowerdir=$HOME,upperdir=$PRIVATE/home,workdir=$PRIVATE/work" "$HOME" &&
-      mount --bind "$PRIVATE/tmp" /tmp && ip link set lo up && cd "$PWD" &&
+      -o "lowerdir=$HOME,upperdir=$PRIVATE/home,workdir=$PRIVATE/home-work,volatile" "$HOME" &&
+      mount -t overlay overlay \
+      -o "lowerdir=$PRIVATE/empty,upperdir=$PRIVATE/tmp,workdir=$PRIVATE/tmp-work,volatile" /tmp &&
+      ip link set lo up && cd "$PWD" &&
       exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups "$@"' sh "$@"
 }
 export -f isolated
