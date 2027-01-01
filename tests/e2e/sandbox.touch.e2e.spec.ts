@@ -8,7 +8,8 @@ import {
 
 /**
  * E2E Test Suite: Sandbox Touch-First Flows (Mobile)
- * ============================================================================
+ * =====================================================================  });
+
  *
  * Exercises the /sandbox local sandbox host using tap-first interactions:
  * - Starts from the sandbox setup view.
@@ -641,6 +642,35 @@ test.describe('Keeping the opening cell under a finger', () => {
     await expect(title).toHaveText('Player 2: place a ring');
     await expect(stack).toHaveAccessibleName(/Stack height 1, cap 1, player 1/i);
     await expect(board).toBeInViewport({ ratio: 1 });
+=======
+  test('shows both opening instructions without scrolling at double text size', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
+    await goToSandbox(page, '/sandbox?preset=learn-basics');
+    const board = page.getByTestId('board-view');
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await expect(heading).toContainText('Your turn: place a ring');
+    await expect(page.locator('[data-local-game] .game-table')).toHaveCSS('row-gap', '10px');
+    await expect(page.locator('[data-local-game] [data-turn-clock]')).toHaveCSS(
+      'line-height',
+      '20px'
+    );
+    await page.evaluate(async () => {
+      document.documentElement.style.fontSize = '200%';
+      await document.fonts.ready;
+    });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+    await board.locator('button[data-x="4"][data-y="0"]').tap();
+    await expect(heading).toContainText('Now move');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeInViewport({
+      ratio: 1,
+    });
+    expect(await board.boundingBox()).toEqual(start);
   });
 
   test('declining a jump leaves both ways to start the next turn in view', async ({ page }) => {
