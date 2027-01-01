@@ -16,9 +16,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import secrets
 import stat
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -123,41 +125,15 @@ def _read_sidecar_checksum(sidecar: Path) -> str | None:
     return parts[0] if parts else None
 
 
-def verify_model_checksum(
-    model_path: str | Path,
+def _verify_computed_checksum(
+    model_path: Path,
+    computed: str,
     *,
     expected_checksum: str | None = None,
     checksum_file: str | Path | None = None,
     strict: bool = False,
 ) -> tuple[bool, str | None]:
-    """Verify model integrity using SHA256 checksum.
-
-    Checks the model file against either:
-    1. An explicitly provided expected_checksum
-    2. A sidecar .sha256 file (if it exists)
-
-    Args:
-        model_path: Path to the model file
-        expected_checksum: If provided, verify against this checksum
-        checksum_file: If provided, read expected checksum from this file
-        strict: If True, raise error on mismatch. If False, just return result.
-
-    Returns:
-        Tuple of (is_valid, computed_checksum)
-        - is_valid: True if checksum matches or no checksum to check against
-        - computed_checksum: The computed SHA256 checksum
-
-    Raises:
-        RuntimeError: If strict=True and checksum mismatch detected
-
-    Example:
-        >>> valid, checksum = verify_model_checksum("model.pth")
-        >>> if not valid:
-        ...     print("Model corrupted!")
-    """
-    model_path = Path(model_path)
-    computed = compute_model_checksum(model_path)
-
+    """Compare a pre-computed SHA256 digest against expected_checksum or a sidecar file."""
     # Get expected checksum; fail closed when an explicit checksum/file or
     # existing sidecar path (including empty files or broken symlinks) is unusable.
     expected: str | None = None
@@ -207,6 +183,49 @@ def verify_model_checksum(
     return is_valid, computed
 
 
+def verify_model_checksum(
+    model_path: str | Path,
+    *,
+    expected_checksum: str | None = None,
+    checksum_file: str | Path | None = None,
+    strict: bool = False,
+) -> tuple[bool, str | None]:
+    """Verify model integrity using SHA256 checksum.
+
+    Checks the model file against either:
+    1. An explicitly provided expected_checksum
+    2. A sidecar .sha256 file (if it exists)
+
+    Args:
+        model_path: Path to the model file
+        expected_checksum: If provided, verify against this checksum
+        checksum_file: If provided, read expected checksum from this file
+        strict: If True, raise error on mismatch. If False, just return result.
+
+    Returns:
+        Tuple of (is_valid, computed_checksum)
+        - is_valid: True if checksum matches or no checksum to check against
+        - computed_checksum: The computed SHA256 checksum
+
+    Raises:
+        RuntimeError: If strict=True and checksum mismatch detected
+
+    Example:
+        >>> valid, checksum = verify_model_checksum("model.pth")
+        >>> if not valid:
+        ...     print("Model corrupted!")
+    """
+    model_path = Path(model_path)
+    computed = compute_model_checksum(model_path)
+    return _verify_computed_checksum(
+        model_path,
+        computed,
+        expected_checksum=expected_checksum,
+        checksum_file=checksum_file,
+        strict=strict,
+    )
+
+
 class ModelCorruptionError(Exception):
     """Raised when model checksum verification fails."""
     pass
@@ -218,6 +237,7 @@ class LinkedModelCorruptionError(ModelCorruptionError):
 
 # Resolved paths already reported as having no checksum file.
 _WARNED_NO_CHECKSUM: set[str] = set()
+_WARNED_NO_CHECKSUM_LOCK = threading.Lock()
 
 
 def _checksum_files(path: Path) -> list[tuple[Path, type[ModelCorruptionError]]]:
@@ -272,16 +292,22 @@ def validate_checkpoint_magic_bytes(path: str | Path) -> tuple[bool, str]:
     """
     path = Path(path)
 
-    # Handle empty or tiny files
+    # Handle missing, non-regular, empty, or unreadable files
     if not path.exists():
         return False, "file_not_found"
 
-    file_size = path.stat().st_size
-    if file_size < 4:
-        return False, f"file_too_small:{file_size}"
+    if not path.is_file():
+        return False, "not_a_file"
 
-    with open(path, "rb") as f:
-        header = f.read(4)
+    try:
+        file_size = path.stat().st_size
+        if file_size < 4:
+            return False, f"file_too_small:{file_size}"
+
+        with open(path, "rb") as f:
+            header = f.read(4)
+    except OSError as exc:
+        return False, f"os_error:{type(exc).__name__}"
 
     # ZIP archive (PyTorch >= 1.6)
     if header[:2] == b'PK':
@@ -407,31 +433,39 @@ def safe_load_checkpoint(
         checksum_files = _checksum_files(path)
         if not checksum_files:
             resolved = str(path.resolve())
-            if resolved not in _WARNED_NO_CHECKSUM:
-                _WARNED_NO_CHECKSUM.add(resolved)
+            with _WARNED_NO_CHECKSUM_LOCK:
+                already_warned = resolved in _WARNED_NO_CHECKSUM
+                if not already_warned:
+                    _WARNED_NO_CHECKSUM.add(resolved)
+            if not already_warned:
                 logger.warning("[ModelIntegrity] No checksum file for %s, skipping sidecar verification", path)
-        for checksum_file, error in checksum_files:
-            valid, _ = verify_model_checksum(
-                path, checksum_file=checksum_file, strict=strict_checksum,
-            )
-            if not valid:
-                try:
-                    from app.coordination.event_emission_helpers import safe_emit_event
-                    safe_emit_event(
-                        "MODEL_CORRUPTED",
-                        {
-                            "model_id": path.stem,
-                            "model_path": str(path),
-                            "corruption_type": "checksum_mismatch",
-                        },
-                        context="safe_load_checkpoint",
-                    )
-                except (ImportError, RuntimeError, AttributeError, OSError):
-                    pass
-                raise error(
-                    f"Model checksum verification failed for {path} (checked against {checksum_file}). "
-                    "The model file may be corrupted or tampered with."
+        else:
+            computed_digest = compute_model_checksum(path)
+            for checksum_file, error in checksum_files:
+                valid, _ = _verify_computed_checksum(
+                    path,
+                    computed_digest,
+                    checksum_file=checksum_file,
+                    strict=strict_checksum,
                 )
+                if not valid:
+                    try:
+                        from app.coordination.event_emission_helpers import safe_emit_event
+                        safe_emit_event(
+                            "MODEL_CORRUPTED",
+                            {
+                                "model_id": path.stem,
+                                "model_path": str(path),
+                                "corruption_type": "checksum_mismatch",
+                            },
+                            context="safe_load_checkpoint",
+                        )
+                    except (ImportError, RuntimeError, AttributeError, OSError):
+                        pass
+                    raise error(
+                        f"Model checksum verification failed for {path} (checked against {checksum_file}). "
+                        "The model file may be corrupted or tampered with."
+                    )
 
     # Try safe loading first
     checkpoint = None
@@ -462,22 +496,36 @@ def safe_load_checkpoint(
     # expected config to prevent wrong-model-loaded bugs (e.g., hex8_2p model
     # loaded for square8_4p evaluation).
     if expected_board_type or expected_num_players:
-        meta = checkpoint.get("_versioning_metadata", {}) if isinstance(checkpoint, dict) else {}
-        config = meta.get("config", {})
+        raw_meta = checkpoint.get("_versioning_metadata") if isinstance(checkpoint, dict) else None
+        meta = raw_meta if isinstance(raw_meta, dict) else {}
+        raw_config = meta.get("config")
+        config = raw_config if isinstance(raw_config, dict) else {}
         meta_board = config.get("board_type") or meta.get("board_type")
-        meta_players = config.get("num_players") or meta.get("num_players")
+        meta_players = config.get("num_players")
+        if meta_players is None:
+            meta_players = meta.get("num_players")
 
         if expected_board_type and meta_board and meta_board != expected_board_type:
             raise ValueError(
                 f"Model identity mismatch: expected board_type={expected_board_type} "
                 f"but checkpoint has board_type={meta_board}. Path: {path}"
             )
-        if expected_num_players and meta_players and int(meta_players) != expected_num_players:
-            logger.warning(
-                f"[ModelIdentity] num_players mismatch: expected={expected_num_players}, "
-                f"checkpoint={meta_players}. Path: {path}. "
-                "Proceeding (may be transfer learning)."
-            )
+        if expected_num_players and meta_players is not None and not isinstance(meta_players, bool):
+            try:
+                parsed_players = int(meta_players)
+            except (TypeError, ValueError):
+                logger.warning(
+                    "[ModelIdentity] Unparseable num_players metadata %r in %s; ignoring.",
+                    meta_players,
+                    path,
+                )
+            else:
+                if parsed_players != expected_num_players:
+                    logger.warning(
+                        f"[ModelIdentity] num_players mismatch: expected={expected_num_players}, "
+                        f"checkpoint={parsed_players}. Path: {path}. "
+                        "Proceeding (may be transfer learning)."
+                    )
 
     return checkpoint
 
@@ -537,8 +585,11 @@ def validate_checkpoint_version(
     """
     import warnings
 
-    # Get version from checkpoint
-    ckpt_version = checkpoint.get("schema_version") or checkpoint.get("version") or "unknown"
+    # Get version from checkpoint (preserve explicit 0 rather than treating it as missing)
+    raw_version = checkpoint.get("schema_version")
+    if raw_version is None or raw_version == "":
+        raw_version = checkpoint.get("version")
+    ckpt_version = "unknown" if raw_version is None or raw_version == "" else raw_version
     ckpt_created = checkpoint.get("created_at") or checkpoint.get("timestamp") or "unknown"
     ckpt_model_class = checkpoint.get("model_class") or checkpoint.get("architecture") or "unknown"
 
@@ -600,20 +651,37 @@ def validate_checkpoint_version(
     return checkpoint
 
 
-def _parse_version(version_str: str) -> tuple[int, ...]:
-    """Parse version string to tuple of integers for comparison.
+def _parse_version(version_str: str | int | float) -> tuple[int, ...]:
+    """Parse version string (or numeric version) to tuple of integers for comparison.
 
     Args:
-        version_str: Version string like "1.0" or "2.1.3"
+        version_str: Version like "1.0", "2.1.3", 2, or 2.0
 
     Returns:
         Tuple of integers, e.g., (2, 1, 3)
 
     Raises:
-        ValueError: If version string is invalid
+        ValueError: If version is invalid
     """
-    parts = version_str.strip().split(".")
-    return tuple(int(p) for p in parts)
+    if isinstance(version_str, bool):
+        raise ValueError(f"Boolean is not a valid version: {version_str!r}")
+    if isinstance(version_str, int):
+        normalized = str(version_str)
+    elif isinstance(version_str, float):
+        if not math.isfinite(version_str):
+            raise ValueError(f"Non-finite float is not a valid version: {version_str!r}")
+        normalized = str(version_str)
+    elif isinstance(version_str, str):
+        normalized = version_str.strip()
+    else:
+        raise ValueError(f"Unsupported version type: {type(version_str).__name__}")
+    if not normalized:
+        raise ValueError("Empty version string")
+    parts = normalized.split(".")
+    parsed = tuple(int(p) for p in parts)
+    if any(p < 0 for p in parsed):
+        raise ValueError(f"Negative version component in {version_str!r}")
+    return parsed
 
 
 def add_checkpoint_metadata(
