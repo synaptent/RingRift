@@ -324,8 +324,12 @@ export function SandboxTurnGuide({
     [explain, engine, state]
   );
   let instruction = guide;
-  const waitingForArea = playing && showLastTurn && state.currentPhase === 'territory_processing';
-  if (waitingForArea || (playing && showLastTurn && state.currentPhase === 'ring_placement')) {
+  const waitingForChoice =
+    playing &&
+    showLastTurn &&
+    (state.currentPhase === 'territory_processing' ||
+      (state.currentPhase === 'line_processing' && guide.linePayment));
+  if (waitingForChoice || (playing && showLastTurn && state.currentPhase === 'ring_placement')) {
     // Board presses skip playback until the landing, region or payment
     // targets are ready. Show the price and the choice to decline together.
     instruction = {
@@ -367,8 +371,8 @@ export function SandboxTurnGuide({
     <TurnGuidePanel
       {...panel}
       jumpOffer={offerJump ? actions : null}
-      actions={offerJump || waitingForArea ? null : actions}
-      onHelp={waitingForArea ? undefined : panel.onHelp}
+      actions={offerJump || waitingForChoice ? null : actions}
+      onHelp={waitingForChoice ? undefined : panel.onHelp}
       panelRef={panelRef}
       phase={state.currentPhase}
       guide={

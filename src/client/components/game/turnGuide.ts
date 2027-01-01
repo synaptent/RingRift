@@ -100,6 +100,8 @@ export interface TurnGuideInput {
 }
 
 export interface TurnGuide {
+  /** Unlike a line reward button, this choice requires a tap on the board. */
+  linePayment?: boolean;
   title: string;
   text: string;
   topic: TeachingTopic | null;
@@ -273,6 +275,7 @@ function forPayment(
       };
     default:
       return {
+        linePayment: true,
         title: 'Pay for your line',
         text: `${target} Its top ring leaves the board and counts as one you took out.`,
         topic: 'line_bonus',
