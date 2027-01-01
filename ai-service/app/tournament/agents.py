@@ -11,6 +11,7 @@ from app.ai.heuristic_weights import (
     BASE_V1_BALANCED_WEIGHTS,
     HeuristicWeights,
 )
+from app.utils.file_utils import atomic_write
 
 
 class AgentType(str, Enum):
@@ -192,7 +193,7 @@ class AIAgentRegistry:
         }
 
         self._registry_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._registry_path, 'w') as f:
+        with atomic_write(self._registry_path, mode="w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
     def load(self) -> None:
