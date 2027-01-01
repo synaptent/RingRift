@@ -211,6 +211,7 @@ class HealthRegistry:
         self._initialized = True
         self._checks: dict[str, HealthCheckFunc] = {}
         self._check_history: dict[str, list[ComponentHealth]] = {}
+        self._check_counts: dict[str, tuple[int, int]] = {}
         self._registry_lock = threading.RLock()
 
         # Register built-in checks
@@ -242,6 +243,7 @@ class HealthRegistry:
 
             self._checks[name] = check_func
             self._check_history[name] = []
+            self._check_counts[name] = (0, 0)
             logger.debug(f"Registered health check: {name}")
 
     def unregister(self, name: str) -> bool:
@@ -256,6 +258,8 @@ class HealthRegistry:
         with self._registry_lock:
             if name in self._checks:
                 del self._checks[name]
+                self._check_history.pop(name, None)
+                self._check_counts.pop(name, None)
                 logger.debug(f"Unregistered health check: {name}")
                 return True
             return False
@@ -291,18 +295,24 @@ class HealthRegistry:
             status = ComponentHealthStatus.error(f"Check failed: {e}")
 
         duration_ms = (time.monotonic() - start) * 1000
+        now = datetime.now(timezone.utc)
 
-        result = ComponentHealth(
-            name=name,
-            status=status,
-            check_duration_ms=duration_ms,
-            last_check=datetime.now(timezone.utc),
-        )
-
-        # Update history
+        # Update counters and history atomically
         with self._registry_lock:
-            if name in self._check_history:
-                history = self._check_history[name]
+            prev_checks, prev_errors = self._check_counts.get(name, (0, 0))
+            check_count = prev_checks + 1
+            error_count = prev_errors + (1 if status.level == HealthLevel.ERROR else 0)
+            result = ComponentHealth(
+                name=name,
+                status=status,
+                check_duration_ms=duration_ms,
+                last_check=now,
+                check_count=check_count,
+                error_count=error_count,
+            )
+            if name in self._checks:
+                self._check_counts[name] = (check_count, error_count)
+                history = self._check_history.setdefault(name, [])
                 history.append(result)
                 # Keep last 100 checks
                 if len(history) > 100:
@@ -354,6 +364,8 @@ class HealthRegistry:
         Returns:
             List of recent check results
         """
+        if limit <= 0:
+            return []
         with self._registry_lock:
             history = self._check_history.get(name, [])
             return history[-limit:]
@@ -615,7 +627,7 @@ def check_database() -> ComponentHealthStatus:
                 valid_count += 1
                 if test_db is None:
                     test_db = db_file
-            except sqlite3.DatabaseError:
+            except (sqlite3.Error, OSError, RuntimeError):
                 invalid_files.append(db_file.name)
 
         if valid_count == 0:
