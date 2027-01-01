@@ -30,6 +30,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -42,6 +43,8 @@ from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.protocols import CoordinatorStatus
 from app.config.coordination_defaults import build_ssh_options
+from app.utils.file_utils import atomic_output_path, prepare_staged_file
+from app.utils.remote_database import quote_remote_path
 
 logger = logging.getLogger(__name__)
 
@@ -398,29 +401,37 @@ class OWCPushDaemon(HandlerBase):
             return False
 
     async def _push_local(self, local_path: Path, dest_path: str) -> bool:
-        """Push file using local file copy (when on OWC host)."""
+        """Push file using atomic sibling staging (when on OWC host)."""
         try:
             dest = Path(dest_path)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(shutil.copy2, local_path, dest)
+            if dest.exists() and os.path.samefile(local_path, dest):
+                return True
+
+            def _staged_copy() -> None:
+                with atomic_output_path(dest) as staged:
+                    shutil.copy2(local_path, staged)
+                    prepare_staged_file(staged, dest)
+
+            await asyncio.to_thread(_staged_copy)
             return True
-        except (OSError, IOError) as e:
+        except (OSError, IOError, shutil.Error) as e:
             logger.warning(f"[OWCPush] Local copy failed: {e}")
             return False
 
     async def _push_remote(self, local_path: Path, dest_path: str) -> bool:
         """Push file using rsync over SSH."""
         try:
-            # Ensure destination directory exists
+            # Ensure destination directory exists (safely quoted against metacharacters)
             dest_dir = os.path.dirname(dest_path)
+            ssh_key = os.path.expanduser(self.config.owc_ssh_key)
             mkdir_result = await asyncio.to_thread(
                 subprocess.run,
                 [
                     "ssh",
-                    "-i", self.config.owc_ssh_key,
+                    "-i", ssh_key,
                     "-o", f"ConnectTimeout={self.config.ssh_timeout}",
                     f"{self.config.owc_user}@{self.config.owc_host}",
-                    f"mkdir -p '{dest_dir}'",
+                    f"mkdir -p -- {quote_remote_path(dest_dir)}",
                 ],
                 capture_output=True,
                 text=True,
@@ -429,14 +440,17 @@ class OWCPushDaemon(HandlerBase):
             if mkdir_result.returncode != 0:
                 logger.warning(f"[OWCPush] Failed to create directory: {mkdir_result.stderr}")
 
-            # Rsync the file
+            # Rsync the file with --protect-args (-s) and safely quoted ssh key
             remote_dest = f"{self.config.owc_user}@{self.config.owc_host}:{dest_path}"
-            ssh_opts = f"ssh -i {self.config.owc_ssh_key} -o ConnectTimeout={self.config.ssh_timeout}"
+            ssh_opts = (
+                f"ssh -i {shlex.quote(ssh_key)} "
+                f"-o ConnectTimeout={self.config.ssh_timeout}"
+            )
 
             result = await asyncio.to_thread(
                 subprocess.run,
                 [
-                    "rsync", "-avz", "--progress",
+                    "rsync", "-avz", "-s", "--progress",
                     "-e", ssh_opts,
                     str(local_path),
                     remote_dest,
