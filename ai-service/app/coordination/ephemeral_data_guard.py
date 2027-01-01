@@ -167,7 +167,8 @@ class EphemeralDataGuard:
             conn = sqlite3.connect(
                 str(self.db_path),
                 timeout=30,  # Dec 2025: Increased from 10s for ephemeral host resilience
-                check_same_thread=False
+                check_same_thread=False,
+                factory=sqlite3.Connection,
             )
             try:
                 conn.row_factory = sqlite3.Row

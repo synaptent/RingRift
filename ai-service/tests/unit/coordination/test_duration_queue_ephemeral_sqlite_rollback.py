@@ -228,3 +228,67 @@ class TestEphemeralDataGuardTransactionRollback:
             assert conn.in_transaction is False
         finally:
             conn.close()
+
+
+class TestKeptConnectionsSurviveAutoClosingConnectPatch:
+    """Kept thread-local connections must survive consecutive writes under _AutoClosingConnection."""
+
+    def test_two_writes_in_a_row_survive_auto_closing_connect_patch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_connect = sqlite3.connect
+
+        class _AutoClosingConnection(sqlite3.Connection):
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                try:
+                    return super().__exit__(exc_type, exc_val, exc_tb)
+                finally:
+                    self.close()
+
+        def _patched_connect(*args, **kwargs):
+            kwargs.setdefault("factory", _AutoClosingConnection)
+            return real_connect(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", _patched_connect)
+
+        # 1. DurationScheduler
+        scheduler = DurationScheduler(db_path=tmp_path / "duration_auto_close.db")
+        try:
+            scheduler.register_running("t1", "selfplay", "host-1", expected_duration=60.0)
+            scheduler.register_running("t2", "selfplay", "host-1", expected_duration=60.0)
+            assert (
+                scheduler._get_connection()
+                .execute("SELECT COUNT(*) FROM running_tasks")
+                .fetchone()[0]
+                == 2
+            )
+        finally:
+            scheduler.close()
+
+        # 2. QueueMonitor
+        monitor = QueueMonitor(db_path=tmp_path / "queue_auto_close.db")
+        try:
+            monitor.report_depth(QueueType.TRAINING_DATA, depth=10, host="host-1")
+            monitor.report_depth(QueueType.TRAINING_DATA, depth=20, host="host-1")
+            assert (
+                monitor._get_connection()
+                .execute("SELECT COUNT(*) FROM queue_metrics")
+                .fetchone()[0]
+                == 2
+            )
+        finally:
+            monitor.close()
+
+        # 3. EphemeralDataGuard
+        guard = EphemeralDataGuard(db_path=tmp_path / "ephemeral_auto_close.db")
+        try:
+            guard.queue_write_through("g1", "host-1", "/tmp/g1.db")
+            guard.queue_write_through("g2", "host-1", "/tmp/g2.db")
+            assert (
+                guard._get_connection()
+                .execute("SELECT COUNT(*) FROM write_through_queue")
+                .fetchone()[0]
+                == 2
+            )
+        finally:
+            guard._get_connection().close()
