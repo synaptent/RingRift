@@ -14,6 +14,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from app.config.thresholds import (
     get_priority_weight,
     is_target_met,
 )
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 DEFAULT_DB_PATH = Path(__file__).parent.parent / "data" / "unified_elo.db"
 
@@ -47,46 +49,47 @@ class ConfigStatus:
 
 def get_config_status(db_path: Path) -> list[ConfigStatus]:
     statuses = []
-    conn = None
-    if db_path.exists():
-        conn = sqlite3.connect(db_path)
+    with ExitStack() as stack:
+        conn = (
+            stack.enter_context(closing(open_readonly_sqlite(db_path, recover_hot_journal=True)))
+            if db_path.exists()
+            else None
+        )
 
-    for config_key in ALL_CONFIG_KEYS:
-        parts = config_key.split("_")
-        board_type = parts[0]
-        num_players = int(parts[1].replace("p", ""))
-        current_elo = 1500.0
-        games_played = 0
+        for config_key in ALL_CONFIG_KEYS:
+            parts = config_key.split("_")
+            board_type = parts[0]
+            num_players = int(parts[1].replace("p", ""))
+            current_elo = 1500.0
+            games_played = 0
 
-        if conn:
-            try:
-                cur = conn.cursor()
-                cur.execute(
-                    "SELECT rating, games_played FROM elo_ratings "
-                    "WHERE board_type=? AND num_players=? ORDER BY rating DESC LIMIT 1",
-                    (board_type, num_players),
-                )
-                row = cur.fetchone()
-                if row:
-                    current_elo, games_played = row
-            except (sqlite3.Error, OSError):
-                pass
+            if conn:
+                try:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "SELECT rating, games_played FROM elo_ratings "
+                        "WHERE board_type=? AND num_players=? ORDER BY rating DESC LIMIT 1",
+                        (board_type, num_players),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        current_elo, games_played = row
+                except (sqlite3.Error, OSError):
+                    pass
 
-        target = get_elo_target(config_key)
-        statuses.append(ConfigStatus(
-            config_key=config_key,
-            board_type=board_type,
-            num_players=num_players,
-            current_elo=current_elo,
-            target_elo=target,
-            elo_gap=get_elo_gap(config_key, current_elo),
-            target_met=is_target_met(config_key, current_elo),
-            games_played=games_played,
-            priority_weight=get_priority_weight(config_key, current_elo),
-        ))
+            target = get_elo_target(config_key)
+            statuses.append(ConfigStatus(
+                config_key=config_key,
+                board_type=board_type,
+                num_players=num_players,
+                current_elo=current_elo,
+                target_elo=target,
+                elo_gap=get_elo_gap(config_key, current_elo),
+                target_met=is_target_met(config_key, current_elo),
+                games_played=games_played,
+                priority_weight=get_priority_weight(config_key, current_elo),
+            ))
 
-    if conn:
-        conn.close()
     return sorted(statuses, key=lambda s: s.elo_gap, reverse=True)
 
 

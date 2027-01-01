@@ -27,6 +27,66 @@ describe('TeachingOverlay basic rendering', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('explains how a marker can return the moving stack to a rival', () => {
+    render(<TeachingOverlay topic="stack_movement" isOpen onClose={jest.fn()} />);
+
+    const lesson = screen.getByRole('dialog');
+    expect(lesson).toHaveTextContent('Landing on any marker costs the stack its top ring.');
+    expect(lesson).toHaveTextContent('If that uncovers a rival’s ring, they get the stack.');
+    expect(lesson).toHaveTextContent('You get credit for the ring you lose.');
+    expect(lesson).toHaveTextContent('In a points game, no stacks at turn end means zero points.');
+  });
+
+  it('distinguishes a normal move from a jump in the movement lesson', () => {
+    render(<TeachingOverlay topic="stack_movement" isOpen onClose={jest.fn()} />);
+
+    const lesson = screen.getByRole('dialog');
+    expect(lesson).toHaveTextContent('Stacks block a normal move.');
+    expect(lesson).toHaveTextContent('A jump lands beyond one stack and takes its top ring.');
+    expect(lesson).toHaveTextContent('Territory blocks both moves.');
+    expect(lesson).toHaveTextContent('You can pass over markers.');
+  });
+
+  it.each(['capturing', 'chain_capture'] as const)(
+    'explains how a marker can give the stack away and end the jumps in %s',
+    (topic) => {
+      render(<TeachingOverlay topic={topic} isOpen onClose={jest.fn()} />);
+
+      const lesson = screen.getByRole('dialog');
+      expect(lesson).toHaveTextContent(/landing on a marker costs your top ring/i);
+      expect(lesson).toHaveTextContent(
+        /if a rival’s ring is now on top, they get the stack and your jumps end/i
+      );
+      expect(lesson).toHaveTextContent(/the ring you lose counts as one out/i);
+      expect(lesson).toHaveTextContent(
+        /in a points game, that earns one point for each stack you own at the end of your turn/i
+      );
+    }
+  );
+
+  it('explains which stack can move with and without a placement', () => {
+    render(<TeachingOverlay topic="stack_movement" isOpen={true} onClose={jest.fn()} />);
+
+    const lesson = screen.getByRole('dialog');
+    expect(lesson).toHaveTextContent(/if you placed a ring this turn, only that stack can move/i);
+    expect(lesson).toHaveTextContent(/otherwise, pick one with your ring on top/i);
+    expect(lesson).toHaveTextContent('You leave a marker behind.');
+    expect(lesson).not.toHaveTextContent('top or bottom ring');
+  });
+
+  it('returns to marker-only help when a saved position has joined edges', () => {
+    const card = { topic: 'stack_movement' as const, isOpen: true, onClose: jest.fn() };
+    const { rerender } = render(
+      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either' }} />
+    );
+    expect(screen.getByRole('dialog')).toHaveTextContent('top or bottom ring');
+    rerender(
+      <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either', boardEdges: 'joined' }} />
+    );
+    expect(screen.getByRole('dialog')).toHaveTextContent('You leave a marker behind.');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('top or bottom ring');
+  });
+
   it('closes on Escape key', () => {
     const onClose = jest.fn();
 
@@ -245,6 +305,22 @@ describe('teaching card alongside play', () => {
       render(lesson(close));
       fireEvent.keyDown(window, { key: 'Escape', ...properties });
       expect(close).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['bottom-right', 'center'] as const)(
+    'keeps one visible Close action at the foot of a long %s lesson',
+    (position) => {
+      const close = jest.fn();
+      render(<TeachingOverlay topic="ring_placement" isOpen onClose={close} position={position} />);
+      const card = screen.getByRole('dialog');
+      const button = screen.getByRole('button', { name: 'Close' });
+      expect(card).toHaveClass('overflow-y-auto', 'overscroll-contain', 'wrap-anywhere');
+      expect(button).toHaveTextContent('Close');
+      expect(button).toHaveClass('sticky', 'bottom-0', 'min-h-11');
+      expect(card.lastElementChild).toBe(button);
+      fireEvent.click(button);
+      expect(close).toHaveBeenCalledTimes(1);
     }
   );
 

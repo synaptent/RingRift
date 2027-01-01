@@ -543,7 +543,9 @@ class SyncPlanner(EventSubscriptionMixin):
     def _count_sqlite_games(self, file_path: Path) -> int:
         """Count games in a SQLite database."""
         try:
-            with p2p_db_connection(file_path, timeout=SQLiteDefaults.READ_TIMEOUT) as db_conn:
+            with p2p_db_connection(
+                file_path, timeout=SQLiteDefaults.READ_TIMEOUT, read_only=True
+            ) as db_conn:
                 cursor = db_conn.execute("SELECT COUNT(*) FROM games")
                 return cursor.fetchone()[0]
         except (sqlite3.Error, IndexError, TimeoutError):

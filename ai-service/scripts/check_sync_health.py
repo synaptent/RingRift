@@ -57,9 +57,40 @@ def run_ssh_command(host: str, command: str, timeout: int = 10) -> tuple[bool, s
         return False, str(e)
 
 
-def check_daemon_status(host: str) -> dict[str, bool]:
+def _parse_int(raw: str, default: int = 0) -> int:
+    """Parse an integer from command output, tolerating empty or non-numeric text."""
+    text = raw.strip()
+    if not text:
+        return default
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            return int(stripped)
+        except ValueError:
+            return default
+    return default
+
+
+def _parse_size_gb(raw: str) -> float:
+    """Parse a human-readable du size string (e.g. '12G', '512M', '1.5T') to GB."""
+    text = raw.strip()
+    if not text:
+        return 0.0
+    unit = text[-1].upper()
+    multipliers = {"T": 1024.0, "G": 1.0, "M": 1.0 / 1024.0, "K": 1.0 / (1024.0**2), "B": 1.0 / (1024.0**3)}
+    if unit not in multipliers:
+        return 0.0
+    try:
+        return float(text[:-1]) * multipliers[unit]
+    except ValueError:
+        return 0.0
+
+
+def check_daemon_status(host: str) -> dict[str, Any]:
     """Check if sync daemons are running."""
-    daemons = {}
+    daemons: dict[str, Any] = {}
 
     success, output = run_ssh_command(
         host,
@@ -67,7 +98,7 @@ def check_daemon_status(host: str) -> dict[str, bool]:
     )
 
     if success:
-        count = int(output.strip() or 0)
+        count = _parse_int(output, default=0)
         daemons["sync_daemons_running"] = count > 0
         daemons["daemon_count"] = count
     else:
@@ -96,7 +127,7 @@ def check_owc_drive(host: str) -> SyncStatus:
 
     # Get space info
     parts = output.split()
-    if len(parts) >= 4:
+    if len(parts) >= 5:
         used = parts[2]
         avail = parts[3]
         capacity = parts[4]
@@ -122,23 +153,14 @@ def check_owc_drive(host: str) -> SyncStatus:
         "find /Volumes/RingRift-Data/selfplay_repository /Volumes/RingRift-Data/canonical_games /Volumes/RingRift-Data/canonical_data -type f 2>/dev/null | wc -l",
         timeout=30
     )
-    file_count = int(count.strip() or 0) if success else 0
+    file_count = _parse_int(count, default=0) if success else 0
 
     # Get size
     success, size_output = run_ssh_command(
         host,
         "du -sh /Volumes/RingRift-Data 2>/dev/null | cut -f1"
     )
-    size_str = size_output.strip() if success else "0G"
-
-    # Parse size to GB
-    total_gb = 0
-    if size_str.endswith("T"):
-        total_gb = float(size_str[:-1]) * 1024
-    elif size_str.endswith("G"):
-        total_gb = float(size_str[:-1])
-    elif size_str.endswith("M"):
-        total_gb = float(size_str[:-1]) / 1024
+    total_gb = _parse_size_gb(size_output) if success else 0.0
 
     age_hours = 0
     if last_sync:

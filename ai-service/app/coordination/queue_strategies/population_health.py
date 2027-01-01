@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import logging
-import sqlite3
+from pathlib import Path
 import time
 from typing import Any
 
 from app.coordination.event_emission_helpers import safe_emit_event
 from app.coordination.types import BackpressureLevel
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +61,10 @@ class QueuePopulationHealthMixin:
                 return counts
             # Fallback: direct SQL with age filter to exclude post-restart stale items
             db_path = getattr(self._work_queue, "db_path", None)
-            if db_path:
-                with sqlite3.connect(db_path, timeout=10.0) as conn:
+            if db_path and Path(db_path).exists():
+                with closing(
+                    open_readonly_sqlite(db_path, timeout=10.0, recover_hot_journal=True)
+                ) as conn:
                     now = time.time()
                     cursor = conn.execute(
                         "SELECT work_type, COUNT(*) FROM work_items "
@@ -69,8 +73,7 @@ class QueuePopulationHealthMixin:
                         "GROUP BY work_type",
                         (now,),
                     )
-                    result = {row[0]: row[1] for row in cursor.fetchall()}
-                return result
+                    return {row[0]: row[1] for row in cursor.fetchall()}
             # Final fallback: use queue status dict
             status = self._work_queue.get_queue_status()
             pending_items = status.get("pending", [])
@@ -96,8 +99,10 @@ class QueuePopulationHealthMixin:
             return {}
         try:
             db_path = getattr(self._work_queue, "db_path", None)
-            if db_path:
-                with sqlite3.connect(db_path, timeout=10.0) as conn:
+            if db_path and Path(db_path).exists():
+                with closing(
+                    open_readonly_sqlite(db_path, timeout=10.0, recover_hot_journal=True)
+                ) as conn:
                     now = time.time()
                     cursor = conn.execute(
                         "SELECT json_extract(config, '$.board_type'), "

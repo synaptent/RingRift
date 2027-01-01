@@ -1,0 +1,242 @@
+import { useState } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
+import {
+  TeachingOverlay,
+  useTeachingOverlay,
+} from '../../../src/client/components/TeachingOverlay';
+import { ResignButton } from '../../../src/client/components/ResignButton';
+import { usePressGuard, useRematchPress } from '../../../src/client/hooks/useRematchPress';
+
+function practice(lesson: boolean) {
+  const play = jest.fn();
+
+  function Table() {
+    const [open, setOpen] = useState(true);
+    const { guard, guardDismiss } = useRematchPress(() => {}, true);
+    const close = guardDismiss(() => setOpen(false));
+    return (
+      <>
+        <main {...guard}>
+          <button onClick={play}>Place</button>
+        </main>
+        {open &&
+          (lesson ? (
+            <TeachingOverlay
+              topic="ring_placement"
+              position="bottom-right"
+              isOpen
+              onClose={close}
+            />
+          ) : (
+            <BoardControlsOverlay mode="sandbox" onClose={close} />
+          ))}
+      </>
+    );
+  }
+
+  render(<Table />);
+  return play;
+}
+
+function tap(target: Element, time: number, x = 325) {
+  for (const type of ['pointerdown', 'click']) {
+    const event = new MouseEvent(type, { bubbles: true, detail: 1, clientX: x, clientY: 206 });
+    Object.defineProperty(event, 'timeStamp', { value: time });
+    fireEvent(target, event);
+  }
+}
+
+it.each(['lesson', 'controls', 'backdrop'])('protects a cell exposed by closing %s', (kind) => {
+  const play = practice(kind === 'lesson');
+  const close =
+    kind === 'lesson'
+      ? screen.getByLabelText('Close')
+      : screen.getByTestId(
+          kind === 'controls' ? 'board-controls-close-button' : 'board-controls-overlay'
+        );
+  tap(close, 1000, 319);
+  expect(close.isConnected).toBe(false);
+  const cell = screen.getByText('Place');
+  tap(cell, 1076);
+  expect(play).not.toHaveBeenCalled();
+  tap(cell, 1420);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it('allows a fresh tap on the same cell after the double-tap interval', () => {
+  const play = practice(true);
+  tap(screen.getByLabelText('Close'), 1000);
+  tap(screen.getByText('Place'), 1300);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it('allows a quick move on a different cell', () => {
+  const play = practice(true);
+  tap(screen.getByLabelText('Close'), 1000);
+  tap(screen.getByText('Place'), 1076, 285);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it('lets a keyboard user play immediately after Escape', () => {
+  const play = practice(false);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByTestId('board-controls-overlay')).toBeNull();
+  fireEvent.click(screen.getByText('Place'));
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+function openLesson() {
+  function Turn() {
+    const { currentTopic, showTopic, hideTopic, openingGuard } = useTeachingOverlay();
+    return (
+      <>
+        <button onClick={(event) => showTopic('capturing', event)}>How this works</button>
+        {currentTopic && (
+          <TeachingOverlay
+            topic={currentTopic}
+            position="bottom-right"
+            isOpen
+            onClose={hideTopic}
+            openingGuard={openingGuard}
+          />
+        )}
+      </>
+    );
+  }
+
+  render(<Turn />);
+  tap(screen.getByText('How this works'), 1000);
+  return screen.getByLabelText('Close');
+}
+
+it('keeps the lesson open when Close appears under the second tap on help', () => {
+  const close = openLesson();
+  tap(close, 1091);
+  expect(close.isConnected).toBe(true);
+  tap(close, 1410);
+  expect(close.isConnected).toBe(false);
+});
+
+it('allows closing the new lesson right away at another spot or by keyboard', () => {
+  const close = openLesson();
+  tap(close, 1091, 280);
+  expect(close.isConnected).toBe(false);
+
+  tap(screen.getByText('How this works'), 1900);
+  fireEvent.click(screen.getByLabelText('Close'));
+  expect(screen.queryByLabelText('Close')).toBeNull();
+});
+
+it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
+  'keeps a second tap on Resign from activating %s',
+  (target) => {
+    const resign = jest.fn();
+    render(<ResignButton onResign={resign} />);
+    tap(screen.getByTestId('resign-button'), 1000);
+    const exposed = screen.getByTestId(`resign-${target}`);
+    tap(exposed, 1080);
+    expect(resign).not.toHaveBeenCalled();
+    expect(exposed.isConnected).toBe(true);
+
+    tap(exposed, 1420);
+    expect(resign).toHaveBeenCalledTimes(target === 'confirm-button' ? 1 : 0);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  }
+);
+
+async function pressAgain(target: string) {
+  const user = userEvent.setup({ delay: null });
+  const resign = jest.fn();
+  render(<ResignButton onResign={resign} />);
+  const opener = screen.getByTestId('resign-button');
+  // Both clicks are at the same point. Include the browser's mouse focus step.
+  const clock = jest.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(1000);
+  await user.click(opener);
+  clock.mockReturnValue(1080);
+  await user.click(screen.getByTestId(`resign-${target}`));
+  clock.mockRestore();
+  return { user, resign, opener };
+}
+
+it('allows focus to move to the warning text on a later tap', async () => {
+  const { user } = await pressAgain('dialog-overlay');
+  const warning = screen.getByRole('region');
+  await user.click(warning);
+  expect(warning).toHaveFocus();
+});
+
+it.each(['dialog-overlay', 'confirm-button'])(
+  'keeps focus on Keep playing after an ignored repeat over %s',
+  async (target) => {
+    const { user, resign, opener } = await pressAgain(target);
+    expect(screen.getByTestId('resign-cancel-button')).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(resign).not.toHaveBeenCalled();
+    expect(opener).toHaveFocus();
+  }
+);
+
+it.each(['Keep playing', 'backdrop'])('does not place a ring by tapping %s twice', (way) => {
+  const play = jest.fn();
+  const resign = jest.fn();
+  function Table() {
+    const { guard, guardDismiss } = usePressGuard();
+    return (
+      <>
+        <ResignButton onResign={resign} guardDismiss={guardDismiss} />
+        <main {...guard}>
+          <button onClick={play}>Place</button>
+        </main>
+      </>
+    );
+  }
+  render(<Table />);
+  fireEvent.click(screen.getByTestId('resign-button'));
+  const close =
+    way === 'backdrop' ? screen.getByTestId('resign-dialog-overlay') : screen.getByText(way);
+  tap(close, 1000);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  tap(screen.getByText('Place'), 1075);
+  expect(resign).not.toHaveBeenCalled();
+  expect(play).not.toHaveBeenCalled();
+  tap(screen.getByText('Place'), 1400);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it('does not divert Enter to Play again after a repeated tap on See the board', async () => {
+  const start = jest.fn();
+  function Result() {
+    const { playAgain } = useRematchPress(start, false);
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <button key="board" data-rematch-choice="" onClick={() => setOpen(false)}>
+        See the board
+      </button>
+    ) : (
+      <button key="play" data-rematch-choice="" onClick={playAgain}>
+        Play again
+      </button>
+    );
+  }
+
+  render(<Result />);
+  const user = userEvent.setup({ delay: null });
+  const clock = jest.spyOn(Event.prototype, 'timeStamp', 'get').mockReturnValue(1000);
+  try {
+    await user.click(screen.getByText('See the board'));
+    clock.mockReturnValue(1080);
+    const play = screen.getByText('Play again');
+    await user.click(play);
+    expect(start).not.toHaveBeenCalled();
+    await user.keyboard('{Enter}');
+    expect(start).not.toHaveBeenCalled();
+    clock.mockReturnValue(1500);
+    await user.click(play);
+    expect(play).toHaveFocus();
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});

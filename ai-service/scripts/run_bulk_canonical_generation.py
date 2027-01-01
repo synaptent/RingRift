@@ -38,6 +38,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,6 +50,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.training.crossboard_strength import ALL_BOARD_CONFIGS, config_key
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logging.basicConfig(
     level=logging.INFO,
@@ -81,17 +83,15 @@ def get_db_game_count(db_path: Path, num_players: int | None = None) -> int:
         return 0
 
     try:
-        conn = sqlite3.connect(str(db_path))
-        if num_players is not None:
-            cursor = conn.execute(
-                "SELECT COUNT(*) FROM games WHERE num_players = ?",
-                (num_players,)
-            )
-        else:
-            cursor = conn.execute("SELECT COUNT(*) FROM games")
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            if num_players is not None:
+                cursor = conn.execute(
+                    "SELECT COUNT(*) FROM games WHERE num_players = ?",
+                    (num_players,)
+                )
+            else:
+                cursor = conn.execute("SELECT COUNT(*) FROM games")
+            return cursor.fetchone()[0]
     except (OSError, RuntimeError):
         return 0
 

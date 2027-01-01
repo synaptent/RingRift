@@ -1,4 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
+import { preventRepeatedChoice } from '../hooks/useChoiceRevision';
+import { usePressGuard } from '../hooks/useRematchPress';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 
@@ -16,6 +18,8 @@ export interface ResignButtonProps {
   isConfirmOpen?: boolean;
   /** Optional controlled state setter for the confirmation dialog. */
   onConfirmOpenChange?: (isOpen: boolean) => void;
+  /** Protect the board under Keep playing and the backdrop. */
+  guardDismiss?: ((close: () => void) => (event?: React.MouseEvent) => void) | undefined;
   /** Three or four players: the game goes on without the player who resigns. */
   othersPlayOn?: boolean;
 }
@@ -34,12 +38,14 @@ export function ResignButton({
   isResigning,
   isConfirmOpen: controlledIsConfirmOpen,
   onConfirmOpenChange,
+  guardDismiss = (close) => close,
   othersPlayOn = false,
 }: ResignButtonProps) {
   const [uncontrolledIsConfirmOpen, setUncontrolledIsConfirmOpen] = useState(false);
   const isConfirmOpen = controlledIsConfirmOpen ?? uncontrolledIsConfirmOpen;
   const setIsConfirmOpen = onConfirmOpenChange ?? setUncontrolledIsConfirmOpen;
   const isUnavailable = Boolean(disabled || isResigning);
+  const { guard: openingGuard, guardDismiss: guardOpening } = usePressGuard();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -55,9 +61,7 @@ export function ResignButton({
     onResign();
   };
 
-  const handleCancel = () => {
-    setIsConfirmOpen(false);
-  };
+  const handleCancel = guardDismiss(() => setIsConfirmOpen(false));
 
   return (
     <>
@@ -66,7 +70,8 @@ export function ResignButton({
         variant="secondary"
         size="sm"
         className="min-h-11!"
-        onClick={() => setIsConfirmOpen(true)}
+        onKeyDown={preventRepeatedChoice}
+        onClick={guardOpening(() => setIsConfirmOpen(true))}
         disabled={isUnavailable}
         aria-haspopup="dialog"
         data-testid="resign-button"
@@ -76,23 +81,32 @@ export function ResignButton({
 
       <Dialog
         isOpen={isConfirmOpen && !isUnavailable}
+        openingGuard={openingGuard}
+        onKeyDown={preventRepeatedChoice}
         onClose={handleCancel}
         role="alertdialog"
         labelledBy="resign-dialog-title"
         describedBy="resign-dialog-description"
         initialFocusRef={cancelButtonRef}
         overlayTestId="resign-dialog-overlay"
-        className="mx-4 w-full max-w-sm space-y-4 rounded-2xl bg-raised p-6 text-ink shadow-xl"
+        className="mx-[min(4vw,1rem)] flex max-h-[92dvh] w-full min-w-0 max-w-sm flex-col gap-[min(3dvh,1rem)] overflow-y-auto overscroll-contain wrap-anywhere rounded-2xl bg-raised p-[min(4vw,4dvh,1.5rem)] text-ink shadow-xl"
       >
-        <h2 id="resign-dialog-title" className="text-2xl">
-          Resign this game?
-        </h2>
-        <p id="resign-dialog-description" className="text-soft">
-          {othersPlayOn
-            ? 'Your rings come off the board and the others play on. You finish below everyone who stays.'
-            : 'The game ends now and counts as a loss for you.'}
-        </p>
-        <div className="flex gap-3 justify-end">
+        <div
+          role="region"
+          tabIndex={0}
+          aria-labelledby="resign-dialog-title"
+          className="min-h-0 space-y-4 overflow-y-auto overscroll-contain"
+        >
+          <h2 id="resign-dialog-title" className="text-2xl">
+            Resign this game?
+          </h2>
+          <p id="resign-dialog-description" className="text-soft">
+            {othersPlayOn
+              ? 'Your rings come off the board and the others play on. You finish below everyone who stays.'
+              : 'The game ends now and counts as a loss for you.'}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap justify-end gap-[min(2dvh,0.75rem)] [&>button]:min-h-[44px] [&>button]:max-w-full [&>button]:px-[min(3vw,1rem)] [&>button]:py-[min(2dvh,0.5rem)]">
           <Button
             ref={cancelButtonRef}
             variant="secondary"

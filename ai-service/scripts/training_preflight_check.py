@@ -851,12 +851,14 @@ class PreflightChecker:
                 )
 
             # Load and verify
-            loaded = np.load(temp_path)
-            assert loaded["features"].shape == dummy_features.shape
-            assert loaded["globals"].shape == dummy_globals.shape
-            assert loaded["values"].shape == dummy_values.shape
-
-            os.unlink(temp_path)
+            try:
+                with np.load(temp_path) as loaded:
+                    assert loaded["features"].shape == dummy_features.shape
+                    assert loaded["globals"].shape == dummy_globals.shape
+                    assert loaded["values"].shape == dummy_values.shape
+            finally:
+                if os.path.exists(temp_path):
+                    os.unlink(temp_path)
 
             self.add_check(
                 cat,

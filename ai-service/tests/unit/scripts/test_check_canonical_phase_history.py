@@ -104,3 +104,58 @@ def test_existing_file_preserves_game_selection_and_result(
     with patch.object(history, "check_db", return_value=result) as check:
         assert history.main(["--db", str(db), *options]) == result
     check.assert_called_once_with(str(db), game_ids)
+
+
+@pytest.mark.parametrize("for_migration", [False, True])
+def test_empty_db_beside_wal_is_rejected_without_deleting_wal(
+    tmp_path: Path, for_migration: bool
+) -> None:
+    db = tmp_path / "empty_pending.db"
+    db.write_bytes(b"")
+    wal = db.with_name(db.name + "-wal")
+    wal.write_bytes(b"pending-wal-games")
+
+    with pytest.raises(sqlite3.OperationalError, match="sidecar"):
+        history.replay_database_kind(db, for_migration=for_migration)
+
+    assert wal.exists()
+    assert wal.read_bytes() == b"pending-wal-games"
+
+    with pytest.raises(history.ReplayInputError, match="cannot read replay database"):
+        history.check_db(str(db))
+
+    assert wal.exists()
+    assert wal.read_bytes() == b"pending-wal-games"
+
+
+def test_python310_without_sqlite_cantopen_constant_or_errorcode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """replay_database_kind handles empty-with-sidecar and for_migration fallback on Python 3.10."""
+    monkeypatch.delattr(sqlite3, "SQLITE_CANTOPEN", raising=False)
+
+    empty_db = tmp_path / "py310_empty.db"
+    empty_db.write_bytes(b"")
+    wal = empty_db.with_name(empty_db.name + "-wal")
+    wal.write_bytes(b"pending-wal-games")
+
+    with pytest.raises(sqlite3.OperationalError, match="sidecar") as exc_info:
+        history.replay_database_kind(empty_db, for_migration=True)
+    assert getattr(exc_info.value, "sqlite_errorcode", None) == 14
+    assert wal.read_bytes() == b"pending-wal-games"
+
+    replay_db = tmp_path / "py310_replay.db"
+    with history.GameReplayDB(str(replay_db)):
+        pass
+
+    real_inspect = history._inspect_schema
+
+    def _py310_inspect(path: Path, mode: str):
+        if mode == "ro":
+            raise sqlite3.OperationalError("unable to open database file")
+        return real_inspect(path, mode)
+
+    monkeypatch.setattr(history, "_inspect_schema", _py310_inspect)
+    assert history.replay_database_kind(replay_db, for_migration=True) == "replay"
+    with pytest.raises(sqlite3.OperationalError, match="unable to open database file"):
+        history.replay_database_kind(replay_db, for_migration=False)

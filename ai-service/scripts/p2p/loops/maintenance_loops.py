@@ -546,6 +546,18 @@ class WalCleanupLoop(BaseLoop):
             result["skipped"] = True
             return result
 
+        # Refuse to open a 0-byte database beside a non-empty -wal file:
+        # SQLite would unlink the pending WAL file instead of checkpointing it.
+        try:
+            if db_path.stat().st_size == 0:
+                result["error"] = (
+                    "Refusing to checkpoint 0-byte database with pending WAL file"
+                )
+                return result
+        except OSError as e:
+            result["error"] = str(e)
+            return result
+
         try:
             # Open with short timeout to avoid blocking on locked databases
             conn = sqlite3.connect(str(db_path), timeout=5.0)

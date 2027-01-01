@@ -48,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -181,116 +182,113 @@ class NASDatabase:
 
     def _init_db(self):
         """Initialize database schema."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        # Architectures table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS architectures (
-                arch_id TEXT PRIMARY KEY,
-                params TEXT NOT NULL,
-                performance REAL DEFAULT 0.0,
-                flops INTEGER DEFAULT 0,
-                param_count INTEGER DEFAULT 0,
-                latency_ms REAL DEFAULT 0.0,
-                evaluated INTEGER DEFAULT 0,
-                generation INTEGER DEFAULT 0,
-                parent_ids TEXT,
-                created_at TEXT,
-                evaluated_at TEXT,
-                worker_name TEXT
-            )
-        """)
+            # Architectures table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS architectures (
+                    arch_id TEXT PRIMARY KEY,
+                    params TEXT NOT NULL,
+                    performance REAL DEFAULT 0.0,
+                    flops INTEGER DEFAULT 0,
+                    param_count INTEGER DEFAULT 0,
+                    latency_ms REAL DEFAULT 0.0,
+                    evaluated INTEGER DEFAULT 0,
+                    generation INTEGER DEFAULT 0,
+                    parent_ids TEXT,
+                    created_at TEXT,
+                    evaluated_at TEXT,
+                    worker_name TEXT
+                )
+            """)
 
-        # Evaluation tasks table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS eval_tasks (
-                task_id TEXT PRIMARY KEY,
-                arch_id TEXT NOT NULL,
-                worker_name TEXT,
-                status TEXT DEFAULT 'pending',
-                started_at TEXT,
-                completed_at TEXT,
-                result TEXT,
-                error TEXT,
-                retries INTEGER DEFAULT 0,
-                FOREIGN KEY (arch_id) REFERENCES architectures(arch_id)
-            )
-        """)
+            # Evaluation tasks table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS eval_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    arch_id TEXT NOT NULL,
+                    worker_name TEXT,
+                    status TEXT DEFAULT 'pending',
+                    started_at TEXT,
+                    completed_at TEXT,
+                    result TEXT,
+                    error TEXT,
+                    retries INTEGER DEFAULT 0,
+                    FOREIGN KEY (arch_id) REFERENCES architectures(arch_id)
+                )
+            """)
 
-        # NAS state table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS nas_state (
-                run_id TEXT PRIMARY KEY,
-                strategy TEXT,
-                board_type TEXT,
-                num_players INTEGER,
-                generation INTEGER DEFAULT 0,
-                total_evaluations INTEGER DEFAULT 0,
-                best_performance REAL DEFAULT 0.0,
-                best_architecture TEXT,
-                pareto_front TEXT,
-                history TEXT,
-                created_at TEXT,
-                updated_at TEXT
-            )
-        """)
+            # NAS state table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS nas_state (
+                    run_id TEXT PRIMARY KEY,
+                    strategy TEXT,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    generation INTEGER DEFAULT 0,
+                    total_evaluations INTEGER DEFAULT 0,
+                    best_performance REAL DEFAULT 0.0,
+                    best_architecture TEXT,
+                    pareto_front TEXT,
+                    history TEXT,
+                    created_at TEXT,
+                    updated_at TEXT
+                )
+            """)
 
-        # Worker stats table
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS worker_stats (
-                worker_name TEXT PRIMARY KEY,
-                total_evals INTEGER DEFAULT 0,
-                successful_evals INTEGER DEFAULT 0,
-                failed_evals INTEGER DEFAULT 0,
-                avg_eval_time REAL DEFAULT 0.0,
-                last_seen TEXT
-            )
-        """)
+            # Worker stats table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS worker_stats (
+                    worker_name TEXT PRIMARY KEY,
+                    total_evals INTEGER DEFAULT 0,
+                    successful_evals INTEGER DEFAULT 0,
+                    failed_evals INTEGER DEFAULT 0,
+                    avg_eval_time REAL DEFAULT 0.0,
+                    last_seen TEXT
+                )
+            """)
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def save_architecture(self, arch: Architecture, generation: int = 0):
         """Save architecture to database."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT OR REPLACE INTO architectures
-            (arch_id, params, performance, flops, param_count, latency_ms,
-             evaluated, generation, parent_ids, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            arch.arch_id,
-            json.dumps(arch.params),
-            arch.performance,
-            arch.flops,
-            arch.param_count,
-            arch.latency_ms,
-            1 if arch.evaluated else 0,
-            generation,
-            json.dumps(arch.parent_ids),
-            arch.created_at,
-        ))
+            cursor.execute("""
+                INSERT OR REPLACE INTO architectures
+                (arch_id, params, performance, flops, param_count, latency_ms,
+                 evaluated, generation, parent_ids, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                arch.arch_id,
+                json.dumps(arch.params),
+                arch.performance,
+                arch.flops,
+                arch.param_count,
+                arch.latency_ms,
+                1 if arch.evaluated else 0,
+                generation,
+                json.dumps(arch.parent_ids),
+                arch.created_at,
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def load_architecture(self, arch_id: str) -> Architecture | None:
         """Load architecture from database."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT arch_id, params, performance, flops, param_count,
-                   latency_ms, evaluated, parent_ids, created_at
-            FROM architectures
-            WHERE arch_id = ?
-        """, (arch_id,))
+            cursor.execute("""
+                SELECT arch_id, params, performance, flops, param_count,
+                       latency_ms, evaluated, parent_ids, created_at
+                FROM architectures
+                WHERE arch_id = ?
+            """, (arch_id,))
 
-        row = cursor.fetchone()
-        conn.close()
+            row = cursor.fetchone()
 
         if not row:
             return None
@@ -309,33 +307,32 @@ class NASDatabase:
 
     def get_unevaluated_architectures(self, limit: int = 10) -> list[Architecture]:
         """Get architectures that haven't been evaluated yet."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT arch_id, params, performance, flops, param_count,
-                   latency_ms, evaluated, parent_ids, created_at
-            FROM architectures
-            WHERE evaluated = 0
-            ORDER BY created_at ASC
-            LIMIT ?
-        """, (limit,))
+            cursor.execute("""
+                SELECT arch_id, params, performance, flops, param_count,
+                       latency_ms, evaluated, parent_ids, created_at
+                FROM architectures
+                WHERE evaluated = 0
+                ORDER BY created_at ASC
+                LIMIT ?
+            """, (limit,))
 
-        architectures = []
-        for row in cursor.fetchall():
-            architectures.append(Architecture(
-                arch_id=row[0],
-                params=json.loads(row[1]),
-                performance=row[2],
-                flops=row[3],
-                param_count=row[4],
-                latency_ms=row[5],
-                evaluated=bool(row[6]),
-                parent_ids=json.loads(row[7]) if row[7] else [],
-                created_at=row[8],
-            ))
+            architectures = []
+            for row in cursor.fetchall():
+                architectures.append(Architecture(
+                    arch_id=row[0],
+                    params=json.loads(row[1]),
+                    performance=row[2],
+                    flops=row[3],
+                    param_count=row[4],
+                    latency_ms=row[5],
+                    evaluated=bool(row[6]),
+                    parent_ids=json.loads(row[7]) if row[7] else [],
+                    created_at=row[8],
+                ))
 
-        conn.close()
         return architectures
 
     def update_evaluation_result(
@@ -348,56 +345,54 @@ class NASDatabase:
         worker_name: str,
     ):
         """Update architecture with evaluation results."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            UPDATE architectures
-            SET performance = ?,
-                flops = ?,
-                param_count = ?,
-                latency_ms = ?,
-                evaluated = 1,
-                evaluated_at = ?,
-                worker_name = ?
-            WHERE arch_id = ?
-        """, (
-            performance,
-            flops,
-            param_count,
-            latency_ms,
-            datetime.utcnow().isoformat() + "Z",
-            worker_name,
-            arch_id,
-        ))
+            cursor.execute("""
+                UPDATE architectures
+                SET performance = ?,
+                    flops = ?,
+                    param_count = ?,
+                    latency_ms = ?,
+                    evaluated = 1,
+                    evaluated_at = ?,
+                    worker_name = ?
+                WHERE arch_id = ?
+            """, (
+                performance,
+                flops,
+                param_count,
+                latency_ms,
+                datetime.utcnow().isoformat() + "Z",
+                worker_name,
+                arch_id,
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def create_eval_task(self, task: EvalTask):
         """Create evaluation task in database."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT OR REPLACE INTO eval_tasks
-            (task_id, arch_id, worker_name, status, started_at, completed_at,
-             result, error, retries)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            task.task_id,
-            task.arch.arch_id,
-            task.worker_name,
-            task.status,
-            datetime.fromtimestamp(task.started_at).isoformat() if task.started_at else None,
-            datetime.fromtimestamp(task.completed_at).isoformat() if task.completed_at else None,
-            json.dumps(task.result) if task.result else None,
-            task.error,
-            task.retries,
-        ))
+            cursor.execute("""
+                INSERT OR REPLACE INTO eval_tasks
+                (task_id, arch_id, worker_name, status, started_at, completed_at,
+                 result, error, retries)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                task.task_id,
+                task.arch.arch_id,
+                task.worker_name,
+                task.status,
+                datetime.fromtimestamp(task.started_at).isoformat() if task.started_at else None,
+                datetime.fromtimestamp(task.completed_at).isoformat() if task.completed_at else None,
+                json.dumps(task.result) if task.result else None,
+                task.error,
+                task.retries,
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def update_eval_task(self, task: EvalTask):
         """Update evaluation task status."""
@@ -405,41 +400,40 @@ class NASDatabase:
 
     def get_pending_tasks(self, worker_name: str | None = None) -> list[EvalTask]:
         """Get pending evaluation tasks."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        if worker_name:
-            cursor.execute("""
-                SELECT t.task_id, t.arch_id, t.worker_name, t.status,
-                       t.started_at, t.completed_at, t.result, t.error, t.retries
-                FROM eval_tasks t
-                WHERE t.status = 'pending' AND t.worker_name = ?
-            """, (worker_name,))
-        else:
-            cursor.execute("""
-                SELECT t.task_id, t.arch_id, t.worker_name, t.status,
-                       t.started_at, t.completed_at, t.result, t.error, t.retries
-                FROM eval_tasks t
-                WHERE t.status = 'pending'
-            """)
+            if worker_name:
+                cursor.execute("""
+                    SELECT t.task_id, t.arch_id, t.worker_name, t.status,
+                           t.started_at, t.completed_at, t.result, t.error, t.retries
+                    FROM eval_tasks t
+                    WHERE t.status = 'pending' AND t.worker_name = ?
+                """, (worker_name,))
+            else:
+                cursor.execute("""
+                    SELECT t.task_id, t.arch_id, t.worker_name, t.status,
+                           t.started_at, t.completed_at, t.result, t.error, t.retries
+                    FROM eval_tasks t
+                    WHERE t.status = 'pending'
+                """)
 
-        tasks = []
-        for row in cursor.fetchall():
-            arch = self.load_architecture(row[1])
-            if arch:
-                tasks.append(EvalTask(
-                    task_id=row[0],
-                    arch=arch,
-                    worker_name=row[2] or "",
-                    status=row[3],
-                    started_at=datetime.fromisoformat(row[4]).timestamp() if row[4] else None,
-                    completed_at=datetime.fromisoformat(row[5]).timestamp() if row[5] else None,
-                    result=json.loads(row[6]) if row[6] else None,
-                    error=row[7],
-                    retries=row[8],
-                ))
+            tasks = []
+            for row in cursor.fetchall():
+                arch = self.load_architecture(row[1])
+                if arch:
+                    tasks.append(EvalTask(
+                        task_id=row[0],
+                        arch=arch,
+                        worker_name=row[2] or "",
+                        status=row[3],
+                        started_at=datetime.fromisoformat(row[4]).timestamp() if row[4] else None,
+                        completed_at=datetime.fromisoformat(row[5]).timestamp() if row[5] else None,
+                        result=json.loads(row[6]) if row[6] else None,
+                        error=row[7],
+                        retries=row[8],
+                    ))
 
-        conn.close()
         return tasks
 
     def update_worker_stats(
@@ -449,116 +443,112 @@ class NASDatabase:
         success: bool,
     ):
         """Update worker statistics."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        # Get current stats
-        cursor.execute("""
-            SELECT total_evals, successful_evals, failed_evals, avg_eval_time
-            FROM worker_stats
-            WHERE worker_name = ?
-        """, (worker_name,))
+            # Get current stats
+            cursor.execute("""
+                SELECT total_evals, successful_evals, failed_evals, avg_eval_time
+                FROM worker_stats
+                WHERE worker_name = ?
+            """, (worker_name,))
 
-        row = cursor.fetchone()
-        if row:
-            total = row[0] + 1
-            successful = row[1] + (1 if success else 0)
-            failed = row[2] + (0 if success else 1)
-            # Running average
-            avg_time = (row[3] * row[0] + eval_time) / total
-        else:
-            total = 1
-            successful = 1 if success else 0
-            failed = 0 if success else 1
-            avg_time = eval_time
+            row = cursor.fetchone()
+            if row:
+                total = row[0] + 1
+                successful = row[1] + (1 if success else 0)
+                failed = row[2] + (0 if success else 1)
+                # Running average
+                avg_time = (row[3] * row[0] + eval_time) / total
+            else:
+                total = 1
+                successful = 1 if success else 0
+                failed = 0 if success else 1
+                avg_time = eval_time
 
-        cursor.execute("""
-            INSERT OR REPLACE INTO worker_stats
-            (worker_name, total_evals, successful_evals, failed_evals,
-             avg_eval_time, last_seen)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            worker_name,
-            total,
-            successful,
-            failed,
-            avg_time,
-            datetime.utcnow().isoformat() + "Z",
-        ))
+            cursor.execute("""
+                INSERT OR REPLACE INTO worker_stats
+                (worker_name, total_evals, successful_evals, failed_evals,
+                 avg_eval_time, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                worker_name,
+                total,
+                successful,
+                failed,
+                avg_time,
+                datetime.utcnow().isoformat() + "Z",
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def save_nas_state(self, state: DistributedNASState):
         """Save NAS state to database."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            INSERT OR REPLACE INTO nas_state
-            (run_id, strategy, board_type, num_players, generation,
-             total_evaluations, best_performance, best_architecture,
-             pareto_front, history, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            state.run_id,
-            state.strategy,
-            state.board_type,
-            state.num_players,
-            state.generation,
-            state.total_evaluations,
-            state.best_performance,
-            json.dumps(state.best_architecture) if state.best_architecture else None,
-            json.dumps(state.pareto_front),
-            json.dumps(state.history[-100:]),  # Keep last 100
-            state.created_at,
-            datetime.utcnow().isoformat() + "Z",
-        ))
+            cursor.execute("""
+                INSERT OR REPLACE INTO nas_state
+                (run_id, strategy, board_type, num_players, generation,
+                 total_evaluations, best_performance, best_architecture,
+                 pareto_front, history, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                state.run_id,
+                state.strategy,
+                state.board_type,
+                state.num_players,
+                state.generation,
+                state.total_evaluations,
+                state.best_performance,
+                json.dumps(state.best_architecture) if state.best_architecture else None,
+                json.dumps(state.pareto_front),
+                json.dumps(state.history[-100:]),  # Keep last 100
+                state.created_at,
+                datetime.utcnow().isoformat() + "Z",
+            ))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
 
     def load_nas_state(self, run_id: str) -> DistributedNASState | None:
         """Load NAS state from database."""
-        conn = sqlite3.connect(str(self.db_path))
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(str(self.db_path))) as conn:
+            cursor = conn.cursor()
 
-        cursor.execute("""
-            SELECT run_id, strategy, board_type, num_players, generation,
-                   total_evaluations, best_performance, best_architecture,
-                   pareto_front, history, created_at, updated_at
-            FROM nas_state
-            WHERE run_id = ?
-        """, (run_id,))
+            cursor.execute("""
+                SELECT run_id, strategy, board_type, num_players, generation,
+                       total_evaluations, best_performance, best_architecture,
+                       pareto_front, history, created_at, updated_at
+                FROM nas_state
+                WHERE run_id = ?
+            """, (run_id,))
 
-        row = cursor.fetchone()
-        if not row:
-            conn.close()
-            return None
+            row = cursor.fetchone()
+            if not row:
+                return None
 
-        # Load all architectures for this run
-        cursor.execute("""
-            SELECT arch_id, params, performance, flops, param_count,
-                   latency_ms, evaluated, parent_ids, created_at
-            FROM architectures
-            ORDER BY created_at ASC
-        """)
+            # Load all architectures for this run
+            cursor.execute("""
+                SELECT arch_id, params, performance, flops, param_count,
+                       latency_ms, evaluated, parent_ids, created_at
+                FROM architectures
+                ORDER BY created_at ASC
+            """)
 
-        population = []
-        for arch_row in cursor.fetchall():
-            population.append(Architecture(
-                arch_id=arch_row[0],
-                params=json.loads(arch_row[1]),
-                performance=arch_row[2],
-                flops=arch_row[3],
-                param_count=arch_row[4],
-                latency_ms=arch_row[5],
-                evaluated=bool(arch_row[6]),
-                parent_ids=json.loads(arch_row[7]) if arch_row[7] else [],
-                created_at=arch_row[8],
-            ))
+            population = []
+            for arch_row in cursor.fetchall():
+                population.append(Architecture(
+                    arch_id=arch_row[0],
+                    params=json.loads(arch_row[1]),
+                    performance=arch_row[2],
+                    flops=arch_row[3],
+                    param_count=arch_row[4],
+                    latency_ms=arch_row[5],
+                    evaluated=bool(arch_row[6]),
+                    parent_ids=json.loads(arch_row[7]) if arch_row[7] else [],
+                    created_at=arch_row[8],
+                ))
 
-        conn.close()
 
         return DistributedNASState(
             run_id=row[0],

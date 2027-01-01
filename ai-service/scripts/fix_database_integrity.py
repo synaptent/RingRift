@@ -17,6 +17,7 @@ Usage:
 import argparse
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Pinned baselines (anchors for ELO calibration)
@@ -32,6 +33,7 @@ sys.path.insert(0, str(AI_SERVICE_ROOT))
 DATA_DIR = AI_SERVICE_ROOT / "data"
 UNIFIED_ELO_DB = DATA_DIR / "unified_elo.db"
 
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("fix_database_integrity")
@@ -41,73 +43,72 @@ def check_elo_duplicates(db_path: Path) -> dict:
     if not db_path.exists():
         return {"error": f"Database not found: {db_path}"}
 
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cur = conn.cursor()
 
-    results = {}
+        results = {}
 
-    # Check duplicate game_ids (excluding NULL)
-    cur.execute("""
-        SELECT game_id, COUNT(*) as count
-        FROM match_history
-        WHERE game_id IS NOT NULL
-        GROUP BY game_id
-        HAVING COUNT(*) > 1
-    """)
-    dup_game_ids = cur.fetchall()
-    results["duplicate_game_ids"] = len(dup_game_ids)
+        # Check duplicate game_ids (excluding NULL)
+        cur.execute("""
+            SELECT game_id, COUNT(*) as count
+            FROM match_history
+            WHERE game_id IS NOT NULL
+            GROUP BY game_id
+            HAVING COUNT(*) > 1
+        """)
+        dup_game_ids = cur.fetchall()
+        results["duplicate_game_ids"] = len(dup_game_ids)
 
-    # Check duplicate composite keys
-    cur.execute("""
-        SELECT participant_a, participant_b, timestamp, COUNT(*) as count
-        FROM match_history
-        GROUP BY participant_a, participant_b, timestamp
-        HAVING COUNT(*) > 1
-    """)
-    dup_composite = cur.fetchall()
-    results["duplicate_composite_keys"] = len(dup_composite)
-
-    # Count total duplicates
-    cur.execute("""
-        SELECT SUM(count - 1) FROM (
-            SELECT COUNT(*) as count
+        # Check duplicate composite keys
+        cur.execute("""
+            SELECT participant_a, participant_b, timestamp, COUNT(*) as count
             FROM match_history
             GROUP BY participant_a, participant_b, timestamp
             HAVING COUNT(*) > 1
-        )
-    """)
-    row = cur.fetchone()
-    results["total_duplicate_matches"] = row[0] if row[0] else 0
+        """)
+        dup_composite = cur.fetchall()
+        results["duplicate_composite_keys"] = len(dup_composite)
 
-    # Check game_id coverage
-    cur.execute("""
-        SELECT
-            COUNT(*) as total,
-            SUM(CASE WHEN game_id IS NOT NULL THEN 1 ELSE 0 END) as with_id
-        FROM match_history
-    """)
-    row = cur.fetchone()
-    results["total_matches"] = row[0]
-    results["matches_with_game_id"] = row[1]
-    results["game_id_coverage_pct"] = round(100.0 * row[1] / row[0], 2) if row[0] > 0 else 0
+        # Count total duplicates
+        cur.execute("""
+            SELECT SUM(count - 1) FROM (
+                SELECT COUNT(*) as count
+                FROM match_history
+                GROUP BY participant_a, participant_b, timestamp
+                HAVING COUNT(*) > 1
+            )
+        """)
+        row = cur.fetchone()
+        results["total_duplicate_matches"] = row[0] if row[0] else 0
 
-    # Check win/loss conservation
-    cur.execute("""
-        SELECT
-            board_type, num_players,
-            SUM(wins) as total_wins,
-            SUM(losses) as total_losses,
-            ABS(SUM(wins) - SUM(losses)) as imbalance
-        FROM elo_ratings
-        GROUP BY board_type, num_players
-    """)
-    imbalances = cur.fetchall()
-    results["win_loss_imbalances"] = [
-        {"config": f"{r[0]}_{r[1]}p", "wins": r[2], "losses": r[3], "imbalance": r[4]}
-        for r in imbalances if r[4] > 10  # Only significant imbalances
-    ]
+        # Check game_id coverage
+        cur.execute("""
+            SELECT
+                COUNT(*) as total,
+                SUM(CASE WHEN game_id IS NOT NULL THEN 1 ELSE 0 END) as with_id
+            FROM match_history
+        """)
+        row = cur.fetchone()
+        results["total_matches"] = row[0]
+        results["matches_with_game_id"] = row[1]
+        results["game_id_coverage_pct"] = round(100.0 * row[1] / row[0], 2) if row[0] > 0 else 0
 
-    conn.close()
+        # Check win/loss conservation
+        cur.execute("""
+            SELECT
+                board_type, num_players,
+                SUM(wins) as total_wins,
+                SUM(losses) as total_losses,
+                ABS(SUM(wins) - SUM(losses)) as imbalance
+            FROM elo_ratings
+            GROUP BY board_type, num_players
+        """)
+        imbalances = cur.fetchall()
+        results["win_loss_imbalances"] = [
+            {"config": f"{r[0]}_{r[1]}p", "wins": r[2], "losses": r[3], "imbalance": r[4]}
+            for r in imbalances if r[4] > 10  # Only significant imbalances
+        ]
+
     return results
 
 
@@ -116,74 +117,78 @@ def fix_elo_duplicates(db_path: Path, dry_run: bool = False) -> dict:
     if not db_path.exists():
         return {"error": f"Database not found: {db_path}"}
 
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    opener = (
+        open_readonly_sqlite(db_path, recover_hot_journal=True)
+        if dry_run
+        else sqlite3.connect(db_path)
+    )
+    with closing(opener) as conn:
+        cur = conn.cursor()
 
-    results = {"removed": 0, "indices_added": 0}
+        results = {"removed": 0, "indices_added": 0}
 
-    if dry_run:
-        logger.info("DRY RUN - No changes will be made")
+        if dry_run:
+            logger.info("DRY RUN - No changes will be made")
 
-    # Step 1: Count duplicates before
-    cur.execute("""
-        SELECT COUNT(*) FROM (
-            SELECT 1 FROM match_history
-            GROUP BY participant_a, participant_b, timestamp
-            HAVING COUNT(*) > 1
-        )
-    """)
-    before_dup_groups = cur.fetchone()[0]
-
-    cur.execute("SELECT COUNT(*) FROM match_history")
-    before_total = cur.fetchone()[0]
-
-    logger.info(f"Before: {before_total} total matches, {before_dup_groups} duplicate groups")
-
-    if not dry_run:
-        # Step 2: Remove duplicates, keeping the one with lowest id (oldest)
-        logger.info("Removing duplicate matches...")
+        # Step 1: Count duplicates before
         cur.execute("""
-            DELETE FROM match_history
-            WHERE id NOT IN (
-                SELECT MIN(id)
-                FROM match_history
-                GROUP BY participant_a, participant_b, board_type, num_players, timestamp
+            SELECT COUNT(*) FROM (
+                SELECT 1 FROM match_history
+                GROUP BY participant_a, participant_b, timestamp
+                HAVING COUNT(*) > 1
             )
         """)
-        removed = cur.rowcount
-        results["removed"] = removed
-        logger.info(f"Removed {removed} duplicate matches")
+        before_dup_groups = cur.fetchone()[0]
 
-        # Step 3: Add unique index on game_id (if not exists)
-        try:
-            cur.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_match_game_id
-                ON match_history(game_id) WHERE game_id IS NOT NULL
-            """)
-            results["indices_added"] += 1
-            logger.info("Added unique index on game_id")
-        except sqlite3.OperationalError as e:
-            logger.warning(f"Could not add game_id index: {e}")
-
-        # Step 4: Add deduplication index
-        try:
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_match_dedupe_key
-                ON match_history(participant_a, participant_b, board_type, num_players, timestamp)
-            """)
-            results["indices_added"] += 1
-            logger.info("Added deduplication index")
-        except sqlite3.OperationalError as e:
-            logger.warning(f"Could not add dedupe index: {e}")
-
-        conn.commit()
-
-        # Verify
         cur.execute("SELECT COUNT(*) FROM match_history")
-        after_total = cur.fetchone()[0]
-        logger.info(f"After: {after_total} total matches")
+        before_total = cur.fetchone()[0]
 
-    conn.close()
+        logger.info(f"Before: {before_total} total matches, {before_dup_groups} duplicate groups")
+
+        if not dry_run:
+            # Step 2: Remove duplicates, keeping the one with lowest id (oldest)
+            logger.info("Removing duplicate matches...")
+            cur.execute("""
+                DELETE FROM match_history
+                WHERE id NOT IN (
+                    SELECT MIN(id)
+                    FROM match_history
+                    GROUP BY participant_a, participant_b, board_type, num_players, timestamp
+                )
+            """)
+            removed = cur.rowcount
+            results["removed"] = removed
+            logger.info(f"Removed {removed} duplicate matches")
+
+            # Step 3: Add unique index on game_id (if not exists)
+            try:
+                cur.execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_match_game_id
+                    ON match_history(game_id) WHERE game_id IS NOT NULL
+                """)
+                results["indices_added"] += 1
+                logger.info("Added unique index on game_id")
+            except sqlite3.OperationalError as e:
+                logger.warning(f"Could not add game_id index: {e}")
+
+            # Step 4: Add deduplication index
+            try:
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_match_dedupe_key
+                    ON match_history(participant_a, participant_b, board_type, num_players, timestamp)
+                """)
+                results["indices_added"] += 1
+                logger.info("Added deduplication index")
+            except sqlite3.OperationalError as e:
+                logger.warning(f"Could not add dedupe index: {e}")
+
+            conn.commit()
+
+            # Verify
+            cur.execute("SELECT COUNT(*) FROM match_history")
+            after_total = cur.fetchone()[0]
+            logger.info(f"After: {after_total} total matches")
+
     return results
 
 
@@ -192,101 +197,105 @@ def recalculate_stats_from_history(db_path: Path, dry_run: bool = False) -> dict
     if not db_path.exists():
         return {"error": f"Database not found: {db_path}"}
 
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
+    opener = (
+        open_readonly_sqlite(db_path, recover_hot_journal=True)
+        if dry_run
+        else sqlite3.connect(db_path)
+    )
+    with closing(opener) as conn:
+        cur = conn.cursor()
 
-    results = {"updated": 0, "discrepancies": []}
+        results = {"updated": 0, "discrepancies": []}
 
-    # Get all participants and their actual match counts
-    logger.info("Calculating actual stats from match history...")
-    cur.execute("""
-        WITH match_stats AS (
-            SELECT
-                participant_a as participant_id,
-                board_type,
-                num_players,
-                COUNT(*) as games,
-                SUM(CASE WHEN winner = participant_a THEN 1 ELSE 0 END) as wins,
-                SUM(CASE WHEN winner = participant_b THEN 1 ELSE 0 END) as losses,
-                SUM(CASE WHEN winner IS NULL OR (winner != participant_a AND winner != participant_b) THEN 1 ELSE 0 END) as draws
-            FROM match_history
-            GROUP BY participant_a, board_type, num_players
-
-            UNION ALL
-
-            SELECT
-                participant_b as participant_id,
-                board_type,
-                num_players,
-                COUNT(*) as games,
-                SUM(CASE WHEN winner = participant_b THEN 1 ELSE 0 END) as wins,
-                SUM(CASE WHEN winner = participant_a THEN 1 ELSE 0 END) as losses,
-                SUM(CASE WHEN winner IS NULL OR (winner != participant_a AND winner != participant_b) THEN 1 ELSE 0 END) as draws
-            FROM match_history
-            GROUP BY participant_b, board_type, num_players
-        )
-        SELECT
-            participant_id, board_type, num_players,
-            SUM(games) as total_games,
-            SUM(wins) as total_wins,
-            SUM(losses) as total_losses,
-            SUM(draws) as total_draws
-        FROM match_stats
-        GROUP BY participant_id, board_type, num_players
-    """)
-    actual_stats = cur.fetchall()
-
-    logger.info(f"Found stats for {len(actual_stats)} participant/config combinations")
-
-    # Compare with current elo_ratings and find discrepancies
-    discrepancies = []
-    for row in actual_stats:
-        pid, bt, np, games, wins, losses, draws = row
-
+        # Get all participants and their actual match counts
+        logger.info("Calculating actual stats from match history...")
         cur.execute("""
-            SELECT games_played, wins, losses, draws
-            FROM elo_ratings
-            WHERE participant_id = ? AND board_type = ? AND num_players = ?
-        """, (pid, bt, np))
-        current = cur.fetchone()
+            WITH match_stats AS (
+                SELECT
+                    participant_a as participant_id,
+                    board_type,
+                    num_players,
+                    COUNT(*) as games,
+                    SUM(CASE WHEN winner = participant_a THEN 1 ELSE 0 END) as wins,
+                    SUM(CASE WHEN winner = participant_b THEN 1 ELSE 0 END) as losses,
+                    SUM(CASE WHEN winner IS NULL OR (winner != participant_a AND winner != participant_b) THEN 1 ELSE 0 END) as draws
+                FROM match_history
+                GROUP BY participant_a, board_type, num_players
 
-        if current and (current[0] != games or current[1] != wins or
-            current[2] != losses or current[3] != draws):
-            discrepancies.append({
-                "participant_id": pid,
-                "config": f"{bt}_{np}p",
-                "current": {"games": current[0], "wins": current[1], "losses": current[2], "draws": current[3]},
-                "actual": {"games": games, "wins": wins, "losses": losses, "draws": draws},
-            })
+                UNION ALL
 
-    results["discrepancies"] = discrepancies[:50]  # Limit output
-    results["total_discrepancies"] = len(discrepancies)
+                SELECT
+                    participant_b as participant_id,
+                    board_type,
+                    num_players,
+                    COUNT(*) as games,
+                    SUM(CASE WHEN winner = participant_b THEN 1 ELSE 0 END) as wins,
+                    SUM(CASE WHEN winner = participant_a THEN 1 ELSE 0 END) as losses,
+                    SUM(CASE WHEN winner IS NULL OR (winner != participant_a AND winner != participant_b) THEN 1 ELSE 0 END) as draws
+                FROM match_history
+                GROUP BY participant_b, board_type, num_players
+            )
+            SELECT
+                participant_id, board_type, num_players,
+                SUM(games) as total_games,
+                SUM(wins) as total_wins,
+                SUM(losses) as total_losses,
+                SUM(draws) as total_draws
+            FROM match_stats
+            GROUP BY participant_id, board_type, num_players
+        """)
+        actual_stats = cur.fetchall()
 
-    if discrepancies and not dry_run:
-        logger.info(f"Fixing {len(discrepancies)} stat discrepancies...")
+        logger.info(f"Found stats for {len(actual_stats)} participant/config combinations")
+
+        # Compare with current elo_ratings and find discrepancies
+        discrepancies = []
         for row in actual_stats:
             pid, bt, np, games, wins, losses, draws = row
+
             cur.execute("""
-                UPDATE elo_ratings
-                SET games_played = ?, wins = ?, losses = ?, draws = ?
+                SELECT games_played, wins, losses, draws
+                FROM elo_ratings
                 WHERE participant_id = ? AND board_type = ? AND num_players = ?
-            """, (games, wins, losses, draws, pid, bt, np))
+            """, (pid, bt, np))
+            current = cur.fetchone()
 
-        # Re-pin baseline ratings after recalculation
-        for prefix, pinned_rating in PINNED_BASELINES.items():
-            cur.execute("""
-                UPDATE elo_ratings
-                SET rating = ?
-                WHERE participant_id LIKE ?
-            """, (pinned_rating, f"{prefix}%"))
-            if cur.rowcount > 0:
-                logger.info(f"Re-pinned {cur.rowcount} {prefix} ratings to {pinned_rating}")
+            if current and (current[0] != games or current[1] != wins or
+                current[2] != losses or current[3] != draws):
+                discrepancies.append({
+                    "participant_id": pid,
+                    "config": f"{bt}_{np}p",
+                    "current": {"games": current[0], "wins": current[1], "losses": current[2], "draws": current[3]},
+                    "actual": {"games": games, "wins": wins, "losses": losses, "draws": draws},
+                })
 
-        conn.commit()
-        results["updated"] = len(actual_stats)
-        logger.info(f"Updated {results['updated']} rating records")
+        results["discrepancies"] = discrepancies[:50]  # Limit output
+        results["total_discrepancies"] = len(discrepancies)
 
-    conn.close()
+        if discrepancies and not dry_run:
+            logger.info(f"Fixing {len(discrepancies)} stat discrepancies...")
+            for row in actual_stats:
+                pid, bt, np, games, wins, losses, draws = row
+                cur.execute("""
+                    UPDATE elo_ratings
+                    SET games_played = ?, wins = ?, losses = ?, draws = ?
+                    WHERE participant_id = ? AND board_type = ? AND num_players = ?
+                """, (games, wins, losses, draws, pid, bt, np))
+
+            # Re-pin baseline ratings after recalculation
+            for prefix, pinned_rating in PINNED_BASELINES.items():
+                cur.execute("""
+                    UPDATE elo_ratings
+                    SET rating = ?
+                    WHERE participant_id LIKE ?
+                """, (pinned_rating, f"{prefix}%"))
+                if cur.rowcount > 0:
+                    logger.info(f"Re-pinned {cur.rowcount} {prefix} ratings to {pinned_rating}")
+
+            conn.commit()
+            results["updated"] = len(actual_stats)
+            logger.info(f"Updated {results['updated']} rating records")
+
     return results
 
 
@@ -302,31 +311,28 @@ def check_game_databases(data_dir: Path) -> dict:
             continue  # Skip ELO and coordination databases
 
         try:
-            conn = sqlite3.connect(db_path)
-            cur = conn.cursor()
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                cur = conn.cursor()
 
-            # Check if this is a game database
-            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
-            if not cur.fetchone():
-                conn.close()
-                continue
+                # Check if this is a game database
+                cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
+                if not cur.fetchone():
+                    continue
 
-            # Check for games with inconsistent status
-            cur.execute("""
-                SELECT COUNT(*) FROM games
-                WHERE game_status = 'active'
-                AND (termination_reason IS NOT NULL AND termination_reason != '')
-            """)
-            inconsistent = cur.fetchone()[0]
+                # Check for games with inconsistent status
+                cur.execute("""
+                    SELECT COUNT(*) FROM games
+                    WHERE game_status = 'active'
+                    AND (termination_reason IS NOT NULL AND termination_reason != '')
+                """)
+                inconsistent = cur.fetchone()[0]
 
-            if inconsistent > 0:
-                results["databases"].append({
-                    "path": str(db_path),
-                    "inconsistent_games": inconsistent,
-                })
-                results["total_inconsistent"] += inconsistent
-
-            conn.close()
+                if inconsistent > 0:
+                    results["databases"].append({
+                        "path": str(db_path),
+                        "inconsistent_games": inconsistent,
+                    })
+                    results["total_inconsistent"] += inconsistent
         except sqlite3.Error:
             continue  # Skip non-SQLite files
 
@@ -345,33 +351,35 @@ def fix_game_status(data_dir: Path, dry_run: bool = False) -> dict:
             continue
 
         try:
-            conn = sqlite3.connect(db_path)
-            cur = conn.cursor()
+            opener = (
+                open_readonly_sqlite(db_path, recover_hot_journal=True)
+                if dry_run
+                else sqlite3.connect(db_path)
+            )
+            with closing(opener) as conn:
+                cur = conn.cursor()
 
-            # Check if this is a game database
-            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
-            if not cur.fetchone():
-                conn.close()
-                continue
+                # Check if this is a game database
+                cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'")
+                if not cur.fetchone():
+                    continue
 
-            if not dry_run:
-                # Fix games that have termination_reason but status='active'
-                cur.execute("""
-                    UPDATE games
-                    SET game_status = 'completed'
-                    WHERE game_status = 'active'
-                    AND termination_reason IS NOT NULL
-                    AND termination_reason != ''
-                """)
-                fixed = cur.rowcount
+                if not dry_run:
+                    # Fix games that have termination_reason but status='active'
+                    cur.execute("""
+                        UPDATE games
+                        SET game_status = 'completed'
+                        WHERE game_status = 'active'
+                        AND termination_reason IS NOT NULL
+                        AND termination_reason != ''
+                    """)
+                    fixed = cur.rowcount
 
-                if fixed > 0:
-                    conn.commit()
-                    results["databases_fixed"] += 1
-                    results["games_fixed"] += fixed
-                    logger.info(f"Fixed {fixed} games in {db_path.name}")
-
-            conn.close()
+                    if fixed > 0:
+                        conn.commit()
+                        results["databases_fixed"] += 1
+                        results["games_fixed"] += fixed
+                        logger.info(f"Fixed {fixed} games in {db_path.name}")
         except sqlite3.Error as e:
             logger.warning(f"Error processing {db_path}: {e}")
             continue

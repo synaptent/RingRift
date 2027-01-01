@@ -231,10 +231,21 @@ def test_direct_unimported_app_file_budget_does_not_grow() -> None:
     assert len(unimported) <= DIRECT_UNIMPORTED_APP_FILE_BUDGET
 
 
+_REMOVED_RETIRED_APP_MODULES = (
+    "coordination/error_handling.py",
+    "p2p/config_profiles.py",
+    "utils/board_type_utils.py",
+    "utils/load_throttle.py",
+)
+
+
 def test_retired_modules_are_reference_only() -> None:
     retired = AI_SERVICE_ROOT / "archive" / "retired_app"
     paths = sorted(retired.rglob("*.py"))
     assert paths, f"No historical modules found under {retired}"
+    for relative in _REMOVED_RETIRED_APP_MODULES:
+        original = APP_ROOT / relative
+        assert not original.exists(), f"Restored retired module: {original}"
     for path in paths:
         original = APP_ROOT / path.relative_to(retired)
         assert not original.exists(), f"Restored retired module: {original}"

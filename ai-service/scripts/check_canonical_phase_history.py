@@ -30,6 +30,11 @@ from typing import Literal
 from app.db.game_replay import GameReplayDB
 from app.db.replay_serialization import UnreadableInitialStateError, UnreadableMovesError
 from app.game_engine import GameEngine
+from app.utils.sqlite_utils import (
+    has_sqlite_sidecar,
+    is_sqlite_cantopen,
+    sqlite_cantopen_error,
+)
 
 
 class ReplayInputError(ValueError):
@@ -102,11 +107,21 @@ def _has_replay_schema(path: Path, *, for_migration: bool = False) -> bool:
 def replay_database_kind(path: Path, *, for_migration: bool = False) -> ReplayDatabaseKind:
     """Distinguish an unrelated database from a damaged replay during discovery."""
     try:
+        is_empty = path.stat().st_size == 0
+    except OSError:
+        is_empty = False
+    if is_empty:
+        if has_sqlite_sidecar(path):
+            raise sqlite_cantopen_error(
+                f"Refusing to open empty database {path} beside SQLite sidecar"
+            )
+        return "incomplete"
+    try:
         return _inspect_schema(path, "ro")
     except sqlite3.OperationalError as exc:
         # Some SQLite builds need new sidecars for a checkpointed WAL file.
         # Only a caller preparing for migration may allow that fallback.
-        if not for_migration or getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN:
+        if not for_migration or not is_sqlite_cantopen(exc):
             raise
         return _inspect_schema(path, "rw")
 

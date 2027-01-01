@@ -19,6 +19,8 @@ import type {
 export interface SandboxBoardSectionProps {
   boardState: BoardState;
   liveSession?: object;
+  /** A hold must end when the turn passes, even if the game stays open. */
+  currentPlayerNumber?: number;
   boardViewModel: BoardViewModel;
   selectedPosition: Position | undefined;
   validTargets: Position[];
@@ -49,7 +51,7 @@ export interface SandboxBoardSectionProps {
   ringToLeave?: RingToLeave | undefined;
   /** Left out whenever pressing a stack does not pick it up. */
   stackDrag?: StackDrag | undefined;
-  onCellDoubleClick: (pos: Position) => void;
+  onCellDoubleClick: ((pos: Position) => void) | undefined;
   onCellContextMenu: (pos: Position) => void;
   /** Long press on a touch screen, usually the same as the context menu. */
   onCellLongPress?: (pos: Position) => void;
@@ -64,6 +66,7 @@ export interface SandboxBoardSectionProps {
 export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
   boardState,
   liveSession,
+  currentPlayerNumber,
   boardViewModel,
   selectedPosition,
   validTargets,
@@ -120,6 +123,9 @@ export const SandboxBoardSection: React.FC<SandboxBoardSectionProps> = ({
         board={boardState}
         traceMode={mode}
         liveSession={liveSession}
+        touchKey={
+          live && currentPlayerNumber !== undefined ? () => String(currentPlayerNumber) : undefined
+        }
         // Leave the live game's marks off the board during review.
         {...(live && { viewModel: boardViewModel })}
         {...(live && chainCapturePath && { chainCapturePath })}

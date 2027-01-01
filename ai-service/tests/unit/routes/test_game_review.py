@@ -1,6 +1,7 @@
 """Model fixtures exercise review wiring without downloading or claiming trained weights."""
 
 import hashlib
+import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -198,3 +199,16 @@ def test_no_fallback_trace(monkeypatch, score, fallback):
     with pytest.raises(HTTPException) as error:
         game_review.review(request())
     assert error.value.status_code == 503
+
+
+def test_review_logs_warning_on_503(monkeypatch, caplog):
+    monkeypatch.setattr(game_review, "_replay", lambda req: ([decision()], 1))
+
+    def fail_load(board):
+        raise RuntimeError("review weights unreadable")
+
+    monkeypatch.setattr(game_review, "_load", fail_load)
+    with caplog.at_level(logging.WARNING), pytest.raises(HTTPException) as error:
+        game_review.review(request())
+    assert error.value.status_code == 503
+    assert any("review weights unreadable" in rec.message for rec in caplog.records)

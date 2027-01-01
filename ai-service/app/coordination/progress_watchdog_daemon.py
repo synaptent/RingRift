@@ -18,6 +18,7 @@ March 2026: Extended escalation tiers to 14+ days for extended autonomous operat
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import logging
 import os
 import sqlite3
@@ -28,6 +29,7 @@ from typing import Any
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
 from app.coordination.contracts import CoordinatorStatus
 from app.coordination.event_emission_helpers import safe_emit_event
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -328,8 +330,9 @@ class ProgressWatchdogDaemon(HandlerBase):
 
             def _fetch_ratings() -> list[tuple[float, str]]:
                 """Sync helper to fetch ratings from database."""
-                conn = sqlite3.connect(str(db_path))
-                try:
+                with closing(
+                    open_readonly_sqlite(db_path, recover_hot_journal=True)
+                ) as conn:
                     cursor = conn.cursor()
                     cursor.execute(
                         """
@@ -342,8 +345,6 @@ class ProgressWatchdogDaemon(HandlerBase):
                         (config_key,),
                     )
                     return cursor.fetchall()
-                finally:
-                    conn.close()
 
             rows = await asyncio.to_thread(_fetch_ratings)
 
@@ -383,8 +384,9 @@ class ProgressWatchdogDaemon(HandlerBase):
 
             def _fetch_elo() -> float | None:
                 """Sync helper to fetch Elo from database."""
-                conn = sqlite3.connect(str(db_path))
-                try:
+                with closing(
+                    open_readonly_sqlite(db_path, recover_hot_journal=True)
+                ) as conn:
                     cursor = conn.cursor()
                     cursor.execute(
                         "SELECT rating FROM ratings WHERE config_key = ?",
@@ -392,8 +394,6 @@ class ProgressWatchdogDaemon(HandlerBase):
                     )
                     row = cursor.fetchone()
                     return row[0] if row else None
-                finally:
-                    conn.close()
 
             return await asyncio.to_thread(_fetch_elo)
         except (sqlite3.Error, OSError):

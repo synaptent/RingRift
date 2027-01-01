@@ -383,10 +383,93 @@ describe('useBoardPlayback', () => {
     expect(other.result.current.playing).toBe(true);
   });
 
+  it.each(['touchstart', 'contextmenu', 'dblclick'] as const)(
+    'keeps a skipping press from placing rings via %s until a new press',
+    (gesture) => {
+      const space = document.createElement('button');
+      board.replaceChildren(space);
+      const place = jest.fn();
+      space.addEventListener(gesture, place);
+      const { result, rerender } = play({ game: start });
+      rerender({ game: slid });
+      expect(result.current.playing).toBe(true);
+      fireEvent.pointerDown(space);
+      expect(result.current.playing).toBe(false);
+      // The stack and its legal placement target arrive after the press began.
+      space.className = 'valid-move-cell';
+      const finish = () => {
+        if (gesture === 'touchstart') fireEvent.touchStart(space);
+        if (gesture === 'contextmenu') fireEvent.contextMenu(space);
+        if (gesture === 'dblclick') {
+          fireEvent.click(space, { detail: 2 });
+          fireEvent.doubleClick(space, { detail: 2 });
+        }
+      };
+      finish();
+      expect(place).not.toHaveBeenCalled();
+      fireEvent.pointerDown(space);
+      finish();
+      expect(place).toHaveBeenCalledTimes(1);
+      board.replaceChildren();
+    }
+  );
+
+  it('allows a fresh keyboard press after skipping with a context menu', () => {
+    const space = document.createElement('button');
+    space.className = 'valid-move-cell';
+    board.replaceChildren(space);
+    const place = jest.fn();
+    space.addEventListener('click', place);
+    const { rerender } = play({ game: start });
+    rerender({ game: slid });
+    fireEvent.pointerDown(space, { button: 2 });
+    fireEvent.contextMenu(space);
+    fireEvent.keyDown(space, { key: 'Enter' });
+    fireEvent.click(space);
+    expect(place).toHaveBeenCalledTimes(1);
+    board.replaceChildren();
+  });
+
+  it('keeps a skip from placing a ring when the player hides move marks', () => {
+    const space = document.createElement('button');
+    space.className = 'board-space';
+    const art = document.createElement('span');
+    space.append(art);
+    board.replaceChildren(space);
+    const place = jest.fn();
+    space.addEventListener('click', place);
+    const { result, rerender } = play({ game: start });
+    rerender({ game: slid });
+    fireEvent.pointerDown(art);
+    fireEvent.click(art);
+    expect(result.current.playing).toBe(false);
+    expect(place).not.toHaveBeenCalled();
+    fireEvent.pointerDown(art);
+    fireEvent.click(art);
+    expect(place).toHaveBeenCalledTimes(1);
+    board.replaceChildren();
+  });
+
+  it('requires a fresh press to pick up a stack for dragging after a skip', () => {
+    const space = document.createElement('button');
+    board.replaceChildren(space);
+    const drag = jest.fn();
+    space.addEventListener('pointerdown', drag);
+    const { result, rerender } = play({ game: start });
+    rerender({ game: slid });
+    fireEvent.pointerDown(space);
+    expect(result.current.playing).toBe(false);
+    expect(drag).not.toHaveBeenCalled();
+    fireEvent.pointerDown(space);
+    expect(drag).toHaveBeenCalledTimes(1);
+    board.replaceChildren();
+  });
+
   it('never plays a move with the press that skipped', () => {
     const target = document.createElement('button');
     target.className = 'valid-move-cell';
     const plain = document.createElement('button');
+    plain.dataset.stackPickup = 'true';
     board.append(target, plain);
     const pressed = jest.fn();
     for (const space of [target, plain]) space.addEventListener('click', () => pressed(space));

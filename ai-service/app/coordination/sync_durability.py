@@ -46,7 +46,7 @@ import logging
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -347,7 +347,7 @@ class SyncWAL:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Dec 2025: Use context manager to prevent connection leaks
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.executescript("""
                 CREATE TABLE IF NOT EXISTS sync_wal (
@@ -738,7 +738,7 @@ class DeadLetterQueue:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Dec 2025: Use context manager to prevent connection leaks
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
             cursor = conn.cursor()
             cursor.executescript("""
                 CREATE TABLE IF NOT EXISTS dead_letter_queue (

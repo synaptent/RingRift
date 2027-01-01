@@ -10,8 +10,9 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
+import { storedKey } from '../../../shared/engine/positionKeys';
 import { isDeparture } from '../../../shared/engine/departures';
-import { formatPosition } from '../../../shared/engine/notation';
+import { formatPosition, formatWay } from '../../../shared/engine/notation';
 import { claimCostsLastStack } from '../../utils/lastStack';
 import type { RingToLeave } from '../../hooks/useRingToLeave';
 import type { TeachingTopic } from '../TeachingOverlay';
@@ -54,20 +55,14 @@ export interface TurnGuideInput {
   };
   /** The decision the person at this screen has to make, if any. */
   choice?: PlayerChoice | null | undefined;
+  /** Ordinary move marks can be hidden independently of payment and area highlights. */
+  showValidTargets?: boolean;
   /** At least one legal placement exists. */
   canPlace: boolean;
   /** The player may move without placing first. */
   canMoveNow: boolean;
   /** The stack that is picked, with what it can do from here. */
-  picked?:
-    | {
-        height: number;
-        canLand: boolean;
-        canJump: boolean;
-        canLandOnMarker: boolean;
-      }
-    | null
-    | undefined;
+  picked?: ({ height: number } & LandingOptions) | null | undefined;
   /** Pressing the picked stack again puts another ring on it. */
   canAddRing?: boolean | undefined;
   /** What the stack will leave behind, from `describeLeaving`. */
@@ -76,6 +71,8 @@ export interface TurnGuideInput {
   isSending?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
+  /** One of the offered jump landings would cost the top ring. */
+  jumpOnMarker?: boolean;
   /** The stack in the middle of a chain of jumps, and what it can jump next. */
   chain?: { from: string; over: string[] } | null | undefined;
   /** What the player has to give up rings for, while the choice itself has yet to arrive. */
@@ -95,6 +92,8 @@ export interface TurnGuide {
   topic: TeachingTopic | null;
 }
 
+const MARKER_COST = 'Landing on a marker costs your top ring.';
+
 const sentences = (...parts: Array<string | false | null | undefined>) =>
   parts.filter(Boolean).join(' ');
 
@@ -103,20 +102,48 @@ const listed = (names: string[]) =>
     ? names.join('')
     : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
 
+function boardLabel(board: Pick<BoardState, 'type'>, position: Position): string {
+  return formatPosition(position, {
+    boardType: board.type,
+    squareRankFromBottom: isSquareBoard(board.type),
+  });
+}
+
 /** Which stack has to go on jumping, and over what. The board shows both, but not which is which. */
 export function describeChain(moves: readonly Move[], board: BoardState): TurnGuideInput['chain'] {
   const jumps = moves.filter((move) => move.type === 'continue_capture_segment');
   const from = jumps[0]?.from;
   if (!from) return null;
-  const name = (p: Position) =>
-    formatPosition(p, {
-      boardType: board.type,
-      squareRankFromBottom: isSquareBoard(board.type),
-    });
+  const name = (p: Position) => boardLabel(board, p);
   const over = new Set(
     jumps.flatMap((move) => (move.captureTarget ? [name(move.captureTarget)] : []))
   );
   return over.size > 0 ? { from: name(from), over: [...over] } : null;
+}
+
+function hasMarker(board: Pick<BoardState, 'type' | 'markers'>, to: Position) {
+  return board.markers.has(storedKey(board.markers, to, board.type));
+}
+
+/** A jump can be offered before the player selects anything. Use the actual landing choices. */
+export function describeJumps(
+  { board, currentPlayer, currentPhase }: GameState,
+  moves: readonly Move[],
+  choice?: PlayerChoice | null
+): Pick<TurnGuideInput, 'chain' | 'jumpOnMarker'> {
+  if (choice?.type === 'capture_direction') {
+    return {
+      jumpOnMarker: choice.options.some(({ landingPosition }) => hasMarker(board, landingPosition)),
+    };
+  }
+  if (currentPhase !== 'capture' && currentPhase !== 'chain_capture') return {};
+  const chain = currentPhase === 'chain_capture';
+  const type = chain ? 'continue_capture_segment' : 'overtaking_capture';
+  const jumps = moves.filter((move) => move.player === currentPlayer && move.type === type);
+  return {
+    chain: chain ? describeChain(jumps, board) : null,
+    jumpOnMarker: jumps.some((move) => hasMarker(board, move.to)),
+  };
 }
 
 /** What stays on the space of the chosen stack, and how to change that. */
@@ -146,12 +173,14 @@ export function describePicked(
   {
     selected,
     validTargets,
+    validMoves,
     placementTargets,
     placement,
     ringToLeave,
   }: {
     selected: Position | undefined;
     validTargets: readonly Position[];
+    validMoves?: readonly Move[];
     placementTargets: readonly Position[];
     /** The rings put down in this turn, while their number can still change. */
     placement: { current: number; counts: readonly number[] } | null;
@@ -167,19 +196,22 @@ export function describePicked(
   return {
     picked: {
       height: stack?.stackHeight ?? 0,
-      ...describeLandings(board, selected, validTargets),
+      ...describeLandings(board, selected, validTargets, validMoves),
     },
     canAddRing: !!stack && !placement && canPlaceHere,
     leaving: ringToLeave && describeLeaving(ringToLeave, currentPlayer, nameOf, pressAddsRing),
   };
 }
 
-/** Start-of-turn titles say whose turn it is. Later steps in the same turn do not. */
+/** Name the person taking a turn on this screen. */
 function opening(actor: TurnGuideInput['actor'], action: string): string {
   return `${actor.kind === 'you' ? 'Your turn' : actor.name}: ${action}`;
 }
 
-function forPayment(reason: RingEliminationChoice['eliminationContext'], single = false): TurnGuide {
+function forPayment(
+  reason: RingEliminationChoice['eliminationContext'],
+  single = false
+): TurnGuide {
   const target = single ? 'Only the marked stack can pay.' : 'Press a marked stack.';
   switch (reason) {
     case 'territory':
@@ -212,7 +244,14 @@ function forPayment(reason: RingEliminationChoice['eliminationContext'], single 
 function forChoice(
   choice: PlayerChoice,
   optional: boolean,
-  { claimReason, lastStackClaims, claimAfterSlide, linePaymentWaived }: TurnGuideInput
+  {
+    claimReason,
+    jumpOnMarker,
+    lastStackClaims,
+    claimAfterSlide,
+    linePaymentWaived,
+    showValidTargets,
+  }: TurnGuideInput
 ): TurnGuide {
   switch (choice.type) {
     case 'line_order':
@@ -248,7 +287,12 @@ function forChoice(
     case 'capture_direction':
       return {
         title: 'Choose where to land',
-        text: 'Press a marked space. You take the top ring of the stack you jump.',
+        text: sentences(
+          showValidTargets === false || jumpOnMarker
+            ? 'Choose where to land beyond the stack. You take its top ring.'
+            : 'Press a marked space. You take the top ring of the stack you jump.',
+          jumpOnMarker && MARKER_COST
+        ),
         topic: 'capturing',
       };
   }
@@ -277,15 +321,21 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
 
   if (input.isSending) return { title: 'Sending your move', text: '', topic: null };
 
+  const marks = input.showValidTargets !== false;
+  const landing = marks ? 'a marked space' : 'a landing space';
   if (phase === 'chain_capture') {
+    const action = input.chain
+      ? sentences(
+          `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}.`,
+          marks && !input.jumpOnMarker
+            ? 'Press a marked space to land there.'
+            : 'Choose where to land after the jump.',
+          input.leaving
+        )
+      : `Once you start, you jump until there is nothing left to take. Press ${landing}.`;
     return {
       title: 'Keep jumping',
-      text: input.chain
-        ? sentences(
-            `Your stack on ${input.chain.from} has to jump again, over ${listed(input.chain.over)}. Press a marked space to land there.`,
-            input.leaving
-          )
-        : 'Once you start, you jump until there is nothing left to take. Press a marked space.',
+      text: sentences(action, input.jumpOnMarker && MARKER_COST),
       topic: 'chain_capture',
     };
   }
@@ -293,7 +343,10 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return {
       title: optionalStep ? 'You can jump a stack' : 'Jump a stack',
       text: sentences(
-        'Press a marked space to jump over a stack and take its top ring.',
+        input.jumpOnMarker
+          ? 'Press beyond the stack to take its top ring.'
+          : `Press ${landing} to jump over a stack and take its top ring.`,
+        input.jumpOnMarker && MARKER_COST,
         input.leaving
       ),
       topic: 'capturing',
@@ -325,7 +378,9 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return picked
       ? {
           title: 'Slide one space',
-          text: 'Press a marked space next to your marker.',
+          text: marks
+            ? 'Press a marked space next to your marker.'
+            : 'Choose a space next to your marker.',
           topic: 'recovery_action',
         }
       : {
@@ -340,14 +395,16 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
       if (input.canAddRing) {
         return {
           title: 'Press it again to add a ring',
-          text: 'Your ring goes on top, so the stack is yours to move. Or press any other marked space.',
+          text: `Your ring goes on top, so the stack is yours to move. Or ${marks ? 'press any other marked space' : 'place a ring elsewhere'}.`,
           topic: 'ring_placement',
         };
       }
       if (phase === 'ring_placement' && canPlace) {
         return {
           title: 'That stack cannot move',
-          text: 'Press a marked space to place a ring instead.',
+          text: marks
+            ? 'Press a marked space to place a ring instead.'
+            : 'Place a ring elsewhere instead.',
           topic: 'ring_placement',
         };
       }
@@ -357,14 +414,35 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
         topic: 'stack_movement',
       };
     }
+    const details = sentences(
+      picked.canLandOnMarker && MARKER_COST,
+      input.leaving,
+      input.canAddRing && 'To add a ring instead, press the stack again.'
+    );
+    // Undo can hand the board back to someone mid-turn, without a placement prompt.
+    const sharedMove = actor.kind === 'local' && phase === 'movement';
+    const over = picked.jumpOnlyOver;
+    if (over) {
+      const single = over.length === 1;
+      const target = single ? `over ${over[0]}` : 'a stack';
+      const press = marks ? 'Press a marked space' : 'Press a space in a straight line';
+      return {
+        title: sharedMove ? opening(actor, `jump ${target}`) : `Jump ${target}`,
+        text: sentences(
+          `${press} beyond ${single ? 'it' : listed(over)} to take the top ring.`,
+          picked.height > 2 && `Travel at least ${picked.height} spaces from your start.`,
+          details
+        ),
+        topic: 'capturing',
+      };
+    }
+    const move = `move ${picked.height} or more spaces`;
     return {
-      title: `Now move ${picked.height} or more spaces`,
+      title: sharedMove ? opening(actor, move) : `Now ${move}`,
       text: sentences(
-        'Press a marked space.',
+        marks ? 'Press a marked space.' : 'Choose a landing in a straight line from your stack.',
         picked.canJump && 'Jumping over a stack takes its top ring.',
-        picked.canLandOnMarker && 'Landing on a marker costs your top ring.',
-        input.leaving,
-        input.canAddRing && 'To add a ring instead, press the stack again.'
+        details
       ),
       topic: 'stack_movement',
     };
@@ -374,12 +452,17 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     return canMoveNow
       ? {
           title: opening(actor, 'place a ring or move a stack'),
-          text: 'Press a marked space to add rings there. To move instead, press a stack with your ring on top.',
+          text: sentences(
+            marks ? 'Press a marked space to add rings there.' : 'Choose where to add rings.',
+            'To move instead, press a stack with your ring on top.'
+          ),
           topic: 'ring_placement',
         }
       : {
           title: opening(actor, 'place a ring'),
-          text: 'Press any marked space. Then you move that stack.',
+          text: marks
+            ? 'Press any marked space. Then you move that stack.'
+            : 'Choose where to place your ring. Then move that stack.',
           topic: 'ring_placement',
         };
   }
@@ -468,13 +551,56 @@ export function describeClaimCost(
   return costly === areas.length ? 'all' : 'some';
 }
 
+interface LandingOptions {
+  canLand: boolean;
+  canJump: boolean;
+  canLandOnMarker: boolean;
+  /** Stacks to jump over, only when this stack has no ordinary move. */
+  jumpOnlyOver?: string[];
+}
+
 /** What the landings on offer involve, so the guide only names costs that apply. */
 export function describeLandings(
-  board: Pick<BoardState, 'stacks' | 'markers'>,
+  board: Pick<BoardState, 'stacks' | 'markers' | 'type' | 'edges'>,
   from: Position,
-  landings: readonly Position[]
-): { canLand: boolean; canJump: boolean; canLandOnMarker: boolean } {
-  const jumps = (to: Position) => {
+  landings: readonly Position[],
+  moves?: readonly Move[]
+): LandingOptions {
+  const options = {
+    canLand: landings.length > 0,
+    canLandOnMarker: landings.some((to) => hasMarker(board, to)),
+  };
+  // A joined board can offer a move and a jump to the same square. Use the
+  // engine's routes when available, including the direction across the edge.
+  if (board.edges === 'joined' && moves && landings.length) {
+    const destinations = new Set(landings.map(positionToString));
+    const routes = moves.filter(
+      (move) =>
+        (move.type === 'move_stack' || move.type === 'overtaking_capture') &&
+        move.from &&
+        positionsEqual(move.from, from) &&
+        destinations.has(positionToString(move.to))
+    );
+    if (routes.length) {
+      const jumps = routes.filter((move) => move.type === 'overtaking_capture');
+      const labels = jumps.flatMap((move) =>
+        move.captureTarget && move.direction
+          ? [boardLabel(board, move.captureTarget) + formatWay(move)]
+          : []
+      );
+      const covered = new Set(routes.map((move) => positionToString(move.to)));
+      return {
+        ...options,
+        canJump: jumps.length > 0,
+        ...(covered.size === destinations.size &&
+          labels.length === routes.length && {
+            jumpOnlyOver: [...new Set(labels)],
+          }),
+      };
+    }
+  }
+
+  const jumpedStack = (to: Position) => {
     const delta = [to.x - from.x, to.y - from.y, (to.z ?? 0) - (from.z ?? 0)];
     const distance = Math.max(...delta.map(Math.abs));
     for (let step = 1; step < distance; step += 1) {
@@ -483,14 +609,30 @@ export function describeLandings(
         return start + (d / distance) * step;
       });
       const between = from.z === undefined ? { x, y } : { x, y, z };
-      if (board.stacks.has(positionToString(between))) return true;
+      if (board.stacks.has(positionToString(between))) return between;
     }
-    return false;
+    return null;
   };
+  // Occupied cells hide their labels. Point from the picked stack as well.
+  const label = (target: Position) => {
+    const x = target.x - from.x;
+    const y = target.y - from.y;
+    // In the hex layout x is the row and each row shifts right by half a cell.
+    const direction = isSquareBoard(board.type)
+      ? { x: Math.sign(x), y: Math.sign(y) }
+      : { x: Math.sign(y + x / 2), y: Math.sign(x) };
+    return boardLabel(board, target) + formatWay({ direction });
+  };
+  // Without route information, a joined board cannot prove a jump is forced.
+  const targets = landings.map(jumpedStack).filter((target) => target !== null);
+  const onlyJumps =
+    board.edges !== 'joined' && targets.length > 0 && targets.length === landings.length;
   return {
-    canLand: landings.length > 0,
-    canJump: landings.some(jumps),
-    canLandOnMarker: landings.some((to) => board.markers.has(positionToString(to))),
+    ...options,
+    canJump: targets.length > 0,
+    ...(onlyJumps && {
+      jumpOnlyOver: [...new Set(targets.map(label))],
+    }),
   };
 }
 

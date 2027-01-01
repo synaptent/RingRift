@@ -38,7 +38,10 @@ import os
 import sys
 from pathlib import Path
 
-from export_replay_dataset import main as export_main  # type: ignore[import]
+if __package__:
+    from .export_replay_dataset import main as export_main
+else:
+    from export_replay_dataset import main as export_main
 
 from app.training.canonical_sources import validate_canonical_sources
 

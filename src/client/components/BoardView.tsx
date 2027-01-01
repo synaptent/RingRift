@@ -311,7 +311,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     onCellClick,
     onClearSelection,
   });
-  const { boardRef: boardContainerRef, dropped, setDropped } = dragging;
+  const { boardRef: boardContainerRef, dropped, setDropped, cancelPress } = dragging;
   const draggedKey = dragging.dragged ? positionToString(dragging.dragged) : null;
   const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
@@ -367,8 +367,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
       pointerType?: string;
       sourceCapabilities?: { firesTouchEvents?: boolean };
     };
+    // Touchend decides which taps belong together. A browser can still
+    // synthesize a dblclick across Escape or a separate mouse click.
+    const ts = touchStateRef.current;
     return (
-      touchStateRef.current.handledKey === key &&
+      (ts.handledKey === key || (e.type === 'dblclick' && ts.lastTapKey === key)) &&
       (event.pointerType === 'touch' || event.sourceCapabilities?.firesTouchEvents === true)
     );
   };
@@ -379,26 +382,19 @@ export const BoardView: React.FC<BoardViewProps> = ({
     const ts = touchStateRef.current;
     if (ts.longPressTimer) clearTimeout(ts.longPressTimer);
     ts.longPressTimer = null;
-    if (ts.activeKey !== null) ts.handledKey = ts.activeKey;
+    // A browser can send the click after touchend has cleared activeKey.
+    if (ts.origin) ts.handledKey = positionToString(ts.origin.pos);
     ts.activeKey = null;
     ts.origin = null;
     ts.lastTapKey = null;
     ts.clickAfterTap = false;
   }, []);
 
-  // A live update may change the action under a finger without replacing
-  // the button. Cancel that touch and its native follow-up before paint.
+  // The double-tap interval only groups taps. A delayed native action still
+  // belongs to the original offer until a fresh touch replaces it.
   React.useLayoutEffect(() => {
-    const ts = touchStateRef.current;
-    const origin = ts.origin;
-    if (!origin) return;
-    if (!ts.activeKey && (!ts.lastTapKey || Date.now() - ts.lastTapTime >= DOUBLE_TAP_DELAY_MS)) {
-      ts.origin = null;
-      return;
-    }
-    if (origin.offer === touchKey?.(origin.pos)) return;
-    ts.handledKey = ts.activeKey ?? ts.lastTapKey ?? ts.handledKey;
-    cancelTouchGesture();
+    const origin = touchStateRef.current.origin;
+    if (origin && origin.offer !== touchKey?.(origin.pos)) cancelTouchGesture();
   }, [touchKey, cancelTouchGesture]);
 
   const handleTouchMove = (e: React.TouchEvent) => {
@@ -414,23 +410,86 @@ export const BoardView: React.FC<BoardViewProps> = ({
     cancelTouchGesture();
   };
 
+  // Escape or a mouse click can also withdraw a placement between taps.
+  // Starting or redrawing the preview must still allow a real double tap.
+  const previewKey = pendingRingPlacement?.positionKey;
+  React.useLayoutEffect(() => {
+    return previewKey ? cancelTouchGesture : undefined;
+  }, [previewKey, cancelTouchGesture]);
+
+  // A pinch can start on a space and add a finger in the margin. The cell
+  // won't see that second touch until release, after a hold can already fire.
+  useEffect(() => {
+    if (isSpectator) return;
+    const onInteraction = (event: TouchEvent | MouseEvent) => {
+      // The count or Take it back can be activated by touch, mouse or keyboard.
+      const onBoard =
+        event.target instanceof Node && boardContainerRef.current?.contains(event.target);
+      if (!onBoard || ('touches' in event && event.touches.length > 1)) cancelTouchGesture();
+    };
+    window.addEventListener('touchstart', onInteraction, { capture: true, passive: true });
+    window.addEventListener('click', onInteraction, true);
+    return () => {
+      window.removeEventListener('touchstart', onInteraction, true);
+      window.removeEventListener('click', onInteraction, true);
+    };
+  }, [isSpectator, cancelTouchGesture, boardContainerRef]);
+
   // Replay removes the live handlers without unmounting the board. Retire both
   // halves of a gesture on that boundary, but not on ordinary handler re-renders.
   const canTap = !!onCellClick;
   const canLongPress = !!longPressAction;
   const canDoubleTap = !!onCellDoubleClick;
+  const listenForInterruptions = !isSpectator && (canTap || canLongPress || canDoubleTap);
   React.useLayoutEffect(() => {
-    if (!isSpectator && (canTap || canLongPress || canDoubleTap)) {
-      window.addEventListener('blur', cancelTouchGesture);
+    const interrupt = () => {
+      cancelTouchGesture();
+      cancelPress();
+    };
+    // A phone can hide the page without sending blur or touchcancel.
+    const onVisibilityChange = () => {
+      if (document.hidden) interrupt();
+    };
+    if (listenForInterruptions) {
+      window.addEventListener('blur', interrupt);
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
     return () => {
-      window.removeEventListener('blur', cancelTouchGesture);
+      window.removeEventListener('blur', interrupt);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       cancelTouchGesture();
     };
-  }, [liveSession, isSpectator, canTap, canLongPress, canDoubleTap, cancelTouchGesture]);
+  }, [
+    liveSession,
+    isSpectator,
+    canTap,
+    canLongPress,
+    listenForInterruptions,
+    cancelTouchGesture,
+    cancelPress,
+  ]);
 
-  // Screen reader announcements
-  const [announcement, setAnnouncement] = useState<string>('');
+  // Placing the first ring turns off the two-ring shortcut. If its click
+  // arrived while the next tap was down on that stack, let the ordinary
+  // click edit the count. Never carry that tap onto a different landing.
+  React.useLayoutEffect(() => {
+    const ts = touchStateRef.current;
+    if (
+      canTap &&
+      !canDoubleTap &&
+      ts.clickAfterTap &&
+      ts.activeKey &&
+      ts.activeKey === ts.lastTapKey
+    ) {
+      ts.lastTapKey = null;
+      ts.clickAfterTap = false;
+      return;
+    }
+    cancelTouchGesture();
+  }, [canTap, canDoubleTap, cancelTouchGesture]);
+
+  // Keyboard feedback can temporarily replace the current selection's move count.
+  const [keyAnnouncement, setKeyAnnouncement] = useState<string | null>(null);
 
   // Precompute a lookup map for view-model cells when provided
   const cellByKey = useMemo(() => {
@@ -453,6 +512,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       intensity: 'primary' | 'secondary';
       groupIds?: string[];
       reviewLabel?: string | undefined;
+      paymentLabel?: string | undefined;
     };
 
     const map = new Map<string, HighlightMeta>();
@@ -463,6 +523,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           const next: HighlightMeta = {
             intensity: h.intensity,
             reviewLabel: h.reviewLabel,
+            paymentLabel: h.paymentLabel,
           };
           if (h.groupId) {
             next.groupIds = [h.groupId];
@@ -471,6 +532,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           continue;
         }
 
+        // Multiple offers at one position do not imply a unique payment.
         const preferred = existing.intensity === 'primary' ? existing : h;
 
         const nextGroupIds = existing.groupIds ? [...existing.groupIds] : [];
@@ -697,14 +759,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
             const cell = cellRefs.current.get(positionToString(focusedPosition));
             if (cell !== e.currentTarget.ownerDocument.activeElement) return;
             onCellClick(focusedPosition);
-            // Announce selection
             const stack = board.stacks.get(positionToString(focusedPosition));
-            if (stack) {
-              setAnnouncement(
+            if (decisionChoiceKind === 'line_reward') {
+              // The focused menu announces itself. No empty cell was selected.
+              setKeyAnnouncement('');
+            } else if (stack) {
+              setKeyAnnouncement(
                 `Selected stack at position. Height ${stack.stackHeight}, controlled by player ${stack.controllingPlayer}`
               );
             } else {
-              setAnnouncement('Selected empty cell');
+              setKeyAnnouncement('Selected empty cell');
             }
           }
           break;
@@ -714,7 +778,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
           e.preventDefault();
           if (e.repeat) return;
           onClearSelection();
-          setAnnouncement('Selection cleared');
+          setKeyAnnouncement('Selection cleared');
           break;
         case 'Home': {
           e.preventDefault();
@@ -760,6 +824,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
       focusedPosition,
       onCellClick,
       isSpectator,
+      decisionChoiceKind,
       board.stacks,
       moveFocus,
       onClearSelection,
@@ -768,14 +833,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ]
   );
 
-  // Announce valid moves when selection changes
+  // Undo and pointer input can clear a selection without pressing Escape.
+  const selectionAnnouncement =
+    selectedPosition && validTargets.length > 0
+      ? `Piece selected. ${validTargets.length} valid move${validTargets.length === 1 ? '' : 's'} available`
+      : '';
   useEffect(() => {
-    if (selectedPosition && validTargets.length > 0) {
-      setAnnouncement(
-        `Piece selected. ${validTargets.length} valid move${validTargets.length === 1 ? '' : 's'} available`
-      );
-    }
-  }, [selectedPosition, validTargets.length]);
+    if (selectionAnnouncement) setKeyAnnouncement(null);
+  }, [selectedPosition, selectionAnnouncement]);
 
   // Register cell ref for keyboard navigation
   const registerCellRef = useCallback((key: string, ref: HTMLButtonElement | null) => {
@@ -1024,6 +1089,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
       }
       if (!wasActive) return;
       ts.activeKey = null;
+      // The hold may have opened a dialog under the finger. Letting go must not press it.
+      if (ts.handledKey === key) e.preventDefault();
       if (!wasTap || !onCellDoubleClick) return;
       const now = Date.now();
       if (ts.lastTapKey === key && now - ts.lastTapTime < DOUBLE_TAP_DELAY_MS) {
@@ -1116,9 +1183,19 @@ export const BoardView: React.FC<BoardViewProps> = ({
           : 'Empty cell';
     const notes: string[] = [];
     if (highlight?.reviewLabel) notes.push(highlight.reviewLabel);
+    // A shared marker opens the choices. A unique one can submit a move.
+    if (
+      decisionChoiceKind === 'line_reward' &&
+      marker !== undefined &&
+      groupIds.length > 1 &&
+      canTap &&
+      !isSpectator
+    ) {
+      notes.push('Show line choices');
+    }
     if (isCaptureLanding) notes.push('Capture landing, valid move target');
     else if (isCaptureTarget) notes.push('Capture target stack');
-    if (isEliminationTarget) notes.push('Ring elimination candidate');
+    if (isEliminationTarget) notes.push(highlight?.paymentLabel ?? 'Ring elimination candidate');
     if (isTerritoryOption) {
       notes.push(
         groupIds.length > 1
@@ -1180,6 +1257,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
         data-y={pos.y}
         data-z={layout.hex ? pos.z : undefined}
         data-owner={owner}
+        data-stack-pickup={
+          canDrag && !selectedPosition && !isSelected && !intensity && !showTarget
+            ? 'true'
+            : undefined
+        }
         data-decision-highlight={intensity}
         data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
         data-line-overlay-player={lineOverlayPlayer}
@@ -1426,7 +1508,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
         />
       )}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {announcement}
+        {keyAnnouncement ?? selectionAnnouncement}
       </div>
     </div>
   );

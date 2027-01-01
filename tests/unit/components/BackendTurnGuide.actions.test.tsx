@@ -210,3 +210,45 @@ describe('turn guide decisions during a socket update', () => {
     expect(decline).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each([
+  ['reopened at a jump', false, 0, 90, 48],
+  ['already scrolled', false, 5, 90, 5],
+  ['no room above the board', false, 0, 20, 0],
+  ['jump offered during play', true, 0, 90, 0],
+] as const)(
+  'keeps the board in view with the decline button when %s',
+  (_scenario, movingFirst, start, top, expected) => {
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+    const page = document.createElement('div');
+    page.scrollTop = start;
+    Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
+    const bounds = jest
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('role') === 'grid') return { top } as DOMRect;
+        return { bottom: window.innerHeight + 40 } as DOMRect;
+      });
+    const decline = jest.fn();
+    const board = (moving: boolean) => (
+      <main>
+        <div role="grid" />
+        {guide(null, decline, [], moving ? { phase: 'movement', moves: [] } : undefined)}
+      </main>
+    );
+    try {
+      const { rerender } = render(board(movingFirst));
+      rerender(board(false));
+      expect(screen.getByTestId('backend-skip-capture-button')).toBeTruthy();
+      expect(page.scrollTop).toBe(expected);
+      page.scrollTop = 0;
+      rerender(board(false));
+      expect(page.scrollTop).toBe(0);
+      expect(decline).not.toHaveBeenCalled();
+    } finally {
+      bounds.mockRestore();
+      if (descriptor) Object.defineProperty(document, 'scrollingElement', descriptor);
+      else Reflect.deleteProperty(document, 'scrollingElement');
+    }
+  }
+);

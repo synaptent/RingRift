@@ -3,18 +3,15 @@ import type {
   Move,
   Position,
   BoardState,
-  RingStack,
   Territory,
   MovementBoardView,
   PlacementAggregateContext,
 } from '../../shared/engine';
 import { getEffectiveRingsPerPlayer } from '../../shared/engine/rulesConfig';
 import {
-  BOARD_CONFIGS,
+  type BOARD_CONFIGS,
   positionToString,
   calculateCapHeight,
-  calculateDistance,
-  getPathPositions,
   hasAnyLegalMoveOrCaptureFromOnBoard,
   evaluateVictory,
   canProcessTerritoryRegion,
@@ -26,7 +23,6 @@ import {
   isEligibleForRecovery,
   validateRecoverySlide as validateRecoverySlideAggregate,
 } from '../../shared/engine';
-import { getMovementDirectionsForBoardType } from '../../shared/engine/core';
 import { getValidMoves as getOrchestratorMoves } from '../../shared/engine/orchestration/turnOrchestrator';
 import { validateMoveWithFSM } from '../../shared/engine/fsm/FSMAdapter';
 import { BoardManager } from './BoardManager';
@@ -44,19 +40,16 @@ import { storedKey } from '../../shared/engine/positionKeys';
 
 export class RuleEngine {
   private boardManager: BoardManager;
-  private boardConfig: (typeof BOARD_CONFIGS)[keyof typeof BOARD_CONFIGS];
   private boardType: keyof typeof BOARD_CONFIGS;
 
   constructor(boardManager: BoardManager, boardType: keyof typeof BOARD_CONFIGS) {
     this.boardManager = boardManager;
-    this.boardConfig = BOARD_CONFIGS[boardType];
     this.boardType = boardType;
 
-    // Keep selected internal helpers referenced so ts-node/TypeScript with
-    // noUnusedLocals enabled does not treat them as dead code. This has
-    // no runtime effect; it only preserves helpers for diagnostics and
-    // future rule-engine extensions.
-    this._debugUseInternalHelpers();
+    // Preserve the private diagnostics used by the reachability parity test
+    // and documented in RULES_IMPLEMENTATION_MAPPING without running them.
+    void this.hasAnyLegalMoveOrCaptureFrom;
+    void this.canProcessDisconnectedRegionForRules;
   }
 
   /**
@@ -206,35 +199,6 @@ export class RuleEngine {
   }
 
   /**
-   * Checks if the path between two positions is clear
-   * Rule Reference: Section 8.1, Section 8.2
-   */
-  private isPathClear(from: Position, to: Position, board: BoardState): boolean {
-    // Get path positions (excluding start and end)
-    const pathPositions = getPathPositions(from, to).slice(1, -1);
-
-    // Check each position along the path
-    for (const pos of pathPositions) {
-      const posKey = positionToString(pos);
-
-      // Cannot pass through collapsed spaces
-      if (this.boardManager.isCollapsedSpace(pos, board)) {
-        return false;
-      }
-
-      // Cannot pass through other rings/stacks
-      const stack = board.stacks.get(posKey);
-      if (stack && stack.rings.length > 0) {
-        return false;
-      }
-
-      // Markers are OK to pass through - they get flipped/collapsed
-    }
-
-    return true;
-  }
-
-  /**
    * Validates a recovery slide move according to RR-CANON-R110–R115.
    *
    * A recovery slide is legal when:
@@ -332,17 +296,6 @@ export class RuleEngine {
   }
 
   /**
-   * Directions along which captures may occur, based on board type.
-   * For square boards we use the 8 Moore directions; for hex we use
-   * the 6 standard cube-coordinate directions.
-   */
-  private getCaptureDirections(): { x: number; y: number; z?: number }[] {
-    // Capture directions mirror movement directions: 8-direction Moore
-    // adjacency for square boards and the 6 standard cube directions for hex.
-    return getMovementDirectionsForBoardType(this.boardType);
-  }
-
-  /**
    * Helper methods
    */
   private isValidPlayer(player: number, gameState: GameState): boolean {
@@ -351,68 +304,6 @@ export class RuleEngine {
 
   private isPlayerTurn(player: number, gameState: GameState): boolean {
     return gameState.currentPlayer === player;
-  }
-
-  private getPlayerStats(gameState: GameState): {
-    [player: number]: { totalRings: number; controlledPositions: number };
-  } {
-    const stats: { [player: number]: { totalRings: number; controlledPositions: number } } = {};
-
-    // Initialize stats
-    for (const player of gameState.players) {
-      stats[player.playerNumber] = { totalRings: 0, controlledPositions: 0 };
-    }
-
-    // Count rings and controlled positions
-    for (const [, stack] of gameState.board.stacks) {
-      if (stack.rings.length > 0) {
-        const player = stack.controllingPlayer;
-        stats[player].totalRings += stack.rings.length;
-        stats[player].controlledPositions += 1;
-      }
-    }
-
-    return stats;
-  }
-
-  private calculateDistance(from: Position, to: Position): number {
-    // Delegate to the shared core helper so distance semantics match
-    // ClientSandboxEngine and capture validation (Chebyshev for
-    // square boards, cube distance for hex).
-    return calculateDistance(this.boardType, from, to);
-  }
-
-  private areAdjacent(pos1: Position, pos2: Position): boolean {
-    const distance = this.calculateDistance(pos1, pos2);
-    return distance === 1;
-  }
-
-  /**
-   * True if the move from `from` to `to` is along a straight ray consistent
-   * with the board's movement directions (8-direction Moore for square,
-   * 6 cube-coordinate axes for hex). This mirrors the directional checks
-   * used by the shared capture validator and sandbox movement.
-   */
-  private isStraightLineMovement(from: Position, to: Position): boolean {
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const dz = (to.z || 0) - (from.z || 0);
-
-    if (this.boardConfig.type === 'hexagonal') {
-      // In cube coordinates, an axis-aligned ray changes exactly two
-      // coordinates (the third is implied by x + y + z = 0).
-      const coordChanges = [dx !== 0, dy !== 0, dz !== 0].filter(Boolean).length;
-      return coordChanges === 2;
-    }
-
-    // Square boards: orthogonal or diagonal only.
-    if (dx === 0 && dy === 0) {
-      return false;
-    }
-    if (dx !== 0 && dy !== 0 && Math.abs(dx) !== Math.abs(dy)) {
-      return false;
-    }
-    return true;
   }
 
   /**
@@ -440,28 +331,6 @@ export class RuleEngine {
     };
 
     return hasAnyLegalMoveOrCaptureFromOnBoard(this.boardType, from, player, view);
-  }
-
-  /**
-   * Helper for hypothetical move checking - simpler path validation
-   * that works with a board state rather than game state.
-   */
-  private isPathClearForHypothetical(from: Position, to: Position, board: BoardState): boolean {
-    const pathPositions = getPathPositions(from, to).slice(1, -1);
-
-    for (const pos of pathPositions) {
-      if (this.boardManager.isCollapsedSpace(pos, board)) {
-        return false;
-      }
-
-      const posKey = positionToString(pos);
-      const stack = board.stacks.get(posKey);
-      if (stack && stack.rings.length > 0) {
-        return false;
-      }
-    }
-
-    return true;
   }
 
   /**
@@ -543,33 +412,5 @@ export class RuleEngine {
       capHeight > 0 &&
       (move.eliminatedRings == null || move.eliminatedRings[0]?.count === capHeight)
     );
-  }
-
-  /**
-   * Internal no-op hook to keep selected helper methods referenced so that
-   * ts-node/TypeScript with noUnusedLocals can compile the server in dev
-   * without treating them as dead code. This has no runtime impact; it
-   * simply preserves helpers for parity/debug tooling and future rules
-   * extensions.
-   */
-  private _debugUseInternalHelpers(): void {
-    void this.getPlayerStats;
-    void this.areAdjacent;
-    void this.isPathClearForHypothetical;
-    void this.getCaptureDirections;
-    // Also keep legacy path/geometry helpers referenced so TypeScript
-    // does not flag them as unused while they remain valuable for
-    // diagnostics and future rule-engine extensions.
-    void this.isPathClear;
-    void this.isStraightLineMovement;
-
-    // Keep diagnostics-only helpers and type adapters referenced so that
-    // ts-node/TypeScript with noUnusedLocals can compile backend entrypoints
-    // (including orchestrator soak harnesses) without treating them as dead code.
-    void this.canProcessDisconnectedRegionForRules;
-    void this.hasAnyLegalMoveOrCaptureFrom;
-
-    const _debugRingStack: RingStack | null = null;
-    void _debugRingStack;
   }
 }

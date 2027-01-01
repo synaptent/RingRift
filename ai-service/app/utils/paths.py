@@ -68,6 +68,7 @@ __all__ = [
     "get_project_root",
     "get_selfplay_db_path",
     "get_training_npz_path",
+    "get_user_coordination_dir",
 ]
 
 # =============================================================================
@@ -290,6 +291,30 @@ def ensure_parent_dir(path: Path) -> Path:
 # =============================================================================
 # Environment-Based Overrides
 # =============================================================================
+
+def get_user_coordination_dir() -> Path:
+    """Get a user-specific coordination directory to avoid permission conflicts.
+
+    Prevents conflicts when processes running under different user IDs access
+    local coordination state databases.
+    """
+    custom_dir = os.environ.get("RINGRIFT_COORDINATION_DIR")
+    if custom_dir:
+        return Path(custom_dir)
+
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_runtime:
+        return Path(xdg_runtime) / "ringrift_coordination"
+
+    try:
+        uid = os.getuid()
+    except AttributeError:
+        uid = 0  # Windows
+
+    if uid == 0:
+        return Path("/tmp/ringrift_coordination")
+    return Path(f"/tmp/ringrift_coordination_{uid}")
+
 
 def get_env_path(env_var: str, default: Path) -> Path:
     """Get a path from environment variable or use default.

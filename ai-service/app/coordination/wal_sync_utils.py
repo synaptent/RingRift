@@ -36,10 +36,13 @@ December 2025: Created to address WAL files not being synced with SQLite databas
 
 from __future__ import annotations
 
+from contextlib import closing
 import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+from app.utils.sqlite_utils import has_sqlite_sidecar, open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -148,8 +151,14 @@ def checkpoint_database(db_path: str | Path, truncate: bool = True) -> bool:
         return False
 
     try:
+        if db_path.stat().st_size == 0 and has_sqlite_sidecar(db_path):
+            logger.warning(
+                f"[WALSync] Refusing to checkpoint 0-byte database with SQLite sidecar: {db_path}"
+            )
+            return False
+
         # Open with timeout to avoid blocking on locked database
-        with sqlite3.connect(str(db_path), timeout=30.0) as conn:
+        with closing(sqlite3.connect(str(db_path), timeout=30.0)) as conn:
             # Check if WAL mode is enabled
             mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
 
@@ -227,7 +236,9 @@ def prepare_db_for_sync(db_path: str | Path) -> tuple[bool, str]:
 
     # Verify database can be opened
     try:
-        with sqlite3.connect(str(db_path), timeout=10.0) as conn:
+        with closing(
+            open_readonly_sqlite(db_path, timeout=10.0, recover_hot_journal=True)
+        ) as conn:
             # Touch the database file and run a lightweight integrity probe.
             # A bare "SELECT 1" can succeed even for corrupt files because it
             # does not require SQLite to read schema/pages from disk.
@@ -286,7 +297,9 @@ def validate_synced_database(
         return False, ["Database file not found"]
 
     try:
-        with sqlite3.connect(str(db_path), timeout=30.0) as conn:
+        with closing(
+            open_readonly_sqlite(db_path, timeout=30.0, recover_hot_journal=True)
+        ) as conn:
             # Basic connectivity test
             conn.execute("SELECT 1").fetchone()
 

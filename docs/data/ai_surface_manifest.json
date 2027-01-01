@@ -94,10 +94,6 @@
     {
       "path": "ai-service/archive",
       "role": "Deprecated AI implementations and compatibility references."
-    },
-    {
-      "path": "ai-service/scripts/archive",
-      "role": "Archived scripts retained for incident history or reference."
     }
   ],
   "promotion_rule": "A script or AI module becomes supported only after it is listed here, linked from a current runbook or reviewer doc, covered by a focused test or gate, and clear about canonical-vs-legacy data assumptions.",

@@ -6,6 +6,7 @@ endpoints cannot create, copy or change any weights, or play games.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -23,18 +24,11 @@ async def learn_from_game() -> None:
     )
 
 
-@router.get("/shadow_models")
-async def list_shadow_models() -> dict[str, Any]:
-    """List all shadow models and their status.
-
-    Returns information about shadow models that once received
-    online updates. Fails when the folder or a file cannot be read.
-    """
+def _scan_shadow_models(shadow_dir: Path) -> list[dict[str, Any]]:
     models: list[dict[str, Any]] = []
-
-    if SHADOW_MODEL_DIR.exists():
+    if shadow_dir.exists():
         # Unlike glob, iterdir fails when the folder cannot be read
-        for model_file in (path for path in SHADOW_MODEL_DIR.iterdir() if path.match("*_online.pth")):
+        for model_file in (path for path in shadow_dir.iterdir() if path.match("*_online.pth")):
             try:
                 stat = model_file.stat()
             except FileNotFoundError:
@@ -47,6 +41,17 @@ async def list_shadow_models() -> dict[str, Any]:
                     "modified": stat.st_mtime,
                 }
             )
+    return models
+
+
+@router.get("/shadow_models")
+async def list_shadow_models() -> dict[str, Any]:
+    """List all shadow models and their status.
+
+    Returns information about shadow models that once received
+    online updates. Fails when the folder or a file cannot be read.
+    """
+    models = await asyncio.to_thread(_scan_shadow_models, SHADOW_MODEL_DIR)
 
     return {
         "shadow_model_dir": str(SHADOW_MODEL_DIR),

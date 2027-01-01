@@ -105,6 +105,14 @@ For Python training/runtime operations inside `ai-service`, also read [ai-servic
 - [`replay-db-healthcheck.ts`](/scripts/replay-db-healthcheck.ts)
   Replay database health probe.
 
+- [Empty database cleanup](/scripts/cleanup-empty-selfplay-dbs.ts) and
+  [mid-game opening cleanup](/scripts/cleanup-bad-selfplay-dbs.ts)
+  Both commands preview by default, including the empty database command that
+  previously deleted files with no arguments. `--dry-run` also previews.
+  Stop writers, inspect the list and back up the files before using `--delete`
+  alone. One mid-game opening among the 25 most recent games can flag a **whole
+  database**. Neither command removes SQLite sidecars or databases with sidecars.
+
 - [`rules-health-report.sh`](/scripts/rules-health-report.sh)
   Rules/engine health report helper.
 

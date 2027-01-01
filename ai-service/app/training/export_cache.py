@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -36,6 +37,7 @@ from app.utils.checksum_utils import compute_string_checksum
 
 # Cache directory
 from app.utils.paths import DATA_DIR, ensure_dir
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 EXPORT_CACHE_DIR = ensure_dir(DATA_DIR / "export_cache")
 
@@ -109,11 +111,10 @@ def _get_db_stats(db_path: str) -> dict[str, Any]:
 
     # Try to get game count from database
     try:
-        conn = sqlite3.connect(str(path))
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM games")
-        stats["game_count"] = cursor.fetchone()[0]
-        conn.close()
+        with closing(open_readonly_sqlite(path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM games")
+            stats["game_count"] = cursor.fetchone()[0]
     except (sqlite3.Error, OSError, TypeError, IndexError):
         stats["game_count"] = -1
 
@@ -144,38 +145,37 @@ def _get_game_ids_from_db(
         return [], 0
 
     try:
-        conn = sqlite3.connect(str(path))
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        # Build query with filters
-        query = "SELECT game_id FROM games WHERE 1=1"
-        params: list[Any] = []
+            # Build query with filters
+            query = "SELECT game_id FROM games WHERE 1=1"
+            params: list[Any] = []
 
-        if board_type:
-            query += " AND board_type = ?"
-            params.append(board_type)
+            if board_type:
+                query += " AND board_type = ?"
+                params.append(board_type)
 
-        if num_players:
-            query += " AND num_players = ?"
-            params.append(num_players)
+            if num_players:
+                query += " AND num_players = ?"
+                params.append(num_players)
 
-        if require_completed:
-            query += " AND completed = 1"
+            if require_completed:
+                query += " AND completed = 1"
 
-        cursor.execute(query, params)
-        game_ids = [str(row[0]) for row in cursor.fetchall()]
+            cursor.execute(query, params)
+            game_ids = [str(row[0]) for row in cursor.fetchall()]
 
-        # Get max numeric ID for faster delta queries
-        max_id = 0
-        for gid in game_ids:
-            try:
-                # Extract numeric part from game_id (handles prefixed IDs)
-                numeric_part = int("".join(c for c in gid if c.isdigit()) or "0")
-                max_id = max(max_id, numeric_part)
-            except (ValueError, TypeError):
-                pass
+            # Get max numeric ID for faster delta queries
+            max_id = 0
+            for gid in game_ids:
+                try:
+                    # Extract numeric part from game_id (handles prefixed IDs)
+                    numeric_part = int("".join(c for c in gid if c.isdigit()) or "0")
+                    max_id = max(max_id, numeric_part)
+                except (ValueError, TypeError):
+                    pass
 
-        conn.close()
         return game_ids, max_id
 
     except (sqlite3.Error, OSError, TypeError) as e:

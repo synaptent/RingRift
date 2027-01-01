@@ -1202,12 +1202,11 @@ async def execute_training_work(
                 _timeout_loss = 0.0
                 try:
                     import numpy as _np
-                    _npz_data = _np.load(str(_actual_data_path), mmap_mode='r')
-                    for _key in ('features', 'boards', 'states'):
-                        if _key in _npz_data:
-                            _timeout_samples = len(_npz_data[_key])
-                            break
-                    _npz_data.close()
+                    with _np.load(str(_actual_data_path), mmap_mode='r') as _npz_data:
+                        for _key in ('features', 'boards', 'states'):
+                            if _key in _npz_data:
+                                _timeout_samples = len(_npz_data[_key])
+                                break
                 except Exception as _e:  # Also BadZipFile: the model is there and must not be lost
                     logger.debug(f"Could not read NPZ for sample count: {_e}")
                 _timeout_games = await _count_games(_actual_data_path, _data_at_start)

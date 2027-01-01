@@ -293,7 +293,7 @@ class ABTestHandlersMixin(BaseP2PHandler):
 
             def _get_test_data(db_path: str, tid: str) -> tuple[Any, ...] | None:
                 """Fetch test data - runs in thread pool."""
-                with p2p_db_connection(db_path) as conn:
+                with p2p_db_connection(db_path, read_only=True) as conn:
                     cursor = conn.cursor()
                     cursor.execute("SELECT * FROM ab_tests WHERE test_id = ?", (tid,))
                     return cursor.fetchone()
@@ -343,7 +343,7 @@ class ABTestHandlersMixin(BaseP2PHandler):
                 db_path: str, status: str | None, lim: int
             ) -> list[tuple[Any, ...]]:
                 """Fetch test list - runs in thread pool."""
-                with p2p_db_connection(db_path) as conn:
+                with p2p_db_connection(db_path, read_only=True) as conn:
                     cursor = conn.cursor()
                     if status:
                         cursor.execute(
@@ -456,7 +456,7 @@ class ABTestHandlersMixin(BaseP2PHandler):
                 db_path: str, tid: str
             ) -> tuple[Any, ...] | None:
                 """Fetch test info - runs in thread pool."""
-                with p2p_db_connection(db_path) as conn:
+                with p2p_db_connection(db_path, read_only=True) as conn:
                     cursor = conn.cursor()
                     cursor.execute(
                         "SELECT board_type, num_players, model_a, model_b, target_games, status "

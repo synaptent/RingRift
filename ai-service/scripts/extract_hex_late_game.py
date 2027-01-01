@@ -19,11 +19,18 @@ import json
 import logging
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
+
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -56,117 +63,114 @@ def get_late_game_positions(
 
     positions = []
     try:
-        conn = sqlite3.connect(str(db_path))
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
 
-        # Detect schema by checking column names
-        cursor.execute("PRAGMA table_info(games)")
-        game_cols = {r[1] for r in cursor.fetchall()}
+            # Detect schema by checking column names
+            cursor.execute("PRAGMA table_info(games)")
+            game_cols = {r[1] for r in cursor.fetchall()}
 
-        # Detect move count column
-        if "move_count" in game_cols:
-            move_count_col = "move_count"
-        elif "num_moves" in game_cols:
-            move_count_col = "num_moves"
-        elif "total_moves" in game_cols:
-            move_count_col = "total_moves"
-        else:
-            logger.warning(f"{db_path.name}: No move count column found")
-            conn.close()
-            return []
+            # Detect move count column
+            if "move_count" in game_cols:
+                move_count_col = "move_count"
+            elif "num_moves" in game_cols:
+                move_count_col = "num_moves"
+            elif "total_moves" in game_cols:
+                move_count_col = "total_moves"
+            else:
+                logger.warning(f"{db_path.name}: No move count column found")
+                return []
 
-        # Detect moves table
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        tables = {r[0] for r in cursor.fetchall()}
+            # Detect moves table
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tables = {r[0] for r in cursor.fetchall()}
 
-        if "moves" in tables:
-            moves_table = "moves"
-            move_num_col = "move_number"
-        elif "game_moves" in tables:
-            moves_table = "game_moves"
-            move_num_col = "move_number"  # game_moves uses move_number too
-        else:
-            moves_table = None
-            logger.info(f"{db_path.name}: No moves table, extracting game-level data only")
+            if "moves" in tables:
+                moves_table = "moves"
+                move_num_col = "move_number"
+            elif "game_moves" in tables:
+                moves_table = "game_moves"
+                move_num_col = "move_number"  # game_moves uses move_number too
+            else:
+                moves_table = None
+                logger.info(f"{db_path.name}: No moves table, extracting game-level data only")
 
-        # Find completed games with sufficient moves
-        cursor.execute(f"""
-            SELECT game_id, board_type, num_players, winner, {move_count_col} as move_count
-            FROM games
-            WHERE winner IS NOT NULL AND {move_count_col} >= ?
-        """, (min_move_number,))
+            # Find completed games with sufficient moves
+            cursor.execute(f"""
+                SELECT game_id, board_type, num_players, winner, {move_count_col} as move_count
+                FROM games
+                WHERE winner IS NOT NULL AND {move_count_col} >= ?
+            """, (min_move_number,))
 
-        games = cursor.fetchall()
-        logger.info(f"{db_path.name}: Found {len(games)} games with {min_move_number}+ moves")
+            games = cursor.fetchall()
+            logger.info(f"{db_path.name}: Found {len(games)} games with {min_move_number}+ moves")
 
-        for game in games:
-            game_id = game["game_id"]
+            for game in games:
+                game_id = game["game_id"]
 
-            if moves_table:
-                # Get moves from the late-game portion
-                try:
-                    cursor.execute(f"""
-                        SELECT {move_num_col} as move_number, player, move_type,
-                               COALESCE(from_pos, from_position) as from_pos,
-                               COALESCE(to_pos, to_position) as to_pos,
-                               COALESCE(state_before, '') as state_before
-                        FROM {moves_table}
-                        WHERE game_id = ? AND {move_num_col} >= ?
-                        ORDER BY {move_num_col}
-                    """, (game_id, min_move_number))
-                except sqlite3.OperationalError:
-                    # Try simpler query for different schema
-                    cursor.execute(f"""
-                        SELECT {move_num_col} as move_number,
-                               COALESCE(player, 1) as player,
-                               COALESCE(move_type, 'unknown') as move_type,
-                               '' as from_pos, '' as to_pos, '' as state_before
-                        FROM {moves_table}
-                        WHERE game_id = ? AND {move_num_col} >= ?
-                        ORDER BY {move_num_col}
-                    """, (game_id, min_move_number))
+                if moves_table:
+                    # Get moves from the late-game portion
+                    try:
+                        cursor.execute(f"""
+                            SELECT {move_num_col} as move_number, player, move_type,
+                                   COALESCE(from_pos, from_position) as from_pos,
+                                   COALESCE(to_pos, to_position) as to_pos,
+                                   COALESCE(state_before, '') as state_before
+                            FROM {moves_table}
+                            WHERE game_id = ? AND {move_num_col} >= ?
+                            ORDER BY {move_num_col}
+                        """, (game_id, min_move_number))
+                    except sqlite3.OperationalError:
+                        # Try simpler query for different schema
+                        cursor.execute(f"""
+                            SELECT {move_num_col} as move_number,
+                                   COALESCE(player, 1) as player,
+                                   COALESCE(move_type, 'unknown') as move_type,
+                                   '' as from_pos, '' as to_pos, '' as state_before
+                            FROM {moves_table}
+                            WHERE game_id = ? AND {move_num_col} >= ?
+                            ORDER BY {move_num_col}
+                        """, (game_id, min_move_number))
 
-                moves = cursor.fetchall()
-                for move in moves:
+                    moves = cursor.fetchall()
+                    for move in moves:
+                        position = {
+                            "game_id": game_id,
+                            "board_type": game["board_type"],
+                            "num_players": game["num_players"],
+                            "winner": game["winner"],
+                            "total_moves": game["move_count"],
+                            "move_number": move["move_number"],
+                            "player": move["player"],
+                            "move_type": move["move_type"],
+                            "from_pos": move["from_pos"],
+                            "to_pos": move["to_pos"],
+                            "state_before": move["state_before"],
+                        }
+                        positions.append(position)
+
+                        if max_positions and len(positions) >= max_positions:
+                            break
+                else:
+                    # No moves table - just add game-level entry
                     position = {
                         "game_id": game_id,
                         "board_type": game["board_type"],
                         "num_players": game["num_players"],
                         "winner": game["winner"],
                         "total_moves": game["move_count"],
-                        "move_number": move["move_number"],
-                        "player": move["player"],
-                        "move_type": move["move_type"],
-                        "from_pos": move["from_pos"],
-                        "to_pos": move["to_pos"],
-                        "state_before": move["state_before"],
+                        "move_number": game["move_count"],  # Use total moves as position
+                        "player": game["winner"],
+                        "move_type": "game_end",
+                        "from_pos": "",
+                        "to_pos": "",
+                        "state_before": "",
                     }
                     positions.append(position)
 
-                    if max_positions and len(positions) >= max_positions:
-                        break
-            else:
-                # No moves table - just add game-level entry
-                position = {
-                    "game_id": game_id,
-                    "board_type": game["board_type"],
-                    "num_players": game["num_players"],
-                    "winner": game["winner"],
-                    "total_moves": game["move_count"],
-                    "move_number": game["move_count"],  # Use total moves as position
-                    "player": game["winner"],
-                    "move_type": "game_end",
-                    "from_pos": "",
-                    "to_pos": "",
-                    "state_before": "",
-                }
-                positions.append(position)
-
-            if max_positions and len(positions) >= max_positions:
-                break
-
-        conn.close()
+                if max_positions and len(positions) >= max_positions:
+                    break
 
     except Exception as e:
         logger.error(f"Error reading {db_path}: {e}")

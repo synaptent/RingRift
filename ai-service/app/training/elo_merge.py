@@ -433,7 +433,7 @@ def take_in_database(db_path: Path, received_path: Path) -> dict[str, Any]:
         `dropped`, the ratings that went or have fewer games than before;
         and `mixed`, what MatchRater.find_mixed() returns.
     """
-    with contextlib.closing(sqlite3.connect(f"file:{received_path.absolute()}?mode=rw", uri=True)) as received:
+    with contextlib.closing(sqlite3.connect(f"{received_path.resolve().as_uri()}?mode=rw", uri=True)) as received:
         if received.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise ValueError(f"{received_path} is damaged")
         rejected: list[Any] = []

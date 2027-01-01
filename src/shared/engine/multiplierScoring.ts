@@ -80,7 +80,15 @@ export function withTurnPoints(
 
 /** The player whose points have reached the target. Only the mover can get there. */
 export function pointsWinner(state: GameState): number | undefined {
+  const points = state.turnPoints?.points;
+  if (
+    !usesMultiplierScoring(state) ||
+    !Array.isArray(points) ||
+    points.length !== state.players.length
+  ) {
+    return undefined;
+  }
   const target = pointsTarget(state);
-  const seat = pointsOf(state).findIndex((points) => points >= target);
+  const seat = points.findIndex((total) => total >= target);
   return seat < 0 ? undefined : state.players[seat].playerNumber;
 }

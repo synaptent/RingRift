@@ -1,6 +1,6 @@
 import { serializableWrite } from '../database/serializableWrite';
 import type { GameResult } from '../../shared/types/game';
-import { leaderboardPage, playersAhead, rankedPlayers } from './leaderboardPage';
+import { leaderboardPage, playersAhead, rankedPlayers, winRatePercent } from './leaderboardPage';
 import { readGameSnapshot } from './replayMetadata';
 import { ratedParticipants, ratingSeats, seatPlaces } from './ratingEligibility';
 import { RATING_CONSTANTS } from '../../shared/types/user';
@@ -460,13 +460,7 @@ export class RatingService {
         wins: user.gamesWon,
         losses: Math.max(0, user.gamesPlayed - user.gamesWon),
         gamesPlayed: user.gamesPlayed,
-        winRate:
-          user.gamesPlayed > 0
-            ? Math.min(
-                100,
-                Math.max(0, Math.round((user.gamesWon / user.gamesPlayed) * 10000) / 100)
-              )
-            : 0,
+        winRate: winRatePercent(user),
         rank: offset + index + 1,
       }));
     } catch (error) {

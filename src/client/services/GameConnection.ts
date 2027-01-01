@@ -294,6 +294,12 @@ export class SocketGameConnection implements GameConnection {
     const emitJoinGame = () => {
       joinPending = true;
       const payload: JoinGamePayload = { gameId: targetGameId };
+      // Only a retained result can have missed an answer. A fresh visit
+      // to an old game should stay on its result.
+      if (this.boardRoom?.ended) {
+        const id = this.handlers.getRematchRequestId?.();
+        if (id && id.length <= 128) payload.rematchRequestId = id;
+      }
       socket.emit('join_game', payload);
     };
 

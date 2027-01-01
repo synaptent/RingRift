@@ -31,12 +31,14 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.distributed.unified_manifest import GameQualityMetadata
 from app.utils.file_names import databases_below
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -196,52 +198,48 @@ def extract_batch_quality(
         logger.warning(f"Database not found: {db_path}")
         return []
 
-    conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
 
-        # Build query - try with quality_score for v9+ schemas first
-        base_columns = "game_id, total_moves, winner, termination_reason, source, created_at, metadata_json"
-        has_quality_column = True
+            # Build query - try with quality_score for v9+ schemas first
+            base_columns = "game_id, total_moves, winner, termination_reason, source, created_at, metadata_json"
+            has_quality_column = True
 
-        # Check if quality_score column exists (v9+ schema)
-        try:
-            cursor.execute("SELECT quality_score FROM games LIMIT 1")
-        except sqlite3.OperationalError:
-            has_quality_column = False
+            # Check if quality_score column exists (v9+ schema)
+            try:
+                cursor.execute("SELECT quality_score FROM games LIMIT 1")
+            except sqlite3.OperationalError:
+                has_quality_column = False
 
-        columns = f"{base_columns}, quality_score" if has_quality_column else base_columns
-        query = f"SELECT {columns} FROM games"
-        params: list[Any] = []
+            columns = f"{base_columns}, quality_score" if has_quality_column else base_columns
+            query = f"SELECT {columns} FROM games"
+            params: list[Any] = []
 
-        if game_ids:
-            placeholders = ",".join("?" * len(game_ids))
-            query += f" WHERE game_id IN ({placeholders})"
-            params.extend(game_ids)
+            if game_ids:
+                placeholders = ",".join("?" * len(game_ids))
+                query += f" WHERE game_id IN ({placeholders})"
+                params.extend(game_ids)
 
-        query += " LIMIT ?"
-        params.append(limit)
+            query += " LIMIT ?"
+            params.append(limit)
 
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
 
-        # Extract quality for each game
-        qualities = []
-        for row in rows:
-            game_row = dict(row)
-            quality = extract_game_quality(game_row, elo_lookup, config)
-            qualities.append(quality)
+            # Extract quality for each game
+            qualities = []
+            for row in rows:
+                game_row = dict(row)
+                quality = extract_game_quality(game_row, elo_lookup, config)
+                qualities.append(quality)
 
-        return qualities
+            return qualities
 
     except sqlite3.Error as e:
         logger.error(f"Failed to extract quality from {db_path}: {e}")
         return []
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def extract_quality_from_synced_db(

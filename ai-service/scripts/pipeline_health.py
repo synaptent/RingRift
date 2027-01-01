@@ -16,7 +16,14 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 BOARD_TYPES = ["hex8", "square8", "square19", "hexagonal"]
 PLAYER_COUNTS = [2, 3, 4]
@@ -90,34 +97,32 @@ def query_generation_stats(db_path, config_key):
         return result
 
     try:
-        conn = sqlite3.connect(db_path, timeout=5)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
+        with closing(open_readonly_sqlite(Path(db_path), timeout=5.0, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
 
-        # Total generations
-        cur.execute(
-            "SELECT COUNT(*) FROM model_generations WHERE board_type = ? AND num_players = ?",
-            (board_type, num_players),
-        )
-        result["total_generations"] = cur.fetchone()[0]
+            # Total generations
+            cur.execute(
+                "SELECT COUNT(*) FROM model_generations WHERE board_type = ? AND num_players = ?",
+                (board_type, num_players),
+            )
+            result["total_generations"] = cur.fetchone()[0]
 
-        # Generations with data (training_samples > 0)
-        cur.execute(
-            "SELECT COUNT(*) FROM model_generations WHERE board_type = ? AND num_players = ? AND training_samples > 0",
-            (board_type, num_players),
-        )
-        result["generations_with_data"] = cur.fetchone()[0]
+            # Generations with data (training_samples > 0)
+            cur.execute(
+                "SELECT COUNT(*) FROM model_generations WHERE board_type = ? AND num_players = ? AND training_samples > 0",
+                (board_type, num_players),
+            )
+            result["generations_with_data"] = cur.fetchone()[0]
 
-        # Last generation created_at
-        cur.execute(
-            "SELECT created_at FROM model_generations WHERE board_type = ? AND num_players = ? ORDER BY created_at DESC LIMIT 1",
-            (board_type, num_players),
-        )
-        row = cur.fetchone()
-        if row and row[0]:
-            result["last_generation_age_hours"] = hours_since(row[0])
-
-        conn.close()
+            # Last generation created_at
+            cur.execute(
+                "SELECT created_at FROM model_generations WHERE board_type = ? AND num_players = ? ORDER BY created_at DESC LIMIT 1",
+                (board_type, num_players),
+            )
+            row = cur.fetchone()
+            if row and row[0]:
+                result["last_generation_age_hours"] = hours_since(row[0])
     except sqlite3.Error as e:
         print(f"  WARNING: generation_tracking.db error for {config_key}: {e}", file=sys.stderr)
 
@@ -139,25 +144,23 @@ def query_elo_stats(db_path, config_key):
         return result
 
     try:
-        conn = sqlite3.connect(db_path, timeout=5)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
+        with closing(open_readonly_sqlite(Path(db_path), timeout=5.0, recover_hot_journal=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            cur = conn.cursor()
 
-        cur.execute(
-            "SELECT * FROM elo_progress WHERE config_key = ? ORDER BY timestamp DESC LIMIT 1",
-            (config_key,),
-        )
-        row = cur.fetchone()
-        if row:
-            result["current_elo"] = row["best_elo"]
-            result["games_played"] = row["games_played"]
-            result["vs_random_wr"] = row["vs_random_win_rate"]
-            result["vs_heuristic_wr"] = row["vs_heuristic_win_rate"]
-            result["best_model_id"] = row["best_model_id"]
-            if row["timestamp"]:
-                result["last_elo_age_hours"] = hours_since(row["timestamp"])
-
-        conn.close()
+            cur.execute(
+                "SELECT * FROM elo_progress WHERE config_key = ? ORDER BY timestamp DESC LIMIT 1",
+                (config_key,),
+            )
+            row = cur.fetchone()
+            if row:
+                result["current_elo"] = row["best_elo"]
+                result["games_played"] = row["games_played"]
+                result["vs_random_wr"] = row["vs_random_win_rate"]
+                result["vs_heuristic_wr"] = row["vs_heuristic_win_rate"]
+                result["best_model_id"] = row["best_model_id"]
+                if row["timestamp"]:
+                    result["last_elo_age_hours"] = hours_since(row["timestamp"])
     except sqlite3.Error as e:
         print(f"  WARNING: elo_progress.db error for {config_key}: {e}", file=sys.stderr)
 

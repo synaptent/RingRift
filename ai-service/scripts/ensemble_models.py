@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
@@ -36,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 
 from app.ai.feature_versions import refuse_mixed_weights
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def load_model_weights(model_path: str) -> dict[str, torch.Tensor]:
@@ -128,31 +130,29 @@ def get_top_models_from_db(
 
     Returns list of (model_path, elo) tuples sorted by Elo descending.
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    # Try to find models in training_history or elo tables
-    try:
-        cursor.execute("""
-            SELECT model_path, elo
-            FROM training_history
-            WHERE board_type = ? AND num_players = ? AND model_path IS NOT NULL AND elo IS NOT NULL
-            ORDER BY elo DESC
-            LIMIT ?
-        """, (board_type, num_players, top_n))
-        rows = cursor.fetchall()
-    except sqlite3.OperationalError:
-        # Table doesn't have elo column, try different approach
-        cursor.execute("""
-            SELECT model_path
-            FROM training_history
-            WHERE board_type = ? AND num_players = ? AND model_path IS NOT NULL AND promoted = 1
-            ORDER BY completed_at DESC
-            LIMIT ?
-        """, (board_type, num_players, top_n))
-        rows = [(row[0], 1500.0) for row in cursor.fetchall()]  # Default Elo
-
-    conn.close()
+        # Try to find models in training_history or elo tables
+        try:
+            cursor.execute("""
+                SELECT model_path, elo
+                FROM training_history
+                WHERE board_type = ? AND num_players = ? AND model_path IS NOT NULL AND elo IS NOT NULL
+                ORDER BY elo DESC
+                LIMIT ?
+            """, (board_type, num_players, top_n))
+            rows = cursor.fetchall()
+        except sqlite3.OperationalError:
+            # Table doesn't have elo column, try different approach
+            cursor.execute("""
+                SELECT model_path
+                FROM training_history
+                WHERE board_type = ? AND num_players = ? AND model_path IS NOT NULL AND promoted = 1
+                ORDER BY completed_at DESC
+                LIMIT ?
+            """, (board_type, num_players, top_n))
+            rows = [(row[0], 1500.0) for row in cursor.fetchall()]  # Default Elo
 
     # Filter to models that exist
     valid_models = []

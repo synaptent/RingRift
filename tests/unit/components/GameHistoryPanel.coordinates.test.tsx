@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { GameHistoryPanel } from '../../../src/client/components/GameHistoryPanel';
 import { gameApi } from '../../../src/client/services/api';
 import type { BoardType } from '../../../src/shared/types/game';
@@ -45,8 +45,12 @@ async function openReplay(
     })),
   });
   render(<GameHistoryPanel gameId={game.id} />);
-  fireEvent.click(await screen.findByTestId('open-replay-button'));
-  return screen.findByLabelText('Move scrubber');
+  const open = await screen.findByTestId('open-replay-button');
+  // Flush the resolved details read and first replay render before checking the board.
+  await act(async () => {
+    fireEvent.click(open);
+  });
+  return screen.getByLabelText('Move scrubber');
 }
 
 // The hosted board counts square ranks from the bottom. Hex files follow the r axis.

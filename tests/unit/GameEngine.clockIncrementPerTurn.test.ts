@@ -3,7 +3,9 @@
  * player, not after every step (placement, movement, decisions) of a turn.
  */
 import { GameEngine } from '../../src/server/game/GameEngine';
+import { RulesBackendFacade } from '../../src/server/game/RulesBackendFacade';
 import { ClockManager } from '../../src/server/game/managers/ClockManager';
+import { edgesForRules } from '../../src/shared/engine/joinedEdges';
 import { departureRulesForNewGame } from '../../src/shared/engine/departures';
 import type { Player, TimeControl } from '../../src/shared/types/game';
 
@@ -241,6 +243,106 @@ describe('clock increment once per turn', () => {
       }
     }
   );
+
+  it.each([
+    ['movement', false, false, {}],
+    ['movement by ID', false, true, {}],
+    ['swap', true, false, {}],
+    ['swap by ID', true, true, {}],
+    ['movement on joined edges', false, false, { boardEdges: 'joined' }],
+    ['movement with either ring enabled', false, true, { leaveRing: 'either' }],
+  ] as const)(
+    'keeps a late %s from replacing an expired clock during a lock retry',
+    async (_label, swap, byId, options) => {
+      const expire = jest.fn();
+      const withLock = jest
+        .fn(async (run: () => Promise<void>) => run())
+        .mockRejectedValueOnce(new Error('Game is busy'));
+      const engine = new GameEngine(
+        'retry',
+        'square8',
+        players.map((p) => ({ ...p })),
+        timeControl,
+        false,
+        undefined,
+        undefined,
+        { swapRuleEnabled: true, ...options },
+        false,
+        expire,
+        withLock
+      );
+      // The online creation route excludes practice options. Supply the shared
+      // board geometry for a synthetic wrapped move without enabling it online.
+      if ('boardEdges' in options) {
+        Object.assign(engine['gameState'].board, edgesForRules('square8', options));
+      }
+      // Enable the host's real timeout callback under Jest's virtual clock.
+      Object.assign(engine['clockManager'], { isDisabled: false });
+      const rules = new RulesBackendFacade(engine, { evaluateMove: jest.fn() });
+      try {
+        expect(engine.startGame()).toBe(true);
+        for (const type of swap ? ['place_ring', 'move_stack'] : ['place_ring']) {
+          const opening = engine
+            .getValidMoves(1)
+            .find(
+              (m) =>
+                m.type === type &&
+                (type !== 'place_ring' ||
+                  (m.to.x === 0 &&
+                    m.to.y === 0 &&
+                    (m.placementCount ?? 1) === ('leaveRing' in options ? 2 : 1)))
+            );
+          if (!opening) throw new Error('Missing ' + type);
+          expect((await rules.applyMove(opening)).success).toBe(true);
+        }
+        const seat = swap ? 2 : 1;
+        const move = engine.getValidMoves(seat).find((m) => {
+          if (swap) return m.type === 'swap_sides';
+          if (m.type !== 'move_stack') return false;
+          if ('boardEdges' in options) return m.direction?.x === -1 && m.to.x === 7;
+          if ('leaveRing' in options) return m.leaves === 'top';
+          return true;
+        });
+        if (!move) throw new Error('No legal move');
+        const before = engine.getGameState();
+        await jest.advanceTimersByTimeAsync(600_000);
+        expect(withLock).toHaveBeenCalledTimes(1);
+        expect(engine.runningHumanClock()?.timeRemaining).toBe(0);
+        const result = byId
+          ? await rules.applyMoveById(seat, move.id)
+          : await rules.applyMove(move);
+        expect(result).toMatchObject({ success: false, error: expect.stringMatching(/clock/i) });
+        expect(engine.getGameState()).toEqual(before);
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(withLock).toHaveBeenCalledTimes(2);
+        expect(expire).toHaveBeenCalledTimes(1);
+        expect(expire).toHaveBeenCalledWith(
+          expect.objectContaining({
+            gameResult: expect.objectContaining({ winner: swap ? 1 : 2, reason: 'timeout' }),
+          })
+        );
+        expect(engine.getGameState().players[seat - 1].timeRemaining).toBe(0);
+      } finally {
+        engine.stopClocks();
+      }
+    }
+  );
+
+  it('allows the last millisecond of an active clock and credits one turn increment', async () => {
+    const { engine, balances } = timedGame();
+    const rules = new RulesBackendFacade(engine, { evaluateMove: jest.fn() });
+    try {
+      for (const type of ['place_ring', 'move_stack']) {
+        const move = engine.getValidMoves(1).find((m) => m.type === type);
+        if (!move) throw new Error('Missing ' + type);
+        if (type === 'move_stack') jest.advanceTimersByTime(599_999);
+        expect((await rules.applyMoveById(1, move.id)).success).toBe(true);
+      }
+      expect(balances()).toEqual([10001, 600000]);
+    } finally {
+      engine.stopClocks();
+    }
+  });
 
   it('does not revive a zero balance when settling a completed turn', () => {
     const { engine, balances } = timedGame();

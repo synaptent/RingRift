@@ -1,7 +1,5 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import type { LoadableScenario } from '../../../src/client/sandbox/scenarioTypes';
-import { SelfPlayBrowser } from '../../../src/client/components/SelfPlayBrowser';
+import { openRecording } from './SelfPlayBrowser.testutil';
 
 describe('SelfPlayBrowser – self-play move normalization', () => {
   const originalFetch = global.fetch;
@@ -10,47 +8,11 @@ describe('SelfPlayBrowser – self-play move normalization', () => {
     jest.resetAllMocks();
   });
 
-  afterAll(() => {
+  afterEach(() => {
     global.fetch = originalFetch;
   });
 
   it('preserves a dedicated forced_elimination in selfPlayMeta.moves', async () => {
-    const databasesResponse = {
-      success: true,
-      databases: [
-        {
-          path: '/tmp/selfplay.db',
-          name: 'selfplay.db',
-          gameCount: 1,
-          createdAt: '2025-12-01T10:56:51.370554Z',
-        },
-      ],
-    };
-
-    const gamesResponse = {
-      success: true,
-      games: [
-        {
-          gameId: 'game-1',
-          boardType: 'square8',
-          numPlayers: 2,
-          winner: 1,
-          totalMoves: 2,
-          totalTurns: 2,
-          createdAt: '2025-12-01T10:56:51.370554Z',
-          completedAt: '2025-12-01T10:57:51.370554Z',
-          source: 'selfplay',
-          terminationReason: null,
-          durationMs: 60000,
-        },
-      ],
-      pagination: {
-        limit: 100,
-        offset: 0,
-        returned: 1,
-      },
-    };
-
     const forcedMove = {
       id: 'm2',
       type: 'forced_elimination',
@@ -73,21 +35,9 @@ describe('SelfPlayBrowser – self-play move normalization', () => {
       moveNumber: 1,
     };
 
-    const gameDetailResponse = {
-      success: true,
-      game: {
-        gameId: 'game-1',
-        boardType: 'square8',
-        numPlayers: 2,
-        winner: 1,
-        totalMoves: 2,
-        totalTurns: 2,
-        createdAt: '2025-12-01T10:56:51.370554Z',
-        completedAt: '2025-12-01T10:57:51.370554Z',
-        source: 'selfplay',
-        terminationReason: null,
-        durationMs: 60000,
-        initialState: {},
+    const { load } = await openRecording(
+      { gameId: 'game-1', totalMoves: 2, totalTurns: 2 },
+      {
         moves: [
           {
             moveNumber: 1,
@@ -110,47 +60,16 @@ describe('SelfPlayBrowser – self-play move normalization', () => {
             engineEval: null,
           },
         ],
-        players: [],
-      },
-    };
-
-    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.startsWith('/api/selfplay/databases')) {
-        return { ok: true, status: 200, json: async () => databasesResponse } as any;
       }
-      if (url.startsWith('/api/selfplay/games?')) {
-        return { ok: true, status: 200, json: async () => gamesResponse } as any;
-      }
-      if (url.startsWith('/api/selfplay/games/game-1')) {
-        return { ok: true, status: 200, json: async () => gameDetailResponse } as any;
-      }
-      throw new Error(`Unexpected fetch URL in SelfPlayBrowser test: ${url}`);
-    });
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (global as any).fetch = fetchMock;
-
-    const handleSelectGame = jest.fn<void, [LoadableScenario]>();
-
-    render(
-      <SelfPlayBrowser isOpen={true} onClose={() => undefined} onSelectGame={handleSelectGame} />
     );
 
-    const loadButton = await screen.findByRole('button', { name: 'Load' });
-    fireEvent.click(loadButton);
-
-    await waitFor(() => {
-      expect(handleSelectGame).toHaveBeenCalledTimes(1);
-    });
-
-    const scenario = handleSelectGame.mock.calls[0][0] as LoadableScenario;
+    const scenario = await load();
     expect(scenario.selfPlayMeta).toBeDefined();
     const moves = scenario.selfPlayMeta?.moves;
     expect(moves).toBeDefined();
     expect(moves).toHaveLength(2);
 
-    const [first, second] = moves!;
+    const [first, second] = moves ?? [];
     expect(first.type).toBe('place_ring');
     expect(second.type).toBe('forced_elimination');
     expect(second.to).toEqual(forcedMove.to);

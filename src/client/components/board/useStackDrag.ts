@@ -61,11 +61,12 @@ export function useStackDrag(options: Options) {
     const previous = latest.current;
     const changedBoard =
       options.liveSession !== previous.liveSession || options.reviewing !== previous.reviewing;
-    if (changedBoard) {
+    if (changedBoard) setDropped(null);
+    // Even a press on an empty space can place a ring for the next player.
+    if (changedBoard || options.drag?.player !== previous.drag?.player) {
       if (press.current) press.current.cancelled = true;
-      setDropped(null);
+      gesture.current?.cancel();
     }
-    if (changedBoard || options.drag?.player !== previous.drag?.player) gesture.current?.cancel();
     latest.current = options;
   });
 
@@ -86,6 +87,11 @@ export function useStackDrag(options: Options) {
   }, []);
   useLayoutEffect(follow, [dragged, follow]);
   useEffect(() => () => gesture.current?.stop(), []);
+
+  const cancelPress = useCallback(() => {
+    if (press.current) press.current.cancelled = true;
+    gesture.current?.cancel();
+  }, []);
 
   const start = (e: React.PointerEvent, from: Position) => {
     const { drag, selected } = latest.current;
@@ -109,7 +115,8 @@ export function useStackDrag(options: Options) {
       const picked = latest.current.selected;
       if (picked && positionsEqual(picked, from)) return;
       if (picked && latest.current.onClearSelection) flushSync(latest.current.onClearSelection);
-      if (!cancelled) latest.current.onCellClick?.(from);
+      // A quick release can arrive before React has committed the new targets.
+      if (!cancelled) flushSync(() => latest.current.onCellClick?.(from));
     };
     const onMove = (ev: PointerEvent) => {
       if (cancelled || ev.pointerId !== pointerId) return;
@@ -159,7 +166,6 @@ export function useStackDrag(options: Options) {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey);
-      window.removeEventListener('blur', cancel);
       gesture.current = null;
       setDragged(null);
     };
@@ -168,14 +174,18 @@ export function useStackDrag(options: Options) {
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKey);
-    window.addEventListener('blur', cancel);
     gesture.current = { cancel, stop };
   };
 
   // A release can generate both click and dblclick. Stopping the first event
   // alone would still let the second one confirm a ring placement.
   const swallowRelease = (e: React.MouseEvent) => {
-    if (Date.now() - endedAt.current < CLICK_AFTER_DRAG_MS) e.stopPropagation();
+    if (
+      (press.current?.cancelled && e.detail > 0) ||
+      Date.now() - endedAt.current < CLICK_AFTER_DRAG_MS
+    ) {
+      e.stopPropagation();
+    }
   };
   const gridEvents = {
     // A new press can start immediately, even on an empty landing.
@@ -186,8 +196,9 @@ export function useStackDrag(options: Options) {
     },
     onPointerUpCapture(e: React.PointerEvent) {
       if (!press.current || press.current.id !== e.pointerId) return;
-      if (press.current.cancelled) endedAt.current = Date.now();
-      press.current = null;
+      // The browser can deliver click and dblclick well after release. A new
+      // press replaces this one, while keyboard activation has no click count.
+      if (!press.current.cancelled) press.current = null;
     },
     onPointerCancelCapture(e: React.PointerEvent) {
       if (press.current?.id === e.pointerId) press.current = null;
@@ -196,5 +207,5 @@ export function useStackDrag(options: Options) {
     onDoubleClickCapture: swallowRelease,
   };
 
-  return { dragged, dropped, setDropped, start, gridEvents, boardRef, ghostRef };
+  return { dragged, dropped, setDropped, start, gridEvents, boardRef, ghostRef, cancelPress };
 }

@@ -216,9 +216,8 @@ class TestStatePersistence:
             registry2 = DynamicHostRegistry(config_path=sample_config)
 
             # Dynamic info should be recovered
-            if "test-node-1" in registry2._nodes:
-                # Note: dynamic info may or may not persist depending on implementation
-                pass  # Test structure is correct
+            assert "test-node-1" in registry2._nodes
+            assert registry2._nodes["test-node-1"].dynamic_host == "10.0.0.99"
 
 
 # =============================================================================

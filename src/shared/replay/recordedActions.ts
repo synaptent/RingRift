@@ -3,6 +3,7 @@ import { BOARD_CONFIGS } from '../types/game';
 import { deserializeGameState, type SerializedGameState } from '../engine/contracts/serialization';
 import { processTurn } from '../engine/orchestration/turnOrchestrator';
 import { createLpsTrackingState } from '../engine/lpsTracking';
+import { recordedDeparture } from '../engine/recordedDeparture';
 import { isLastPlayerWithRings } from '../engine/turnStartLps';
 import { checkReplayVictory } from './replayVictory';
 import { readStoredMove } from './storedMove';
@@ -84,7 +85,7 @@ export function replayRecordedActions(
     if (
       state.gameStatus !== 'active' ||
       !action ||
-      action.player !== state.currentPlayer ||
+      (action.player !== state.currentPlayer && !recordedDeparture(state, action.type)) ||
       action.moveNumber !== i + 1 ||
       (rows &&
         (!row ||

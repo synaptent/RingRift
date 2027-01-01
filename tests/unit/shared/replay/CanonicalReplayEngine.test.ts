@@ -1,10 +1,113 @@
+import { runInNewContext } from 'node:vm';
 import { serializeGameState } from '../../../../src/shared/engine/contracts/serialization';
 import { getValidMoves } from '../../../../src/shared/engine/orchestration/turnOrchestrator';
 import { CanonicalReplayEngine } from '../../../../src/shared/replay';
 import { validateMove } from '../../../../src/shared/engine/contracts/validators';
-import type { Move } from '../../../../src/shared/types/game';
+import type { GameState, Move, RulesOptions } from '../../../../src/shared/types/game';
 
 describe('CanonicalReplayEngine', () => {
+  it.each([
+    ['standard', {}, undefined],
+    ['joined', { boardEdges: 'joined' }, undefined],
+    ['leave top', { leaveRing: 'either' }, 'top'],
+    ['leave bottom', { leaveRing: 'either' }, 'bottom'],
+  ] as const)(
+    'keeps the %s starting position when the caller reuses it',
+    async (_, rules, leaves) => {
+      const options = {
+        gameId: 'branches',
+        boardType: 'square8',
+        numPlayers: 2,
+        strictReplay: true,
+      } as const;
+      const rulesOptions: RulesOptions = { ...rules };
+      const seed: GameState = {
+        ...new CanonicalReplayEngine(options).getState(),
+        currentPhase: 'movement',
+        rulesOptions,
+        createdAt: new Date(1234),
+      };
+      seed.players[0].ringsInHand--;
+      seed.players[1].ringsInHand--;
+      if (rulesOptions.boardEdges) seed.board.edges = rulesOptions.boardEdges;
+      const rings = [1, 2];
+      seed.board.stacks.set('0,0', {
+        position: { x: 0, y: 0 },
+        rings,
+        stackHeight: 2,
+        capHeight: 1,
+        controllingPlayer: 1,
+      });
+      const x = rulesOptions.boardEdges ? 6 : 2;
+      const move = getValidMoves(seed).find(
+        (m) =>
+          m.type === 'move_stack' &&
+          m.to.x === x &&
+          m.to.y === 0 &&
+          m.leaves === leaves &&
+          (!rulesOptions.boardEdges || m.direction?.x === -1)
+      );
+      if (!move) throw new Error('Expected the recorded movement');
+      const control = new CanonicalReplayEngine({
+        ...options,
+        initialState: serializeGameState(seed),
+      });
+      const replay = new CanonicalReplayEngine({ ...options, initialState: seed });
+      const expected = await control.applyMove(move);
+      expect(expected.success).toBe(true);
+
+      // Prepare another branch using the same objects.
+      rings[1] = 1;
+      seed.players[1].ringsInHand = 0;
+      seed.createdAt.setTime(4567);
+      seed.board.collapsedSpaces.set(`${x},0`, 2);
+      delete seed.board.edges;
+      delete rulesOptions.leaveRing;
+      delete rulesOptions.boardEdges;
+      const result = await replay.applyMove(move);
+      expect(result.success).toBe(true);
+      expect(result.stateHash).toBe(expected.stateHash);
+      expect(result.state.board.stacks).toEqual(expected.state.board.stacks);
+      expect(result.state.createdAt).toEqual(new Date(1234));
+    }
+  );
+
+  it('retains a Hex8 opening from another realm using local Maps, arrays and Dates', () => {
+    const options = { gameId: 'foreign', boardType: 'hex8', numPlayers: 2 } as const;
+    const seed = new CanonicalReplayEngine(options).getState();
+    const foreign = runInNewContext('({ Map, Date, Array })') as Pick<
+      typeof globalThis,
+      'Map' | 'Date' | 'Array'
+    >;
+    const initialState: GameState = {
+      ...seed,
+      players: foreign.Array.from(seed.players),
+      board: {
+        ...seed.board,
+        stacks: new foreign.Map(),
+        markers: new foreign.Map(),
+        collapsedSpaces: new foreign.Map(),
+        territories: new foreign.Map(),
+      },
+      createdAt: new foreign.Date(1234),
+    };
+    initialState.board.markers.set('0,0,0', {
+      position: { x: 0, y: 0, z: 0 },
+      player: 2,
+      type: 'regular',
+    });
+    initialState.players[0].rating = 1200;
+    const replay = new CanonicalReplayEngine({ ...options, initialState });
+    initialState.board.markers.clear();
+    initialState.players[0].rating = 1300;
+    expect(replay.getState().players[0].rating).toBe(1200);
+    expect(replay.getState().players).toBeInstanceOf(Array);
+    expect(replay.getState().board.markers).toBeInstanceOf(Map);
+    expect(replay.getState().board.markers.get('0,0,0')?.player).toBe(2);
+    expect(replay.getState().createdAt).toBeInstanceOf(Date);
+    expect(replay.getState().createdAt.getTime()).toBe(1234);
+  });
+
   it.each([
     ['square8', true],
     ['hex8', true],

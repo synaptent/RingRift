@@ -25,6 +25,7 @@ import argparse
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -43,6 +44,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.utils.resource_guard import get_resource_status
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 ELO_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
 MODELS_DIR = AI_SERVICE_ROOT / "models"
@@ -134,30 +136,29 @@ def get_current_elo_ratings() -> list[tuple]:
     if not ELO_DB_PATH.exists():
         return []
 
-    conn = sqlite3.connect(ELO_DB_PATH)
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(ELO_DB_PATH, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    cursor.execute("""
-        SELECT
-            e.participant_id,
-            e.board_type,
-            e.num_players,
-            e.rating,
-            e.games_played,
-            e.wins,
-            e.losses,
-            e.draws,
-            e.last_update,
-            p.participant_type,
-            p.model_version
-        FROM elo_ratings e
-        LEFT JOIN participants p ON e.participant_id = p.participant_id
-        WHERE e.games_played >= 5
-        ORDER BY e.board_type, e.num_players, e.rating DESC
-    """)
+        cursor.execute("""
+            SELECT
+                e.participant_id,
+                e.board_type,
+                e.num_players,
+                e.rating,
+                e.games_played,
+                e.wins,
+                e.losses,
+                e.draws,
+                e.last_update,
+                p.participant_type,
+                p.model_version
+            FROM elo_ratings e
+            LEFT JOIN participants p ON e.participant_id = p.participant_id
+            WHERE e.games_played >= 5
+            ORDER BY e.board_type, e.num_players, e.rating DESC
+        """)
 
-    results = cursor.fetchall()
-    conn.close()
+        results = cursor.fetchall()
     return results
 
 
@@ -166,32 +167,30 @@ def get_elo_history(hours: int = 24) -> dict[str, list[tuple]]:
     if not ELO_DB_PATH.exists():
         return {}
 
-    conn = sqlite3.connect(ELO_DB_PATH)
-    cursor = conn.cursor()
+    with closing(open_readonly_sqlite(ELO_DB_PATH, recover_hot_journal=True)) as conn:
+        cursor = conn.cursor()
 
-    cutoff = time.time() - (hours * 3600)
+        cutoff = time.time() - (hours * 3600)
 
-    # Only tournaments write this table. Until the first one, the other figures still count
-    if not cursor.execute("SELECT 1 FROM sqlite_master WHERE name = 'rating_history'").fetchone():
-        conn.close()
-        return {}
+        # Only tournaments write this table. Until the first one, the other figures still count
+        if not cursor.execute("SELECT 1 FROM sqlite_master WHERE name = 'rating_history'").fetchone():
+            return {}
 
-    cursor.execute("""
-        SELECT
-            participant_id,
-            board_type,
-            num_players,
-            rating,
-            games_played,
-            timestamp
-        FROM rating_history
-        WHERE timestamp > ?
-        AND (participant_id LIKE '%nn%' OR participant_id LIKE 'ringrift_%')
-        ORDER BY board_type, num_players, timestamp ASC
-    """, (cutoff,))
+        cursor.execute("""
+            SELECT
+                participant_id,
+                board_type,
+                num_players,
+                rating,
+                games_played,
+                timestamp
+            FROM rating_history
+            WHERE timestamp > ?
+            AND (participant_id LIKE '%nn%' OR participant_id LIKE 'ringrift_%')
+            ORDER BY board_type, num_players, timestamp ASC
+        """, (cutoff,))
 
-    results = cursor.fetchall()
-    conn.close()
+        results = cursor.fetchall()
 
     # Group by config
     history: dict[str, list[tuple]] = {}

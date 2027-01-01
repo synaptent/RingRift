@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, screen } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { HistoryPlaybackPanel } from '../../../src/client/components/HistoryPlaybackPanel';
 import { Dialog } from '../../../src/client/components/ui/Dialog';
+import { useRematchPress } from '../../../src/client/hooks/useRematchPress';
 import { useGlobalGameShortcuts } from '../../../src/client/hooks/useKeyboardNavigation';
 import {
   checkOpponents,
@@ -33,6 +34,108 @@ describe('opponent choices over a game', () => {
     global.fetch = originalFetch;
   });
 
+  const press = (target: HTMLElement, time: number, clientX = 188) => {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX,
+        clientY: 318,
+      });
+      fireEvent(target, Object.defineProperty(event, 'timeStamp', { value: time }));
+    }
+  };
+
+  it('requires a fresh press between a landing, a retry and changing opponent', async () => {
+    const { result } = renderHook(() => useRematchPress(() => {}, true));
+    const onCell = jest.fn();
+    render(
+      <main data-local-game="" {...result.current.guard}>
+        <button data-x="3" data-y="7" onClick={onCell}>
+          Land
+        </button>
+      </main>
+    );
+    const cell = screen.getByText('Land');
+    press(cell, 900);
+    press(cell, 1000);
+    expect(onCell).toHaveBeenCalledTimes(2);
+
+    const policy = new SandboxOpponents();
+    const request = jest.fn().mockResolvedValue(null);
+    const turn = policy.request('one', 9, request, () => true);
+    const weaker = await screen.findByRole('button', { name: /weaker/i });
+    press(weaker, 1120);
+    expect(weaker).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    press(screen.getByRole('button', { name: /level 9/i }), 1400);
+    const retry = await screen.findByRole('button', { name: /level 9/i });
+    press(retry, 1490);
+    expect(retry).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(2);
+    press(screen.getByRole('button', { name: /weaker/i }), 1850);
+    await expect(turn).resolves.toBeNull();
+    expect(policy.localAfterMove('one')).toBe(0);
+
+    press(cell, 1910);
+    expect(onCell).toHaveBeenCalledTimes(2);
+    press(cell, 2150);
+    expect(onCell).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['Leave it for now', /weaker/i],
+    ["Don't slide", /level 9/i],
+  ] as const)('keeps the opponent choice after a repeated tap on %s', async (label, name) => {
+    renderHook(() => useRematchPress(() => {}, true));
+    const policy = new SandboxOpponents();
+    const request = jest.fn().mockResolvedValue(null);
+    let turn!: Promise<unknown>;
+    render(
+      <main data-local-game="">
+        <button
+          onClick={() => {
+            turn = policy.request('one', 9, request, () => true);
+          }}
+        >
+          <span>{label}</span>
+        </button>
+      </main>
+    );
+    press(screen.getByText(label), 1000);
+    const choice = await screen.findByRole('button', { name });
+    press(choice, 1100);
+    expect(choice).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(1);
+    // A different point is deliberate, even inside the double-tap interval.
+    press(screen.getByRole('button', { name: /weaker/i }), 1170, 120);
+    await expect(turn).resolves.toBeNull();
+    expect(policy.localAfterMove('one')).toBe(0);
+  });
+
+  it.each(['square8', 'hex8'] as const)(
+    'does not treat the second Play again tap as consent to a weaker opponent on %s',
+    async (board) => {
+      global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
+      let choice!: ReturnType<typeof checkOpponents>;
+      const { result } = renderHook(() =>
+        useRematchPress(() => {
+          choice = checkOpponents(board, 2, [2], false, controller.signal, 'rematch');
+        }, false)
+      );
+      render(<button onClick={result.current.playAgain}>Play again</button>);
+      press(screen.getByText('Play again'), 1000);
+      const weaker = await screen.findByRole('button', { name: /weaker/i });
+      press(weaker, 1140);
+      expect(weaker).toBeInTheDocument();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      press(weaker, 1550);
+      await expect(choice).resolves.toBe('local_heuristic');
+    }
+  );
+
   function prompt() {
     const close = jest.fn();
     render(
@@ -57,6 +160,111 @@ describe('opponent choices over a game', () => {
       local: screen.getByText('Play locally'),
     };
   }
+
+  function useNativePrompt() {
+    Object.defineProperty(prototype, 'showModal', {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+        this.querySelector('button')?.focus();
+      },
+    });
+  }
+
+  it('keeps the first button focused when only later choices overflow', async () => {
+    useNativePrompt();
+    const height = jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
+    try {
+      const { choice, back } = prompt();
+      expect(back).toHaveFocus();
+      controller.abort();
+      await expect(choice).resolves.toBe(false);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it.each(['native', 'fallback'])(
+    'starts a scrolling %s prompt at the explanation and keeps the choices reachable',
+    async (kind) => {
+      if (kind === 'native') {
+        Object.defineProperty(prototype, 'showModal', {
+          configurable: true,
+          value(this: HTMLDialogElement) {
+            this.open = true;
+            this.querySelector('button')?.focus();
+            this.scrollTop = 300;
+          },
+        });
+      }
+      const user = userEvent.setup();
+      const height = jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800);
+      try {
+        const { choice, back, local } = prompt();
+        const title = screen.getByRole('heading', { name: /Choose/ });
+        expect(title).toHaveFocus();
+        expect(title.parentElement?.scrollTop).toBe(0);
+        if (kind === 'fallback') {
+          await user.tab({ shift: true });
+          expect(local).toHaveFocus();
+          await user.tab();
+          expect(back).toHaveFocus();
+        } else {
+          await user.tab();
+          expect(back).toHaveFocus();
+        }
+        controller.abort();
+        await expect(choice).resolves.toBe(false);
+      } finally {
+        height.mockRestore();
+      }
+    }
+  );
+
+  it('releases a hidden opponent button when text or orientation changes', async () => {
+    const disconnect = jest.fn();
+    let resize: () => void = () => undefined;
+    const watcher = jest.spyOn(window, 'ResizeObserver').mockImplementation((report) => {
+      const observer = { observe: jest.fn(), unobserve: jest.fn(), disconnect };
+      resize = () => report([], observer);
+      return observer;
+    });
+    try {
+      const user = userEvent.setup();
+      const { back, local, choice } = prompt();
+      const title = screen.getByRole('heading', { name: /Choose/ });
+      const card = title.parentElement;
+      if (!card) throw new Error('Missing opponent dialog');
+      await user.tab();
+      expect(local).toHaveFocus();
+
+      const bounds = (bottom: number, top = 0) => ({ top, bottom }) as DOMRect;
+      jest.spyOn(card, 'getBoundingClientRect').mockReturnValue(bounds(500));
+      const button = jest.spyOn(local, 'getBoundingClientRect').mockReturnValue(bounds(460, 416));
+      resize();
+      expect(local).toHaveFocus();
+      button.mockReturnValue(bounds(720, 676));
+      local.scrollIntoView = jest.fn();
+      card.scrollTop = 80;
+      resize();
+      expect(local.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(local).toHaveFocus();
+
+      card.scrollTop = 0;
+      resize();
+      expect(title).toHaveFocus();
+      await user.keyboard('[Enter]');
+      expect(local).toBeInTheDocument();
+
+      await user.tab();
+      expect(back).toHaveFocus();
+      controller.abort();
+      await expect(choice).resolves.toBe(false);
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      watcher.mockRestore();
+    }
+  });
 
   it('keeps Tab and Shift+Tab among the choices above the result', async () => {
     const user = userEvent.setup();
@@ -268,14 +476,29 @@ describe('opponent choices over a game', () => {
     expect(next).toHaveFocus();
   });
 
+  it('keeps shortcuts off the underlying game when focus leaves the native prompt', async () => {
+    const toggle = jest.fn();
+    renderHook(() => useGlobalGameShortcuts({ onShowHelp: toggle }));
+    useNativePrompt();
+    const { back, close, choice } = prompt();
+    // Shift+Tab can leave the browser's native dialog with body as the event target.
+    back.blur();
+    expect(document.body).toHaveFocus();
+    fireEvent.keyDown(document.body, { key: '?' });
+    expect(toggle).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    controller.abort();
+    await expect(choice).resolves.toBe(false);
+    fireEvent.keyDown(document.body, { key: '?' });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves the browser in charge of native Tab and Escape above the result', async () => {
-    Object.defineProperty(prototype, 'showModal', {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = true;
-        this.querySelector('button')?.focus();
-      },
-    });
+    useNativePrompt();
     const { back, close, choice } = prompt();
     expect(fireEvent.keyDown(back, { key: 'Enter', repeat: true })).toBe(false);
     expect(fireEvent.keyDown(back, { key: 'Escape', repeat: true })).toBe(false);

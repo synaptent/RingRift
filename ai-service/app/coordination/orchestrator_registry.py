@@ -66,16 +66,16 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from enum import Enum
-from pathlib import Path
 from typing import Any, Optional
 
 from app.core.async_context import fire_and_forget
 from app.coordination.singleton_mixin import SingletonMixin
 from app.coordination.event_utils import parse_config_key
+from app.utils.paths import get_user_coordination_dir as _get_user_coordination_dir
 
 logger = logging.getLogger(__name__)
 
@@ -111,35 +111,6 @@ except ImportError:
 # ============================================
 # Configuration
 # ============================================
-
-
-def _get_user_coordination_dir() -> Path:
-    """Get user-specific coordination directory to avoid permission conflicts.
-
-    This prevents conflicts when P2P orchestrator (root) and master_loop (ubuntu)
-    both try to access the same coordination files.
-    """
-    # Allow override via environment
-    custom_dir = os.environ.get("RINGRIFT_COORDINATION_DIR")
-    if custom_dir:
-        return Path(custom_dir)
-
-    # Use XDG_RUNTIME_DIR if available (properly permissioned)
-    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if xdg_runtime:
-        return Path(xdg_runtime) / "ringrift_coordination"
-
-    # Fall back to user-specific /tmp directory
-    try:
-        uid = os.getuid()
-    except AttributeError:
-        uid = 0  # Windows
-
-    if uid == 0:
-        return Path("/tmp/ringrift_coordination")
-    else:
-        return Path(f"/tmp/ringrift_coordination_{uid}")
-
 
 REGISTRY_DIR = _get_user_coordination_dir()
 REGISTRY_DB = REGISTRY_DIR / "orchestrator_registry.db"
@@ -275,7 +246,9 @@ class OrchestratorRegistry(SingletonMixin):
         """Initialize the SQLite database with schema."""
         REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
 
-        with sqlite3.connect(str(self._db_path), timeout=float(SQLITE_SHORT_TIMEOUT)) as conn:
+        with closing(
+            sqlite3.connect(str(self._db_path), timeout=float(SQLITE_SHORT_TIMEOUT))
+        ) as conn, conn:
             conn.execute('PRAGMA journal_mode=WAL')  # Enable WAL for better concurrency
             conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SHORT_MS}')
 
@@ -319,9 +292,9 @@ class OrchestratorRegistry(SingletonMixin):
     def _get_conn(self):
         """Get a database connection with proper settings."""
         conn = sqlite3.connect(str(self._db_path), timeout=float(SQLITE_SHORT_TIMEOUT))
-        conn.row_factory = sqlite3.Row
-        conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SHORT_MS}')
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_SHORT_MS}')
             yield conn
         finally:
             conn.close()

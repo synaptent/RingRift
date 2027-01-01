@@ -114,14 +114,13 @@ def main() -> int:
 
     while True:
         try:
-            run_batch(args)
+            ok = run_batch(args)
         except Exception as exc:
             logger.error("Selfplay worker batch failed: %s", exc, exc_info=True)
+            ok = False
         if args.once:
-            break
+            return 0 if ok else 1
         time.sleep(max(args.sleep_seconds, 1))
-
-    return 0
 
 
 if __name__ == "__main__":

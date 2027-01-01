@@ -415,18 +415,41 @@ class TestTimePipelineStage:
     """Tests for time_pipeline_stage context manager."""
 
     def test_time_pipeline_stage_success(self):
-        """Test timing successful pipeline stage."""
+        """Test timing successful pipeline stage records success and non-negative duration."""
+        from unittest.mock import patch
+
         from app.metrics.orchestrator import time_pipeline_stage
 
-        with time_pipeline_stage("test_stage"):
-            pass  # Simulate work
+        with patch("app.metrics.orchestrator.record_pipeline_stage") as mock_record:
+            with time_pipeline_stage("test_stage"):
+                pass
+
+        mock_record.assert_called_once()
+        stage, duration, success, error_type = mock_record.call_args.args
+        assert stage == "test_stage"
+        assert duration >= 0.0
+        assert success is True
+        assert error_type is None
 
     def test_time_pipeline_stage_failure(self):
-        """Test timing failed pipeline stage."""
+        """Test timing failed pipeline stage records failure and exception class name."""
+        from unittest.mock import patch
+
         from app.metrics.orchestrator import time_pipeline_stage
 
-        with pytest.raises(ValueError), time_pipeline_stage("test_stage"):
+        with (
+            patch("app.metrics.orchestrator.record_pipeline_stage") as mock_record,
+            pytest.raises(ValueError),
+            time_pipeline_stage("test_stage"),
+        ):
             raise ValueError("Test error")
+
+        mock_record.assert_called_once()
+        stage, duration, success, error_type = mock_record.call_args.args
+        assert stage == "test_stage"
+        assert duration >= 0.0
+        assert success is False
+        assert error_type == "ValueError"
 
 
 # =============================================================================

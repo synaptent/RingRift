@@ -105,13 +105,14 @@ class TestSingletonMixin:
         assert instance1 is not instance2
 
     def test_reset_instance_when_no_instance(self):
-        """Should handle reset when no instance exists."""
+        """Should handle reset when no instance exists and keep has_instance False."""
 
         class TestDaemon(MockDaemon, SingletonMixin):
             pass
 
-        # Should not raise
+        assert TestDaemon.has_instance() is False
         TestDaemon.reset_instance()
+        assert TestDaemon.has_instance() is False
 
     def test_reset_instance_safe_when_stopped(self):
         """Should reset when daemon is not running."""

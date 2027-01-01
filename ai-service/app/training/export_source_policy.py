@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from app.training.training_exclusions import has_reserved_id, source_is_reserved
@@ -96,6 +97,20 @@ def source_is_eligible(
     if include_sources is not None and "all" not in include_sources and not categories <= include_sources:
         return False
     return exclude_sources is None or categories.isdisjoint(exclude_sources)
+
+
+def resolve_sample_limit(max_games: int | None, max_samples: int | None) -> int | None:
+    """Resolve the coordinator default before looking up or publishing an export."""
+    if max_games is not None and max_games < 1:
+        raise ValueError("--max-games must be >= 1")
+    if max_samples is None and (raw := os.environ.get("RINGRIFT_MAX_EXPORT_SAMPLES")):
+        try:
+            max_samples = int(raw)
+        except ValueError as exc:
+            raise ValueError("RINGRIFT_MAX_EXPORT_SAMPLES must be a positive integer") from exc
+    if max_samples is not None and max_samples < 1:
+        raise ValueError("--max-samples or RINGRIFT_MAX_EXPORT_SAMPLES must be >= 1")
+    return max_samples
 
 
 class RequiresSerialPolicy(ValueError):

@@ -28,12 +28,14 @@ import logging
 import shutil
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from app.utils.checksum_utils import LARGE_CHUNK_SIZE, compute_file_checksum
+from app.utils.sqlite_utils import open_readonly_sqlite
 from app.utils.yaml_utils import safe_load_yaml
 
 logger = logging.getLogger(__name__)
@@ -409,11 +411,10 @@ class ManifestReplicator:
             shutil.copy2(self.external_backup_path, self.local_path)
 
             # Verify the recovered DB is valid
-            conn = sqlite3.connect(self.local_path)
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM synced_games")
-            count = cursor.fetchone()[0]
-            conn.close()
+            with closing(open_readonly_sqlite(self.local_path)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM synced_games")
+                count = cursor.fetchone()[0]
 
             logger.info(f"Recovered manifest from external drive with {count} synced games")
             return True
@@ -535,11 +536,10 @@ class ManifestReplicator:
 
             # Verify the recovered DB is valid
             try:
-                conn = sqlite3.connect(self.local_path)
-                cursor = conn.cursor()
-                cursor.execute("SELECT COUNT(*) FROM synced_games")
-                count = cursor.fetchone()[0]
-                conn.close()
+                with closing(open_readonly_sqlite(self.local_path)) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT COUNT(*) FROM synced_games")
+                    count = cursor.fetchone()[0]
                 logger.info(f"Recovered manifest from {host.name} with {count} synced games")
                 return True
             except Exception as e:
@@ -567,11 +567,12 @@ class ManifestReplicator:
         local_game_count = 0
         if self.local_path.exists():
             try:
-                conn = sqlite3.connect(self.local_path)
-                cursor = conn.cursor()
-                cursor.execute("SELECT COUNT(*) FROM synced_games")
-                local_game_count = cursor.fetchone()[0]
-                conn.close()
+                with closing(
+                    open_readonly_sqlite(self.local_path, recover_hot_journal=True)
+                ) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT COUNT(*) FROM synced_games")
+                    local_game_count = cursor.fetchone()[0]
             except (sqlite3.DatabaseError, OSError):
                 local_game_count = 0
 

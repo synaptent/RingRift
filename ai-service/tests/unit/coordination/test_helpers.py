@@ -15,9 +15,18 @@ Tests the safe coordination helper utilities that wrap try/except import pattern
 December 2025 - Phase 3 test coverage for critical untested modules.
 """
 
-from unittest.mock import MagicMock, patch
-import pytest
 import socket
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _ensure_helpers_loaded():
+    """Ensure lazy imports are loaded before @patch decorators replace helper symbols."""
+    import app.coordination.helpers as helpers
+
+    helpers._ensure_imports()
 
 
 @pytest.fixture
@@ -458,11 +467,10 @@ class TestQueueBackpressureFunctions:
 
     @patch('app.coordination.helpers._report_queue_depth', None)
     def test_report_queue_depth_safe_no_function(self):
-        """Should not raise when function not available."""
+        """Should return None without raising when underlying function is unavailable."""
         from app.coordination.helpers import report_queue_depth_safe
 
-        # Should not raise
-        report_queue_depth_safe(None, 100)
+        assert report_queue_depth_safe(None, 100) is None
 
 
 class TestSyncMutexFunctions:
@@ -494,11 +502,10 @@ class TestSyncMutexFunctions:
 
     @patch('app.coordination.helpers._release_sync_lock', None)
     def test_release_sync_lock_safe_no_function(self):
-        """Should not raise when function not available."""
+        """Should return None without raising when underlying function is unavailable."""
         from app.coordination.helpers import release_sync_lock_safe
 
-        # Should not raise
-        release_sync_lock_safe("host1")
+        assert release_sync_lock_safe("host1") is None
 
 
 class TestBandwidthManagementFunctions:
@@ -530,11 +537,10 @@ class TestBandwidthManagementFunctions:
 
     @patch('app.coordination.helpers._release_bandwidth', None)
     def test_release_bandwidth_safe_no_function(self):
-        """Should not raise when function not available."""
+        """Should return None without raising when underlying function is unavailable."""
         from app.coordination.helpers import release_bandwidth_safe
 
-        # Should not raise
-        release_bandwidth_safe("host1")
+        assert release_bandwidth_safe("host1") is None
 
     @patch('app.coordination.helpers._bandwidth_allocation', None)
     def test_get_bandwidth_context_no_function(self):
@@ -694,25 +700,30 @@ class TestResourceTargetsFunctions:
 
     @patch('app.coordination.helpers._set_backpressure', None)
     def test_set_backpressure_safe_no_function(self):
-        """Should not raise when function not available."""
+        """Should return None without raising when underlying function is unavailable."""
         from app.coordination.helpers import set_backpressure_safe
 
-        # Should not raise
-        set_backpressure_safe(True)
+        assert set_backpressure_safe(True) is None
 
 
 class TestModuleExports:
     """Tests for module-level re-exports."""
 
     def test_tasktype_exported(self):
-        """TaskType should be exported (may be None)."""
+        """TaskType should be exported as an enum or None fallback."""
+        import app.coordination.helpers as helpers
         from app.coordination.helpers import TaskType
-        # Just verify import doesn't fail
+
+        assert hasattr(helpers, "TaskType")
+        assert TaskType is None or hasattr(TaskType, "__members__")
 
     def test_orchestratorrole_exported(self):
-        """OrchestratorRole should be exported (may be None)."""
+        """OrchestratorRole should be exported as an enum or None fallback."""
+        import app.coordination.helpers as helpers
         from app.coordination.helpers import OrchestratorRole
-        # Just verify import doesn't fail
+
+        assert hasattr(helpers, "OrchestratorRole")
+        assert OrchestratorRole is None or hasattr(OrchestratorRole, "__members__")
 
     def test_all_exports_complete(self):
         """Should have all documented exports in __all__."""
@@ -726,8 +737,23 @@ class TestModuleExports:
             assert hasattr(helpers, name), f"Missing export: {name}"
 
     def test_core_safe_functions_exported(self):
-        """Core safe wrapper functions should be exported."""
+        """Core safe wrapper functions should be exported and callable."""
         from app.coordination.helpers import (
+            acquire_role_safe,
+            can_spawn_safe,
+            check_spawn_allowed,
+            complete_task_safe,
+            fail_task_safe,
+            get_coordinator_safe,
+            get_current_node_id,
+            get_registry_safe,
+            has_coordination,
+            has_role,
+            register_task_safe,
+            release_role_safe,
+        )
+
+        exported = (
             has_coordination,
             get_coordinator_safe,
             can_spawn_safe,
@@ -741,4 +767,4 @@ class TestModuleExports:
             check_spawn_allowed,
             get_current_node_id,
         )
-        # All imports should succeed
+        assert all(callable(fn) for fn in exported)

@@ -30,15 +30,27 @@ The [April release](https://github.com/synaptent/RingRift/releases/tag/public-mo
 contains two-player Hex8 and Square8 models for quick evaluation. Neither file
 establishes the headline Elo, and the Hex8 model is not the fv3 checkpoint.
 
-Create a separate directory with a `models/` subdirectory. In that subdirectory,
-download both sets of `.part-*` files and both `.pth.sha256` files. Follow the
-reconstruction commands in the release's `README_RECONSTRUCT_MODEL_PARTS.md`,
-but leave the reconstructed files and sidecars there. Do not replace the
-checkout's models or sidecars. From the repository root, run:
+From the repository root, choose a **new** directory outside the checkout:
+
+```bash
+python3 ai-service/scripts/download_public_models.py ../ringrift-april
+```
+
+This downloads about 53 MiB from GitHub, joins the numbered parts and checks
+both files against the release sidecars and the repository manifest. It uses
+only the Python standard library and does not load the models. The April Hex8
+file is quarantined; keep it for archive verification only.
+
+If you already have the parts, use the release's `README_RECONSTRUCT_MODEL_PARTS.md`
+to join them in a separate `models/` folder. Leave the two `.pth` files and
+their `.pth.sha256` sidecars there, not in the checkout.
+
+To check model metadata with the AI service dependencies installed, point
+`--root` at the parent of that folder. For the example above:
 
 ```bash
 cd ai-service
-PYTHONPATH=. python scripts/audit_public_model_artifacts.py --published --root /path/to/separate-directory
+PYTHONPATH=. python scripts/audit_public_model_artifacts.py --published --root ../../ringrift-april
 ```
 
 For each model the audit compares the file with its sidecar and the
@@ -127,6 +139,33 @@ python scripts/minimal_alphazero_loop.py \
   --train-window 3 \
   --work-dir data/minimal_loop_square8_2p
 ```
+
+### Experimental Square8 preset for one GPU
+
+From the repository root, preview the smaller run without loading weights,
+creating files or starting training:
+
+```bash
+./scripts/run_proven_experiment.sh square8_2p --small --release-root ../ringrift-april --print-only
+```
+
+For a real run, use the separate April release directory described above
+(`--release-root` is relative to the caller). The wrapper checks the Square8
+file against the repository manifest, its sidecar and the quarantine list.
+Use an environment without `aws` on PATH: the historical loop attempts fleet
+heartbeats through that CLI. Remove `--print-only` **on the wrapper** to run
+with these checks. The default output is a new directory at
+`ai-service/data/proven_experiments/small/square8_2p`. For another run, pass
+a new `--work-dir` (absolute or relative to `ai-service/`) to avoid resuming
+an earlier model.
+
+This uses the Square8 v2 network, 32 self-play games per iteration, 64
+simulations for both self-play and evaluation, and a starting batch of 64.
+The fixed learning rate, three-iteration training window and promotion gates
+are unchanged. Evaluation can still take up to 400 games per iteration.
+Inspect `estimated_elo` and `total_promotions` in `metrics.jsonl` across the
+default ten iterations. These are ladder estimates, not independent ratings.
+No consumer-GPU runtime or rising curve has been established for this preset.
 
 ## Critical Hyperparameters
 

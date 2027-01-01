@@ -157,6 +157,30 @@ def clear_model_cache() -> None:
         logger.info(f"Cleared model cache ({cache_size} models)")
 
 
+def get_cached_model(
+    cache_key: tuple[str, str, str, Any, str],
+) -> nn.Module | None:
+    """Return a cached model and atomically refresh its last-access timestamp."""
+    with _MODEL_CACHE_LOCK:
+        entry = _MODEL_CACHE.get(cache_key)
+        if entry is None:
+            return None
+        model, created_at, _ = entry
+        _MODEL_CACHE[cache_key] = (model, created_at, time.time())
+        return model
+
+
+def put_cached_model(
+    cache_key: tuple[str, str, str, Any, str],
+    model: nn.Module,
+) -> int:
+    """Store a model in the shared cache under the cache lock and return cache size."""
+    now = time.time()
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE[cache_key] = (model, now, now)
+        return len(_MODEL_CACHE)
+
+
 def get_cached_model_count() -> int:
     """Return the number of models currently in the cache."""
     with _MODEL_CACHE_LOCK:

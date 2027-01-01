@@ -70,7 +70,8 @@ it.each(['immediate', 'delayed', 'guided', 'move away', 'automatic'])(
         if (path === 'move away') outside.focus();
         await act(async () => accept());
       }
-      expect(check).toHaveBeenCalledTimes(1);
+      // The guided opponent plays on this device, so there is no level to check.
+      expect(check).toHaveBeenCalledTimes(path === 'guided' ? 0 : 1);
     }
     const board = await screen.findByTestId('board-view');
     if (automatic) {
@@ -147,6 +148,66 @@ async function pendingLoad() {
   };
   return { original, engine, load, ...(await load()) };
 }
+
+it.each(['Play again', 'See the result'])(
+  'requires a fresh Space after tabbing to %s on the finished board',
+  async (action) => {
+    jest.useFakeTimers();
+    try {
+      const pending = await pendingLoad();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+      await pending.finish();
+      jest.setSystemTime(Date.now() + 60 * 60_000);
+      await act(async () => jest.advanceTimersByTimeAsync(2000));
+      const result = await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
+      fireEvent.click(within(result).getByRole('button', { name: 'See the board' }));
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const user = userEvent.setup();
+    const reverse = action === 'See the result';
+    const target = screen.getByRole('button', { name: action });
+    screen.getByRole('button', { name: reverse ? 'Play again' : 'See the result' }).focus();
+    await user.keyboard('[Space>]');
+    await user.tab({ shift: reverse });
+    expect(target).toHaveFocus();
+    expect(fireEvent.keyDown(target, { key: ' ', repeat: true })).toBe(false);
+    await user.keyboard('[/Space]');
+    expect(target).toHaveFocus();
+    expect(screen.queryByTestId('victory-modal')).toBeNull();
+    expect(fireEvent.keyDown(target, { key: 'Enter', repeat: true })).toBe(false);
+    if (reverse) {
+      await user.keyboard('[Space]');
+      expect(screen.getByTestId('victory-modal')).toBeVisible();
+    }
+  }
+);
+
+it('keeps the keyboard on the new board after Play again from the final position', async () => {
+  const user = userEvent.setup();
+  jest.useFakeTimers();
+  try {
+    const pending = await pendingLoad();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+    await pending.finish();
+    jest.setSystemTime(Date.now() + 60 * 60_000);
+    await act(async () => jest.advanceTimersByTimeAsync(2000));
+    const result = await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
+    fireEvent.click(within(result).getByRole('button', { name: 'See the board' }));
+  } finally {
+    jest.useRealTimers();
+  }
+
+  const again = screen.getByRole('button', { name: 'Play again' });
+  again.focus();
+  await user.keyboard('[Enter]');
+  const board = screen.getByTestId('board-view');
+  expect(again).not.toBeInTheDocument();
+  expect(board).toHaveFocus();
+  await user.keyboard('{ArrowRight}');
+  expect(within(board).getByRole('grid')).toContainElement(document.activeElement as HTMLElement);
+});
 
 it.each(['board', 'checking', 'result'])(
   'returns the keyboard to setup when the %s control disappears',
@@ -1081,6 +1142,55 @@ it('lets a failed fork stay on the same recording and frame', async () => {
   expect(slider).toHaveValue('1');
   expect(pending.engine()).toBe(pending.original);
 });
+
+it.each(['immediate', 'delayed', 'move away', 'decline'])(
+  'keeps play reachable after an offscreen position picker returns (%s)',
+  async (path) => {
+    const { user, engine, before, opener, check } = await openSavedPosition();
+    jest.spyOn(opener, 'getBoundingClientRect').mockReturnValue({
+      top: window.innerHeight + 120,
+      bottom: window.innerHeight + 164,
+    } as DOMRect);
+    let finish!: () => void;
+    if (path === 'immediate') check.mockResolvedValueOnce('local_heuristic');
+    else {
+      check.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(path === 'decline' ? null : 'local_heuristic');
+        })
+      );
+    }
+
+    await user.keyboard('{Enter}');
+    if (path !== 'immediate') {
+      expect(screen.getByRole('button', { name: 'Cancel check' })).toHaveFocus();
+      if (path === 'move away') {
+        const other = render(<button type="button">Outside game</button>).getByText('Outside game');
+        other.focus();
+        await act(async () => finish());
+        expect(engine()).not.toBe(before);
+        expect(other).toHaveFocus();
+        return;
+      }
+      await act(async () => finish());
+    }
+    if (path === 'decline') {
+      expect(engine()).toBe(before);
+      expect(opener).toHaveFocus();
+      return;
+    }
+
+    const board = screen.getByTestId('board-view');
+    expect(engine()).not.toBe(before);
+    expect(board).toHaveFocus();
+    expect(fireEvent.keyDown(board, { key: 'Enter', repeat: true })).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(check).toHaveBeenCalledTimes(1);
+    await user.keyboard('{Home}');
+    expect(board).not.toHaveFocus();
+    expect(board).toContainElement(document.activeElement as HTMLElement);
+  }
+);
 
 it('loads once without reopening the picker when the opponent replies immediately', async () => {
   const { user, engine, before, opener, check } = await openSavedPosition();

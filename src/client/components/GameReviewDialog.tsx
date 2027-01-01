@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameReview, GameReviewLoader } from '../services/gameReview';
 import { type BoardState, type Move, type Position } from '../../shared/types/game';
 import { formatPosition } from '../../shared/engine/notation';
+import { scorePosition } from '../../shared/engine/finalScore';
+import { playsOnAfterDeparture } from '../../shared/engine/departures';
+import { describeGameResult } from '../utils/gameResultText';
 import {
   describeRecordedChoice,
   reviewPath,
@@ -20,6 +23,7 @@ import { ReviewAnalysis } from './ReviewAnalysis';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { ReviewScoreChart } from './ReviewScoreChart';
+import { winningTurnText } from './sandbox/lastTurnScore';
 
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
@@ -114,8 +118,12 @@ function skippedJump(review: GameReview, step: number): string {
   return `One option was to jump from ${at(jump.from)} over ${at(jump.captureTarget)} to ${at(jump.to)}.`;
 }
 
-/** Mark where the step happened, so it can be found on a full board. */
-function describeEnding(review: GameReview, step: number): string {
+/** Explain the result at the last step without changing the recorded moves. */
+function describeEnding(
+  review: GameReview,
+  step: number,
+  nameOf?: (seat: number) => string
+): string {
   if (step !== review.moves.length) return '';
   const before = step === 0 ? ' before the first move' : '';
   const { clockEnding, resignationWinner } = review;
@@ -125,7 +133,45 @@ function describeEnding(review: GameReview, step: number): string {
   if (resignationWinner !== undefined) {
     return `Player ${resignationWinner} won by resignation${before}.`;
   }
-  return describeFileResult(review.source);
+  if (review.source) return describeFileResult(review.source);
+  const reason = review.localReason;
+  if (!reason || reason === 'abandonment') return '';
+  const gameState = review.stateAt?.(step);
+  if (!gameState || gameState.gameStatus !== 'completed') return '';
+  const { winner } = gameState;
+  if (reason === 'draw') return winner === undefined ? 'The game ended in a draw.' : '';
+  if (winner === undefined) return '';
+
+  // R185 records each departure as a move. The last one describes who
+  // left, but only the completed game tells us who stayed and won.
+  if (reason === 'timeout' || reason === 'resignation') {
+    const departure = reason === 'timeout' ? 'timeout' : 'resign';
+    if (!playsOnAfterDeparture(gameState) || review.moves[step - 1]?.type !== departure) return '';
+    return `${nameOf?.(winner) ?? `Player ${winner}`} won.`;
+  }
+
+  // Use the final seats, even if a swap changed who made the opening moves.
+  const players = gameState.players.map(({ playerNumber }) => ({
+    playerNumber,
+    username: nameOf?.(playerNumber) ?? `Player ${playerNumber}`,
+  }));
+  const text = describeGameResult({
+    result: { winner, reason, finalScore: scorePosition(gameState) },
+    players,
+    you: players.some((p) => p.playerNumber === winner && p.username === 'You')
+      ? winner
+      : undefined,
+    gameState,
+    lpsRoundsRequired: gameState.lpsRoundsRequired ?? gameState.rulesOptions?.lpsRoundsRequired,
+  });
+  const result = `${text.title}. ${text.reason}`;
+  if (text.decidedBy !== 'points' || !review.stateAt || !step) return result;
+  if (gameState.moveHistory?.length !== step) return result;
+  const last = review.moves[step - 1];
+  const recorded = gameState.moveHistory[step - 1];
+  if (recorded?.player !== last.player || recorded.type !== last.type) return result;
+  const turn = winningTurnText(gameState, review.stateAt);
+  return turn ? `${result} ${turn}` : result;
 }
 
 // A resignation or timeout may have no corresponding action in the file.
@@ -144,6 +190,7 @@ function describeFileResult(source: GameReview['source']): string {
 export function GameReviewDialog({
   load,
   onBack,
+  sandboxResult = false,
   onRetry,
   backLabel = 'Back to result',
   offline = false,
@@ -152,6 +199,8 @@ export function GameReviewDialog({
   /** A corrected result invalidates the old recording until the reader retries. */
   load: GameReviewLoader | null;
   onBack: () => void;
+  /** Back can uncover Play again directly under a fingertip. */
+  sandboxResult?: boolean;
   /** Let the result screen supply the latest board for this attempt. */
   onRetry?: () => void;
   backLabel?: string;
@@ -248,7 +297,7 @@ export function GameReviewDialog({
   }
   const decisionHighlights = reviewStepHighlights(last, board?.type, board?.edges === 'joined');
   const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
-  const ending = review ? describeEnding(review, step) : '';
+  const ending = review ? describeEnding(review, step, nameOf) : '';
   const issue = !load
     ? 'The game result changed. Try again to review the updated game.'
     : error || (review && !board ? 'There is no picture of the board for this move.' : '');
@@ -379,13 +428,20 @@ export function GameReviewDialog({
           event.preventDefault();
         }
       }}
-      className="mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl"
+      // Use the final height immediately on rotation so Tab scrolls to the right position.
+      className="@container group/review mx-2 max-h-[94dvh] w-full max-w-xl overflow-auto rounded-2xl bg-ground text-ink shadow-2xl transition-none"
     >
-      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3">
-        <h2 ref={header} id="review-title" tabIndex={-1} className="text-2xl focus:outline-none">
+      {/* Let the browser scroll keyboard focus into view without the header covering it. */}
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-ground px-4 py-3 group-has-focus-visible/review:static @max-[19rem]:static @max-[19rem]:flex-col @max-[19rem]:items-stretch @max-[19rem]:px-2">
+        <h2
+          ref={header}
+          id="review-title"
+          tabIndex={-1}
+          className="text-2xl wrap-anywhere focus:outline-none"
+        >
           Game review
         </h2>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 wrap-anywhere @min-[19rem]:flex-nowrap">
           {review && board && (
             <Button
               variant="secondary"
@@ -400,7 +456,12 @@ export function GameReviewDialog({
               {showExport ? 'Hide notation' : 'Export notation'}
             </Button>
           )}
-          <Button variant="secondary" size="sm" onClick={onBack}>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-rematch-choice={sandboxResult ? '' : undefined}
+            onClick={onBack}
+          >
             {backLabel}
           </Button>
         </div>
@@ -474,7 +535,7 @@ export function GameReviewDialog({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">Game notation (RGN)</span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 wrap-anywhere">
                     <Button size="sm" variant="secondary" onClick={() => void handleCopyNotation()}>
                       {copyFeedback === 'Copied' ? 'Copied RGN' : 'Copy RGN'}
                     </Button>

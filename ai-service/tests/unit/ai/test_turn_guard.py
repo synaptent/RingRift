@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.ai import (
     fast_turn_search as fts,
@@ -16,7 +17,9 @@ from app.ai.mcts_tree import _move_key
 from app.ai.random_ai import RandomAI
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
-from app.models import AIConfig, BoardType, GameStatus
+from app.models import AIConfig, BoardType, GameStatus, Move, MoveType, TurnPoints
+from app.rules.standard_rules import rules_for_new_game
+from app.training.initial_state import create_initial_state
 from tests.unit.ai import turn_search_compare as tsc
 from tests.unit.ai.test_fast_turn_search import _load, core, use_core
 
@@ -95,6 +98,65 @@ def test_a_win_this_turn_is_taken(use_core, guard):
     assert end.game_status != ACTIVE and end.winner == state.current_player
 
 
+@pytest.mark.parametrize("board, target, edge", [(BoardType.SQUARE8, 48, 7), (BoardType.HEX8, 60, 4)])
+@pytest.mark.parametrize("level", [2, 3, 4, 10])
+def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target, edge, level):
+    """The standard opponent, not the optional ladder, must spot a win after placement."""
+    from app import main
+
+    monkeypatch.delenv("RINGRIFT_NEW_LADDER", raising=False)
+    monkeypatch.delenv("RINGRIFT_TURN_GUARD", raising=False)
+    monkeypatch.setattr(main, "ai_instances", {})
+    state = create_initial_state(board, 2, rules="standard")
+    state.rules_options = rules_for_new_game(board, 2)
+    state.id = f"points-finish-{board.value}-{level}"
+
+    assert state.rules_options["pointsTarget"] == target
+
+    def place(before, x, count):
+        move = next(
+            m for m in _moves_for(before) if m.placement_count == count and (m.to.x, m.to.y) == (x, 0)
+        )
+        return GameEngine.apply_move(before, move)
+
+    def finish(before, movement):
+        after = GameEngine.apply_move(before, movement)
+        for expected in (MoveType.NO_LINE_ACTION, MoveType.NO_TERRITORY_ACTION):
+            (step,) = _moves_for(after)
+            assert step.type == expected
+            after = GameEngine.apply_move(after, step)
+        return after
+
+    # Leave a marker at (0, 0), with the first player's stack at the edge
+    # where it cannot be jumped. Set only the score for the endgame puzzle.
+    state = place(state, 0, 1)
+    marker = state.move_history[-1].to
+    away = next(m for m in _moves_for(state) if (m.to.x, m.to.y) == (0, edge))
+    state = finish(state, away)
+    assert state.current_player == 2
+    state.turn_points = TurnPoints(points=(0, target - 1), rings_at_turn_start=0)
+    state = place(state, 3, 3)
+    legal = GameEngine.get_valid_moves(state, 2)
+    assert len(legal) > 1
+
+    response = TestClient(main.app).post("/ai/move", json={
+        "game_state": state.model_dump(mode="json", by_alias=True),
+        "player_number": 2, "difficulty": level, "seed": 1214,
+    })
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert reply["difficulty"] == level
+    assert reply["ai_type"] == ("heuristic" if level < 4 else "minimax")
+    assert reply["fallback_reason"] is None and reply["use_neural_net"] is False
+    assert reply["model_id"] is None and reply["model_sha256"] is None
+    chosen = Move.model_validate(reply["move"])
+    assert _move_key(chosen) in {_move_key(m) for m in legal}
+    assert chosen.to == marker
+    state = finish(state, chosen)
+    assert state.turn_points.points == (0, target)
+    assert state.game_status == GameStatus.COMPLETED and state.winner == 2
+
+
 def _hands_over_a_win(state):
     return fts.search(state, state.current_player, float("inf"), 2**62)[0]
 
@@ -127,8 +189,6 @@ def test_a_method_that_ignores_the_limit_is_overruled(use_core):
 
 
 def test_off_and_uncovered_positions_are_the_methods_own(use_core, monkeypatch):
-    from app.training.initial_state import create_initial_state
-
     asked = []
     monkeypatch.setattr(RandomAI, "select_move", lambda self, s: asked.append(s))
     state = _load("square8_2p_whole_turn_win.json")

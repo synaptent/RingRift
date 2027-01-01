@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { goToSandbox, assertNoErrors, startSharedDeviceGame } from './helpers/test-utils';
+import {
+  goToSandbox,
+  assertNoErrors,
+  startAgainstLevel2,
+  startSharedDeviceGame,
+} from './helpers/test-utils';
 
 /**
  * E2E Test Suite: Sandbox Touch-First Flows (Mobile)
@@ -18,6 +23,34 @@ import { goToSandbox, assertNoErrors, startSharedDeviceGame } from './helpers/te
 
 test.describe('Sandbox touch-first flows (mobile)', () => {
   test.setTimeout(120_000);
+
+  test('keeps Start in reach when phone setup has layout containment', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page);
+    // Older browsers apply layout containment to inline-size query containers.
+    await page.addStyleTag({ content: 'fieldset [class~="@container"] { contain: layout; }' });
+    const start = page.getByRole('button', { name: 'Start game', exact: true });
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await page.evaluate(() => window.scrollTo({ top: 200, behavior: 'instant' }));
+    await expect(start).toBeInViewport({ ratio: 1 });
+  });
+
+  test('keeps the start button and game summary readable at double text size', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const start = page.getByRole('button', { name: 'Start game', exact: true });
+    const summary = page.getByText(/^Small square, .*level /);
+    await start.scrollIntoViewIfNeeded();
+    await start.evaluate((button) =>
+      button.scrollIntoView({ block: 'center', behavior: 'instant' })
+    );
+    await expect(start).toBeInViewport({ ratio: 1 });
+    await expect(summary).toBeInViewport({ ratio: 1 });
+    expect(await summary.evaluate((text) => text.scrollWidth <= text.clientWidth)).toBe(true);
+  });
 
   test('tap to place and move in a local game', async ({ page }) => {
     // Navigate to sandbox pre-game setup (unauthenticated guest).
@@ -62,4 +95,462 @@ test.describe('Sandbox touch-first flows (mobile)', () => {
     // The page should now tell the other player what to do.
     await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
   });
+
+  test('both players can read the complete score with enlarged text', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+
+    for (const seat of [1, 2]) {
+      const panel = page.getByTestId(`player-panel-${seat}`);
+      await expect(panel).toContainText('Territory');
+      // Check the card itself. A total can cross its edge and still be on screen.
+      await expect.poll(() => panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    }
+  });
+});
+
+test.describe('First turn on a landscape phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 568, height: 320 } });
+
+  test('can read and decline the last-stack warning after rotating the phone', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) =>
+      board.locator(`button[data-x="${x}"][data-y="${y}"]`).first();
+    // Player one leaves a marker. Landing on it would remove player two's only ring on the board.
+    const marker = cell(3, 3);
+    await marker.tap();
+    await expect(cell(4, 3)).toHaveClass(/valid-move-cell/);
+    await cell(4, 3).tap();
+    await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
+    await expect(cell(0, 0)).toHaveClass(/valid-move-cell/);
+    await cell(0, 0).tap();
+    await expect(cell(0, 0)).toHaveAttribute('aria-pressed', 'true');
+    await expect(marker).toHaveClass(/valid-move-cell/);
+    await marker.tap();
+    const warning = page.getByRole('alertdialog', { name: 'This costs you your last stack' });
+    const safe = warning.getByRole('button', { name: 'Choose another move' });
+    const commit = warning.getByRole('button', { name: 'Move anyway' });
+    await expect(safe).toBeFocused();
+    await page.setViewportSize({ width: 568, height: 320 });
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await expect(warning).toBeInViewport({ ratio: 1 });
+    await expect(safe).toBeInViewport({ ratio: 1 });
+    await expect(commit).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('End');
+    const reason = warning.getByRole('region');
+    await expect(reason).toBeFocused();
+    await expect(reason.getByText('You would have no rings on the board.')).toBeInViewport({
+      ratio: 1,
+    });
+    await safe.tap();
+    await expect(warning).toHaveCount(0);
+    await expect(marker).toHaveClass(/valid-move-cell/);
+  });
+
+  test('Chart keeps the first ring choices and clock in view after Undo', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ringrift:look', 'chart'));
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await expect(page.locator('html')).toHaveAttribute('data-look', 'chart');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="3"][data-y="3"]').tap();
+    const counts = page.getByRole('group', { name: 'Rings to place' });
+    // A locator tap on the count would scroll the active clock off the screen.
+    await expect(counts).toBeInViewport({ ratio: 1 });
+    const two = counts.getByRole('button', { name: '2', exact: true });
+    await two.tap();
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await board.locator('.valid-move-cell').first().tap();
+    await expect(page.getByTestId('turn-guide')).toContainText('Player 2');
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+
+    await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await expect(counts).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+  });
+
+  test('a scrolled phone shows the next player without moving the board', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="3"][data-y="3"]').tap();
+    const landing = board.locator('.valid-move-cell').first();
+    await expect(landing).toBeVisible();
+
+    // Scroll down to read the rest of the instructions. The board stays playable.
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await heading.evaluate((el) => {
+      window.scrollTo({
+        top: Math.ceil(window.scrollY + el.getBoundingClientRect().bottom) + 16,
+        behavior: 'instant',
+      });
+    });
+    await expect(heading).not.toBeInViewport();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+    await landing.tap();
+    await expect(heading).toContainText('Player 2');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    expect(await board.boundingBox()).toEqual(start);
+
+    // Placing the next ring removes the recap below the guide.
+    const next = board.locator('button[data-x="6"][data-y="6"]');
+    await expect(next).toHaveClass(/valid-move-cell/);
+    await next.tap();
+    await expect(next).toHaveAttribute('aria-pressed', 'true');
+    expect(await board.boundingBox()).toEqual(start);
+  });
+
+  test('shows the next turn when the computer passes up a jump', async ({ page }) => {
+    const board = page.getByTestId('board-view');
+    const guide = page.getByTestId('turn-guide').getByRole('heading');
+    const from = { x: 5, y: 4 };
+    const to = { x: 5, y: 0 };
+    let pinned: Awaited<ReturnType<typeof board.boundingBox>> = null;
+    // Leave a jump over d8, then decline it. There is no final animation.
+    await page.route('**/sandbox/ai/move', async (route) => {
+      const phase = route.request().postDataJSON().state.currentPhase;
+      if (phase === 'capture') {
+        // Read further down the side while the computer is thinking.
+        await guide.evaluate((el) =>
+          window.scrollBy({
+            top: Math.ceil(el.getBoundingClientRect().bottom) + 16,
+            behavior: 'instant',
+          })
+        );
+        await expect(guide).not.toBeInViewport();
+        await expect(board).toBeInViewport({ ratio: 1 });
+        pinned = await board.boundingBox();
+        return route.fulfill({ json: { move: { type: 'skip_capture', player: 2, to } } });
+      }
+      const move =
+        phase === 'ring_placement'
+          ? { type: 'place_ring', player: 2, to: from, placementCount: 1 }
+          : { type: 'move_stack', player: 2, from, to };
+      return route.fulfill({ json: { move } });
+    });
+    await startAgainstLevel2(page, 'square8');
+    await expect(guide).toContainText('Your turn: place a ring');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await board.locator('button[data-x="3"][data-y="4"]').tap();
+    const landing = board.locator('button[data-x="3"][data-y="0"]');
+    await expect(landing).toHaveClass(/valid-move-cell/);
+    await landing.tap();
+    await expect(guide).toContainText('Your turn:');
+    expect(pinned).not.toBeNull();
+    await expect(guide).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    expect(await board.boundingBox()).toEqual(pinned);
+  });
+
+  test('closing help after rotation brings the local board back into view', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await help.tap();
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close' });
+    await expect(close).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 568 });
+    // Reproduce a browser keeping the help button in place as the columns stack.
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).not.toBeInViewport();
+    await close.tap();
+    await expect(close).toBeHidden();
+    // Check before touching the board. A locator tap could scroll it back for us.
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const cell = board.locator('button[data-x="3"][data-y="3"]');
+    await cell.tap();
+    await expect(cell).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  for (const [preset, first, landing, second, approach] of [
+    ['sq8-2h', [4, 3], [4, 0], [2, 3], [2, 0]],
+    ['hex8-2h', [0, -2], [0, 0], [-2, 2], [-2, 0]],
+  ] as const) {
+    test(`${preset} shows the choice to decline a jump beside the pinned board`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await goToSandbox(page, `/sandbox?preset=${preset}`);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      const board = page.getByTestId('board-view');
+      const guide = page.getByTestId('turn-guide');
+      const cell = ([x, y]: readonly [number, number]) =>
+        board.locator(`button[data-x="${x}"][data-y="${y}"]`).first();
+      await cell(first).tap();
+      await expect(cell(landing)).toHaveClass(/valid-move-cell/);
+      await cell(landing).tap();
+      await expect(guide.getByRole('heading')).toContainText('Player 2');
+      await expect(cell(second)).toHaveClass(/valid-move-cell/);
+      await cell(second).tap();
+      await expect(cell(second)).toHaveAttribute('aria-pressed', 'true');
+      await expect(cell(approach)).toHaveClass(/valid-move-cell/);
+      await cell(approach).tap();
+
+      // Check before tapping. A locator tap can scroll an offscreen choice into view.
+      const decline = guide.getByRole('button', { name: "Don't jump" });
+      await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await decline.tap();
+      await expect(guide.getByRole('heading')).toContainText('Player 1');
+    });
+  }
+
+  test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    const board = page.getByTestId('board-view');
+    await board.locator('button[data-x="3"][data-y="3"]').tap();
+    const stack = board.locator('button[data-x="4"][data-y="3"]');
+    await expect(stack).toHaveClass(/valid-move-cell/);
+    await stack.tap();
+    await expect(stack).toHaveAccessibleName(/Stack height 1, cap 1, player 1/i);
+    await expect(stack).toHaveClass(/valid-move-cell/);
+
+    // Player 2 has scrolled down to read the help beside the pinned board.
+    const help = page.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await expect(heading).not.toBeInViewport();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await stack.boundingBox();
+    await stack.tap();
+    await expect(heading).toHaveText('Press it again to add a ring');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    expect(await stack.boundingBox()).toEqual(start);
+
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(heading).not.toBeInViewport();
+    await stack.tap();
+    await expect(stack).toHaveAccessibleName(/Stack height 2, cap 1, player 2/i);
+    await expect(heading).toHaveText('Player 2: move 2 or more spaces');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    expect(await stack.boundingBox()).toEqual(start);
+  });
+
+  test('choose two rings and move without scrolling the board', async ({ page }) => {
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    const board = page.getByTestId('board-view');
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+
+    const source = board.locator('button[data-x="3"][data-y="3"]');
+    await source.tap();
+    // Check before tapping a count. Playwright scrolls its tap target into view.
+    const counts = page.getByRole('group', { name: 'Rings to place' });
+    await expect(counts).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('turn-guide').getByRole('heading')).toBeInViewport({ ratio: 1 });
+    const two = counts.getByRole('button', { name: '2', exact: true });
+    await two.tap();
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    expect(await board.boundingBox()).toEqual(start);
+
+    await board.locator('.valid-move-cell').first().tap();
+    await expect(source).toHaveAccessibleName(/marker/i);
+    await expect(board.getByRole('button', { name: /Stack height 2, cap 2/ })).toBeVisible();
+  });
+});
+
+test.describe('Keeping the opening cell under a finger', () => {
+  test.use({ hasTouch: true });
+
+  for (const [preset, coordinate] of [
+    ['sq8-2h', 3],
+    ['hex8-2h', 0],
+  ] as const) {
+    test(`${preset} chooses three rings after rotation with large text`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      // Check before tapping. A locator tap would scroll a hidden cell into view.
+      for (const size of [
+        { width: 320, height: 568 },
+        { width: 667, height: 375 },
+        { width: 568, height: 320 },
+      ]) {
+        await page.setViewportSize(size);
+        await expect(board).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId('turn-guide').getByRole('heading')).toBeInViewport({
+          ratio: 1,
+        });
+      }
+
+      const cell = board.locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+      await expect(cell).toBeVisible();
+      await cell.tap();
+      await expect(cell).toHaveAttribute('aria-pressed', 'true');
+      await expect(board.locator('.valid-move-cell').first()).toBeVisible();
+
+      // Check before tapping. A tap would scroll the count into view and move the board.
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      const three = counts.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
+    test(`${preset} on a short landscape screen takes the tap at the original point`, async ({
+      page,
+      browserName,
+      isMobile,
+    }) => {
+      // Chromium can also model a toolbar returning without resizing the
+      // physical display. All browsers get the same 344px of space at tap time.
+      const width = 844;
+      const height = 344;
+      const bar = 46;
+      const session = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+      const controls = 'Emulation.setSmallViewportHeightDifferenceOverride';
+      await page.setViewportSize({ width, height: session && isMobile ? height + bar : height });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const cell = page
+        .getByTestId('board-view')
+        .locator(`button[data-x="${coordinate}"][data-y="${coordinate + 2}"]`);
+      await expect(cell).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await session?.send(controls, { difference: bar });
+      const point = await cell.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      await session?.send(controls, { difference: 0 });
+      if (session && isMobile) await page.setViewportSize({ width, height });
+      await expect(cell).toBeInViewport({ ratio: 1 });
+      await page.touchscreen.tap(point.x, point.y);
+      await expect(cell).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    test(`${preset} shows the whole ring choice with large text after Undo`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 480 });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      await expect(board).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      const source = board.locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+      await source.tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      const two = counts.getByRole('button', { name: '2', exact: true });
+      // Reveal the whole choice without scrolling any landing off the top.
+      // A locator tap would silently bring a missing destination back.
+      await counts.evaluate((el) => {
+        const below = el.getBoundingClientRect().bottom - window.innerHeight;
+        if (below > 0) window.scrollBy({ top: Math.ceil(below), behavior: 'instant' });
+      });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await two.tap();
+      await expect(two).toHaveAttribute('aria-pressed', 'true');
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(source).toHaveAccessibleName(/marker/i);
+      await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+
+      // Read the instruction from the top, before a tap can scroll the choices into view.
+      const heading = page.getByTestId('turn-guide').getByRole('heading');
+      await expect(heading).toHaveAccessibleName('Player 1: move 2 or more spaces');
+      // Rounding a half-pixel position up can clip the top of the heading.
+      await heading.evaluate((el) => {
+        window.scrollTo({
+          top: Math.floor(window.scrollY + el.getBoundingClientRect().top),
+          behavior: 'instant',
+        });
+      });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(two).toHaveAttribute('aria-pressed', 'true');
+      await expect(source).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    for (const [width, height, taller] of [
+      [375, 680, 700],
+      [844, 500, 528],
+    ] as const) {
+      test(`${preset} at ${width}px keeps its target when the browser bar changes`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height });
+        await goToSandbox(page, '/sandbox?preset=' + preset);
+        const cell = page
+          .getByTestId('board-view')
+          .locator(`button[data-x="${coordinate}"][data-y="${coordinate}"]`);
+        await expect(cell).toBeVisible();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const point = await cell.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        });
+
+        const underFinger = () =>
+          cell.evaluate((element, { x, y }) => {
+            const rect = element.getBoundingClientRect();
+            return (
+              rect.top >= 0 &&
+              rect.left >= 0 &&
+              rect.bottom <= innerHeight &&
+              rect.right <= innerWidth &&
+              element.contains(document.elementFromPoint(x, y))
+            );
+          }, point);
+        await expect.poll(underFinger).toBe(true);
+
+        // A locator tap would follow a moving target. Use the original screen point.
+        await page.setViewportSize({ width, height: taller });
+        await page.touchscreen.tap(point.x, point.y);
+        await expect(cell).toHaveAttribute('aria-pressed', 'true');
+        await page.setViewportSize({ width, height });
+        await expect.poll(underFinger).toBe(true);
+      });
+    }
+  }
+});
+
+test('keeps the waiting seat readable at double text size', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await goToSandbox(page, '/sandbox?preset=sq8-2h');
+  const opponent = page.getByTestId('player-panel-2');
+  const name = opponent.getByText('Player 2', { exact: true });
+  await expect(name).toBeVisible();
+  await page.evaluate(async () => {
+    document.documentElement.style.fontSize = '200%';
+    await document.fonts.ready;
+  });
+  await expect(opponent.getByRole('timer')).toBeVisible();
+  // An ellipsis hides the seat number even when the full name is still in the DOM.
+  await expect.poll(() => name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 });

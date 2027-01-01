@@ -48,7 +48,16 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
 from app.db.parity_validator import _find_npx
+from app.utils.sqlite_utils import sqlite_cantopen_error
 from scripts.lib.paths import REPO_ROOT
+
+
+def _reject_empty_db_with_wal(db_path: Path) -> None:
+    """Refuse to open a 0-byte database beside a non-empty -wal, which SQLite would delete."""
+    if db_path.exists() and db_path.stat().st_size == 0:
+        wal = Path(f"{db_path}-wal")
+        if wal.exists() and wal.stat().st_size > 0:
+            raise sqlite_cantopen_error(f"{db_path} is empty beside a non-empty -wal file")
 
 
 @dataclass
@@ -163,19 +172,25 @@ def run_ts_replay(db_path: Path, game_id: str) -> tuple[int, dict[int, StateSumm
     env = os.environ.copy()
     env.setdefault("TS_NODE_PROJECT", "tsconfig.server.json")
 
-    proc = subprocess.Popen(
+    with subprocess.Popen(
         cmd,
         cwd=str(root),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-    stdout, stderr = proc.communicate()
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        returncode = proc.returncode
 
-    if proc.returncode != 0:
+    if returncode != 0:
         raise RuntimeError(
-            f"TS replay harness failed for {db_path} / {game_id} with code {proc.returncode}:\n" f"STDERR:\n{stderr}"
+            f"TS replay harness failed for {db_path} / {game_id} with code {returncode}:\n" f"STDERR:\n{stderr}"
         )
 
     total_ts_moves = 0
@@ -343,120 +358,120 @@ def generate_vectors(
     print(f"  Output: {output_dir}")
     print()
 
-    db = GameReplayDB(str(db_path_obj))
-
-    # Query games meeting criteria
-    games = db.query_games(min_moves=min_moves, limit=limit_games or 100000)
-    print(f"Games found: {len(games)}")
-
-    if not games:
-        print("No games meet criteria.")
-        return
-
     vectors_generated = 0
     games_processed = 0
 
-    for game_meta in games:
-        if vectors_generated >= max_vectors:
-            break
+    _reject_empty_db_with_wal(db_path_obj)
+    with GameReplayDB(str(db_path_obj)) as db:
+        # Query games meeting criteria
+        games = db.query_games(min_moves=min_moves, limit=limit_games or 100000)
+        print(f"Games found: {len(games)}")
 
-        game_id = game_meta["game_id"]
-        total_moves = game_meta.get("total_moves", 0)
+        if not games:
+            print("No games meet criteria.")
+            return
 
-        if total_moves < min_moves:
-            continue
-
-        games_processed += 1
-
-        # Get TS replay data
-        try:
-            total_ts_moves, ts_summaries = run_ts_replay(db_path_obj, game_id)
-        except Exception as e:
-            print(f"  Skipping {game_id}: TS replay failed: {e}")
-            continue
-
-        # Sample positions based on strategy
-        if strategy == "uniform":
-            positions = sample_positions_uniform(total_moves, interval)
-        elif strategy == "random":
-            positions = sample_positions_random(total_moves, sample_rate)
-        elif strategy == "key_positions":
-            positions = sample_positions_key(db, game_id, total_moves)
-        else:
-            print(f"Error: Unknown strategy '{strategy}'")
-            sys.exit(1)
-
-        # Get moves for canonical move lookup
-        moves = db.get_moves(game_id)
-
-        for k in positions:
+        for game_meta in games:
             if vectors_generated >= max_vectors:
                 break
 
-            # Get Python summary
+            game_id = game_meta["game_id"]
+            total_moves = game_meta.get("total_moves", 0)
+
+            if total_moves < min_moves:
+                continue
+
+            games_processed += 1
+
+            # Get TS replay data
             try:
-                if k == 0:
-                    py_summary = summarize_python_initial_state(db, game_id)
-                else:
-                    py_move_index = k - 1  # TS k -> Python move index
-                    py_summary = summarize_python_state(db, game_id, py_move_index)
+                total_ts_moves, ts_summaries = run_ts_replay(db_path_obj, game_id)
             except Exception as e:
-                print(f"    Skipping k={k}: Python state failed: {e}")
+                print(f"  Skipping {game_id}: TS replay failed: {e}")
                 continue
 
-            # Get TS summary
-            ts_summary = ts_summaries.get(k)
-            if ts_summary is None:
-                print(f"    Skipping k={k}: No TS summary")
-                continue
-
-            # Compare
-            is_match, mismatches = compare_summaries(py_summary, ts_summary)
-
-            # Skip matching vectors unless requested
-            if is_match and not include_matching:
-                continue
-
-            # Get canonical move if available
-            canonical_move = None
-            if k > 0 and k - 1 < len(moves):
-                try:
-                    move_obj = moves[k - 1]
-                    canonical_move = json.loads(move_obj.model_dump_json(by_alias=True))
-                except (AttributeError, json.JSONDecodeError, TypeError):
-                    pass
-
-            # Build fixture
-            db_name = db_path_obj.stem
-            fixture = {
-                "db_path": str(db_path_obj),
-                "game_id": game_id,
-                "move_number": k,
-                "python_summary": asdict(py_summary),
-                "ts_summary": asdict(ts_summary),
-                "canonical_move": canonical_move,
-                "is_match": is_match,
-                "mismatch_kinds": mismatches,
-                "total_moves_python": total_moves,
-                "total_moves_ts": total_ts_moves,
-            }
-
-            # Generate filename
-            safe_game_id = game_id.replace("/", "_")
-            fixture_name = f"{db_name}__{safe_game_id}__k{k}.json"
-            fixture_path = output_path / fixture_name
-
-            if dry_run:
-                status = "MATCH" if is_match else f"MISMATCH({','.join(mismatches)})"
-                print(f"  Would write: {fixture_name} [{status}]")
+            # Sample positions based on strategy
+            if strategy == "uniform":
+                positions = sample_positions_uniform(total_moves, interval)
+            elif strategy == "random":
+                positions = sample_positions_random(total_moves, sample_rate)
+            elif strategy == "key_positions":
+                positions = sample_positions_key(db, game_id, total_moves)
             else:
-                with open(fixture_path, "w", encoding="utf-8") as f:
-                    json.dump(fixture, f, indent=2, sort_keys=True)
+                print(f"Error: Unknown strategy '{strategy}'")
+                sys.exit(1)
 
-                status = "MATCH" if is_match else f"MISMATCH({','.join(mismatches)})"
-                print(f"  Wrote: {fixture_name} [{status}]")
+            # Get moves for canonical move lookup
+            moves = db.get_moves(game_id)
 
-            vectors_generated += 1
+            for k in positions:
+                if vectors_generated >= max_vectors:
+                    break
+
+                # Get Python summary
+                try:
+                    if k == 0:
+                        py_summary = summarize_python_initial_state(db, game_id)
+                    else:
+                        py_move_index = k - 1  # TS k -> Python move index
+                        py_summary = summarize_python_state(db, game_id, py_move_index)
+                except Exception as e:
+                    print(f"    Skipping k={k}: Python state failed: {e}")
+                    continue
+
+                # Get TS summary
+                ts_summary = ts_summaries.get(k)
+                if ts_summary is None:
+                    print(f"    Skipping k={k}: No TS summary")
+                    continue
+
+                # Compare
+                is_match, mismatches = compare_summaries(py_summary, ts_summary)
+
+                # Skip matching vectors unless requested
+                if is_match and not include_matching:
+                    continue
+
+                # Get canonical move if available
+                canonical_move = None
+                if k > 0 and k - 1 < len(moves):
+                    try:
+                        move_obj = moves[k - 1]
+                        canonical_move = json.loads(move_obj.model_dump_json(by_alias=True))
+                    except (AttributeError, json.JSONDecodeError, TypeError):
+                        pass
+
+                # Build fixture
+                db_name = db_path_obj.stem
+                fixture = {
+                    "db_path": str(db_path_obj),
+                    "game_id": game_id,
+                    "move_number": k,
+                    "python_summary": asdict(py_summary),
+                    "ts_summary": asdict(ts_summary),
+                    "canonical_move": canonical_move,
+                    "is_match": is_match,
+                    "mismatch_kinds": mismatches,
+                    "total_moves_python": total_moves,
+                    "total_moves_ts": total_ts_moves,
+                }
+
+                # Generate filename
+                safe_game_id = game_id.replace("/", "_")
+                fixture_name = f"{db_name}__{safe_game_id}__k{k}.json"
+                fixture_path = output_path / fixture_name
+
+                if dry_run:
+                    status = "MATCH" if is_match else f"MISMATCH({','.join(mismatches)})"
+                    print(f"  Would write: {fixture_name} [{status}]")
+                else:
+                    with open(fixture_path, "w", encoding="utf-8") as f:
+                        json.dump(fixture, f, indent=2, sort_keys=True)
+
+                    status = "MATCH" if is_match else f"MISMATCH({','.join(mismatches)})"
+                    print(f"  Wrote: {fixture_name} [{status}]")
+
+                vectors_generated += 1
 
     print()
     print("Summary:")

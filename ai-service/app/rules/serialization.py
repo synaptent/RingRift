@@ -7,6 +7,7 @@ Python contract tests to load test vectors and compare results.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
@@ -456,7 +457,8 @@ def serialize_game_state(state: GameState) -> SerializedDict:
     if state.lps_rounds_required is not None:
         payload["lpsRoundsRequired"] = state.lps_rounds_required
     if state.rules_options is not None:
-        payload["rulesOptions"] = state.rules_options
+        # A saved branch owns its rules, including nested JSON extension fields.
+        payload["rulesOptions"] = deepcopy(state.rules_options)
     if state.turn_points is not None:
         payload["turnPoints"] = state.turn_points.model_dump(mode="json", by_alias=True)
     if state.real_moves is not None:
@@ -626,7 +628,7 @@ def deserialize_game_state(data: SerializedDict) -> GameState:
     if raw_rules_options is None:
         rules_options_copy = None
     elif isinstance(raw_rules_options, dict):
-        rules_options_copy = dict(raw_rules_options)
+        rules_options_copy = deepcopy(raw_rules_options)
         if "swapRuleEnabled" in rules_options_copy:
             raw_swap = rules_options_copy["swapRuleEnabled"]
             if not isinstance(raw_swap, bool):

@@ -6,10 +6,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { hashGameState, legacyFingerprintGameState } from '../src/shared/engine/core';
+import { createInitialGameState } from '../src/shared/engine/initialState';
 import { getValidMoves } from '../src/shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../src/shared/engine/serviceMove';
 import { CanonicalReplayEngine } from '../src/shared/replay/CanonicalReplayEngine';
-import { isPracticeOnlyBoard } from '../src/shared/engine/standardRules';
+import { isPracticeOnlyBoard, rulesForNewGame } from '../src/shared/engine/standardRules';
 import { BOARD_CONFIGS, type BoardType, type Move } from '../src/shared/types/game';
 
 interface Selection {
@@ -40,6 +41,8 @@ interface Probe extends Selection {
 }
 
 interface Run {
+  /** Reports written before the points probe used classic initial states. */
+  rules?: 'classic' | 'standard';
   inventory_size: number;
   selections: Selection[];
   probes: Probe[];
@@ -48,6 +51,11 @@ interface Run {
 const key = (s: Selection) => [s.board_type, s.num_players, s.difficulty].join('/');
 
 export async function verifyOpenings(run: Run, archive?: 'legacy-v1') {
+  assert(
+    run.rules === undefined || run.rules === 'classic' || run.rules === 'standard',
+    'unknown opening rules'
+  );
+  assert(!archive || run.rules !== 'standard', 'standard rules require current fingerprints');
   const fingerprint = archive === 'legacy-v1' ? legacyFingerprintGameState : hashGameState;
   const expected = new Set<string>();
   for (const board of (Object.keys(BOARD_CONFIGS) as BoardType[]).filter(
@@ -124,12 +132,30 @@ export async function verifyOpenings(run: Run, archive?: 'legacy-v1') {
       assert.equal(row.model_id, null, k + ' unexpected model');
       assert.equal(tier.sha256, null, k + ' unexpected weights');
     }
-    const engine = new CanonicalReplayEngine({
+    const config = {
       boardType: tier.board_type,
       numPlayers: tier.num_players,
       strictReplay: true,
       gameId: 'opening-' + k,
-    });
+    };
+    let engine = new CanonicalReplayEngine(config);
+    if (run.rules === 'standard') {
+      // Apply the rules at setup so the reserves and thresholds change too.
+      const { players, timeControl } = engine.getState();
+      const opening = createInitialGameState(
+        config.gameId,
+        config.boardType,
+        players,
+        timeControl,
+        false,
+        undefined,
+        rulesForNewGame(config.boardType, config.numPlayers)
+      );
+      engine = new CanonicalReplayEngine({
+        ...config,
+        initialState: { ...opening, gameStatus: 'active' },
+      });
+    }
     const state = engine.getState();
     assert(row.move, k + ' missing move');
     const move = { ...row.move, id: 'first', timestamp: new Date(0), thinkTime: 0 };

@@ -19,7 +19,8 @@ describe.each(['square8', 'hex8'] as const)('%s gestures across sandbox changes'
     function panel(
       session: object,
       mode: 'live' | 'history' | 'replay' = 'live',
-      arriving?: MoveAnimationData
+      arriving?: MoveAnimationData,
+      player = 1
     ) {
       // Undo can replace the engine without changing the game ID, seat or stack.
       const board = createTestBoard(shape);
@@ -32,7 +33,7 @@ describe.each(['square8', 'hex8'] as const)('%s gestures across sandbox changes'
           boardViewModel={toBoardViewModel(board)}
           selectedPosition={arriving ? undefined : from}
           validTargets={[to]}
-          stackDrag={{ player: 1, targets: [to], onMiss: miss }}
+          stackDrag={{ player, targets: [to], onMiss: miss }}
           isInReplayMode={mode !== 'live'}
           isViewingHistory={mode === 'history'}
           pendingAnimation={arriving ?? null}
@@ -68,7 +69,8 @@ describe.each(['square8', 'hex8'] as const)('%s gestures across sandbox changes'
       Object.assign(event, { pointerId: 1, isPrimary: true, pointerType: 'mouse' });
       fireEvent(cell, event);
     };
-    const show = (session: object, mode?: 'history' | 'replay') => rerender(panel(session, mode));
+    const show = (session: object, mode?: 'history' | 'replay', player = 1) =>
+      rerender(panel(session, mode, undefined, player));
     const animate = (session: object, replay: boolean, changes: Partial<MoveAnimationData>) =>
       rerender(panel(session, replay ? 'replay' : 'live', { ...slide, ...changes }));
     return { animate, done, click, confirm, menu, miss, original, down, up, pointer, show, space };
@@ -155,19 +157,26 @@ describe.each(['square8', 'hex8'] as const)('%s gestures across sandbox changes'
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['replacement', 'history', 'replay'] as const)(
+  it.each(['replacement', 'history', 'replay', 'turn change'] as const)(
     'ignores a press on an empty cell across %s',
     (change) => {
-      const { click, original, show, space, pointer } = table();
-      if (change !== 'replacement') show(original, change);
+      const { click, confirm, original, show, space, pointer } = table();
+      if (change === 'history' || change === 'replay') show(original, change);
       const button = space(to);
       const press = (type: string) => pointer(type, 0, button);
       press('pointerdown');
-      show(change === 'replacement' ? {} : original);
+      show(change === 'replacement' ? {} : original, undefined, change === 'turn change' ? 2 : 1);
       expect(space(to)).toBe(button);
       press('pointerup');
       fireEvent.click(button, { detail: 1 });
       expect(click).not.toHaveBeenCalled();
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      fireEvent.click(button, { detail: 2 });
+      fireEvent.doubleClick(button, { detail: 2 });
+      expect(click).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
 
       press('pointerdown');
       press('pointerup');

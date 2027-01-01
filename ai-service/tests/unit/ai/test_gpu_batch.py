@@ -61,10 +61,18 @@ class TestDeviceDetection:
             assert len(devices) == torch.cuda.device_count()
 
     def test_clear_gpu_memory(self):
-        """Test clearing GPU memory doesn't raise."""
-        # Should not raise even if no GPU
-        clear_gpu_memory()
-        clear_gpu_memory(device=torch.device("cpu"))
+        """Test clearing GPU memory runs GC and respects device filter."""
+        with (
+            patch("app.ai.gpu_batch.gc.collect") as mock_gc,
+            patch("app.ai.gpu_batch.torch.cuda.empty_cache") as mock_cuda_empty,
+        ):
+            clear_gpu_memory()
+            clear_gpu_memory(device=torch.device("cpu"))
+        assert mock_gc.call_count == 2
+        if not torch.cuda.is_available():
+            mock_cuda_empty.assert_not_called()
+        else:
+            assert mock_cuda_empty.call_count == 1
 
 
 class TestModelCompilation:
@@ -95,12 +103,22 @@ class TestModelCompilation:
         assert result is simple_model
 
     def test_warmup_compiled_model(self, simple_model):
-        """Test model warmup."""
-        simple_model.eval()
+        """Test model warmup switches to eval mode and runs num_warmup no-grad passes."""
+        simple_model.train()
         sample_input = torch.randn(1, 10)
+        grad_flags: list[bool] = []
+        orig_forward = simple_model.forward
 
-        # Should not raise
-        warmup_compiled_model(simple_model, sample_input, num_warmup=2)
+        def spy_forward(x):
+            grad_flags.append(torch.is_grad_enabled())
+            return orig_forward(x)
+
+        with patch.object(simple_model, "forward", side_effect=spy_forward) as mock_fwd:
+            warmup_compiled_model(simple_model, sample_input, num_warmup=2)
+
+        assert not simple_model.training
+        assert mock_fwd.call_count == 2
+        assert grad_flags == [False, False]
 
 
 class TestGPUBoardState:
@@ -545,7 +563,7 @@ class TestEdgeCases:
             assert evaluator.center_mask.shape == (board_size, board_size)
 
     def test_async_evaluator_callback_error_handling(self):
-        """Test that callback errors are handled gracefully."""
+        """Test that callback errors are isolated and remaining callbacks still run."""
         class SimpleNet(nn.Module):
             def __init__(self):
                 super().__init__()
@@ -558,16 +576,31 @@ class TestEdgeCases:
 
         model = SimpleNet()
         batch_evaluator = GPUBatchEvaluator(device="cpu", model=model)
-        async_evaluator = AsyncGPUEvaluator(batch_evaluator, batch_size=2)
+        async_evaluator = AsyncGPUEvaluator(batch_evaluator, batch_size=4)
+
+        bad_calls: list[bool] = []
+        good_results: list[tuple[np.ndarray, np.ndarray]] = []
 
         def bad_callback(value, policy):
+            bad_calls.append(True)
             raise RuntimeError("Callback error")
+
+        def good_callback(value, policy):
+            good_results.append((value, policy))
 
         features = np.random.randn(16, 8, 8).astype(np.float32)
         async_evaluator.queue_position(features, None, bad_callback)
+        async_evaluator.queue_position(features, None, good_callback)
 
-        # Should not raise
         async_evaluator.flush()
+
+        assert bad_calls == [True]
+        assert len(good_results) == 1
+        assert good_results[0][0].shape == (1,)
+        assert good_results[0][1].shape == (1, 64)
+        stats = async_evaluator.get_stats()
+        assert stats["requests_processed"] == 2
+        assert stats["queue_size"] == 0
 
     def test_empty_board_state(self):
         """Test handling of empty board state."""

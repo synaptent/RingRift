@@ -3,6 +3,7 @@ import type { LocalPlayerType } from '../contexts/SandboxContext';
 
 export interface QuickStartPreset {
   id: string;
+  practice?: 'best_of_2';
   config: {
     boardType: BoardType;
     numPlayers: number;
@@ -29,12 +30,18 @@ const SEATS: ReadonlyArray<[suffix: string, numPlayers: number, playerTypes: Loc
   ['1h-3ai', 4, ['human', 'ai', 'ai', 'ai']],
 ];
 
-const guided = (id: string, boardType: BoardType): QuickStartPreset => ({
+/** The person starts, and the practice opponent has every other seat. A saved position returns to these. */
+export const guidedSeats = (count: number): LocalPlayerType[] =>
+  Array.from({ length: count }, (_, i) => (i ? 'ai' : 'human'));
+
+export const guided = (id: string, boardType: BoardType, numPlayers = 2): QuickStartPreset => ({
+  practice: 'best_of_2',
   id,
   config: {
     boardType,
-    numPlayers: 2,
-    playerTypes: ['human', 'ai', 'human', 'human'],
+    numPlayers,
+    playerTypes: [...guidedSeats(numPlayers), ...Array(4 - numPlayers).fill('human')],
+    // Not this game's opponent: the level the setup offers for the next one.
     aiDifficulty: 2,
   },
 });

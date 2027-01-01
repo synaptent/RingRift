@@ -27,6 +27,7 @@ import logging
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +39,7 @@ from app.config.thresholds import (
 from app.coordination.handler_base import HandlerBase
 from app.coordination.protocols import HealthCheckResult
 from app.coordination.event_handler_utils import extract_config_key
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 if TYPE_CHECKING:
     from app.coordination.feedback_loop_controller import FeedbackState
@@ -313,7 +315,7 @@ class QualityFeedbackHandler(HandlerBase):
                 logger.debug(f"Database not found: {db_path}")
                 return 0.3
 
-            with sqlite3.connect(db_path) as conn:
+            with closing(open_readonly_sqlite(db, recover_hot_journal=True)) as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.execute("""
                     SELECT game_id, game_status, winner, termination_reason, total_moves

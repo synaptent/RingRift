@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +60,7 @@ except ImportError:
 
 # Import event bus helpers (consolidated imports)
 from app.config.rollback_switch import ROLLBACK_SWITCH, may_roll_back_automatically
+from app.utils.sqlite_utils import open_readonly_sqlite
 from app.distributed.event_helpers import (
     DataEvent,
     DataEventType,
@@ -707,36 +709,35 @@ def get_best_model_from_elo(board_type: str, num_players: int) -> dict[str, Any]
         return None
 
     try:
-        conn = sqlite3.connect(str(ELO_DB_PATH))
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(ELO_DB_PATH, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
 
-        # Check which schema we have
-        cursor.execute("PRAGMA table_info(elo_ratings)")
-        columns = {col[1] for col in cursor.fetchall()}
+            # Check which schema we have
+            cursor.execute("PRAGMA table_info(elo_ratings)")
+            columns = {col[1] for col in cursor.fetchall()}
 
-        if "participant_id" in columns:
-            # unified_elo.db schema - join with participants
-            cursor.execute("""
-                SELECT p.model_path, e.rating, e.games_played, e.wins, e.losses, e.draws
-                FROM elo_ratings e
-                JOIN participants p ON e.participant_id = p.participant_id
-                WHERE e.board_type = ? AND e.num_players = ?
-                  AND p.use_neural_net = 1 AND p.model_path IS NOT NULL
-                ORDER BY e.rating DESC
-                LIMIT 1
-            """, (board_type, num_players))
-        else:
-            # elo_leaderboard.db schema - direct model_id
-            cursor.execute("""
-                SELECT model_id, rating, games_played, wins, losses, draws
-                FROM elo_ratings
-                WHERE board_type = ? AND num_players = ?
-                ORDER BY rating DESC
-                LIMIT 1
-            """, (board_type, num_players))
+            if "participant_id" in columns:
+                # unified_elo.db schema - join with participants
+                cursor.execute("""
+                    SELECT p.model_path, e.rating, e.games_played, e.wins, e.losses, e.draws
+                    FROM elo_ratings e
+                    JOIN participants p ON e.participant_id = p.participant_id
+                    WHERE e.board_type = ? AND e.num_players = ?
+                      AND p.use_neural_net = 1 AND p.model_path IS NOT NULL
+                    ORDER BY e.rating DESC
+                    LIMIT 1
+                """, (board_type, num_players))
+            else:
+                # elo_leaderboard.db schema - direct model_id
+                cursor.execute("""
+                    SELECT model_id, rating, games_played, wins, losses, draws
+                    FROM elo_ratings
+                    WHERE board_type = ? AND num_players = ?
+                    ORDER BY rating DESC
+                    LIMIT 1
+                """, (board_type, num_players))
 
-        row = cursor.fetchone()
-        conn.close()
+            row = cursor.fetchone()
 
         if row:
             model_id = row[0]

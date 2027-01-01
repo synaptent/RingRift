@@ -3,10 +3,11 @@ import { preventHeldEnter } from '../utils/playbackShortcuts';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import {
   useTeachingOverlay,
+  type TeachingRulesContext,
   type TeachingTopic,
   type WeirdStateOverlayContext,
 } from '../components/TeachingOverlay';
-import type { BoardType, GamePhase } from '../../shared/types/game';
+import type { GamePhase } from '../../shared/types/game';
 import type { RulesUxWeirdStateType } from '../../shared/telemetry/rulesUxEvents';
 import {
   getWeirdStateReasonForType,
@@ -20,9 +21,7 @@ import {
   sendRulesUxEvent,
 } from '../utils/rulesUxTelemetry';
 
-export interface RulesUxHelpContext {
-  boardType?: BoardType | undefined;
-  numPlayers?: number | undefined;
+export interface RulesUxHelpContext extends TeachingRulesContext {
   aiDifficulty?: number | undefined;
   rulesConcept?: string | undefined;
   scenarioId?: string | undefined;
@@ -53,13 +52,23 @@ const RARE_SITUATION_TOPIC: Partial<Record<string, TeachingTopic>> = {
  */
 export function useTurnHelp(
   viewModel: HUDViewModel | null,
-  { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId }: RulesUxHelpContext,
+  context: RulesUxHelpContext,
   isSandbox: boolean,
-  lessonOwner?: object | null
+  lessonOwner?: object | string | null
 ) {
-  const { currentTopic, isOpen, showTopic, hideTopic, focusRequest } = useTeachingOverlay(
-    viewModel ? lessonOwner : null
+  const { boardType, numPlayers: seats, aiDifficulty, rulesConcept, scenarioId } = context;
+  // A local player can move while the card is open. Track the recorded
+  // step so clock ticks and selections leave the current explanation visible.
+  const localMove =
+    isSandbox && viewModel?.players.some((player) => player.isCurrentPlayer && !player.aiInfo.isAI)
+      ? viewModel.moveNumber
+      : undefined;
+  const owner = useMemo(
+    () => (localMove === undefined ? lessonOwner : { lessonOwner, localMove }),
+    [lessonOwner, localMove]
   );
+  const { currentTopic, isOpen, showTopic, hideTopic, focusRequest, openingGuard } =
+    useTeachingOverlay(viewModel ? owner : null);
   const phase = viewModel?.phase.phaseKey;
   const numPlayers = seats ?? viewModel?.players.length ?? 2;
   const weirdState = viewModel?.weirdState;
@@ -185,9 +194,11 @@ export function useTurnHelp(
             isOpen: true,
             onClose: hideTopic,
             focusRequest,
+            openingGuard,
             weirdStateOverlayContext: overlayContext.current,
             boardType,
             numPlayers,
+            rulesOptions: context.rulesOptions,
           }
         : null,
   };

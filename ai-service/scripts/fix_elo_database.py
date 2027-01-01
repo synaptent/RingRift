@@ -47,15 +47,13 @@ from app.training.elo_match_layout import (
     match_columns,
 )
 from app.training.elo_rebuild import RebuildReport, copy_database, rebuild_ratings
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 DEFAULT_DB_PATH = AI_SERVICE_ROOT / "data" / "unified_elo.db"
 
 
 def analyze_database(db_path: Path) -> dict:
     """Analyze database for integrity issues."""
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-
     issues = {
         "total_matches": 0,
         "null_game_ids": 0,
@@ -65,60 +63,62 @@ def analyze_database(db_path: Path) -> dict:
         "zero_loss_high_win_models": [],
     }
 
-    # Count total matches
-    cur.execute("SELECT COUNT(*) FROM match_history")
-    issues["total_matches"] = cur.fetchone()[0]
+    with contextlib.closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cur = conn.cursor()
 
-    # Count null game_ids
-    cur.execute("SELECT COUNT(*) FROM match_history WHERE game_id IS NULL OR game_id = ''")
-    issues["null_game_ids"] = cur.fetchone()[0]
+        # Count total matches
+        cur.execute("SELECT COUNT(*) FROM match_history")
+        issues["total_matches"] = cur.fetchone()[0]
 
-    # Find duplicate matches (same participants, winner, within 1 second)
-    cur.execute("""
-        SELECT participant_a, participant_b, winner, board_type, num_players,
-               COUNT(*) as cnt, MIN(timestamp), MAX(timestamp)
-        FROM match_history
-        GROUP BY participant_a, participant_b, winner, board_type, num_players
-        HAVING cnt > 10
-        ORDER BY cnt DESC
-        LIMIT 20
-    """)
+        # Count null game_ids
+        cur.execute("SELECT COUNT(*) FROM match_history WHERE game_id IS NULL OR game_id = ''")
+        issues["null_game_ids"] = cur.fetchone()[0]
 
-    for row in cur.fetchall():
-        issues["duplicate_groups"].append({
-            "participant_a": row[0],
-            "participant_b": row[1],
-            "winner": row[2],
-            "board_type": row[3],
-            "num_players": row[4],
-            "count": row[5],
-        })
-        issues["duplicate_matches"] += row[5] - 1  # All but one are duplicates
+        # Find duplicate matches (same participants, winner, within 1 second)
+        cur.execute("""
+            SELECT participant_a, participant_b, winner, board_type, num_players,
+                   COUNT(*) as cnt, MIN(timestamp), MAX(timestamp)
+            FROM match_history
+            GROUP BY participant_a, participant_b, winner, board_type, num_players
+            HAVING cnt > 10
+            ORDER BY cnt DESC
+            LIMIT 20
+        """)
 
-    # Check win/loss balance for 2-player games
-    cur.execute("""
-        SELECT SUM(wins), SUM(losses)
-        FROM elo_ratings
-        WHERE num_players = 2
-    """)
-    row = cur.fetchone()
-    if row[0] and row[1]:
-        issues["win_loss_imbalance"] = abs(row[0] - row[1])
+        for row in cur.fetchall():
+            issues["duplicate_groups"].append({
+                "participant_a": row[0],
+                "participant_b": row[1],
+                "winner": row[2],
+                "board_type": row[3],
+                "num_players": row[4],
+                "count": row[5],
+            })
+            issues["duplicate_matches"] += row[5] - 1  # All but one are duplicates
 
-    # Find models with 0 losses but many wins
-    cur.execute("""
-        SELECT participant_id, wins, losses, games_played
-        FROM elo_ratings
-        WHERE losses = 0 AND wins > 100 AND archived_at IS NULL
-        ORDER BY wins DESC
-        LIMIT 10
-    """)
-    issues["zero_loss_high_win_models"] = [
-        {"id": r[0], "wins": r[1], "losses": r[2], "games": r[3]}
-        for r in cur.fetchall()
-    ]
+        # Check win/loss balance for 2-player games
+        cur.execute("""
+            SELECT SUM(wins), SUM(losses)
+            FROM elo_ratings
+            WHERE num_players = 2
+        """)
+        row = cur.fetchone()
+        if row[0] and row[1]:
+            issues["win_loss_imbalance"] = abs(row[0] - row[1])
 
-    conn.close()
+        # Find models with 0 losses but many wins
+        cur.execute("""
+            SELECT participant_id, wins, losses, games_played
+            FROM elo_ratings
+            WHERE losses = 0 AND wins > 100 AND archived_at IS NULL
+            ORDER BY wins DESC
+            LIMIT 10
+        """)
+        issues["zero_loss_high_win_models"] = [
+            {"id": r[0], "wins": r[1], "losses": r[2], "games": r[3]}
+            for r in cur.fetchall()
+        ]
+
     return issues
 
 
@@ -288,67 +288,66 @@ def try_out(db_path: Path, deduplicate: bool, game_ids: bool) -> RebuildReport:
 
 def verify_integrity(db_path: Path) -> bool:
     """Verify database integrity after fixes."""
-    conn = sqlite3.connect(db_path)
-    cur = conn.cursor()
-
     print("\n=== INTEGRITY CHECK ===")
 
-    # Check 1: Win/loss conservation for 2-player games
-    cur.execute("""
-        SELECT SUM(wins), SUM(losses)
-        FROM elo_ratings
-        WHERE num_players = 2
-    """)
-    row = cur.fetchone()
-    wins_2p = row[0] or 0
-    losses_2p = row[1] or 0
+    with contextlib.closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+        cur = conn.cursor()
 
-    print(f"2-player wins: {wins_2p}, losses: {losses_2p}")
-    if wins_2p != losses_2p:
-        print(f"FAIL: Win/loss imbalance of {abs(wins_2p - losses_2p)}")
-        return False
-    print("PASS: Win/loss conservation")
+        # Check 1: Win/loss conservation for 2-player games
+        cur.execute("""
+            SELECT SUM(wins), SUM(losses)
+            FROM elo_ratings
+            WHERE num_players = 2
+        """)
+        row = cur.fetchone()
+        wins_2p = row[0] or 0
+        losses_2p = row[1] or 0
 
-    # Check 2: No duplicate game_ids
-    cur.execute("""
-        SELECT game_id, COUNT(*) as cnt
-        FROM match_history
-        WHERE game_id IS NOT NULL AND game_id != ''
-        GROUP BY game_id
-        HAVING cnt > 1
-        LIMIT 5
-    """)
-    dups = cur.fetchall()
-    if dups:
-        print(f"FAIL: Found {len(dups)} duplicate game_ids")
-        return False
-    print("PASS: No duplicate game_ids")
+        print(f"2-player wins: {wins_2p}, losses: {losses_2p}")
+        if wins_2p != losses_2p:
+            print(f"FAIL: Win/loss imbalance of {abs(wins_2p - losses_2p)}")
+            return False
+        print("PASS: Win/loss conservation")
 
-    # Check 3: All matches have game_ids
-    cur.execute("""
-        SELECT COUNT(*) FROM match_history
-        WHERE game_id IS NULL OR game_id = ''
-    """)
-    null_ids = cur.fetchone()[0]
-    if null_ids > 0:
-        print(f"WARN: {null_ids} matches still without game_id")
-    else:
-        print("PASS: All matches have game_ids")
+        # Check 2: No duplicate game_ids
+        cur.execute("""
+            SELECT game_id, COUNT(*) as cnt
+            FROM match_history
+            WHERE game_id IS NOT NULL AND game_id != ''
+            GROUP BY game_id
+            HAVING cnt > 1
+            LIMIT 5
+        """)
+        dups = cur.fetchall()
+        if dups:
+            print(f"FAIL: Found {len(dups)} duplicate game_ids")
+            return False
+        print("PASS: No duplicate game_ids")
 
-    # Check 4: Random baselines pinned at 400
-    cur.execute("""
-        SELECT participant_id, rating
-        FROM elo_ratings
-        WHERE participant_id LIKE 'baseline_random%'
-        AND rating != 400
-    """)
-    unpinned = cur.fetchall()
-    if unpinned:
-        print(f"WARN: {len(unpinned)} random baselines not at 400 ELO")
-    else:
-        print("PASS: Random baselines pinned at 400")
+        # Check 3: All matches have game_ids
+        cur.execute("""
+            SELECT COUNT(*) FROM match_history
+            WHERE game_id IS NULL OR game_id = ''
+        """)
+        null_ids = cur.fetchone()[0]
+        if null_ids > 0:
+            print(f"WARN: {null_ids} matches still without game_id")
+        else:
+            print("PASS: All matches have game_ids")
 
-    conn.close()
+        # Check 4: Random baselines pinned at 400
+        cur.execute("""
+            SELECT participant_id, rating
+            FROM elo_ratings
+            WHERE participant_id LIKE 'baseline_random%'
+            AND rating != 400
+        """)
+        unpinned = cur.fetchall()
+        if unpinned:
+            print(f"WARN: {len(unpinned)} random baselines not at 400 ELO")
+        else:
+            print("PASS: Random baselines pinned at 400")
+
     return True
 
 

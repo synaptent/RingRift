@@ -40,58 +40,61 @@ def analyze_npz(npz_path: str, sample_size: int = 10000) -> Dict:
         Dictionary of analysis results
     """
     print(f"Loading {npz_path}...")
-    data = np.load(npz_path, allow_pickle=True)
+    with np.load(npz_path, allow_pickle=True) as data:
+        keys = list(data.keys())
+        print(f"Keys in NPZ: {keys}")
 
-    print(f"Keys in NPZ: {list(data.keys())}")
+        # Get policy data - could be 'policy', 'policy_target', 'policies', etc.
+        policy_key = None
+        for key in ['policy', 'policy_target', 'policies', 'policy_targets']:
+            if key in data:
+                policy_key = key
+                break
 
-    # Get policy data - could be 'policy', 'policy_target', 'policies', etc.
-    policy_key = None
-    for key in ['policy', 'policy_target', 'policies', 'policy_targets']:
-        if key in data:
-            policy_key = key
-            break
+        if policy_key is None:
+            # Check for sparse policy format
+            if 'policy_indices' in data:
+                print("Found sparse policy format (policy_indices)")
+                policy_indices = data['policy_indices']
+            else:
+                return {"error": f"No policy data found. Keys: {keys}"}
+        else:
+            policies = data[policy_key]
 
     if policy_key is None:
-        # Check for sparse policy format
-        if 'policy_indices' in data:
-            print("Found sparse policy format (policy_indices)")
-            policy_indices = data['policy_indices']
-            total_samples = len(policy_indices)
+        total_samples = len(policy_indices)
 
-            # For sparse format, the "chosen action" is deterministic
-            # Surprise analysis isn't directly applicable
-            # But we can analyze the distribution of chosen actions
+        # For sparse format, the "chosen action" is deterministic
+        # Surprise analysis isn't directly applicable
+        # But we can analyze the distribution of chosen actions
 
-            # Sample
-            indices = np.random.choice(total_samples, min(sample_size, total_samples), replace=False)
-            sampled_indices = policy_indices[indices]
+        # Sample
+        indices = np.random.choice(total_samples, min(sample_size, total_samples), replace=False)
+        sampled_indices = policy_indices[indices]
 
-            # Analyze action distribution
-            unique_actions, counts = np.unique(sampled_indices.flatten(), return_counts=True)
+        # Analyze action distribution
+        unique_actions, counts = np.unique(sampled_indices.flatten(), return_counts=True)
 
-            results = {
-                "npz_path": npz_path,
-                "total_samples": int(total_samples),
-                "samples_analyzed": len(indices),
-                "policy_format": "sparse",
-                "unique_actions": int(len(unique_actions)),
-                "action_distribution": {
-                    "mean_count": float(np.mean(counts)),
-                    "std_count": float(np.std(counts)),
-                    "max_count": int(np.max(counts)),
-                    "min_count": int(np.min(counts)),
-                },
-                "titans_applicability": {
-                    "policy_format_note": "Sparse policy format - each sample has single target action",
-                    "entropy_analysis": "Not applicable for sparse format",
-                    "recommendation": "Need soft policy targets for full surprise analysis. Consider enabling soft targets in selfplay.",
-                }
+        results = {
+            "npz_path": npz_path,
+            "total_samples": int(total_samples),
+            "samples_analyzed": len(indices),
+            "policy_format": "sparse",
+            "unique_actions": int(len(unique_actions)),
+            "action_distribution": {
+                "mean_count": float(np.mean(counts)),
+                "std_count": float(np.std(counts)),
+                "max_count": int(np.max(counts)),
+                "min_count": int(np.min(counts)),
+            },
+            "titans_applicability": {
+                "policy_format_note": "Sparse policy format - each sample has single target action",
+                "entropy_analysis": "Not applicable for sparse format",
+                "recommendation": "Need soft policy targets for full surprise analysis. Consider enabling soft targets in selfplay.",
             }
-            return results
+        }
+        return results
 
-        return {"error": f"No policy data found. Keys: {list(data.keys())}"}
-
-    policies = data[policy_key]
     total_samples = len(policies)
 
     print(f"Total samples: {total_samples}")

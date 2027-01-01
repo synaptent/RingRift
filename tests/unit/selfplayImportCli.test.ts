@@ -9,11 +9,7 @@
  */
 
 import type { SelfPlayGameSummary } from '../../src/server/services/SelfPlayGameService';
-import {
-  main as selfPlayCliMain,
-  parseArgs,
-  type CliArgs,
-} from '../../scripts/selfplay-db-ts-replay';
+import { main as selfPlayCliMain, parseArgs } from '../../scripts/selfplay-db-ts-replay';
 
 // Jest hoists jest.mock calls, so factories cannot safely reference
 // top-level const/let variables (they would be in the TDZ). Instead we
@@ -68,12 +64,13 @@ describe('selfplay-db-ts-replay CLI - import mode argument parsing', () => {
     const args = parseArgs(argv);
     expect(args).not.toBeNull();
 
-    const typed = args as CliArgs;
-    expect(typed.mode).toBe('import');
-    expect(typed.dbPath).toBe('/tmp/selfplay.db');
-    expect((typed as any).limit).toBe(2);
-    expect((typed as any).dryRun).toBe(true);
-    expect((typed as any).tags).toEqual(['exp:foo', 'exp:bar']);
+    expect(args).toEqual({
+      mode: 'import',
+      dbPath: '/tmp/selfplay.db',
+      limit: 2,
+      dryRun: true,
+      tags: ['exp:foo', 'exp:bar'],
+    });
   });
 
   it('defaults to replay mode and requires --game when --mode is omitted', () => {
@@ -85,21 +82,19 @@ describe('selfplay-db-ts-replay CLI - import mode argument parsing', () => {
     const ok = parseArgs(argvReplay);
     expect(ok).not.toBeNull();
 
-    const typed = ok as CliArgs;
-    expect(typed.mode).toBe('replay');
-    expect(typed.dbPath).toBe('/tmp/selfplay.db');
-    expect((typed as any).gameId).toBe('sp-1');
+    expect(ok).toEqual({ mode: 'replay', dbPath: '/tmp/selfplay.db', gameId: 'sp-1' });
   });
 });
 
 describe('selfplay-db-ts-replay CLI - import mode wiring', () => {
-  const originalLog = console.log;
-  const originalError = console.error;
+  const output = jest.fn();
+  const originalExitCode = process.exitCode;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    console.log = jest.fn();
-    console.error = jest.fn();
+    process.exitCode = undefined;
+    jest.spyOn(console, 'log').mockImplementation(output);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
     // Ensure disconnectDatabase behaves like an async function returning a
     // Promise so that runImportMode's `await disconnectDatabase().catch(...)`
@@ -108,8 +103,125 @@ describe('selfplay-db-ts-replay CLI - import mode wiring', () => {
   });
 
   afterEach(() => {
-    console.log = originalLog;
-    console.error = originalError;
+    process.exitCode = originalExitCode;
+    jest.restoreAllMocks();
+  });
+
+  const importArgs = ['--mode', 'import', '--db', '/tmp/synthetic.db'];
+
+  function supply(...rows: Array<Partial<SelfPlayGameSummary>>) {
+    const games = rows.map((row, i) => ({
+      gameId: `game-${i}`,
+      createdAt: `2026-01-0${i + 1}`,
+      completedAt: '2026-01-10',
+      ...row,
+    }));
+    mockGetSelfPlayGameService.mockReturnValue({ listGames: jest.fn().mockReturnValue(games) });
+    const findFirst = jest.fn().mockResolvedValue(null);
+    mockConnectDatabase.mockResolvedValue({ game: { findFirst } });
+    mockImportSelfPlayGameAsGameRecord.mockResolvedValue('synthetic');
+    return findFirst;
+  }
+
+  it.each([
+    ['--tag', '--dry-run'],
+    ['--dryrun'],
+    ['--dry-run=true'],
+    ['--tag'],
+    ['--tag', '   '],
+    ['--limit'],
+    ['--limit', '2more'],
+    ['--limit', '1.5'],
+    ['--limit', '9007199254740993'],
+    ['--limit', '1', '--limit', '3'],
+    ['--dbPath', 'second.db'],
+    ['--mode', 'import'],
+    ['--game', 'game-0'],
+    ['--skip-game', 'game-0'],
+    ['--dump-at', '1'],
+  ])(
+    'rejects ambiguous import argument #%# (%s) before touching either database',
+    async (...args) => {
+      supply({});
+      await selfPlayCliMain([...importArgs, ...args]);
+      expect(mockImportSelfPlayGameAsGameRecord).not.toHaveBeenCalled();
+      expect(mockConnectDatabase).not.toHaveBeenCalled();
+      expect(mockGetSelfPlayGameService).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    }
+  );
+
+  it('cannot consume --dry-run as the archive name', async () => {
+    supply({});
+    await selfPlayCliMain(['--mode', 'import', '--db', '--dry-run']);
+    expect(mockConnectDatabase).not.toHaveBeenCalled();
+    expect(mockGetSelfPlayGameService).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('retains exact replay IDs, aliases, comma lists and repeated skips', () => {
+    expect(
+      parseArgs([
+        '--dbPath',
+        '/tmp/test.db',
+        '--gameId',
+        '--opaque-id',
+        '--dump-at',
+        '0, 2',
+        '--skip-game',
+        'one',
+        '--skip-game',
+        'two',
+      ])
+    ).toEqual({
+      mode: 'replay',
+      dbPath: '/tmp/test.db',
+      gameId: '--opaque-id',
+      dumpStateAt: [0, 2],
+      skipGameIds: new Set(['one', 'two']),
+    });
+  });
+
+  it.each([true, false])(
+    'limits eligible rows after filtering unfinished games (dryRun=%s)',
+    async (preview) => {
+      supply(
+        { completed: false },
+        { completedAt: '' },
+        { completedAt: null },
+        {},
+        { completed: true }
+      );
+      await selfPlayCliMain([...importArgs, '--limit', '1', ...(preview ? ['--dry-run'] : [])]);
+      if (preview) {
+        expect(mockConnectDatabase).not.toHaveBeenCalled();
+        expect(output).toHaveBeenCalledWith(
+          expect.stringContaining('Would import self-play game game-3 ')
+        );
+      } else {
+        expect(mockImportSelfPlayGameAsGameRecord).toHaveBeenCalledTimes(1);
+        expect(mockImportSelfPlayGameAsGameRecord).toHaveBeenCalledWith(
+          expect.objectContaining({ gameId: 'game-3' })
+        );
+      }
+    }
+  );
+
+  it('does not retry a possibly imported game when the lookup fails', async () => {
+    const find = supply({}, {}, {});
+    find
+      .mockRejectedValueOnce(new Error('lookup failed'))
+      .mockResolvedValueOnce({ id: 'existing' });
+    await selfPlayCliMain(importArgs);
+    expect(mockImportSelfPlayGameAsGameRecord).toHaveBeenCalledTimes(1);
+    expect(mockImportSelfPlayGameAsGameRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ gameId: 'game-2' })
+    );
+    expect(output).toHaveBeenCalledWith(
+      expect.stringContaining('imported=1, skipped_existing=1, failed=1.')
+    );
+    expect(mockDisconnectDatabase).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(1);
   });
 
   it('lists completed games and calls importSelfPlayGameAsGameRecord for limited candidates', async () => {

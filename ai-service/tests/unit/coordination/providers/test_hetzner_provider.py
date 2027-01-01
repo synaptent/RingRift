@@ -674,22 +674,20 @@ class TestHetznerProviderCLI:
 
     @pytest.mark.asyncio
     async def test_run_cli_includes_token_in_env(self):
-        """Test that token is passed in environment."""
-        with patch("shutil.which") as mock_which:
-            mock_which.return_value = "/usr/bin/hcloud"
+        """Test that token is passed in environment and -o json is appended."""
+        mock_result = MagicMock(stdout="[]", stderr="", returncode=0)
+        with (
+            patch("shutil.which", return_value="/usr/bin/hcloud"),
+            patch(
+                "app.coordination.providers.hetzner_provider.async_subprocess_run",
+                new=AsyncMock(return_value=mock_result),
+            ) as mock_run,
+        ):
             provider = HetznerProvider(token="secret-token")
+            stdout, stderr, rc = await provider._run_cli("server", "list")
 
-            with patch("subprocess.run") as mock_run:
-                mock_result = MagicMock()
-                mock_result.stdout = "[]"
-                mock_result.stderr = ""
-                mock_result.returncode = 0
-                mock_run.return_value = mock_result
-
-                with patch("asyncio.get_running_loop") as mock_loop:
-                    mock_loop.return_value.run_in_executor = AsyncMock(
-                        return_value=("[]", "", 0)
-                    )
-
-                    # Test passes if no exception is raised
-                    pass
+        assert (stdout, stderr, rc) == ("[]", "", 0)
+        mock_run.assert_awaited_once()
+        cmd = mock_run.await_args.args[0]
+        assert cmd == ["/usr/bin/hcloud", "server", "list", "-o", "json"]
+        assert mock_run.await_args.kwargs["env"]["HCLOUD_TOKEN"] == "secret-token"

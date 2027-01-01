@@ -13,6 +13,7 @@ import { MoveSchema } from './schemas';
 
 export const JoinGamePayloadSchema = z.object({
   gameId: z.string().min(1),
+  rematchRequestId: z.string().min(1).max(128).optional(),
 });
 
 export type JoinGamePayload = z.infer<typeof JoinGamePayloadSchema>;

@@ -12,6 +12,7 @@ import { WaysToWin } from '../game/WaysToWin';
 import { Button } from '../ui/Button';
 import { GameSyncService } from '../../services/GameSyncService';
 import { getReplayService } from '../../services/ReplayService';
+import { BEST_OF_TWO } from '../../utils/aiLevels';
 import { usesLandTarget } from '../../../shared/engine/core';
 import { countsRealMoves } from '../../../shared/engine/realMoves';
 import { isKeptOutOfSaves } from '../../../shared/engine/standardRules';
@@ -19,11 +20,12 @@ import type { MoveNotationOptions } from '../../../shared/engine/notation';
 import { isSquareBoard, type GameState } from '../../../shared/types/game';
 import type { EventLogViewModel } from '../../adapters/gameViewModels';
 import type { LocalConfig } from '../../contexts/SandboxContext';
+import type { GameSaveStatus } from '../../hooks/useSandboxPersistence';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import type { MoveAnimationData } from '../BoardView';
 import type { PositionEvaluationPayload } from '../../../shared/types/websocket';
 
-export type SaveStatus = 'idle' | 'saving' | 'saved' | 'saved-local' | 'error';
+export type SaveStatus = GameSaveStatus;
 
 export interface SyncState {
   status: 'idle' | 'syncing' | 'offline' | 'error';
@@ -132,6 +134,7 @@ export interface SandboxGameToolsProps {
 
   // Handlers - Recording toggle
   onToggleAutoSave: (enabled: boolean) => void;
+  onRetryGuestSave?: (() => void) | undefined;
 
   // Handlers - AI tracking
   onRefreshLadderHealth: () => void;
@@ -203,6 +206,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onToggleTerritoryOverlays,
   onAdvancedPanelsToggle,
   onToggleAutoSave,
+  onRetryGuestSave,
   onRefreshLadderHealth,
   onCopyLadderHealth,
   onCopyAiTrace,
@@ -264,6 +268,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     gameState.players.length === 2 &&
     humanSeatCount > 0;
   // Match useSandboxPersistence without turning off saving for the next game.
+  const unrecorded = !isInReplayMode && gameSaveStatus === 'unrecorded';
   const savingUnavailable =
     !isInReplayMode && isKeptOutOfSaves(gameState?.boardType, gameState?.rulesOptions);
   const sandboxModeNotes = isInReplayMode
@@ -276,8 +281,11 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
     // A browser-hosted board can use a different opponent for each seat.
     // Only a live profile confirms that a seat switched to local play.
     const serviceSeats: string[] = [];
+    if (gameState?.players.some((player) => player.username === BEST_OF_TWO)) {
+      sandboxModeNotes.push(`${BEST_OF_TWO} chooses its moves in your browser.`);
+    }
     for (const player of gameState?.players ?? []) {
-      if (player.type !== 'ai') continue;
+      if (player.type !== 'ai' || player.username === BEST_OF_TWO) continue;
       const seat = `player ${player.playerNumber}`;
       if (player.aiProfile?.mode === 'local_heuristic') {
         sandboxModeNotes.push(
@@ -292,12 +300,12 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         `The game sends positions to our server to choose moves for ${serviceSeats.join(', ')}.`
       );
     }
-    if (savingUnavailable || !autoSaveGames) {
-      sandboxModeNotes.push(
-        savingUnavailable
-          ? 'Automatic saving is unavailable for this board setup.'
-          : 'Automatic saving is off.'
-      );
+    if (savingUnavailable || unrecorded || !autoSaveGames) {
+      if (savingUnavailable)
+        sandboxModeNotes.push('Automatic saving is unavailable for this board setup.');
+      else if (unrecorded)
+        sandboxModeNotes.push('Automatic saving only applies to games recorded from the start.');
+      else sandboxModeNotes.push('Automatic saving is off.');
       if (syncAvailable && pendingLocalGames > 0) {
         sandboxModeNotes.push('Earlier recordings may still sync to the replay server.');
       }
@@ -358,6 +366,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
 
   const saveNote: Record<SaveStatus, string | null> = {
     idle: null,
+    unrecorded: 'This game won’t be saved as a replay.',
     saving: 'Saving…',
     saved: 'Saved to the replay server.',
     'saved-local': 'Saved in this browser.',
@@ -452,7 +461,9 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
             {
               label: savingUnavailable
                 ? 'Save finished games on supported boards'
-                : 'Save finished games',
+                : unrecorded
+                  ? 'Save future games'
+                  : 'Save finished games',
               checked: autoSaveGames,
               onChange: onToggleAutoSave,
             },
@@ -461,6 +472,11 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
         {/* Only the sandbox game owns this receipt. The sync queue spans games. */}
         {!isInReplayMode && saveNote[gameSaveStatus] && (
           <p className="text-base">{saveNote[gameSaveStatus]}</p>
+        )}
+        {!isInReplayMode && onRetryGuestSave && (
+          <Button variant="secondary" onClick={onRetryGuestSave}>
+            Try saving this game again
+          </Button>
         )}
         {isLoggedIn && pendingLocalGames > 0 && !syncAvailable && (
           <p className="text-base">{games} saved on this device</p>

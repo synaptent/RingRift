@@ -571,3 +571,46 @@ class TestMoveDataValidatorHardeningRegressions:
         missing = tmp_path / "does_not_exist.db"
         with pytest.raises(ValueError, match="not found"):
             validate_database_for_training(missing, strict=True)
+
+    def test_validate_database_preserves_wal_beside_empty_db(self, tmp_path: Path):
+        db_path = tmp_path / "empty_wal.db"
+        wal_path = tmp_path / "empty_wal.db-wal"
+        wal_bytes = b"pending-wal-frames"
+        db_path.write_bytes(b"")
+        wal_path.write_bytes(wal_bytes)
+
+        result = MoveDataValidator.validate_database(db_path)
+        assert result.is_valid is False
+        assert result.errors
+        assert wal_path.exists()
+        assert wal_path.read_bytes() == wal_bytes
+
+    def test_require_normalized_moves_preserves_wal_beside_empty_db(self, tmp_path: Path):
+        db_path = tmp_path / "req_empty_wal.db"
+        wal_path = tmp_path / "req_empty_wal.db-wal"
+        wal_bytes = b"pending-wal-frames"
+        db_path.write_bytes(b"")
+        wal_path.write_bytes(wal_bytes)
+
+        with pytest.raises((sqlite3.Error, ValueError)):
+            MoveDataValidator.require_normalized_moves(db_path)
+        assert wal_path.exists()
+        assert wal_path.read_bytes() == wal_bytes
+
+    def test_require_normalized_moves_reads_closed_wal_db(self, tmp_path: Path):
+        db_path = tmp_path / "closed_wal.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE game_moves (game_id TEXT, move_number INTEGER, move_json TEXT)")
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
+        for suffix in ("-wal", "-shm"):
+            sidecar = tmp_path / f"closed_wal.db{suffix}"
+            if sidecar.exists():
+                sidecar.unlink()
+
+        MoveDataValidator.require_normalized_moves(db_path)

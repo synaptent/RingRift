@@ -1004,12 +1004,20 @@ class ModelVersionManager:
             if not verify_checksum:
                 raise
             sidecar_path = Path(f"{path}.sha256")
-            if not sidecar_path.exists():
+            if not os.path.lexists(sidecar_path):
                 raise
-            with open(sidecar_path, encoding="utf-8") as sidecar_file:
-                line = sidecar_file.readline().strip()
-            expected_checksum = line.split()[0] if line else "unknown"
-            actual_checksum = compute_model_checksum(path)
+            expected_checksum = "unreadable"
+            if sidecar_path.is_file():
+                try:
+                    with open(sidecar_path, encoding="utf-8") as sidecar_file:
+                        line = sidecar_file.readline(4096).strip()
+                    expected_checksum = line.split()[0] if line else "unknown"
+                except (OSError, UnicodeError):
+                    expected_checksum = "unreadable"
+            try:
+                actual_checksum = compute_model_checksum(path)
+            except OSError:
+                actual_checksum = "unknown"
             raise ChecksumMismatchError(
                 expected=expected_checksum,
                 actual=actual_checksum,

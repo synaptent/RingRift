@@ -157,6 +157,7 @@ import {
   hasAnyLegalMoveOrCaptureFrom,
   PlacementBoardView,
 } from './sandboxPlacement';
+import { BestOfTwo } from './bestOfTwo';
 import { SandboxOpponents } from '../utils/aiOpponent';
 import { maybeRunAITurnSandbox, SandboxAIHooks } from './sandboxAI';
 import {
@@ -914,18 +915,7 @@ export class ClientSandboxEngine {
       board: clonedBoard,
       moveHistory: [...state.moveHistory],
       history: [...state.history],
-      players: state.players.map((p): Player => {
-        const localAfterMove = p.type === 'ai' ? this.opponents?.localAfterMove(p.id) : undefined;
-        if (localAfterMove === undefined) return { ...p };
-        return {
-          ...p,
-          aiProfile: {
-            mode: 'local_heuristic',
-            difficulty: p.aiProfile?.difficulty ?? p.aiDifficulty ?? 4,
-            localAfterMove,
-          },
-        };
-      }),
+      players: state.players.map((p): Player => this.opponents?.asPlayed(p) ?? { ...p }),
       spectators: [...state.spectators],
     };
   }
@@ -1571,9 +1561,7 @@ export class ClientSandboxEngine {
       }
       const counts = this.getLegalPlacementCounts(pos);
       if (!counts.length) return;
-      const placed = await this.placeForHuman(beforeState, pos, counts[0], false);
-      if (placed && counts.length > 1)
-        this.editablePlacement = { before: beforeState, counts, key };
+      await this.placeForHuman(beforeState, pos, counts[0], false, counts);
     } else if (phase === 'movement' || phase === 'capture') {
       // Human-driven movement click. Record canonical history via the
       // movement engine hooks without interfering with canonical replays.
@@ -1608,12 +1596,19 @@ export class ClientSandboxEngine {
     this.opponents?.cancelPending();
   }
 
-  public configureOpponents(localOnly: boolean): void {
+  public get bestOfTwoActive(): boolean {
+    return !!this.opponents?.practice;
+  }
+
+  public configureOpponents(localOnly: boolean, practice?: 'best_of_2'): void {
     this.cancelPendingAI();
     this.opponents = new SandboxOpponents(
-      localOnly || staysOnDevice(this.gameState.boardType, this.gameState.rulesOptions),
+      !!practice ||
+        localOnly ||
+        staysOnDevice(this.gameState.boardType, this.gameState.rulesOptions),
       () => this.gameState.moveHistory.length,
-      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber
+      (id) => this.gameState.players.find((player) => player.id === id)?.playerNumber,
+      practice ? new BestOfTwo(() => this.rng.next()) : undefined
     );
   }
 
@@ -3902,23 +3897,17 @@ export class ClientSandboxEngine {
   }
 
   /**
-   * Attempt to place one or more rings for the current player at the given
-   * position during the ring_placement phase.
-   *
-   * Canonical rules enforced:
-   * - Never place on collapsed spaces.
-   * - Multi-ring placement is only allowed on empty cells.
-   * - When placing onto an existing stack, at most one ring is added per
-   *   placement action (reject requests for more).
-   * - Resulting stack must have at least one legal move/capture
-   *   (no-dead-placement).
-   *
-   * Returns true if the placement was applied, false otherwise.
+   * Apply an explicit count for the sandbox AI or a human double tap or count dialog.
+   * Shared validation rejects collapsed spaces, multiple rings on a stack, and
+   * placements without a legal landing. Only human placements can be edited.
    */
   public async tryPlaceRings(position: Position, requestedCount: number): Promise<boolean> {
     const state = this.getGameState();
     if (state.gameStatus !== 'active' || state.currentPhase !== 'ring_placement') return false;
-    return this.placeForHuman(state, position, requestedCount, false);
+    const player = state.players.find((p) => p.playerNumber === state.currentPlayer);
+    const counts =
+      player?.type === 'human' ? this.placementCountsInState(position, state) : undefined;
+    return this.placeForHuman(state, position, requestedCount, false, counts);
   }
 
   public getLegalPlacementCounts(position: Position): number[] {
@@ -3973,7 +3962,8 @@ export class ClientSandboxEngine {
     before: GameState,
     position: Position,
     count: number,
-    amend: boolean
+    amend: boolean,
+    initialCounts?: number[]
   ): Promise<boolean> {
     const action: PlaceRingAction = {
       type: 'PLACE_RING',
@@ -4008,6 +3998,9 @@ export class ClientSandboxEngine {
     this._ringsPlacedThisTurn = count;
     if (amend) this._stateSnapshots.pop();
     this.recordHistorySnapshotsOnly(before);
+    if (initialCounts && initialCounts.length > 1) {
+      this.editablePlacement = { before, counts: initialCounts, key };
+    }
     return true;
   }
 

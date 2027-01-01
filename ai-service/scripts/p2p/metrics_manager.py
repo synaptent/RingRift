@@ -255,7 +255,7 @@ class MetricsManager:
     ) -> list[dict[str, Any]]:
         """Get metrics history for a specific metric type."""
         try:
-            with p2p_db_connection(self.db_path) as conn:
+            with p2p_db_connection(self.db_path, read_only=True) as conn:
                 cursor = conn.cursor()
 
                 since = time.time() - (hours * 3600)
@@ -294,7 +294,7 @@ class MetricsManager:
     def get_summary(self, hours: float = 24) -> dict[str, Any]:
         """Get summary of all metrics over the specified time period."""
         try:
-            with p2p_db_connection(self.db_path) as conn:
+            with p2p_db_connection(self.db_path, read_only=True) as conn:
                 cursor = conn.cursor()
 
                 since = time.time() - (hours * 3600)

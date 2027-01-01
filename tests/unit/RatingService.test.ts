@@ -767,12 +767,12 @@ describe('RatingService', () => {
     it('should calculate win rate correctly', async () => {
       mockPrisma.user.findMany.mockResolvedValue([
         { id: 'u1', username: 'P1', rating: 1500, gamesPlayed: 3, gamesWon: 1 },
+        { id: 'u2', username: 'P2', rating: 1400, gamesPlayed: 800, gamesWon: 57 },
       ]);
 
       const result = await RatingService.getLeaderboard();
 
-      // 1/3 = 0.333... => 33.33%
-      expect(result[0].winRate).toBeCloseTo(33.33, 1);
+      expect(result.map((player) => player.winRate)).toEqual([33.33, 7.13]);
     });
 
     it('should handle zero games played', async () => {

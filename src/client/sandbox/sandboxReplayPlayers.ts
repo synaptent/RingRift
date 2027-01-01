@@ -1,4 +1,5 @@
 import type { GameState, Player } from '../../shared/types/game';
+import { BEST_OF_TWO } from '../utils/aiLevels';
 import type { SandboxAiDiagnosticEntry } from './sandboxAiDiagnostics';
 
 /** Sandbox uploads describe the final seats, including any swap. */
@@ -10,7 +11,8 @@ export function sandboxReplayPlayer(player: Player) {
     return {
       ...seat,
       aiMode: 'local_heuristic' as const,
-      requestedDifficulty,
+      // Nobody asked for a level when they chose the practice opponent.
+      ...(player.username !== BEST_OF_TWO && { requestedDifficulty }),
       localAfterMove: player.aiProfile.localAfterMove,
     };
   }

@@ -16,6 +16,7 @@ jest.mock('react-hot-toast', () => ({
   default: {
     success: jest.fn(),
     error: jest.fn(),
+    remove: jest.fn(),
   },
 }));
 
@@ -396,7 +397,9 @@ describe('useSandboxPersistence', () => {
       expect(toast.success).not.toHaveBeenCalled();
       await act(async () => rerender(false));
       expect(toast.success).toHaveBeenCalledTimes(1);
-      expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
+      expect(toast.success).toHaveBeenCalledWith('Game saved on this device', {
+        className: 'sandbox-save-success',
+      });
     });
 
     it('never reads the account queue after saving a guest game', async () => {
@@ -413,7 +416,9 @@ describe('useSandboxPersistence', () => {
       expect(mockGetPendingCount).not.toHaveBeenCalled();
       expect(mockStoreGame).not.toHaveBeenCalled();
       expect(GameSyncService.start).not.toHaveBeenCalled();
-      expect(toast.success).toHaveBeenCalledWith('Game saved on this device');
+      expect(toast.success).toHaveBeenCalledWith('Game saved on this device', {
+        className: 'sandbox-save-success',
+      });
       rerender(true);
       expect(result.current.gameSaveStatus).toBe('saved-local');
       expect(mockStoreGameLocally).toHaveBeenCalledTimes(1);
@@ -558,7 +563,8 @@ describe('useSandboxPersistence', () => {
       expect(result.current.gameSaveStatus).toBe('saved-local');
       expect(result.current.pendingLocalGames).toBe(3);
       expect(toast.success).toHaveBeenCalledWith(
-        'Game saved on this device. It may sync to the replay server later.'
+        'Game saved on this device. It may sync to the replay server later.',
+        { className: 'sandbox-save-success' }
       );
       expect(toast.error).not.toHaveBeenCalled();
     });
@@ -781,6 +787,7 @@ describe('useSandboxPersistence', () => {
       await waitFor(() => {
         expect(result.current.gameSaveStatus).toBe('error');
       });
+      expect(result.current.retryGuestSave).toBeUndefined();
     });
 
     it('does not save twice for the same game (gameSavedRef prevents re-save)', async () => {
@@ -822,6 +829,34 @@ describe('useSandboxPersistence', () => {
       // Should not have been called again (gameSavedRef prevents re-save)
       expect(mockStoreGame.mock.calls.length).toBe(callCountAfterFirstSave);
     });
+  });
+
+  it.each([true, false])('clears only the old board’s save success (saved: %s)', async (saved) => {
+    const first = createMockEngine();
+    mockStoreGameLocally.mockResolvedValue({ success: saved });
+    if (saved) jest.mocked(toast.success).mockReturnValueOnce('old-save');
+    else jest.mocked(toast.error).mockReturnValueOnce('save-error');
+    const { rerender } = renderHook(
+      (engine) =>
+        useSandboxPersistence({
+          engine,
+          playerTypes: ['human', 'ai'],
+          numPlayers: 2,
+          serverPersistenceEnabled: false,
+        }),
+      { initialProps: first }
+    );
+    finishMockGame(first);
+    await act(async () => rerender(first));
+    expect(saved ? toast.success : toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.remove).not.toHaveBeenCalled();
+    rerender(createMockEngine());
+    if (saved) {
+      expect(toast.remove).toHaveBeenCalledTimes(1);
+      expect(toast.remove).toHaveBeenCalledWith('old-save');
+    } else {
+      expect(toast.remove).not.toHaveBeenCalled();
+    }
   });
 
   it.each(['server', 'local'])(

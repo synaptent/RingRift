@@ -1010,6 +1010,8 @@ async def shutdown_all_coordinators(timeout: float = 30.0) -> dict[str, bool]:
 
     Convenience function for shutdown_all on the global registry.
     """
+    if CoordinatorRegistry._instance is None:
+        return {}
     return await get_coordinator_registry().shutdown_all(timeout=timeout)
 
 

@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -42,6 +43,7 @@ from typing import Any, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.coordination.backup_databases import DatabaseBackups
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("vastai_termination_guard")
@@ -156,11 +158,10 @@ class VastaiTerminationGuard:
         total = 0
         for db_path in self._get_local_game_dbs():
             try:
-                conn = sqlite3.connect(db_path)
-                cursor = conn.cursor()
-                cursor.execute("SELECT COUNT(*) FROM games")
-                total += cursor.fetchone()[0]
-                conn.close()
+                with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                    cursor = conn.cursor()
+                    cursor.execute("SELECT COUNT(*) FROM games")
+                    total += cursor.fetchone()[0]
             except Exception as e:
                 logger.debug(f"Error counting games in {db_path}: {e}")
         return total
@@ -297,12 +298,10 @@ class VastaiTerminationGuard:
     def _count_games_in_db(self, db_path: Path) -> int:
         """Count games in a single database."""
         try:
-            conn = sqlite3.connect(db_path)
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM games")
-            count = cursor.fetchone()[0]
-            conn.close()
-            return count
+            with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM games")
+                return cursor.fetchone()[0]
         except Exception:
             return 0
 
@@ -347,11 +346,10 @@ class VastaiTerminationGuard:
             try:
                 if await self._sync_database(db_path, timeout=120):
                     # Count games in this DB
-                    conn = sqlite3.connect(db_path)
-                    cursor = conn.cursor()
-                    cursor.execute("SELECT game_id FROM games")
-                    game_ids = [row[0] for row in cursor.fetchall()]
-                    conn.close()
+                    with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("SELECT game_id FROM games")
+                        game_ids = [row[0] for row in cursor.fetchall()]
 
                     new_games = [gid for gid in game_ids if gid not in self._synced_games]
                     self._synced_games.update(new_games)

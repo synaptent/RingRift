@@ -66,6 +66,53 @@ function setup() {
   return { result, join, absent, unmount };
 }
 
+it.each(['another loss', 'a retry', 'a room change', 'unmount'])(
+  'withdraws the return confirmation immediately on %s and leaves other notices alone',
+  async (exit) => {
+    const store = renderHook(() => useToasterStore());
+    const notices = () => store.result.current.toasts.map(({ message }) => message).sort();
+    const { join, result, unmount } = setup();
+    const socket = await join();
+    const snapshot = () => {
+      socket.emit('game_state', { type: 'game_update', data: { gameId, gameState }, timestamp });
+    };
+    act(() => {
+      toast('Saved', { id: 'save' });
+      socket.connected = false;
+      socket.emit('disconnect', 'transport close');
+      socket.connected = true;
+      socket.emit('connect');
+      snapshot();
+      snapshot();
+    });
+    expect(notices()).toEqual(['Reconnected!', 'Saved']);
+
+    if (exit === 'unmount') {
+      unmount();
+    } else if (exit === 'a room change') {
+      mockOpen.mockReturnValueOnce(createSocket());
+      await act(async () => result.current.connectToGame('next'));
+    } else {
+      act(() => {
+        socket.connected = false;
+        socket.emit('disconnect', 'transport close');
+        if (exit === 'a retry') socket.io.emit('reconnect_attempt', 1);
+      });
+    }
+    expect(notices()).toEqual(['Saved']);
+
+    if (exit === 'a retry') {
+      act(() => {
+        socket.connected = true;
+        socket.emit('connect');
+      });
+      expect(notices()).toEqual(['Saved']);
+      act(snapshot);
+      expect(notices()).toEqual(['Reconnected!', 'Saved']);
+    }
+  }
+);
+
 it('keeps the two-player reconnect window until the host ends play', async () => {
   const { join, absent } = setup();
   const state = createTestGameState({ numPlayers: 2, currentPlayer: 1 });

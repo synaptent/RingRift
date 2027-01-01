@@ -168,7 +168,10 @@ it('does not count another room as a previous connection when the first join ret
     socket.emit('game_state', snapshot);
   });
   expect(toast.success).toHaveBeenCalledTimes(1);
-  expect(toast.success).toHaveBeenCalledWith('Reconnected!', { id: 'reconnecting' });
+  expect(toast.success).toHaveBeenCalledWith('Reconnected!', {
+    id: 'reconnecting',
+    className: 'room-reconnected',
+  });
 });
 
 it.each([9999, 10000])(
@@ -1594,6 +1597,11 @@ it.each([
   ['missing menu', { options: null }],
   ['absent menu', { options: undefined }],
   ['non-array menu', { options: { length: 1 } }],
+  ['empty online line order', { options: [] }],
+  ['empty online line reward', { type: 'line_reward_option', options: [] }],
+  ['empty online region order', { type: 'region_order', options: [] }],
+  ['empty online payment', { type: 'ring_elimination', options: [] }],
+  ['empty online capture', { type: 'capture_direction', options: [] }],
   ['missing entry', { options: [null] }],
   ['missing marker', { options: [{ markerPositions: [null] }] }],
   ['missing payment', { type: 'ring_elimination', options: [{}] }],
@@ -1700,6 +1708,110 @@ it.each(['snapshot', 'cancel', 'leave'] as const)('clears an unusable prompt on 
   expect(toast.dismiss).toHaveBeenCalledWith('incomplete-choice');
 });
 
+it.each([
+  ['blank move', 'line', { moveId: '  ' }],
+  ['numeric move', 'line', { moveId: 3 }],
+  ['string cost', 'line', { ringsToEliminate: '1' }],
+  ['fractional cost', 'line', { ringsToEliminate: 0.5 }],
+  ['zero cost', 'line', { ringsToEliminate: 0 }],
+  ['oversized cap', 'line', { totalHeight: 1 }],
+  ['missing cap', 'territory', { capHeight: null }],
+  ['double line cost', 'line', { ringsToEliminate: 2 }],
+  ['double recovery cost', 'recovery', { ringsToEliminate: 2 }],
+  ['partial cap', 'territory', { ringsToEliminate: 1 }],
+  ['partial forced cap', 'forced', { ringsToEliminate: 1 }],
+  ['unknown context', 'other', {}],
+] as const)('checks payment terms for the whole offer (%s)', (_, eliminationContext, bad) => {
+  const { socket, result } = session(hexState);
+  const first = {
+    stackPosition: { x: -1, y: 1, z: 0 },
+    moveId: 'one',
+    capHeight: 2,
+    totalHeight: 3,
+    ringsToEliminate: eliminationContext === 'territory' || eliminationContext === 'forced' ? 2 : 1,
+  };
+  const second = { ...first, stackPosition: { x: 0, y: 0, z: 0 }, moveId: 'two' };
+  const question = {
+    id: 'pay',
+    gameId,
+    playerNumber: 1,
+    prompt: 'Pay',
+    type: 'ring_elimination',
+    eliminationContext,
+    options: [first, { ...second, ...bad }],
+  };
+  act(() => {
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+    socket.emit('player_choice_required', question);
+  });
+  expect(result.current.room.pendingChoice).toBeNull();
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Reload'), {
+    id: 'incomplete-choice',
+  });
+  const corrected = {
+    ...question,
+    eliminationContext: eliminationContext === 'other' ? 'line' : eliminationContext,
+    options: [first, second],
+  };
+  act(() => {
+    socket.emit('player_choice_required', corrected);
+  });
+  expect(result.current.room.pendingChoice).toBe(corrected);
+});
+
+it.each([
+  ['reused move ID', { moveId: 'a' }],
+  ['repeated stack', { stackPosition: { x: 1, y: 2, z: -3 } }],
+  ['same stack in axial coordinates', { stackPosition: { x: 1, y: 2 } }],
+  ['inconsistent cube', { stackPosition: { x: 1, y: -1, z: 2 } }],
+  ['outside the hex', { stackPosition: { x: -4, y: -1, z: 5 } }],
+] as const)('checks distinct Hex8 payment targets (%s)', (_, patch) => {
+  const { socket, result } = session(hexState);
+  const first = {
+    stackPosition: { x: 1, y: 2, z: -3 },
+    moveId: 'a',
+    capHeight: 1,
+    totalHeight: 2,
+    ringsToEliminate: 1,
+  };
+  const second = { ...first, moveId: 'b', stackPosition: { x: -4, y: 0, z: 4 } };
+  const offer = {
+    id: 'pay',
+    gameId,
+    playerNumber: 1,
+    prompt: 'Pay',
+    type: 'ring_elimination',
+    eliminationContext: 'recovery',
+    options: [first, second],
+  };
+  act(() => {
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+    socket.emit('player_choice_required', { ...offer, options: [first, { ...second, ...patch }] });
+  });
+  expect(result.current.room.pendingChoice).toBeNull();
+  act(() => {
+    socket.emit('player_choice_required', offer);
+  });
+  expect(result.current.room.pendingChoice).toBe(offer);
+});
+
+it('keeps distinct legacy axial payment targets without move IDs', () => {
+  const { socket, result } = session(hexState);
+  const choice = {
+    id: 'pay',
+    gameId,
+    playerNumber: 1,
+    prompt: 'Pay',
+    type: 'ring_elimination',
+    options: [1, -1].map((x) => ({ stackPosition: { x, y: 0 }, capHeight: 2, totalHeight: 3 })),
+  };
+  act(() => {
+    socket.emit('game_state', { ...snapshot, data: { gameId, gameState: hexState } });
+    socket.emit('player_choice_required', choice);
+  });
+  expect(result.current.room.pendingChoice).toBe(choice);
+});
+
 it('keeps complete Hex8 offers intact, including skip, segment and payment options', () => {
   const { socket, result } = session(hexState);
   const cell = { x: -1, y: 1, z: 0 };
@@ -1709,6 +1821,10 @@ it('keeps complete Hex8 offers intact, including skip, segment and payment optio
       options: [
         { stackPosition: cell, moveId: 'pay', capHeight: 1, totalHeight: 2, ringsToEliminate: 1 },
       ],
+    },
+    {
+      type: 'ring_elimination',
+      options: [{ stackPosition: cell, capHeight: 2, totalHeight: 3, ringsToEliminate: 2 }],
     },
     {
       type: 'capture_direction',
@@ -1990,6 +2106,81 @@ describe('rematches on a retained result', () => {
     });
     expect(requested.mock.calls).toEqual([[{ gameId }]]);
     expect(result.current.room.pendingRematchRequest?.id).toBe('challenge');
+  });
+
+  it('retains the last valid invitation through a malformed answer and a delayed old offer', () => {
+    const { socket, result, join, loseAndReturn } = finishedRoom();
+    const original = offer();
+    const newer = { ...original, id: 'newer' };
+    act(() => {
+      socket.emit('rematch_requested', original);
+      socket.emit('rematch_requested', newer);
+      socket.emit('rematch_response', {
+        gameId,
+        requestId: newer.id,
+        status: 'accepted',
+        newGameId: 'invalid',
+      });
+    });
+    expect(result.current.room.pendingRematchRequest).toEqual(newer);
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: newer.id });
+    act(() => {
+      socket.emit('game_state', final);
+      socket.emit('rematch_requested', original);
+    });
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: newer.id });
+  });
+
+  it('restores a recorded vote without sending another answer or blocking a new invitation', () => {
+    const { socket, result, loseAndReturn, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    act(() => result.current.room.acceptRematch(original.id));
+    loseAndReturn();
+    act(() => {
+      socket.emit('game_state', final);
+      socket.emit('rematch_requested', { ...original, alreadyAccepted: true });
+      socket.emit('rematch_requested', original);
+    });
+    act(() => {
+      result.current.room.acceptRematch(original.id);
+      result.current.room.declineRematch(original.id);
+    });
+    expect(answered).toHaveBeenCalledTimes(1);
+    act(() => {
+      socket.emit('rematch_requested', { ...original, id: 'next' });
+    });
+    act(() => result.current.room.declineRematch('next'));
+    expect(answered).toHaveBeenLastCalledWith({ requestId: 'next', accept: false });
+  });
+
+  it('asks about the missed answer on rejoin without voting again or following it twice', () => {
+    const { socket, result, join, loseAndReturn, answered } = finishedRoom();
+    const original = offer();
+    act(() => {
+      socket.emit('rematch_requested', original);
+    });
+    act(() => result.current.room.acceptRematch(original.id));
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId, rematchRequestId: original.id });
+    const newGameId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    act(() => {
+      socket.emit('game_state', final);
+      socket.emit('rematch_response', {
+        gameId,
+        requestId: original.id,
+        status: 'accepted',
+        newGameId,
+      });
+    });
+    expect(result.current.room.rematchGameId).toBe(newGameId);
+    loseAndReturn();
+    expect(join).toHaveBeenLastCalledWith({ gameId });
+    expect(answered).toHaveBeenCalledTimes(1);
   });
 
   it('retires an unconfirmed rematch on disconnect without replaying it after return', () => {

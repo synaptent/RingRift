@@ -7,12 +7,13 @@ import {
   type MouseEvent,
   type RefObject,
 } from 'react';
+import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { captureFocusReturn, isInTopDialog } from '../components/ui/Dialog';
 import { isPlainKey, isSidebarPlaybackBlocked } from '../utils/playbackShortcuts';
 
 /** Move focus when play replaces the setup screen or a review. */
 export function useHistoryReturn(
-  view: { ready: boolean; history: boolean; replay: boolean },
+  view: { engine: ClientSandboxEngine | null; history: boolean; replay: boolean },
   exitHistory: () => void,
   stopLoad: () => void,
   clearReplay: () => void
@@ -25,10 +26,25 @@ export function useHistoryReturn(
   useLayoutEffect(() => {
     const restore = returnFocus.current;
     returnFocus.current = null;
-    if (!view.ready || !restore) return;
+    if (!view.engine || !restore) return;
     const target = getBoard();
     if (target) restore(target);
-  }, [view.ready, view.history, view.replay]);
+  }, [view.engine, view.history, view.replay]);
+
+  // A new game starts at the top. Keep the view on ordinary moves and Undo.
+  const resumedEngine = useRef<ClientSandboxEngine | null>(null);
+  const loadedFrom = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const opener = loadedFrom.current;
+    loadedFrom.current = null;
+    if (!view.engine || view.engine === resumedEngine.current) return;
+    if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+    // Keep the picker’s return target unless it has scrolled out of view.
+    // Otherwise the next key sends the player straight back to Game tools.
+    if (!opener || document.activeElement !== opener || !isInTopDialog(opener)) return;
+    const { top, bottom } = opener.getBoundingClientRect();
+    if (top >= window.innerHeight || bottom < 0) getBoard()?.focus();
+  }, [view.engine]);
 
   // Timeline shortcuts leave grids alone. Escape on this board closes just
   // the visible layer, even when the player has folded away the timeline.
@@ -53,6 +69,22 @@ export function useHistoryReturn(
     exitHistory();
   }
 
+  // Dismissing the result restores its opener, which may be below the board.
+  // Wait for that focus change before scrolling on an explicit board request.
+  const revealBoard = useRef(false);
+  function showBoard(event: MouseEvent<HTMLButtonElement>) {
+    revealBoard.current = true;
+    if (view.history || view.replay) backToGame(event);
+  }
+  useEffect(() => {
+    if (!revealBoard.current) return;
+    revealBoard.current = false;
+    const board = getBoard();
+    if (board && isInTopDialog(board)) {
+      board.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+
   const toBoard = useCallback((trigger: HTMLElement | null, cancel: HTMLButtonElement | null) => {
     const restore = captureFocusReturn(trigger) ?? captureFocusReturn(cancel);
     if (!restore) return;
@@ -63,7 +95,14 @@ export function useHistoryReturn(
     };
   }, []);
 
-  return { table: { ref: table, onKeyDown }, backToGame, toBoard };
+  return {
+    table: { ref: table, onKeyDown },
+    backToGame,
+    showBoard,
+    toBoard,
+    loadedFrom,
+    resumedEngine,
+  };
 }
 
 /** Keep keyboard navigation inside practice when switching between setup and play. */

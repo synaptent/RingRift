@@ -74,6 +74,8 @@ export interface WebSocketErrorPayload {
    * (e.g. 'join_game', 'player_move').
    */
   event?: string;
+  /** Identifies a failed rematch reply. Older servers omit this field. */
+  rematchRequestId?: string;
   message: string;
 }
 
@@ -166,8 +168,8 @@ export interface GameStateUpdateMessage {
     gameId: string;
     gameState: GameState;
     /**
-     * Legal moves for the active player. Spectators receive an empty
-     * array here.
+     * Legal moves for the recipient on turn. Waiting players and spectators
+     * receive an empty array, including on join and reconnect.
      */
     validMoves: Move[];
     /**
@@ -417,6 +419,8 @@ export interface ChatHistoryPayload {
  * Payload for rematch request events.
  */
 export interface RematchRequestPayload {
+  /** Only sent directly to the player whose vote has been recorded. */
+  alreadyAccepted?: true;
   id: string;
   gameId: string;
   requesterId: string;

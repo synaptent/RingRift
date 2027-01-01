@@ -2,9 +2,14 @@ import { test, expect } from '@playwright/test';
 import {
   createBackendGameFromLobby,
   goToSandbox,
+  openGameTools,
   startSharedDeviceGame,
 } from './helpers/test-utils';
 import { GamePage } from './pages';
+import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
+import { CUSTOM_SCENARIOS_STORAGE_KEY } from '../../src/client/sandbox/scenarioTypes';
+import { addStack, createTestGameState } from '../utils/fixtures';
 
 /**
  * E2E Test Suite: Board Controls & Shortcuts Overlay
@@ -117,6 +122,86 @@ test.describe('Board controls & shortcuts overlay', () => {
 // A centred, unbounded dialog can have a visible middle while both ends are unreachable.
 test.describe('Board help on short or narrow screens', () => {
   test.use({ hasTouch: true });
+
+  test('keeps the board name and controls in view when Reset appears on a phone', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    const header = page.getByRole('banner');
+    const name = header.getByRole('heading', { name: 'Small square' });
+    const checkHeader = async () => {
+      await expect(name).toBeVisible();
+      expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      for (const control of await header.getByRole('button').all()) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+        const box = await control.boundingBox();
+        expect(box?.width).toBeGreaterThanOrEqual(44);
+        expect(box?.height).toBeGreaterThanOrEqual(44);
+      }
+    };
+    await checkHeader();
+
+    const state = createTestGameState({
+      currentPlayer: 1,
+      currentPhase: 'ring_placement',
+      rulesOptions: rulesForNewGame('square8', 2),
+      totalRingsInPlay: 48,
+    });
+    addStack(state.board, { x: 0, y: 0 }, 1);
+    state.players[0].ringsInHand = 23;
+    state.players[1].ringsInHand = 24;
+    const saved = {
+      id: 'phone-header',
+      name: 'Opening',
+      createdAt: new Date().toISOString(),
+      description: 'A saved opening',
+      boardType: state.boardType,
+      playerCount: 2,
+      source: 'custom',
+      category: 'custom',
+      tags: [],
+      keepSeats: true,
+      state: serializeGameState(state),
+    };
+    await page.evaluate(
+      ([key, value]) => localStorage.setItem(key, value),
+      [CUSTOM_SCENARIOS_STORAGE_KEY, JSON.stringify([saved])]
+    );
+    await openGameTools(page);
+    await page.getByRole('button', { name: 'Load a position' }).tap();
+    await page.getByRole('button', { name: /My Scenarios/ }).tap();
+    await page.getByRole('button', { name: 'Load', exact: true }).tap();
+    await expect(header.getByRole('button', { name: 'Reset', exact: true })).toBeVisible();
+    for (const width of [320, 375, 430]) {
+      await page.setViewportSize({ width, height: 667 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await checkHeader();
+      await header.getByRole('button', { name: 'Show board controls' }).tap();
+      await page.getByTestId('board-controls-close-button').tap();
+    }
+  });
+
+  test('keeps Controls and its close button inside a narrow phone at double text size', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await page.getByTestId('board-controls-button').tap();
+    const overlay = page.getByTestId('board-controls-overlay');
+    const dialog = overlay.getByRole('dialog');
+    const close = page.getByTestId('board-controls-close-button');
+    await expect(close).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('End');
+    await expect(overlay.getByText('Open or close this list')).toBeInViewport({ ratio: 1 });
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await close.tap();
+    await expect(overlay).toHaveCount(0);
+  });
 
   for (const viewport of [
     { width: 393, height: 851 },

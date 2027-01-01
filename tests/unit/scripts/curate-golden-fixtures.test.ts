@@ -80,6 +80,7 @@ describe('batch golden fixture selection', () => {
     expect(curateGoldenFixtures(args)).toBe(0);
     expect(fs.readdirSync(output)).toEqual(['chain_captures_hex8_4p_sp-1.json']);
     expect(read).not.toHaveBeenCalledWith(expect.anything(), 'unused');
+    expect(read).toHaveBeenCalledTimes(2); // One read per run, including verification.
   });
 
   it('never replaces conflicting output or counts it as a successful selection', () => {

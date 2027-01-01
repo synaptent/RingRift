@@ -7,7 +7,7 @@ import logging
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import Any
 
 from app.config.coordination_defaults import WorkQueueCleanupDefaults
@@ -260,7 +260,7 @@ class WorkQueueStorageMixin:
                 os.makedirs(self.db_path.parent, exist_ok=True)
 
                 # Use context manager to ensure connection is closed on any exception
-                with sqlite3.connect(str(self.db_path), timeout=SQLITE_SHORT_TIMEOUT) as conn:
+                with closing(sqlite3.connect(str(self.db_path), timeout=SQLITE_SHORT_TIMEOUT)) as conn, conn:
                     cursor = conn.cursor()
 
                     # Enable WAL mode for better crash recovery and concurrent access
@@ -415,22 +415,25 @@ class WorkQueueStorageMixin:
         self._ensure_db()
         if not self._db_initialized:
             raise RuntimeError("WorkQueue database not initialized")
-        try:
+        def _open_configured() -> sqlite3.Connection:
             conn = sqlite3.connect(str(self.db_path), timeout=timeout)
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.execute("PRAGMA busy_timeout=10000")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA busy_timeout=10000")
+            except BaseException:
+                conn.close()
+                raise
             return conn
+
+        try:
+            return _open_configured()
         except sqlite3.ProgrammingError as e:
             if "closed database" in str(e).lower():
                 # Feb 2026: Connection wrapper may have been prematurely closed.
                 # Re-create a fresh connection.
                 logger.warning(f"[WorkQueue] Retrying after closed database: {e}")
-                conn = sqlite3.connect(str(self.db_path), timeout=timeout)
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                conn.execute("PRAGMA busy_timeout=10000")
-                return conn
+                return _open_configured()
             raise
     @contextmanager
     def _db_connection(self, timeout: float = 10.0):
@@ -999,7 +1002,7 @@ class WorkQueueStorageMixin:
             return
 
         try:
-            with sqlite3.connect(self.db_path, timeout=SQLITE_CONNECT_TIMEOUT) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=SQLITE_CONNECT_TIMEOUT)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                     UPDATE backpressure_state SET
@@ -1031,7 +1034,7 @@ class WorkQueueStorageMixin:
             return
 
         try:
-            with sqlite3.connect(self.db_path, timeout=SQLITE_CONNECT_TIMEOUT) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=SQLITE_CONNECT_TIMEOUT)) as conn, conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                     SELECT active, activations, rejections, last_activation_at, last_rejection_at

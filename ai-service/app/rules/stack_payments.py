@@ -6,12 +6,16 @@ incremental hash entry. Keep that key even when the move uses the other hex form
 
 from __future__ import annotations
 
-from collections.abc import Container
+from collections.abc import Container, Mapping
+from typing import TYPE_CHECKING
 
 from app.board_manager import BoardManager, _get_position_keys_for_lookup
 from app.core.zobrist import ZobristHash
-from app.models import BoardType, GameState, Move, Position
+from app.models import BoardType, GameState, Move, Position, RingStack
 from app.rules.elimination import bottom_buried_index, calculate_cap_height
+
+if TYPE_CHECKING:
+    from app.rules.mutable_state import MutableStack
 
 
 def payment_key(position: Position, board_type: BoardType, stacks: Container[str]) -> str:
@@ -54,6 +58,30 @@ def _remove_rings(state: GameState, key: str, player: int, indices: slice) -> No
         if owner.player_number == player:
             owner.eliminated_rings += count
             break
+
+
+def select_recovery_payment(move: Move, stacks: Mapping[str, RingStack | MutableStack]) -> tuple[str, int]:
+    """R113 chooses a buried ring before the strike can expose it.
+
+    Old records without a choice pay from the first eligible stack in board order.
+    Removing the top ring leaves the bottom-first index of the payment unchanged.
+    """
+    if move.extraction_stacks:
+        if len(move.extraction_stacks) != 1 or move.extraction_stacks[0] not in stacks:
+            raise ValueError("Invalid recovery extraction stack")
+        key = move.extraction_stacks[0]
+        return key, bottom_buried_index(stacks[key].rings, move.player)
+
+    for key, stack in stacks.items():
+        if move.player in stack.rings[:-1]:
+            return key, bottom_buried_index(stack.rings, move.player)
+    raise ValueError("No buried ring for recovery")
+
+
+def pay_recovery_cost(state: GameState, player: int, payment: tuple[str, int]) -> None:
+    """Apply the preselected ring even if it is now exposed."""
+    key, index = payment
+    _remove_rings(state, key, player, slice(index, index + 1))
 
 
 def eliminate_top_ring_at(state: GameState, position: Position, credited_player: int) -> None:

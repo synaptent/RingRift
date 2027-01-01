@@ -133,13 +133,25 @@ class TestLowQualityEventHandling:
         priority = scheduler._config_priorities["hex8_2p"]
         assert priority.exploration_boost >= 0.5
 
-    def test_handles_missing_quality_score(self, scheduler):
-        """Test gracefully handles event with missing quality_score."""
+    def test_handles_missing_quality_score(self, scheduler, caplog):
+        """Test defaults missing quality_score to 0.0 and logs warning without crashing."""
+        import logging
+
         event = MagicMock()
         event.payload = {"old_state": "ok", "new_state": "warning"}
 
-        # Should not raise
-        scheduler._on_low_quality_warning(event)
+        with (
+            caplog.at_level(logging.WARNING, logger="app.coordination.selfplay.quality_signal_handler"),
+            patch.object(scheduler, "_emit_quality_penalty_applied") as mock_emit,
+        ):
+            scheduler._on_low_quality_warning(event)
+
+        assert "score=0.00" in caplog.text
+        mock_emit.assert_called_once_with(
+            quality_score=0.0,
+            throttle_factor=0.5,
+            throttled_count=len(scheduler._config_priorities),
+        )
 
 
 # =============================================================================
@@ -164,11 +176,16 @@ class TestThrottlingLogic:
         assert throttled_count == 6
 
     def test_only_throttles_changed_configs(self, scheduler_with_priorities, mock_event):
-        """Test only counts significantly changed configs in log."""
-        # Set one config to already low boost
+        """Test excludes already-floored configs from throttled_count in penalty emission."""
         scheduler_with_priorities._config_priorities["hex8_2p"].exploration_boost = 0.5
+        expected_throttled = len(scheduler_with_priorities._config_priorities) - 1
 
-        scheduler_with_priorities._on_low_quality_warning(mock_event)
+        with patch.object(scheduler_with_priorities, "_emit_quality_penalty_applied") as mock_emit:
+            scheduler_with_priorities._on_low_quality_warning(mock_event)
+
+        assert scheduler_with_priorities._config_priorities["hex8_2p"].exploration_boost == 0.5
+        mock_emit.assert_called_once()
+        assert mock_emit.call_args.kwargs["throttled_count"] == expected_throttled
 
         # hex8_2p won't change much (0.5 * 0.6 = 0.3, clamped to 0.5)
         # Others will change from 1.5 to 0.9
@@ -337,32 +354,39 @@ class TestEdgeCases:
     """Tests for edge cases and error handling."""
 
     def test_handles_malformed_event(self, scheduler):
-        """Test handles malformed event payload."""
+        """Test handles malformed None payload without emitting penalty."""
         event = MagicMock()
         event.payload = None
 
-        # Should not raise
-        scheduler._on_low_quality_warning(event)
+        with patch.object(scheduler, "_emit_quality_penalty_applied") as mock_emit:
+            scheduler._on_low_quality_warning(event)
+
+        mock_emit.assert_not_called()
 
     def test_handles_missing_payload(self, scheduler):
-        """Test handles event with missing payload attribute."""
+        """Test handles event with missing payload attribute without emitting penalty."""
         event = MagicMock(spec=[])
 
-        # Should not raise
-        scheduler._on_low_quality_warning(event)
+        with patch.object(scheduler, "_emit_quality_penalty_applied") as mock_emit:
+            scheduler._on_low_quality_warning(event)
 
-    def test_handles_extreme_quality_values(self, scheduler):
-        """Test handles extreme quality values."""
+        mock_emit.assert_not_called()
+
+    def test_handles_extreme_quality_values(self, scheduler_with_priorities):
+        """Test handles extreme quality values while keeping exploration_boost clamped >= 0.5."""
         with patch("app.coordination.event_emission_helpers.safe_emit_event", return_value=False):
-            # Negative quality (should not happen but defensive)
             event1 = MagicMock()
             event1.payload = {"quality_score": -0.5, "old_state": "ok", "new_state": "critical"}
-            scheduler._on_low_quality_warning(event1)
+            scheduler_with_priorities._on_low_quality_warning(event1)
+            for priority in scheduler_with_priorities._config_priorities.values():
+                assert priority.exploration_boost >= 0.5
 
-            # Quality > 1.0 (should not happen)
             event2 = MagicMock()
             event2.payload = {"quality_score": 1.5, "old_state": "ok", "new_state": "ok"}
-            scheduler._on_low_quality_warning(event2)
+            scheduler_with_priorities._on_low_quality_warning(event2)
+            for priority in scheduler_with_priorities._config_priorities.values():
+                assert priority.exploration_boost >= 0.5
+                assert priority.quality_penalty == pytest.approx(0.075)
 
     def test_thread_safety(self, scheduler):
         """Test concurrent low quality handling is thread-safe."""

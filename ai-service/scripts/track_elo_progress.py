@@ -17,11 +17,14 @@ import argparse
 import csv
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 TRACKING_FILE = Path("data/elo_progress.csv")
 ELO_DB = Path("data/unified_elo.db")
@@ -39,24 +42,22 @@ def get_current_elos() -> dict:
     """Get current Elo ratings for all configs."""
     if not ELO_DB.exists():
         return {}
-    
-    conn = sqlite3.connect(ELO_DB)
+
     elos = {}
-    
-    for config in CONFIGS:
-        board, players = config.rsplit("_", 1)
-        result = conn.execute("""
-            SELECT rating, games_played FROM elo_ratings 
-            WHERE participant_id LIKE ? AND archived_at IS NULL
-            ORDER BY games_played DESC LIMIT 1
-        """, (f"%{board}%{players}%",)).fetchone()
-        
-        if result:
-            elos[config] = {"elo": result[0], "games": result[1]}
-        else:
-            elos[config] = {"elo": None, "games": 0}
-    
-    conn.close()
+    with closing(open_readonly_sqlite(ELO_DB, recover_hot_journal=True)) as conn:
+        for config in CONFIGS:
+            board, players = config.rsplit("_", 1)
+            result = conn.execute("""
+                SELECT rating, games_played FROM elo_ratings 
+                WHERE participant_id LIKE ? AND archived_at IS NULL
+                ORDER BY games_played DESC LIMIT 1
+            """, (f"%{board}%{players}%",)).fetchone()
+
+            if result:
+                elos[config] = {"elo": result[0], "games": result[1]}
+            else:
+                elos[config] = {"elo": None, "games": 0}
+
     return elos
 
 

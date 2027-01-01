@@ -96,7 +96,9 @@ from .model_cache import (
     clear_model_cache,
     evict_stale_models as _evict_stale_models,
     get_cache_ref as _get_model_cache,
+    get_cached_model as _get_cached_model,
     get_cached_model_count,
+    put_cached_model as _put_cached_model,
     strip_module_prefix as _strip_module_prefix,
 )
 from .neural_net.blocks import AttentionResidualBlock  # Canonical implementation
@@ -3800,14 +3802,10 @@ class NeuralNetAI(BaseAI):
             (board_type.value if hasattr(board_type, "value") else str(board_type)) if board_type else "unknown",
         )
 
-        cached = _MODEL_CACHE.get(cache_key) if digest else None
-        if cached is not None:
+        cached_model = _get_cached_model(cache_key) if digest else None
+        if cached_model is not None:
             self._record_loaded_checkpoint(effective_model_path, digest)
-            import time
-            model, created_at, _ = cached
-            # Update last access time
-            _MODEL_CACHE[cache_key] = (model, created_at, time.time())
-            self.model = model
+            self.model = cached_model
             cached_history_length = getattr(self.model, "_ringrift_history_length", None)
             if cached_history_length is not None:
                 with contextlib.suppress(Exception):
@@ -4503,10 +4501,8 @@ class NeuralNetAI(BaseAI):
                 )
 
         # Cache the model for reuse with LRU tracking
-        import time
-        now = time.time()
         if self.loaded_checkpoint_sha256:
-            _MODEL_CACHE[cache_key] = (self.model, now, now)
+            _put_cached_model(cache_key, self.model)
 
         # Periodically evict stale models to prevent memory bloat
         _evict_stale_models()
@@ -4514,7 +4510,7 @@ class NeuralNetAI(BaseAI):
         self._initialized_board_type = board_type
         logger.info(
             f"Cached model: board={board_type}, arch={self.architecture_type}, "
-            f"device={self.device} (total cached: {len(_MODEL_CACHE)})"
+            f"device={self.device} (total cached: {get_cached_model_count()})"
         )
 
     def _infer_model_version_from_checkpoint(self, path: str | None = None) -> str | None:

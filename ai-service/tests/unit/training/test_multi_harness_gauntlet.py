@@ -80,57 +80,57 @@ class TestCreateBaselineAINNUE:
         sig = inspect.signature(create_baseline_ai)
         assert "num_players" in sig.parameters
 
-    @patch("app.ai.nnue.RingRiftNNUE")
     @patch("app.ai.minimax_ai.MinimaxAI")
     def test_nnue_minimax_d4_creates_minimax_with_nnue(
-        self, mock_minimax_class, mock_nnue_class
+        self, mock_minimax_class
     ):
-        """NNUE_MINIMAX_D4 creates MinimaxAI with NNUE evaluator."""
+        """NNUE_MINIMAX_D4 creates MinimaxAI with NNUE enabled and max_depth=4."""
         from app.training.game_gauntlet import BaselineOpponent, create_baseline_ai
 
-        mock_nnue = MagicMock()
-        mock_nnue_class.return_value = mock_nnue
         mock_minimax = MagicMock()
         mock_minimax_class.return_value = mock_minimax
 
-        # The function will try to create an AI - we just verify the signature
-        # allows NNUE_MINIMAX_D4 baseline with num_players param
-        try:
-            result = create_baseline_ai(
-                baseline=BaselineOpponent.NNUE_MINIMAX_D4,
-                player=1,
-                board_type=BoardType.HEX8,
-                num_players=2,
-            )
-        except (ImportError, AttributeError):
-            # May fail if NNUE/Minimax not available - that's ok for unit test
-            pass
+        result = create_baseline_ai(
+            baseline=BaselineOpponent.NNUE_MINIMAX_D4,
+            player=1,
+            board_type=BoardType.HEX8,
+            num_players=2,
+        )
 
-    @patch("app.ai.nnue.RingRiftNNUE")
-    @patch("app.ai.maxn_ai.MaxNAI")
+        assert result is mock_minimax
+        assert result._max_depth == 4
+        mock_minimax_class.assert_called_once()
+        player_arg, config_arg = mock_minimax_class.call_args.args
+        assert player_arg == 1
+        assert config_arg.board_type == BoardType.HEX8
+        assert config_arg.use_neural_net is True
+
+    @patch("app.training.game_gauntlet._get_nnue_model_path", return_value="/tmp/fake_nnue.pt")
+    @patch("app.ai.nnue_search_ai.NNUEMaxNAI")
     def test_nnue_maxn_d3_creates_maxn_with_nnue(
-        self, mock_maxn_class, mock_nnue_class
+        self, mock_maxn_class, mock_get_model_path
     ):
-        """NNUE_MAXN_D3 creates MaxNAI with NNUE evaluator for 3+ players."""
+        """NNUE_MAXN_D3 creates NNUEMaxNAI with the resolved NNUE model for 3+ players."""
         from app.training.game_gauntlet import BaselineOpponent, create_baseline_ai
 
-        mock_nnue = MagicMock()
-        mock_nnue_class.return_value = mock_nnue
         mock_maxn = MagicMock()
         mock_maxn_class.return_value = mock_maxn
 
-        # The function will try to create an AI - we just verify the signature
-        # allows NNUE_MAXN_D3 baseline with num_players param
-        try:
-            result = create_baseline_ai(
-                baseline=BaselineOpponent.NNUE_MAXN_D3,
-                player=1,
-                board_type=BoardType.HEX8,
-                num_players=3,
-            )
-        except (ImportError, AttributeError):
-            # May fail if NNUE/MaxN not available - that's ok for unit test
-            pass
+        result = create_baseline_ai(
+            baseline=BaselineOpponent.NNUE_MAXN_D3,
+            player=1,
+            board_type=BoardType.HEX8,
+            num_players=3,
+        )
+
+        assert result is mock_maxn
+        mock_get_model_path.assert_called_once_with(BoardType.HEX8, 3)
+        mock_maxn_class.assert_called_once()
+        kwargs = mock_maxn_class.call_args.kwargs
+        assert kwargs["player_number"] == 1
+        assert kwargs["board_type"] == BoardType.HEX8
+        assert kwargs["num_players"] == 3
+        assert kwargs["model_path"] == "/tmp/fake_nnue.pt"
 
 
 # =============================================================================

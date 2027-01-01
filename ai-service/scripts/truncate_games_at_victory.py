@@ -16,6 +16,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 
@@ -180,24 +181,22 @@ def main():
         return
 
     # Connect to database
-    conn = sqlite3.connect(args.db)
+    with closing(sqlite3.connect(args.db)) as conn:
+        # Process each divergence
+        fixed = 0
+        for d in victory_divergences:
+            game_id = d['game_id']
+            truncate_at = d['diverged_at']
 
-    # Process each divergence
-    fixed = 0
-    for d in victory_divergences:
-        game_id = d['game_id']
-        truncate_at = d['diverged_at']
+            # For now, set winner to None (game ended due to no valid moves / LPS)
+            # The exact winner would require full TS replay which is complex
+            # Setting to None is valid for LPS endings
+            winner = d.get('ts_summary', {}).get('winner')
 
-        # For now, set winner to None (game ended due to no valid moves / LPS)
-        # The exact winner would require full TS replay which is complex
-        # Setting to None is valid for LPS endings
-        winner = d.get('ts_summary', {}).get('winner')
+            if truncate_game(conn, game_id, truncate_at, winner):
+                fixed += 1
 
-        if truncate_game(conn, game_id, truncate_at, winner):
-            fixed += 1
-
-    conn.commit()
-    conn.close()
+        conn.commit()
 
     print(f"\nFixed {fixed} games")
     print("Run parity check again to verify")

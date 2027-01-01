@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { toast } from 'react-hot-toast';
 import { GameIdParamSchema } from '../../shared/validation/schemas';
+import { isValidPosition } from '../../shared/engine/validators/utils';
 import {
   reportClientError,
   isErrorReportingEnabled,
@@ -30,6 +31,8 @@ import {
   GameState,
   Move,
   PlayerChoice,
+  LineRewardChoice,
+  RingEliminationChoice,
   Position,
   GameResult,
   RingStack,
@@ -80,7 +83,7 @@ type RematchRequestStatus = 'requesting' | 'unconfirmed' | null;
 
 interface ActiveRematch {
   offer: RematchRequestPayload;
-  reply: 'accept' | 'decline' | null;
+  reply: 'accept' | 'decline' | 'waiting' | null;
 }
 
 type DiscardReason = 'failed' | 'superseded';
@@ -213,25 +216,96 @@ function isNonBlankId(id: unknown): id is string {
   return typeof id === 'string' && id.trim().length > 0;
 }
 
+// A payment can arrive before the jump appears on the board. Check the
+// offer itself. Older prompts without a cost or move ID allow a manual press.
+function validPayment(
+  option: RingEliminationChoice['options'][number],
+  context: RingEliminationChoice['eliminationContext']
+): boolean {
+  const { moveId, capHeight, totalHeight, ringsToEliminate: cost } = option;
+  if (moveId !== undefined && !isNonBlankId(moveId)) return false;
+  if (!Number.isSafeInteger(capHeight) || capHeight < 1) return false;
+  if (!Number.isSafeInteger(totalHeight) || totalHeight < capHeight) return false;
+  switch (context) {
+    case 'line':
+    case 'recovery':
+      return cost === undefined || cost === 1;
+    case 'territory':
+    case 'forced':
+      return cost === undefined || cost === capHeight;
+    case undefined:
+      return cost === undefined || cost === 1 || cost === capHeight;
+    default:
+      return false;
+  }
+}
+
+// A press identifies a cell. The server looks up the move by ID first,
+// then falls back to x,y. Both lookups must identify just one option.
+function hasDistinctPaymentTargets(
+  options: RingEliminationChoice['options'],
+  board?: BoardState
+): boolean {
+  const ids = new Set<string>();
+  const cells = new Set<string>();
+  for (const { moveId, stackPosition: pos } of options) {
+    if (moveId !== undefined) {
+      if (ids.has(moveId)) return false;
+      ids.add(moveId);
+    }
+    if (board) {
+      const hex = board.type === 'hex8' || board.type === 'hexagonal';
+      if (!hex && pos.z !== undefined) return false;
+      if (!isValidPosition(pos, board.type, board.size)) return false;
+    }
+    // Axial and cube coordinates can refer to the same hex.
+    const key = `${pos.x},${pos.y}`;
+    if (cells.has(key)) return false;
+    cells.add(key);
+  }
+  return true;
+}
+
+const point = (p: Position) =>
+  Number.isInteger(p?.x) && Number.isInteger(p.y) && (p.z === undefined || Number.isInteger(p.z));
+const points = (list: Position[]) => Array.isArray(list) && list.every(point);
+
+// The server resolves the move ID before the reward type. Each free segment
+// must have its own ID even though all of them use the same rules option.
+function hasUsableLineReward({ options, segments, linePositions }: LineRewardChoice): boolean {
+  if (linePositions !== undefined && !points(linePositions)) return false;
+  if (segments === undefined || (Array.isArray(segments) && segments.length === 0)) {
+    return options.every((option) => typeof option === 'string');
+  }
+  if (!Array.isArray(segments) || segments.length !== options.length) return false;
+  const ids = new Set<string>();
+  for (const [index, segment] of segments.entries()) {
+    if (!isNonBlankId(segment?.optionId) || ids.has(segment.optionId)) return false;
+    ids.add(segment.optionId);
+    if (!points(segment.positions) || !segment.positions.length) return false;
+    if (typeof segment.isCollapseAll !== 'boolean') return false;
+    const reward = segment.isCollapseAll
+      ? 'option_1_collapse_all_and_eliminate'
+      : 'option_2_min_collapse_no_elimination';
+    if (options[index] !== reward) return false;
+  }
+  return true;
+}
+
 // The board highlights and dialog must use the same complete offer. Filtering
 // out a broken alternative could make a different move look compulsory.
-function hasChoiceGeometry(choice: PlayerChoice): boolean {
-  const point = (p: Position) =>
-    Number.isInteger(p?.x) && Number.isInteger(p.y) && (p.z === undefined || Number.isInteger(p.z));
-  const points = (list: Position[]) => Array.isArray(list) && list.every(point);
-  if (!Array.isArray(choice.options) || choice.options.some((option) => option == null))
+function hasUsableOptions(choice: PlayerChoice, board?: BoardState): boolean {
+  if (
+    !Array.isArray(choice.options) ||
+    choice.options.length === 0 ||
+    choice.options.some((option) => option == null)
+  )
     return false;
   switch (choice.type) {
     case 'line_order':
       return choice.options.every((option) => points(option.markerPositions));
     case 'line_reward_option':
-      return (
-        choice.options.every((option) => typeof option === 'string') &&
-        (choice.linePositions === undefined || points(choice.linePositions)) &&
-        (choice.segments === undefined ||
-          (Array.isArray(choice.segments) &&
-            choice.segments.every((segment) => points(segment?.positions))))
-      );
+      return hasUsableLineReward(choice);
     case 'region_order':
       return choice.options.every(
         (option) =>
@@ -239,7 +313,11 @@ function hasChoiceGeometry(choice: PlayerChoice): boolean {
           (option.spaces === undefined || points(option.spaces))
       );
     case 'ring_elimination':
-      return choice.options.every((option) => point(option.stackPosition));
+      return (
+        choice.options.every(
+          (option) => point(option.stackPosition) && validPayment(option, choice.eliminationContext)
+        ) && hasDistinctPaymentTargets(choice.options, board)
+      );
     case 'capture_direction':
       return choice.options.every(
         (option) => point(option.targetPosition) && point(option.landingPosition)
@@ -404,7 +482,7 @@ export function GameProvider({
     }
     // Keep the identity for cancellation, but immediately retire every old
     // answer, even if the resend reused its ID in this same render batch.
-    const unavailable = !!choice && !hasChoiceGeometry(choice);
+    const unavailable = !!choice && !hasUsableOptions(choice, activeBoard.current?.board);
     liveChoice.current = choice ? { choice, sending: false, unavailable } : null;
     setPendingChoice(unavailable ? 'unavailable' : choice);
     setChoiceDeadline(!unavailable && choice?.timeoutMs ? Date.now() + choice.timeoutMs : null);
@@ -482,6 +560,8 @@ export function GameProvider({
     rematchWait.current = null;
     setRematchRequestStatus(null);
   }, []);
+  // A transport loss clears the buttons, but the answer may still arrive on rejoin.
+  const rematchRequestId = useRef<string | undefined>(undefined);
   const retiredRematches = useRef(new Set<string>());
   const [rematchGameId, setRematchGameId] = useState<string | null>(null);
   const [rematchLastStatus, setRematchLastStatus] = useState<
@@ -526,6 +606,7 @@ export function GameProvider({
     updateRematch(null);
     finishRematchRequest();
     retiredRematches.current.clear();
+    rematchRequestId.current = undefined;
     setRematchGameId(null);
     setRematchLastStatus(null);
     setEvaluations([]);
@@ -557,6 +638,7 @@ export function GameProvider({
       setGameState(board);
     };
 
+    let rejoinNotice: string | undefined;
     const handlers: GameEventHandlers = {
       onGameState: (payload: GameStateUpdateMessage) => {
         const { data } = payload || ({} as GameStateUpdateMessage);
@@ -719,8 +801,15 @@ export function GameProvider({
             disconnect();
           }
           if (err.event === 'rematch_request') finishRematchRequest();
-          if (err.event === 'rematch_respond' && activeRematch.current?.reply) {
-            updateRematch({ offer: activeRematch.current.offer, reply: null });
+          if (err.event === 'rematch_respond') {
+            // The previous vote can fail after another invitation has arrived.
+            const current = activeRematch.current;
+            if (err.rematchRequestId !== undefined && err.rematchRequestId !== current?.offer.id) {
+              return;
+            }
+            if (current?.reply && current.reply !== 'waiting') {
+              updateRematch({ offer: current.offer, reply: null });
+            }
           }
           if (err.event === 'ai_fallback_response') {
             // No outstanding reply means this error belongs to a retired offer.
@@ -780,7 +869,13 @@ export function GameProvider({
         const retry = retryRef.current;
         retryRef.current =
           status === 'reconnecting' ? (joinedRoom.current ? 'rejoin' : 'join') : null;
-        if (status !== 'connected') retireLiveBoard();
+        if (status !== 'connected') {
+          // The toast outlives the room. Remove it before showing a new
+          // offline warning, even when both events share a render.
+          if (rejoinNotice) toast.remove(rejoinNotice);
+          rejoinNotice = undefined;
+          retireLiveBoard();
+        }
 
         setConnectionStatus(status);
         setIsConnecting(status === 'connecting' || status === 'reconnecting');
@@ -797,7 +892,10 @@ export function GameProvider({
             setError(null);
           }
           if (retry === 'rejoin') {
-            toast.success('Reconnected!', { id: 'reconnecting' });
+            rejoinNotice = toast.success('Reconnected!', {
+              id: 'reconnecting',
+              className: 'room-reconnected',
+            });
           }
         }
       },
@@ -850,6 +948,7 @@ export function GameProvider({
           .map((m) => chatEntry(m.createdAt, m.username, m.message));
         if (fresh.length) setChatEntries((prev) => [...prev, ...fresh]);
       },
+      getRematchRequestId: () => rematchRequestId.current,
       onRematchRequested: (payload: RematchRequestPayload) => {
         if (
           !isCurrentGame(payload?.gameId) ||
@@ -875,21 +974,28 @@ export function GameProvider({
           requesterUsername:
             typeof payload.requesterUsername === 'string' ? payload.requesterUsername : '',
         };
-        // A reply is tied to the displayed object. Keep it across a duplicate
-        // broadcast, but require a fresh click after a correction or reconnect.
-        if (
-          prior &&
+        // A rejoin lookup can refresh the inviter's name while our reply is in flight.
+        // Only a seat-specific confirmation can turn a pending reply into a saved vote.
+        const sameOffer =
+          live &&
+          prior?.id === offer.id &&
           prior.gameId === offer.gameId &&
-          prior.id === offer.id &&
-          prior.requesterId === offer.requesterId &&
+          prior.requesterId === offer.requesterId;
+        const reply = sameOffer ? (activeRematch.current?.reply ?? null) : null;
+        const confirmed = live && offer.alreadyAccepted === true;
+        if (
+          sameOffer &&
           prior.requesterUsername === offer.requesterUsername &&
           prior.expiresAt === offer.expiresAt &&
-          live
+          (!confirmed || reply === 'waiting')
         )
           return;
         // An expired offer may be repeated while its replacement is in flight.
-        if (live) finishRematchRequest();
-        updateRematch({ offer, reply: null });
+        if (live) {
+          rematchRequestId.current = offer.id;
+          finishRematchRequest();
+        }
+        updateRematch({ offer, reply: confirmed ? 'waiting' : reply });
         // Another offer does not revoke the last accepted room. Multiplayer
         // seats may still be reviewing the result before opening it.
         setRematchLastStatus(null);
@@ -912,6 +1018,7 @@ export function GameProvider({
         // An answer can beat the offer lookup on rejoin. Retire that ID even if
         // a different offer is on screen, without changing the visible decision.
         retiredRematches.current.add(requestId);
+        if (rematchRequestId.current === requestId) rematchRequestId.current = undefined;
         if (activeRematch.current !== null && activeRematch.current.offer.id !== requestId) return;
         // A late expiry or decline of the old offer does not confirm a new request.
         if (!activeRematch.current || nextGame !== undefined) finishRematchRequest();
@@ -951,6 +1058,7 @@ export function GameProvider({
           `${player.username ?? 'A player'} lost their connection. They have ${windowSecs} seconds to return.`,
           {
             id: `disconnect-${player.id}`,
+            className: 'opponent-connection',
             duration: 5000,
           }
         );
@@ -961,6 +1069,7 @@ export function GameProvider({
         if (!presence.reconnected(activeBoard.current, player.id)) return;
         toast.success(`${player.username ?? 'Player'} reconnected`, {
           id: `disconnect-${player.id}`,
+          className: 'opponent-connection',
         });
       },
     };

@@ -313,6 +313,86 @@ describe('analyzeInvalidMove', () => {
     expect(ownReason).toBe('no_valid_moves_from_here');
   });
 
+  it.each(['movement', 'capture'] as const)(
+    'points beyond the stack being jumped during %s, even with a short Hex8 coordinate',
+    (currentPhase) => {
+      const board = createMockBoard();
+      board.type = 'hex8';
+      const state = createMockGameState({ boardType: 'hex8', board, currentPhase });
+      const target = { x: 0, y: 0, z: 0 };
+      const from = createPosition(-1, 0);
+      const jump = {
+        type: 'overtaking_capture',
+        player: 1,
+        from,
+        captureTarget: createPosition(0, 0),
+        to: createPosition(1, 0),
+      };
+      const selectedPosition = currentPhase === 'movement' ? { ...from, z: 1 } : null;
+      const reason = analyzeInvalidMove(state, target, { selectedPosition, validMoves: [jump] });
+      expect(getReasonExplanation(reason)).toBe('To jump that stack, press a space beyond it.');
+    }
+  );
+
+  it.each([false, true])(
+    'points past the stack after a short tap on an optional jump (selected %s)',
+    (selected) => {
+      const state = createMockGameState({ currentPhase: 'capture' });
+      const from = createPosition(2, 0);
+      const gap = createPosition(3, 0);
+      const jump = {
+        type: 'overtaking_capture',
+        player: 1,
+        from,
+        captureTarget: createPosition(4, 0),
+        to: createPosition(5, 0),
+      };
+      const skip = { type: 'skip_capture', to: gap };
+      const options = { selectedPosition: selected ? from : null, validMoves: [jump, skip] };
+      const reason = analyzeInvalidMove(state, gap, options);
+      expect(getReasonExplanation(reason)).toBe('Press beyond the stack.');
+      expect(analyzeInvalidMove(state, gap, { ...options, validMoves: [skip] })).not.toBe(reason);
+      expect(analyzeInvalidMove(state, jump.to, options)).not.toBe(reason);
+      expect(
+        analyzeInvalidMove(state, gap, { ...options, validMoves: [{ ...jump, player: 2 }] })
+      ).not.toBe(reason);
+      expect(analyzeInvalidMove(state, gap, { ...options, selectedPosition: jump.to })).not.toBe(
+        reason
+      );
+      expect(analyzeInvalidMove({ ...state, currentPhase: 'movement' }, gap, options)).toBe(
+        selected ? 'out_of_range' : 'empty_cell_in_movement'
+      );
+    }
+  );
+
+  it('only suggests a jump offered to this player from the selected stack', () => {
+    const state = createMockGameState();
+    const from = createPosition(0, 0);
+    const target = createPosition(1, 0);
+    const jump = {
+      type: 'overtaking_capture',
+      from,
+      captureTarget: target,
+      to: createPosition(2, 0),
+    };
+    const options = { selectedPosition: from, validMoves: [jump] };
+    expect(analyzeInvalidMove(state, target, options)).toBe('jump_landing');
+    expect(analyzeInvalidMove(state, basePosition, options)).toBe('out_of_range');
+    expect(analyzeInvalidMove(state, target, { ...options, isMyTurn: false })).toBe(
+      'not_your_turn'
+    );
+    for (const other of [
+      { ...jump, player: 2 },
+      { ...jump, from: basePosition },
+      { ...jump, type: 'skip_capture' },
+      { ...jump, to: undefined },
+    ]) {
+      expect(analyzeInvalidMove(state, target, { ...options, validMoves: [other] })).toBe(
+        'out_of_range'
+      );
+    }
+  });
+
   it('enforces must_move_forced_stack when a different stack is selected', () => {
     const gameState = createMockGameState({ currentPhase: 'movement' });
 
@@ -326,6 +406,55 @@ describe('analyzeInvalidMove', () => {
     });
 
     expect(reason).toBe('must_move_forced_stack');
+  });
+
+  it.each(['square8', 'hex8'] as const)(
+    'ignores pass coordinates when explaining an invalid placement on %s',
+    (type) => {
+      const state = createMockGameState({
+        boardType: type,
+        board: { ...createMockBoard(), type },
+        currentPhase: 'ring_placement',
+      });
+      const origin = createPosition(0, 0);
+      const skip = { type: 'skip_placement', player: 1, to: origin };
+      const place = { type: 'place_ring', player: 1, to: origin };
+      expect(analyzeInvalidMove(state, origin, { validMoves: [skip] })).toBe(
+        'invalid_placement_position'
+      );
+      expect(
+        analyzeInvalidMove(state, origin, {
+          validMoves: [
+            { ...skip, type: 'no_placement_action' },
+            { ...place, player: 2 },
+            { type: 'place_ring', player: 1 },
+          ],
+        })
+      ).toBe('invalid_placement_position');
+
+      const cell = type === 'hex8' ? { ...origin, z: 0 } : origin;
+      expect(analyzeInvalidMove(state, cell, { validMoves: [skip, place] })).toBe('unknown');
+    }
+  );
+
+  it('counts only real jumps as chain targets, including axial Hex8 offers', () => {
+    const state = createMockGameState({
+      boardType: 'hex8',
+      board: { ...createMockBoard(), type: 'hex8' },
+      currentPhase: 'chain_capture',
+    });
+    const to = createPosition(0, 0);
+    const skip = { type: 'skip_capture', player: 1, to };
+    expect(analyzeInvalidMove(state, to, { validMoves: [skip] })).toBe(
+      'chain_capture_must_continue'
+    );
+    for (const type of ['overtaking_capture', 'continue_capture_segment']) {
+      const jump = { type, player: 1, to };
+      expect(analyzeInvalidMove(state, { ...to, z: 0 }, { validMoves: [jump] })).toBe('unknown');
+      expect(analyzeInvalidMove(state, to, { validMoves: [{ ...jump, player: 2 }] })).toBe(
+        'chain_capture_must_continue'
+      );
+    }
   });
 
   it('returns stack_on_stack_not_allowed vs invalid_placement_position in ring_placement phase', () => {

@@ -980,16 +980,22 @@ class TestTemporaryHeuristicProfile:
         assert callable(temporary_heuristic_profile)
 
     def test_temporary_profile_context_manager(self):
-        """temporary_heuristic_profile is a context manager."""
-        from app.training.train import temporary_heuristic_profile
-        from app.training.train import HEURISTIC_WEIGHT_KEYS
+        """temporary_heuristic_profile registers weights inside the block and cleans up on exit."""
+        from app.ai.heuristic_weights import HEURISTIC_WEIGHT_PROFILES
+        from app.training.train import (
+            HEURISTIC_WEIGHT_KEYS,
+            temporary_heuristic_profile,
+        )
 
-        # Create a valid profile
+        profile_id = "_test_temp_profile_unit"
         weights = {k: 1.0 for k in HEURISTIC_WEIGHT_KEYS}
+        assert profile_id not in HEURISTIC_WEIGHT_PROFILES
 
-        # Should work as context manager
-        with temporary_heuristic_profile("test_profile", weights):
-            pass
+        with temporary_heuristic_profile(profile_id, weights):
+            assert profile_id in HEURISTIC_WEIGHT_PROFILES
+            assert HEURISTIC_WEIGHT_PROFILES[profile_id] == weights
+
+        assert profile_id not in HEURISTIC_WEIGHT_PROFILES
 
 
 # =============================================================================

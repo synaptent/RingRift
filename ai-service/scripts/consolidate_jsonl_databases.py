@@ -43,6 +43,7 @@ import logging
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.coordination.canonical_replay_check import NO_LIMIT, ReplayRound, accept_copy
 from app.coordination.canonical_schema import CREATE_MOVES_TRIGGER, DROP_MOVES_TRIGGER, ensure_canonical_schema
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Configuration
 OWC_SELFPLAY_DIR = Path(os.getenv("OWC_SELFPLAY_DIR", "/Volumes/RingRift-Data/selfplay_repository"))
@@ -140,57 +142,52 @@ def validate_source_database(
         return result
 
     try:
-        conn = sqlite3.connect(str(db_path))
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            # Check if games table exists
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
+            )
+            result.has_games_table = cursor.fetchone() is not None
 
-        # Check if games table exists
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-        )
-        result.has_games_table = cursor.fetchone() is not None
+            # Check if game_moves table exists
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
+            )
+            result.has_moves_table = cursor.fetchone() is not None
 
-        # Check if game_moves table exists
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-        )
-        result.has_moves_table = cursor.fetchone() is not None
+            if not result.has_games_table:
+                result.error = "Missing 'games' table"
+                return result
 
-        if not result.has_games_table:
-            result.error = "Missing 'games' table"
-            conn.close()
-            return result
-
-        # Count games for this config
-        cursor = conn.execute("""
-            SELECT COUNT(*) FROM games
-            WHERE board_type = ? AND num_players = ?
-            AND game_status IN ('completed', 'finished')
-            AND total_moves >= ?
-        """, (board_type, num_players, MIN_MOVES_FOR_VALID))
-        result.game_count = cursor.fetchone()[0]
-
-        if result.game_count == 0:
-            result.is_valid = True  # Empty but valid
-            conn.close()
-            return result
-
-        # Check how many games have move data
-        if result.has_moves_table:
+            # Count games for this config
             cursor = conn.execute("""
-                SELECT COUNT(DISTINCT g.game_id)
-                FROM games g
-                INNER JOIN game_moves m ON g.game_id = m.game_id
-                WHERE g.board_type = ? AND g.num_players = ?
-                AND g.game_status IN ('completed', 'finished')
-                AND g.total_moves >= ?
+                SELECT COUNT(*) FROM games
+                WHERE board_type = ? AND num_players = ?
+                AND game_status IN ('completed', 'finished')
+                AND total_moves >= ?
             """, (board_type, num_players, MIN_MOVES_FOR_VALID))
-            result.games_with_moves = cursor.fetchone()[0]
-        else:
-            result.games_with_moves = 0
+            result.game_count = cursor.fetchone()[0]
 
-        result.games_without_moves = result.game_count - result.games_with_moves
-        result.is_valid = True
+            if result.game_count == 0:
+                result.is_valid = True  # Empty but valid
+                return result
 
-        conn.close()
+            # Check how many games have move data
+            if result.has_moves_table:
+                cursor = conn.execute("""
+                    SELECT COUNT(DISTINCT g.game_id)
+                    FROM games g
+                    INNER JOIN game_moves m ON g.game_id = m.game_id
+                    WHERE g.board_type = ? AND g.num_players = ?
+                    AND g.game_status IN ('completed', 'finished')
+                    AND g.total_moves >= ?
+                """, (board_type, num_players, MIN_MOVES_FOR_VALID))
+                result.games_with_moves = cursor.fetchone()[0]
+            else:
+                result.games_with_moves = 0
+
+            result.games_without_moves = result.game_count - result.games_with_moves
+            result.is_valid = True
         return result
 
     except sqlite3.Error as e:
@@ -204,11 +201,9 @@ def get_existing_game_ids(db_path: Path) -> set[str]:
         return set()
 
     try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute("SELECT game_id FROM games")
-        game_ids = {row[0] for row in cursor.fetchall()}
-        conn.close()
-        return game_ids
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.execute("SELECT game_id FROM games")
+            return {row[0] for row in cursor.fetchall()}
     except sqlite3.Error as e:
         logger.warning(f"Could not read game IDs from {db_path}: {e}")
         return set()
@@ -217,16 +212,14 @@ def get_existing_game_ids(db_path: Path) -> set[str]:
 def count_games_for_config(db_path: Path, board_type: str, num_players: int) -> int:
     """Count valid games for a specific config in a database."""
     try:
-        conn = sqlite3.connect(str(db_path))
-        cursor = conn.execute("""
-            SELECT COUNT(*) FROM games
-            WHERE board_type = ? AND num_players = ?
-            AND game_status IN ('completed', 'finished')
-            AND total_moves >= ?
-        """, (board_type, num_players, MIN_MOVES_FOR_VALID))
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
+        with closing(open_readonly_sqlite(db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.execute("""
+                SELECT COUNT(*) FROM games
+                WHERE board_type = ? AND num_players = ?
+                AND game_status IN ('completed', 'finished')
+                AND total_moves >= ?
+            """, (board_type, num_players, MIN_MOVES_FOR_VALID))
+            return cursor.fetchone()[0]
     except sqlite3.Error:
         return 0
 
@@ -278,8 +271,9 @@ def merge_games(
         "game_history_entries",
     ]
 
+    src_conn: sqlite3.Connection | None = None
     try:
-        src_conn = sqlite3.connect(str(source_db))
+        src_conn = open_readonly_sqlite(source_db, recover_hot_journal=True)
         src_conn.row_factory = sqlite3.Row
 
         # Check if source has game_moves table
@@ -620,11 +614,13 @@ def merge_games(
             dest_conn.commit()
         finally:
             dest_conn.close()
-        src_conn.close()
 
     except sqlite3.Error as e:
         stats.errors.append(f"Database error: {e}")
         logger.error(f"Error merging from {source_db}: {e}")
+    finally:
+        if src_conn is not None:
+            src_conn.close()
 
     return stats
 

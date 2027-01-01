@@ -45,6 +45,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Unified logging setup
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("validate_models")
@@ -325,32 +326,35 @@ def update_elo_database(
     # Extract model IDs from paths (filename without extension)
     removed_ids = {p.stem for p in removed_models}
 
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    conn_ctx = contextlib.closing(
+        open_readonly_sqlite(db_path, recover_hot_journal=True)
+        if dry_run
+        else sqlite3.connect(db_path)
+    )
+    with conn_ctx as conn:
+        cursor = conn.cursor()
 
-    # Find entries in elo_ratings that match removed models
-    cursor.execute("SELECT participant_id FROM elo_ratings")
-    all_participants = {row[0] for row in cursor.fetchall()}
+        # Find entries in elo_ratings that match removed models
+        cursor.execute("SELECT participant_id FROM elo_ratings")
+        all_participants = {row[0] for row in cursor.fetchall()}
 
-    to_remove = all_participants & removed_ids
+        to_remove = all_participants & removed_ids
 
-    if not to_remove:
-        logger.info("No ELO database entries to clean up")
-        conn.close()
-        return 0
+        if not to_remove:
+            logger.info("No ELO database entries to clean up")
+            return 0
 
-    logger.info(f"{'Would remove' if dry_run else 'Removing'} {len(to_remove)} ELO database entries...")
+        logger.info(f"{'Would remove' if dry_run else 'Removing'} {len(to_remove)} ELO database entries...")
 
-    if not dry_run:
-        for model_id in to_remove:
-            cursor.execute("DELETE FROM elo_ratings WHERE participant_id = ?", (model_id,))
-            cursor.execute("DELETE FROM match_history WHERE model_a_id = ? OR model_b_id = ?",
-                          (model_id, model_id))
-            cursor.execute("DELETE FROM rating_history WHERE participant_id = ?", (model_id,))
-        conn.commit()
+        if not dry_run:
+            for model_id in to_remove:
+                cursor.execute("DELETE FROM elo_ratings WHERE participant_id = ?", (model_id,))
+                cursor.execute("DELETE FROM match_history WHERE model_a_id = ? OR model_b_id = ?",
+                              (model_id, model_id))
+                cursor.execute("DELETE FROM rating_history WHERE participant_id = ?", (model_id,))
+            conn.commit()
 
-    conn.close()
-    return len(to_remove)
+        return len(to_remove)
 
 
 def validate_model_quick(model_path: Path) -> bool:

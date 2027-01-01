@@ -36,6 +36,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -66,6 +67,7 @@ from app.config.thresholds import (
 )
 from app.utils.name_generator import generate_model_name, name_from_checkpoint_hash
 from app.utils.game_discovery import count_games_for_config
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Import gauntlet resource limits (Dec 2025)
 try:
@@ -213,29 +215,28 @@ def get_production_candidates(db_path: Path) -> list[dict]:
     """Get models that meet production criteria."""
     if not db_path.exists():
         return []
-    
-    conn = sqlite3.connect(str(db_path))
-    cursor = conn.execute("""
-        SELECT participant_id, rating, games_played
-        FROM elo_ratings
-        WHERE rating >= ? AND games_played >= ?
-          AND participant_id NOT LIKE 'baseline_%'
-          AND participant_id NOT LIKE 'none:%'
-          AND participant_id NOT LIKE '%:heuristic:%'
-          AND participant_id NOT LIKE '%:random:%'
-        ORDER BY rating DESC
-    """, (PRODUCTION_ELO_THRESHOLD, PRODUCTION_MIN_GAMES))
-    
+
     candidates = []
-    for row in cursor.fetchall():
-        model_id, rating, games = row
-        candidates.append({
-            "model_id": model_id,
-            "rating": rating,
-            "games": games,
-        })
-    
-    conn.close()
+    with closing(open_readonly_sqlite(db_path)) as conn:
+        cursor = conn.execute("""
+            SELECT participant_id, rating, games_played
+            FROM elo_ratings
+            WHERE rating >= ? AND games_played >= ?
+              AND participant_id NOT LIKE 'baseline_%'
+              AND participant_id NOT LIKE 'none:%'
+              AND participant_id NOT LIKE '%:heuristic:%'
+              AND participant_id NOT LIKE '%:random:%'
+            ORDER BY rating DESC
+        """, (PRODUCTION_ELO_THRESHOLD, PRODUCTION_MIN_GAMES))
+
+        for row in cursor.fetchall():
+            model_id, rating, games = row
+            candidates.append({
+                "model_id": model_id,
+                "rating": rating,
+                "games": games,
+            })
+
     return candidates
 
 
@@ -1369,25 +1370,24 @@ Examples:
 
             # Show closest candidates
             try:
-                conn = sqlite3.connect(str(args.db))
-                cursor = conn.execute("""
-                    SELECT participant_id, rating, games_played
-                    FROM elo_ratings
-                    WHERE participant_id NOT LIKE 'baseline_%'
-                      AND participant_id NOT LIKE 'none:%'
-                      AND participant_id NOT LIKE '%:heuristic:%'
-                      AND participant_id NOT LIKE '%:random:%'
-                    ORDER BY rating DESC
-                    LIMIT 5
-                """)
-                print("\nClosest candidates:")
-                for row in cursor.fetchall():
-                    model_id, rating, games = row
-                    elo_needed = max(0, PRODUCTION_ELO_THRESHOLD - rating)
-                    games_needed = max(0, PRODUCTION_MIN_GAMES - games)
-                    print(f"  {model_id[:50]}")
-                    print(f"    ELO: {rating:.1f} (need +{elo_needed:.1f}), Games: {games} (need +{games_needed})")
-                conn.close()
+                with closing(open_readonly_sqlite(args.db)) as conn:
+                    cursor = conn.execute("""
+                        SELECT participant_id, rating, games_played
+                        FROM elo_ratings
+                        WHERE participant_id NOT LIKE 'baseline_%'
+                          AND participant_id NOT LIKE 'none:%'
+                          AND participant_id NOT LIKE '%:heuristic:%'
+                          AND participant_id NOT LIKE '%:random:%'
+                        ORDER BY rating DESC
+                        LIMIT 5
+                    """)
+                    print("\nClosest candidates:")
+                    for row in cursor.fetchall():
+                        model_id, rating, games = row
+                        elo_needed = max(0, PRODUCTION_ELO_THRESHOLD - rating)
+                        games_needed = max(0, PRODUCTION_MIN_GAMES - games)
+                        print(f"  {model_id[:50]}")
+                        print(f"    ELO: {rating:.1f} (need +{elo_needed:.1f}), Games: {games} (need +{games_needed})")
             except sqlite3.OperationalError as e:
                 print(f"Could not query database: {e}")
 

@@ -271,7 +271,7 @@ class TestAsyncEventHandling:
         router.emit_sync("training_completed", {"config_key": "hex8_2p"})
         await asyncio.sleep(0.2)
 
-        assert True  # No exception means success
+        assert len(handler_called) >= 1
 
 
 class TestCriticalEventChain:

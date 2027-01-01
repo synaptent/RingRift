@@ -639,7 +639,7 @@ describe('GameSession restore after restart', () => {
       conflict.terminate();
     }
   });
-  describe('finished games', () => {
+  describe.each(['completed', 'finished'])('finished games (%s)', (status) => {
     /** Plays random legal moves, captures first, until `stop` or the game ends. */
     async function play(seed: number, stop: (state: GameState) => boolean = () => false) {
       const game = { ...record('finished'), rngSeed: seed };
@@ -674,7 +674,7 @@ describe('GameSession restore after restart', () => {
     function saved(game: ReturnType<typeof record>, final: GameState, result: any, internal: any) {
       return {
         ...game,
-        status: 'completed',
+        status,
         winnerId: 'player-' + result.winner,
         outcome: result.reason,
         moves: final.moveHistory.map((m) => ({
@@ -728,6 +728,7 @@ describe('GameSession restore after restart', () => {
       };
       const older = saved(game, state, result, { ...internal, chainCaptureState: chain });
       expect((await reopen(older)).winner).toBe(state.winner);
+      await expect(reopen({ ...older, status: 'active' })).rejects.toThrow(/chainCaptureState/);
       // The rest of the saved position must still agree.
       await expect(
         reopen(saved(game, state, result, { ...internal, hasPlacedThisTurn: true }))
@@ -779,6 +780,9 @@ describe('GameSession restore after restart', () => {
 
       await expect(reopen(finish(3 - winner))).rejects.toThrow(/Checkpoint/);
       await expect(reopen({ ...finish(winner), status: 'active' })).rejects.toThrow(/Checkpoint/);
+      await expect(reopen({ ...finish(winner), status: 'abandoned' })).rejects.toThrow(
+        /Checkpoint/
+      );
       const row = finish(winner);
       row.gameState = row.gameState.replace(/"_stateHash":"[0-9a-f]+"/, '"_stateHash":"0"');
       await expect(reopen(row)).rejects.toThrow(/Checkpoint/);

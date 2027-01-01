@@ -5,6 +5,10 @@ April 2026: Extracted from p2p_orchestrator.py (Phase 4 task 15).
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import (
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeoutError,
+)
 import logging
 import threading
 import time
@@ -28,6 +32,7 @@ from scripts.p2p.network import ClientTimeout, get_client_session
 from scripts.p2p.p2p_mixin_base import P2PMixinBase
 
 logger = logging.getLogger(__name__)
+_PEER_MANIFEST_SYNC_TIMEOUT = 15.0
 
 
 class DataSyncMixin(P2PMixinBase):
@@ -93,22 +98,34 @@ class DataSyncMixin(P2PMixinBase):
             logger.debug(f"Peer {peer_id} not found in peers dict")
             return None
 
-        # Run async version in event loop
         try:
-            loop = asyncio.get_running_loop()
-            # If we're in an async context, use run_coroutine_threadsafe
-            import concurrent.futures
-            future = asyncio.run_coroutine_threadsafe(
-                self._request_peer_manifest(peer_info), loop
-            )
-            return future.result(timeout=15)
+            asyncio.get_running_loop()
+            in_running_loop = True
         except RuntimeError:
-            # No running loop - use asyncio.run
+            in_running_loop = False
+
+        if in_running_loop:
+            # Running on an event loop thread: run_coroutine_threadsafe(..., loop).result()
+            # would deadlock this loop, so execute in an isolated worker thread instead.
+            executor = ThreadPoolExecutor(max_workers=1)
+            timed_out = False
             try:
-                return asyncio.run(self._request_peer_manifest(peer_info))
+                future = executor.submit(
+                    asyncio.run, self._request_peer_manifest(peer_info)
+                )
+                return future.result(timeout=_PEER_MANIFEST_SYNC_TIMEOUT)
+            except (TimeoutError, FuturesTimeoutError) as e:
+                timed_out = True
+                logger.debug(f"Timed out requesting manifest from {peer_id}: {e}")
+                return None
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"Failed to request manifest from {peer_id}: {e}")
                 return None
+            finally:
+                executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+
+        try:
+            return asyncio.run(self._request_peer_manifest(peer_info))
         except Exception as e:  # noqa: BLE001
             logger.debug(f"Failed to request manifest from {peer_id}: {e}")
             return None

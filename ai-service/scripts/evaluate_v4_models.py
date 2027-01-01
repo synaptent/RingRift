@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Add project root
@@ -30,6 +31,7 @@ SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
 
+from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("evaluate_v4_models")
@@ -46,13 +48,10 @@ def find_v4_models(models_dir: Path, pattern: str = "*v4*.pth") -> list[Path]:
 def get_evaluated_models(db) -> set[str]:
     """Get set of already-evaluated model names from Elo DB."""
     try:
-        import sqlite3
-        conn = sqlite3.connect(db.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT DISTINCT participant_id FROM elo_ratings WHERE games_played > 0")
-        result = {row[0] for row in cursor.fetchall()}
-        conn.close()
-        return result
+        with closing(open_readonly_sqlite(db.db_path, recover_hot_journal=True)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT DISTINCT participant_id FROM elo_ratings WHERE games_played > 0")
+            return {row[0] for row in cursor.fetchall()}
     except Exception as e:
         logger.warning(f"Could not get evaluated models: {e}")
         return set()

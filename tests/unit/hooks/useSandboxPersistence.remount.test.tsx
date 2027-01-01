@@ -217,6 +217,45 @@ describe('retained recording choice', () => {
       expect(jest.mocked(storeGameLocally).mock.calls[1][0].gameStatus).toBe('active');
     });
 
+    it('retries only the failed guest save without cancelling a previous game', async () => {
+      const store = jest.mocked(storeGameLocally);
+      let finish!: () => void;
+      store
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = () => resolve({ success: true, id: 'first' });
+          })
+        )
+        .mockResolvedValueOnce({ success: false, id: '' });
+      const first = fixture();
+      const previous = first.mount(false);
+      first.finish();
+      previous.rerender();
+      previous.unmount();
+      const signal = store.mock.calls[0][5];
+
+      const second = fixture();
+      const current = second.mount(false);
+      second.finish();
+      await act(async () => current.rerender());
+      expect(current.result.current.gameSaveStatus).toBe('error');
+      current.unmount();
+      const returned = second.mount(true);
+      const retry = returned.result.current.retryGuestSave;
+      expect(retry).toBeDefined();
+      await act(async () => {
+        retry?.();
+        retry?.();
+      });
+      expect(store).toHaveBeenCalledTimes(3);
+      expect(store.mock.calls[2].slice(0, 5)).toEqual(store.mock.calls[1].slice(0, 5));
+      expect(signal?.aborted).toBe(false);
+      expect(returned.result.current.gameSaveStatus).toBe('saved-local');
+      expect(returned.result.current.retryGuestSave).toBeUndefined();
+      await act(async () => finish());
+      expect(mockUpload).not.toHaveBeenCalled();
+    });
+
     it('keeps an explicit retry local if the first attempt was a guest save', async () => {
       const board = fixture();
       const first = board.mount(false);

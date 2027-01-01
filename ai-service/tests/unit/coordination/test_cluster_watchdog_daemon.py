@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -208,25 +210,34 @@ class TestEventHandlers:
     """Tests for event handlers."""
 
     @pytest.mark.asyncio
-    async def test_on_host_offline_handles_event(self, daemon):
-        """_on_host_offline handles event without error."""
-        event = {"payload": {"host": "test-node"}}
-        # Should not raise
-        await daemon._on_host_offline(event)
+    async def test_on_host_offline_handles_event(self, daemon, caplog):
+        """_on_host_offline logs the offline host from both dict and event payloads."""
+        with caplog.at_level(logging.INFO, logger="app.coordination.cluster_watchdog_daemon"):
+            await daemon._on_host_offline({"host": "test-node"})
+            await daemon._on_host_offline(SimpleNamespace(payload={"host": "event-node"}))
+
+        assert f"[{daemon.name}] Host offline: test-node" in caplog.text
+        assert f"[{daemon.name}] Host offline: event-node" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_host_online_handles_event(self, daemon):
-        """_on_host_online handles event without error."""
-        event = {"payload": {"host": "test-node"}}
-        # Should not raise
-        await daemon._on_host_online(event)
+    async def test_on_host_online_handles_event(self, daemon, caplog):
+        """_on_host_online logs the online host from both dict and event payloads."""
+        with caplog.at_level(logging.INFO, logger="app.coordination.cluster_watchdog_daemon"):
+            await daemon._on_host_online({"host": "test-node"})
+            await daemon._on_host_online(SimpleNamespace(payload={"host": "event-node"}))
+
+        assert f"[{daemon.name}] Host online: test-node" in caplog.text
+        assert f"[{daemon.name}] Host online: event-node" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_on_host_offline_handles_missing_payload(self, daemon):
-        """_on_host_offline handles missing payload gracefully."""
-        event = {}
-        # Should not raise
-        await daemon._on_host_offline(event)
+    async def test_on_host_offline_handles_missing_payload(self, daemon, caplog):
+        """_on_host_offline defaults missing host to unknown and warns on bad events."""
+        with caplog.at_level(logging.INFO, logger="app.coordination.cluster_watchdog_daemon"):
+            await daemon._on_host_offline({})
+            await daemon._on_host_offline(None)
+
+        assert f"[{daemon.name}] Host offline: unknown" in caplog.text
+        assert f"[{daemon.name}] Error handling host offline:" in caplog.text
 
     def test_get_event_subscriptions_returns_dict(self, daemon):
         """_get_event_subscriptions returns dict of event handlers.
@@ -439,12 +450,19 @@ class TestRunCycle:
     """Tests for the main run cycle."""
 
     @pytest.mark.asyncio
-    async def test_run_cycle_no_nodes(self, daemon):
-        """_run_cycle handles no nodes gracefully."""
-        with patch.object(daemon, '_discover_nodes', return_value=[]):
+    async def test_run_cycle_no_nodes(self, daemon, caplog):
+        """_run_cycle warns and returns early without checking nodes when discovery is empty."""
+        with (
+            caplog.at_level(logging.WARNING, logger="app.coordination.cluster_watchdog_daemon"),
+            patch.object(daemon, '_discover_nodes', new_callable=AsyncMock, return_value=[]) as mock_discover,
+            patch.object(daemon, '_check_node_status', new_callable=AsyncMock) as mock_check,
+        ):
             await daemon._run_cycle()
 
-        # Should complete without error
+        mock_discover.assert_awaited_once()
+        mock_check.assert_not_awaited()
+        assert daemon._last_cycle_stats is None
+        assert "No nodes discovered from providers" in caplog.text
 
     @pytest.mark.asyncio
     async def test_run_cycle_updates_stats(self, daemon, sample_node):
@@ -630,16 +648,13 @@ class TestLifecycle:
     """Tests for daemon lifecycle."""
 
     @pytest.mark.asyncio
-    async def test_on_start_logs_config(self, daemon):
-        """_on_start logs configuration.
+    async def test_on_start_logs_config(self, daemon, caplog):
+        """_on_start logs configured check interval and GPU utilization threshold."""
+        with caplog.at_level(logging.INFO, logger="app.coordination.cluster_watchdog_daemon"):
+            await daemon._on_start()
 
-        Note: HandlerBase doesn't use _subscribe_to_events(). It uses
-        _get_event_subscriptions() which returns a dict. The _on_start()
-        method is a hook for subclass-specific startup logic.
-        """
-        # _on_start() should complete without error
-        await daemon._on_start()
-        # Just verify it didn't crash
+        assert f"interval={daemon.config.check_interval_seconds}s" in caplog.text
+        assert f"min_gpu={daemon.config.min_gpu_utilization}%" in caplog.text
 
     @pytest.mark.asyncio
     async def test_start_and_stop(self, daemon):
@@ -1037,23 +1052,38 @@ class TestOnStopHandler:
         assert call_args.args[1]["reason"] == "graceful"
 
     @pytest.mark.asyncio
-    async def test_on_stop_handles_import_error(self, daemon):
-        """_on_stop handles ImportError gracefully when emit helper is unavailable."""
-        with patch(
-            'app.coordination.event_emission_helpers.safe_emit_event_async',
-            AsyncMock(side_effect=ImportError("helper unavailable")),
+    async def test_on_stop_handles_import_error(self, daemon, caplog):
+        """_on_stop logs helper unavailability and completes shutdown on ImportError."""
+        mock_emit = AsyncMock(side_effect=ImportError("helper unavailable"))
+        with (
+            caplog.at_level(logging.DEBUG, logger="app.coordination.cluster_watchdog_daemon"),
+            patch(
+                'app.coordination.event_emission_helpers.safe_emit_event_async',
+                mock_emit,
+            ),
         ):
             await daemon._on_stop()
 
+        mock_emit.assert_awaited_once()
+        assert "Shutdown event helper unavailable: helper unavailable" in caplog.text
+        assert f"[{daemon.name}] Graceful shutdown complete" in caplog.text
+
     @pytest.mark.asyncio
-    async def test_on_stop_handles_exception(self, daemon):
-        """_on_stop handles other exceptions gracefully."""
+    async def test_on_stop_handles_exception(self, daemon, caplog):
+        """_on_stop warns and still completes shutdown when emission raises."""
         mock_emit = AsyncMock(side_effect=RuntimeError("Unexpected error"))
-        with patch(
-            'app.coordination.event_emission_helpers.safe_emit_event_async',
-            mock_emit
+        with (
+            caplog.at_level(logging.INFO, logger="app.coordination.cluster_watchdog_daemon"),
+            patch(
+                'app.coordination.event_emission_helpers.safe_emit_event_async',
+                mock_emit,
+            ),
         ):
             await daemon._on_stop()
+
+        mock_emit.assert_awaited_once()
+        assert "Failed to emit shutdown event: Unexpected error" in caplog.text
+        assert f"[{daemon.name}] Graceful shutdown complete" in caplog.text
 
 
 # =============================================================================

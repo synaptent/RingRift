@@ -16,7 +16,7 @@ Usage:
     python scripts/diagnose_anm_divergence.py \
         --db data/games/canonical_hexagonal.db \
         --game-id <uuid> \
-        --move-index <k> \
+        --move-index <zero-based move index> \
         --verbose
 """
 
@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -33,8 +34,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.board_manager import BoardManager
-from app.db.game_replay import GameReplayDB
-from app.models import BoardType, GameState, Position
+from app.db.game_replay import GameReplayDB, _compute_state_hash
+from app.models import GameState
 from app.rules.global_actions import (
     global_legal_actions_summary,
     has_phase_local_interactive_move,
@@ -156,58 +157,92 @@ def run_typescript_analysis(db_path: str, game_id: str, move_index: int) -> dict
         return None
 
 
-def analyze_divergence_from_gate(gate_file: Path, verbose: bool = False) -> None:
-    """Analyze ANM divergences from a parity gate file."""
+def _read_position(db_path: str, game_id: str, move_index: int) -> GameState:
+    if not isinstance(db_path, str) or not Path(db_path).is_file():
+        raise ValueError(f"Database not found: {db_path}")
+    if not isinstance(game_id, str) or not game_id or move_index < -1:
+        raise ValueError("Expected a game ID and move index >= -1")
+    with GameReplayDB(db_path, read_only=True) as db:
+        state = db.get_state_at_move(game_id, move_index)
+    if state is None:
+        raise ValueError(f"No state for {game_id} at move index {move_index}")
+    return state
+
+
+def analyze_divergence_from_gate(gate_file: Path, verbose: bool = False) -> bool:
+    """Read a direct checker report or a single- or multi-archive gate."""
     with open(gate_file) as f:
         gate = json.load(f)
 
-    # Look in parity_summary.semantic_divergences for actual divergences
-    parity_summary = gate.get("parity_summary", {})
-    failures = parity_summary.get("semantic_divergences", [])
-    anm_failures = [f for f in failures if "anm_state" in f.get("mismatch_kinds", [])]
-
     print(f"\n{'='*60}")
-    print(f"ANM Divergence Analysis")
+    print("ANM Divergence Analysis")
     print(f"{'='*60}")
     print(f"Gate file: {gate_file}")
-    print(f"Total failures: {len(failures)}")
-    print(f"ANM failures: {len(anm_failures)}")
-    print()
 
-    if not anm_failures:
-        print("No ANM failures found.")
-        return
+    report = gate.get("parity_summary", gate) or {}
+    shards = report.get("per_db", [{"db": gate.get("db_path"), "summary": report}])
+    if not shards:
+        print("ERROR: No parity reports to analyze")
+        return False
+    complete = True
+    total = 0
+    failures = []
+    warnings = []
+    for shard in shards:
+        summary = shard.get("summary") or {}
+        rows = summary.get("semantic_divergences")
+        warning_rows = summary.get("anm_warning_only_divergences", [])
+        if "error" in summary or not isinstance(rows, list) or not isinstance(warning_rows, list):
+            print(f"ERROR: Incomplete parity report for {shard.get('db')}: {summary.get('error')}")
+            complete = False
+            continue
+        total += len(rows)
+        for row in rows:
+            if "anm_state" in (row.get("mismatch_kinds") or []):
+                failures.append(("Failure", row, shard.get("db")))
+        # A matching hash puts an ANM-only mismatch in its own list. Such
+        # warnings still prevent a canonical parity pass.
+        warnings.extend(("Warning", row, shard.get("db")) for row in warning_rows)
 
-    # Get the database path
-    db_path = gate.get("db_path", "")
-    if not db_path or not Path(db_path).exists():
-        # Try from the first divergence
-        if anm_failures:
-            db_path = anm_failures[0].get("db_path", "")
-    if not db_path or not Path(db_path).exists():
-        logger.error(f"Database not found: {db_path}")
-        return
+    print(f"Total failures: {total}")
+    print(f"ANM failures: {len(failures)}")
+    print(f"ANM warnings: {len(warnings)}")
+    findings = (failures + warnings)[:3]
+    if not findings:
+        if complete:
+            print("No ANM failures or warnings found.")
+        return complete
 
-    db = GameReplayDB(db_path)
-
-    for i, failure in enumerate(anm_failures[:3]):  # Analyze first 3
+    # Keep the existing three-position limit and prioritize semantic failures.
+    if len(failures) + len(warnings) > len(findings):
+        print(f"Showing the first {len(findings)} ANM findings.")
+    for i, (label, failure, default_db) in enumerate(findings, start=1):
         game_id = failure.get("game_id", "")
-        move_index = failure.get("diverged_at", 0)
-
+        k = failure.get("diverged_at")
+        db_path = failure.get("db_path", default_db)
         print(f"\n{'-'*60}")
-        print(f"Failure {i+1}: {game_id} @ k={move_index}")
+        print(f"{label} {i}: {game_id} @ k={k}")
+        print(f"Database: {db_path}")
         print(f"{'-'*60}")
 
-        # Get Python state
-        state = db.get_state_at_move(game_id, move_index)
-        if not state:
-            print(f"  ERROR: Could not load state at k={move_index}")
+        try:
+            if type(k) is not int or k < 0:
+                raise ValueError(f"Invalid replay step k={k}")
+            # TS k=0 is the opening (DB index -1), k=1 is after DB move 0.
+            state = _read_position(db_path, game_id, k - 1)
+            py_summary = failure.get("python_summary") or {}
+            expected = py_summary.get("state_hash")
+            if expected and expected != _compute_state_hash(state):
+                raise ValueError("Archive state differs from the recorded Python state hash")
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"  ERROR: {exc}")
+            complete = False
             continue
 
         player = state.current_player
         analysis = analyze_line_detection(state, player)
 
-        print(f"\nPython Analysis:")
+        print("\nPython Analysis:")
         print(f"  Board type: {analysis['board_type']}")
         print(f"  Phase: {analysis['current_phase']}")
         print(f"  Player: {analysis['analysis_player']}")
@@ -218,7 +253,7 @@ def analyze_divergence_from_gate(gate_file: Path, verbose: bool = False) -> None
         print(f"  is_anm_state: {analysis['is_anm_state']}")
 
         if verbose and analysis['line_details']:
-            print(f"\n  Lines found:")
+            print("\n  Lines found:")
             for j, line in enumerate(analysis['line_details'][:5]):
                 positions = [f"({p['x']},{p['y']},{p['z']})" for p in line['positions']]
                 print(f"    {j+1}. Player {line['player']}, length {line['length']}")
@@ -228,15 +263,14 @@ def analyze_divergence_from_gate(gate_file: Path, verbose: bool = False) -> None
             print(f"\n  Sample marker keys: {analysis['marker_keys_sample']}")
 
         # TypeScript summary from failure
-        ts_summary = failure.get("ts_summary", {})
-        print(f"\nTypeScript Summary (from gate):")
+        ts_summary = failure.get("ts_summary") or {}
+        print("\nTypeScript Summary (from gate):")
         print(f"  Phase: {ts_summary.get('current_phase')}")
         print(f"  is_anm: {ts_summary.get('is_anm')}")
         print(f"  state_hash: {ts_summary.get('state_hash')}")
 
         # Python summary from failure
-        py_summary = failure.get("python_summary", {})
-        print(f"\nPython Summary (from gate):")
+        print("\nPython Summary (from gate):")
         print(f"  Phase: {py_summary.get('current_phase')}")
         print(f"  is_anm: {py_summary.get('is_anm')}")
         print(f"  state_hash: {py_summary.get('state_hash')}")
@@ -244,7 +278,7 @@ def analyze_divergence_from_gate(gate_file: Path, verbose: bool = False) -> None
         # Check marker key format
         if analysis['marker_details']:
             sample = analysis['marker_details'][0]
-            print(f"\n  Key format check:")
+            print("\n  Key format check:")
             print(f"    Sample key: {sample['key']}")
             print(f"    Position: x={sample['position']['x']}, y={sample['position']['y']}, z={sample['position']['z']}")
 
@@ -258,9 +292,10 @@ def analyze_divergence_from_gate(gate_file: Path, verbose: bool = False) -> None
             if sample['key'] != expected_key:
                 print(f"    WARNING: Key mismatch! Expected: {expected_key}")
             else:
-                print(f"    Key format OK")
+                print("    Key format OK")
 
     print(f"\n{'='*60}")
+    return complete
 
 
 def analyze_single_game(
@@ -270,18 +305,13 @@ def analyze_single_game(
     verbose: bool = False,
 ) -> None:
     """Analyze a specific game state for ANM divergence."""
-    db = GameReplayDB(db_path)
-
-    state = db.get_state_at_move(game_id, move_index)
-    if not state:
-        logger.error(f"Could not load state for {game_id} @ k={move_index}")
-        return
+    state = _read_position(db_path, game_id, move_index)
 
     player = state.current_player
     analysis = analyze_line_detection(state, player)
 
     print(f"\n{'='*60}")
-    print(f"ANM Analysis: {game_id} @ k={move_index}")
+    print(f"ANM Analysis: {game_id} @ move index {move_index}")
     print(f"{'='*60}")
 
     print(json.dumps(analysis, indent=2, default=str))
@@ -307,7 +337,7 @@ def main():
     parser.add_argument(
         "--move-index",
         type=int,
-        help="Move index to analyze",
+        help="Zero-based database move index, or -1 for the opening",
     )
     parser.add_argument(
         "-v", "--verbose",
@@ -318,9 +348,13 @@ def main():
     args = parser.parse_args()
 
     if args.parity_gate:
-        analyze_divergence_from_gate(args.parity_gate, args.verbose)
+        if not analyze_divergence_from_gate(args.parity_gate, args.verbose):
+            sys.exit(1)
     elif args.db and args.game_id and args.move_index is not None:
-        analyze_single_game(args.db, args.game_id, args.move_index, args.verbose)
+        try:
+            analyze_single_game(args.db, args.game_id, args.move_index, args.verbose)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            parser.error(str(exc))
     else:
         parser.print_help()
         sys.exit(1)

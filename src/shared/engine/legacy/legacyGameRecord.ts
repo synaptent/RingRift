@@ -15,89 +15,54 @@ import {
   positionToRRN,
   rrnToPosition,
 } from '../../types/gameRecord';
-import { isLegacyMoveType } from './legacyMoveTypes';
 
 export function legacyMoveRecordToRRN(record: MoveRecord, boardType: BoardType): string {
-  if (!isLegacyMoveType(record.type)) {
-    return canonicalMoveRecordToRRN(record, boardType);
-  }
-
-  const posToStr = (pos: MoveRecord['to'] | undefined): string => {
-    if (!pos) return '?';
-    return positionToRRN(pos, boardType);
-  };
-
   switch (record.type) {
+    case 'build_stack': {
+      const from = record.from ? positionToRRN(record.from, boardType) : '?';
+      const to = record.to ? positionToRRN(record.to, boardType) : '?';
+      return `${from}>${to}`;
+    }
     case 'move_ring':
-      return `${posToStr(record.from)}-${posToStr(record.to)}`;
-    case 'build_stack':
-      return `${posToStr(record.from)}>${posToStr(record.to)}`;
+      return canonicalMoveRecordToRRN({ ...record, type: 'move_stack' }, boardType);
     case 'choose_line_reward':
-    case 'line_formation': {
-      if (record.formedLines && record.formedLines.length > 0) {
-        const firstPos = record.formedLines[0].positions[0];
-        return `L${posToStr(firstPos)}`;
-      }
-      return 'L?';
-    }
+    case 'line_formation':
+      // Both were written with L and the first marker, even for a reward.
+      return canonicalMoveRecordToRRN({ ...record, type: 'process_line' }, boardType);
     case 'process_territory_region':
-    case 'territory_claim': {
-      if (record.disconnectedRegions && record.disconnectedRegions.length > 0) {
-        const repPos = record.disconnectedRegions[0].spaces[0];
-        return `T${posToStr(repPos)}`;
-      }
-      return 'T?';
-    }
+    case 'territory_claim':
+      return canonicalMoveRecordToRRN({ ...record, type: 'choose_territory_option' }, boardType);
     default:
-      return `?${record.type}`;
+      return canonicalMoveRecordToRRN(record, boardType);
   }
 }
 
 export function legacyParseRRNMove(notation: string, boardType: BoardType): ParsedRRNMove {
-  const trimmed = notation.trim();
-
-  if (trimmed === '-' || trimmed === 'S' || trimmed.startsWith('P')) {
-    return canonicalParseRRNMove(trimmed, boardType);
+  if (notation.includes('>')) {
+    const [from, to, ...extra] = notation.split('>');
+    if (!from || !to || extra.length) throw new Error(`Invalid legacy build: ${notation}`);
+    return {
+      moveType: 'build_stack',
+      from: rrnToPosition(from, boardType),
+      to: rrnToPosition(to, boardType),
+    };
   }
 
-  if (trimmed.startsWith('L')) {
-    const pos = rrnToPosition(trimmed.slice(1), boardType);
-    return { moveType: 'line_formation', to: pos };
+  // Only the names differ. In particular, a minus in a hex coordinate is
+  // not a separator, and a recovery slide is not an ordinary movement.
+  const parsed = canonicalParseRRNMove(notation, boardType);
+  switch (parsed.moveType) {
+    case 'move_stack':
+      return { ...parsed, moveType: 'move_ring' };
+    case 'process_line':
+      return { ...parsed, moveType: 'line_formation' };
+    case 'choose_line_option':
+      return { moveType: 'choose_line_reward' };
+    case 'choose_territory_option':
+      return { ...parsed, moveType: 'process_territory_region' };
+    default:
+      return parsed;
   }
-
-  if (trimmed.startsWith('T')) {
-    const pos = rrnToPosition(trimmed.slice(1), boardType);
-    return { moveType: 'process_territory_region', to: pos };
-  }
-
-  if (trimmed.startsWith('E')) {
-    const pos = rrnToPosition(trimmed.slice(1), boardType);
-    return { moveType: 'eliminate_rings_from_stack', to: pos };
-  }
-
-  if (trimmed === 'O1' || trimmed === 'O2') {
-    return { moveType: 'choose_line_reward' };
-  }
-
-  if (trimmed.includes('x')) {
-    return canonicalParseRRNMove(trimmed, boardType);
-  }
-
-  if (trimmed.includes('>')) {
-    const [fromStr, toStr] = trimmed.split('>');
-    const fromPos = rrnToPosition(fromStr, boardType);
-    const toPos = rrnToPosition(toStr, boardType);
-    return { moveType: 'build_stack', from: fromPos, to: toPos };
-  }
-
-  if (trimmed.includes('-')) {
-    const [fromStr, toStr] = trimmed.split('-');
-    const fromPos = rrnToPosition(fromStr, boardType);
-    const toPos = rrnToPosition(toStr, boardType);
-    return { moveType: 'move_ring', from: fromPos, to: toPos };
-  }
-
-  throw new Error(`Unable to parse legacy RRN: ${notation}`);
 }
 
 export function legacyRrnToMoves(rrnString: string): ParsedRRN {
@@ -113,8 +78,8 @@ export function legacyRrnToMoves(rrnString: string): ParsedRRN {
 
   const rngSeed = rngSeedStr === '_' ? undefined : parseInt(rngSeedStr, 10);
   const moves = movesStr
-    .split(' ')
-    .filter((token) => token.trim().length > 0)
+    .split(/\s+/)
+    .filter((token) => token.length > 0)
     .map((moveNotation) => legacyParseRRNMove(moveNotation, boardType));
 
   return {

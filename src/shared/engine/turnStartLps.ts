@@ -87,7 +87,10 @@ export function isLastPlayerWithRings(
     state.currentPhase === 'ring_placement' &&
     state.players.every(
       (p) => playerHasMaterial(state, p.playerNumber) === (p.playerNumber === player)
-    )
+    ) &&
+    // The sandbox also replays older games with today's options. An actual
+    // play-on departure proves the recording requires fresh rounds (R185).
+    !(playsOnAfterDeparture(state) && state.moveHistory.some((move) => isDeparture(move.type)))
   );
 }
 

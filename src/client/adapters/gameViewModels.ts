@@ -53,7 +53,9 @@ import {
   type MoveNotationOptions,
 } from '../../shared/engine/notation';
 import type { ConnectionStatus } from '../domain/GameAPI';
-import { hasFinalScore, readFinalPlaces } from '../utils/roomResult';
+import { BEST_OF_TWO } from '../utils/aiLevels';
+import { hasFinalScore } from '../utils/roomResult';
+import { placesFor } from './finalPlaces';
 import { SCORE_ENDING_LABEL } from '../utils/completedGames';
 import { PLAYER_THEMES, type ColorVisionMode, type PlayerTheme } from '../utils/playerTheme';
 import { getChoiceViewModel, getChoiceViewModelForType } from './choiceViewModels';
@@ -68,12 +70,9 @@ import {
 import { getWeirdStateBanner, type WeirdStateBanner } from '../utils/gameStateWeirdness';
 import { pointsTarget, usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
 import { departureOf } from '../../shared/engine/departures';
-import { rankingForResult } from '../../shared/engine/finalRanking';
-import type { FinalRanking } from '../../shared/engine/rankPlayers';
 import type { GameEndExplanation } from '../..//shared/engine/gameEndExplanation';
 import { namePlayers } from '../components/game/playerNames';
 import { describeGameResult } from '../utils/gameResultText';
-import { isTerminalReplayStatus } from '../utils/replayRead';
 import { isServerQuiet } from '../utils/serverQuiet';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -144,6 +143,8 @@ export interface PlayerViewModel {
   points?: number;
   timeRemaining?: number;
   clockRunning?: boolean;
+  /** A local person plays here even when several people share the device. */
+  localClock?: boolean;
   /** How the player left a game that the others play on. */
   departure?: 'resign' | 'timeout';
   aiInfo: AIInfoViewModel;
@@ -390,6 +391,8 @@ export interface DecisionHighlight {
   intensity: DecisionHighlightIntensity;
   /** What happened here on a recorded step, distinct from a live offer. */
   reviewLabel?: string | undefined;
+  /** Cost of selecting this stack in the current line or territory choice. */
+  paymentLabel?: string;
   /**
    * Optional grouping identifier used by some decision kinds (e.g., territory
    * region order) to associate multiple highlighted cells with the same
@@ -686,7 +689,10 @@ function toAIInfoViewModel(player: Player): AIInfoViewModel {
 
   const difficulty = player.aiProfile?.difficulty ?? player.aiDifficulty ?? 5;
   if (player.aiProfile?.mode === 'local_heuristic')
-    return { isAI: true, aiTypeLabel: getAITypeLabel('local') };
+    return {
+      isAI: true,
+      aiTypeLabel: player.username === BEST_OF_TWO ? BEST_OF_TWO : getAITypeLabel('local'),
+    };
   const aiType = player.aiProfile?.aiType;
   const diffInfo = getAIDifficultyInfo(difficulty);
 
@@ -1366,7 +1372,25 @@ export function deriveBoardDecisionHighlights(
       // Each option exposes a concrete stackPosition; highlight all such
       // stacks as primary candidates.
       for (const option of pendingChoice.options) {
-        pushPosition(option.stackPosition, 'primary');
+        if (!option.stackPosition) continue;
+        const positionKey = positionToString(option.stackPosition);
+        const highlight: DecisionHighlight = { positionKey, intensity: 'primary' };
+        const stack = gameState.board.stacks.get(positionKey);
+        const { ringsToEliminate: count, capHeight, totalHeight } = option;
+        // The same stack can cost one ring for a line or its whole cap for territory.
+        if (
+          stack &&
+          stack.controllingPlayer === pendingChoice.playerNumber &&
+          stack.stackHeight === totalHeight &&
+          stack.capHeight === capHeight &&
+          capHeight > 0 &&
+          capHeight <= totalHeight &&
+          ((pendingChoice.eliminationContext === 'line' && count === 1) ||
+            (pendingChoice.eliminationContext === 'territory' && count === capHeight))
+        ) {
+          highlight.paymentLabel = `Remove ${count} ${count === 1 ? 'ring' : 'rings'} from this stack`;
+        }
+        highlights.push(highlight);
       }
       break;
     }
@@ -1901,24 +1925,6 @@ export interface ToVictoryViewModelOptions {
   you?: number | undefined;
   /** Optional color vision mode for accessibility */
   colorVisionMode?: ColorVisionMode | undefined;
-}
-
-// Resolving a tie can require a replay. A late snapshot can change the
-// tiebreak or restore a missing departure without changing the result.
-const computedPlaces = new WeakMap<
-  GameState,
-  { result: GameResult; places: FinalRanking | undefined }
->();
-
-function placesFor(result: GameResult, state: GameState): FinalRanking | undefined {
-  if (result.finalRanking != null) return readFinalPlaces(result, state.players.length);
-  if (!isTerminalReplayStatus(state.gameStatus)) return undefined;
-  if (state.winner !== undefined && state.winner !== result.winner) return undefined;
-  const cached = computedPlaces.get(state);
-  if (cached?.result === result) return cached.places;
-  const places = rankingForResult(state, result);
-  computedPlaces.set(state, { result, places });
-  return places;
 }
 
 /**

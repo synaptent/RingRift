@@ -14,11 +14,12 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import zlib
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.db.game_replay import GameReplayDB
 from app.db.replay_choice_queries import read_recorded_choices
@@ -42,24 +43,27 @@ DEFAULT_DB_PATH = os.getenv(
 
 # Singleton DB instance (lazy-loaded)
 _db_instance: GameReplayDB | None = None
+_db_lock = threading.Lock()
 
 
 def get_replay_db() -> GameReplayDB:
     """Get or create the replay database instance."""
     global _db_instance
-    if _db_instance is None:
-        db_path = os.getenv("GAME_REPLAY_DB_PATH", DEFAULT_DB_PATH)
-        logger.info(f"Initializing GameReplayDB at {db_path}")
-        _db_instance = GameReplayDB(db_path)
-    return _db_instance
+    with _db_lock:
+        if _db_instance is None:
+            db_path = os.getenv("GAME_REPLAY_DB_PATH", DEFAULT_DB_PATH)
+            logger.info(f"Initializing GameReplayDB at {db_path}")
+            _db_instance = GameReplayDB(db_path)
+        return _db_instance
 
 
 def reset_replay_db() -> None:
     """Reset the DB instance (for testing)."""
     global _db_instance
-    if _db_instance is not None:
-        _db_instance.close()
-    _db_instance = None
+    with _db_lock:
+        if _db_instance is not None:
+            _db_instance.close()
+        _db_instance = None
 
 
 # =============================================================================
@@ -252,7 +256,7 @@ async def list_games(
         )
 
     try:
-        db = get_replay_db()
+        db = await asyncio.to_thread(get_replay_db)
 
         # Build filter kwargs
         filters: dict[str, Any] = {}
@@ -319,7 +323,7 @@ async def list_games(
 async def get_game(game_id: str):
     """Get detailed metadata for a specific game including player info."""
     try:
-        db = get_replay_db()
+        db = await asyncio.to_thread(get_replay_db)
         # Wrap blocking SQLite call in asyncio.to_thread to prevent event loop blocking
         game = await asyncio.to_thread(db.get_game_with_players, game_id)
 
@@ -413,7 +417,7 @@ async def get_state_at_move(
     Replays the exact prefix. Only explicit legacy reads may supply missing phases.
     """
     try:
-        db = get_replay_db()
+        db = await asyncio.to_thread(get_replay_db)
 
         # Check game exists - wrap blocking SQLite call
         meta = await asyncio.to_thread(db.get_game_metadata, game_id)
@@ -480,7 +484,7 @@ async def get_moves(
     Returns move records with full metadata including v2 engine evaluation fields.
     """
     try:
-        db = get_replay_db()
+        db = await asyncio.to_thread(get_replay_db)
 
         # Check game exists - wrap blocking SQLite call
         meta = await asyncio.to_thread(db.get_game_metadata, game_id)
@@ -528,7 +532,7 @@ async def get_choices(
 ):
     """Get player choices made at a specific move."""
     try:
-        db = get_replay_db()
+        db = await asyncio.to_thread(get_replay_db)
 
         # Check game exists - wrap blocking SQLite call
         meta = await asyncio.to_thread(db.get_game_metadata, game_id)
@@ -562,7 +566,7 @@ async def get_choices(
 async def get_stats():
     """Get database statistics."""
     try:
-        db = get_replay_db()
+        db = await asyncio.to_thread(get_replay_db)
         # Wrap blocking SQLite call
         stats = await asyncio.to_thread(db.get_stats)
 
@@ -1066,7 +1070,7 @@ async def store_game(request: StoreGameRequest):
 
         from app.models import Move
 
-        db = get_replay_db()
+        db = await asyncio.to_thread(get_replay_db)
 
         game_id = request.gameId or str(uuid.uuid4())
         digest = await asyncio.to_thread(_recording_digest, request)
@@ -1074,14 +1078,35 @@ async def store_game(request: StoreGameRequest):
         if existing is not None:
             return await asyncio.to_thread(_confirm_identical_upload, db, existing, game_id, digest, request)
 
-        initial_state = _upload_initial_state(request.initialState)
-        final_state = GameState.model_validate(request.finalState)
+        try:
+            initial_state = _upload_initial_state(request.initialState)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid initialState payload",
+            ) from exc
+
+        try:
+            final_state = GameState.model_validate(request.finalState)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Invalid finalState payload",
+            ) from exc
 
         if not _valid_upload_seats(initial_state, final_state):
             raise HTTPException(status_code=400, detail="Inconsistent replay board or player seats.")
 
         # Parse moves
-        moves = [Move.model_validate(m) for m in request.moves]
+        moves = []
+        for index, raw_move in enumerate(request.moves):
+            try:
+                moves.append(Move.model_validate(raw_move))
+            except ValidationError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Invalid move payload at moves[{index}]",
+                ) from exc
         choices = _choices_for_storage(request.choices)
 
         # Prepare metadata and classify human/sandbox provenance before validation.
