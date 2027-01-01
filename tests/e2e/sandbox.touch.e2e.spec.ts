@@ -892,19 +892,26 @@ test.describe('Keeping the opening cell under a finger', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
     await goToSandbox(page, '/sandbox?preset=sq8-2h');
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
       document.documentElement.style.fontSize = '200%';
+      await document.fonts.ready;
     });
     const board = page.getByTestId('board-view');
     const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
     const guide = page.getByTestId('turn-guide');
     const title = guide.getByRole('heading');
+    const start = await board.boundingBox();
     await cell(4, 3).tap();
+    await expect(title).toHaveText('Player 1: move 1 or more spaces');
+    await expect(title).toBeInViewport({ ratio: 1 });
+    expect(await board.boundingBox()).toEqual(start);
     await expect(cell(4, 0)).toHaveClass(/valid-move-cell/);
     await cell(4, 0).tap();
     await expect(title).toContainText('Player 2: place a ring');
     await cell(2, 3).tap();
     await expect(cell(2, 3)).toHaveAttribute('aria-pressed', 'true');
+    await expect(title).toHaveText('Player 2: move 1 or more spaces');
+    await expect(title).toBeInViewport({ ratio: 1 });
     await expect(cell(2, 0)).toHaveClass(/valid-move-cell/);
     await cell(2, 0).tap();
     const decline = guide.getByRole('button', { name: "Don't jump" });

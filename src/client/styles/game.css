@@ -213,6 +213,15 @@
     }
   }
 
+  /* With the player's name, a fixed-width movement heading can push
+     the distance below the screen. Use Lattice's own body typeface
+     in a narrow guide without shrinking the text or moving the board. */
+  @container local-guide (width < 18rem) {
+    html[data-look='lattice'] [data-phase='movement'] h2 {
+      font-family: var(--font-sans);
+    }
+  }
+
   /* At double text size the clock gets a line of its own. */
   [data-local-game]
     .game-table:has(:is([data-phase='capture'], [data-phase='line_processing']))
