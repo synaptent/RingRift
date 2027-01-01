@@ -29,6 +29,30 @@ def expected_scores(rating_a: float, rating_b: float) -> tuple[float, float]:
     return exp_a, 1.0 - exp_a
 
 
+def elo_diff_from_score(score: float, *, num_players: int, clamp: float = 0.01) -> float:
+    """Convert the score of one seat against N - 1 equal opponents into an Elo difference.
+
+    Under the generalized Bradley-Terry / Plackett-Luce Elo model with 1 seat
+    of participant ``a`` against ``N - 1`` seats of participant ``b``:
+
+        p = s_a / (s_a + (N - 1) * s_b) = 1 / (1 + (N - 1) * 10^(-dElo / 400))
+        dElo = 400 * log10((N - 1) * p / (1 - p))
+
+    Equal players score ``1 / N`` and get ``0.0``. For two players this is the
+    usual ``400 * log10(p / (1 - p))``. The result only holds when the same
+    opponent fills every other seat. ``num_players`` has no default because
+    assuming two players rates equal players about 120 points too low with
+    three players and 191 with four.
+
+    Scores are clamped to ``[clamp, 1 - clamp]`` so that 0 and 1 stay finite;
+    callers should keep the raw score alongside this value.
+    """
+    if num_players < 2:
+        raise ValueError(f"num_players must be >= 2, got {num_players}")
+    bounded = min(max(float(score), clamp), 1.0 - clamp)
+    return 400.0 * math.log10((num_players - 1) * bounded / (1.0 - bounded))
+
+
 def resolve_match_scores(
     participant_a: str,
     participant_b: str,
@@ -210,6 +234,7 @@ __all__ = [
     "adaptive_k_factor",
     "build_resolved_elo_updates",
     "compute_elo_update",
+    "elo_diff_from_score",
     "expected_scores",
     "is_random_participant",
     "pairwise_base_k",
