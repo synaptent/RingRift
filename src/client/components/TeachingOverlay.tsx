@@ -304,12 +304,12 @@ function visibleLocalBoard() {
 
 function restoreLocalBoard(sideBoard: HTMLElement | null) {
   // A jump, area or payment can appear while the help card is open.
-  const marked =
-    ':is(.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory)';
   const board =
     sideBoard ??
     document
-      .querySelector(`[data-local-game] ${marked}`)
+      .querySelector(
+        '[data-local-game] :is(.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory)'
+      )
       ?.closest<HTMLElement>('.game-table-board');
   if (!board?.isConnected || isSidebarPlaybackBlocked()) return;
   // Leave the page alone if the player has scrolled on to scores or tools.
@@ -317,13 +317,9 @@ function restoreLocalBoard(sideBoard: HTMLElement | null) {
   if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
 
   if (getComputedStyle(board).position === 'sticky') {
-    // Sideways, the marks stay pinned but their instruction and the
-    // option to decline a jump or leave an area can scroll out of sight.
-    if (
-      window.matchMedia('(width < 64rem)').matches &&
-      guide.getBoundingClientRect().top < 0 &&
-      board.querySelector(marked)
-    ) {
+    // Even on the first placement, reading Help can leave the opponent's
+    // score beside the board instead of the current player's instruction.
+    if (window.matchMedia('(width < 64rem)').matches && guide.getBoundingClientRect().top < 0) {
       guide.scrollIntoView({ block: 'start', behavior: 'instant' });
     }
   } else if (board.getBoundingClientRect().top < 0) {
