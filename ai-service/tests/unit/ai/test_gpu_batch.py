@@ -9,8 +9,11 @@ Comprehensive test coverage for:
 """
 
 import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -101,6 +104,31 @@ class TestModelCompilation:
         result = compile_model(simple_model, device=torch.device("cpu"))
         # Should return original model when disabled
         assert result is simple_model
+
+    def test_compile_model_configures_dynamo_first(self, simple_model, monkeypatch):
+        """Varying batch sizes need these settings before a model is compiled."""
+        import torch._dynamo as dynamo
+
+        names = ("cache_size_limit", "automatic_dynamic_shapes", "suppress_errors")
+        for name, other in zip(names, (8, False, False), strict=True):
+            monkeypatch.setattr(dynamo.config, name, other)
+        seen = []
+
+        def compile_(model, **options):
+            seen.append([getattr(dynamo.config, name) for name in names])
+            return nn.Sequential(model)
+
+        monkeypatch.setattr(torch, "compile", compile_)
+        monkeypatch.delenv("RINGRIFT_DISABLE_TORCH_COMPILE", raising=False)
+        compiled = compile_model(simple_model, device=torch.device("cuda"))
+        assert compiled[0] is simple_model
+        assert seen == [[64, True, True]]
+
+    def test_import_does_not_load_the_compiler(self):
+        """Loading it takes seconds, and only models on CUDA are ever compiled."""
+        code = "import sys, app.ai.gpu_batch; sys.exit('torch._dynamo' in sys.modules)"
+        root = Path(__file__).resolve().parents[3]
+        assert subprocess.run([sys.executable, "-c", code], cwd=root, timeout=120).returncode == 0
 
     def test_warmup_compiled_model(self, simple_model):
         """Test model warmup switches to eval mode and runs num_warmup no-grad passes."""

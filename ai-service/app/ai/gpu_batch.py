@@ -329,6 +329,9 @@ def _configure_dynamo_for_dynamic_shapes() -> None:
 
     This prevents excessive recompilation warnings when batch sizes vary
     during inference (e.g., single state eval vs batched MCTS evaluation).
+
+    Loading dynamo takes seconds, so this runs when a model is compiled and not
+    when this module is imported.
     """
     try:
         import torch._dynamo as dynamo
@@ -348,10 +351,6 @@ def _configure_dynamo_for_dynamic_shapes() -> None:
     except (ImportError, AttributeError):
         # torch._dynamo not available or config attributes don't exist
         pass
-
-
-# Configure dynamo once at module load
-_configure_dynamo_for_dynamic_shapes()
 
 
 def compile_model(
@@ -418,6 +417,7 @@ def compile_model(
         return model
 
     try:
+        _configure_dynamo_for_dynamic_shapes()
         compiled = torch.compile(
             model,
             mode=mode,
