@@ -130,6 +130,9 @@ python scripts/run_training_loop.py \
 
 ### 4. Supported Trainer Canary Rollout
 
+This needs a training fleet, and none is running now. See the
+[fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md).
+
 ```bash
 # Dry-run the supported fleet rollout first
 ./scripts/deploy_minimal_loops.sh --dry-run
