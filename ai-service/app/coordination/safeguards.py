@@ -402,13 +402,19 @@ class Safeguards(SingletonMixin):
         """Activate emergency halt."""
         self._emergency_active = True
 
-        # Write emergency file
+        # Write emergency file atomically
+        from app.utils.file_utils import atomic_write
+
         emergency_file = Path(self.config.emergency_file)
         emergency_file.parent.mkdir(parents=True, exist_ok=True)
-        emergency_file.write_text(json.dumps({
-            "activated_at": datetime.now().isoformat(),
-            "reason": "safeguards_triggered",
-        }))
+        with atomic_write(emergency_file) as f:
+            json.dump(
+                {
+                    "activated_at": datetime.now().isoformat(),
+                    "reason": "safeguards_triggered",
+                },
+                f,
+            )
 
         logger.error("EMERGENCY HALT ACTIVATED")
 

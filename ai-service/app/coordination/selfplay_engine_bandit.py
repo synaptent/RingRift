@@ -266,7 +266,9 @@ class SelfplayEngineBandit:
                 "updated_at": time.time(),
             }
 
-            with open(self._state_path, "w", encoding="utf-8") as f:
+            from app.utils.file_utils import atomic_write
+
+            with atomic_write(self._state_path, encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
 
         except OSError as e:
