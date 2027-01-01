@@ -695,6 +695,7 @@ class ThreadLocalConnectionPool:
             conn = sqlite3.connect(
                 str(self._db_path),
                 timeout=self._timeout,
+                factory=sqlite3.Connection,
             )
             try:
                 if self._row_factory:
@@ -1251,6 +1252,7 @@ class DatabaseRegistry:
                 str(path),
                 timeout=timeout,
                 check_same_thread=check_same_thread,
+                factory=sqlite3.Connection,
             )
             conn.row_factory = sqlite3.Row
 

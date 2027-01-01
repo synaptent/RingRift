@@ -129,6 +129,7 @@ class EventFallbackQueue:
                 str(self.config.db_path),
                 check_same_thread=False,
                 timeout=10.0,
+                factory=sqlite3.Connection,
             )
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
