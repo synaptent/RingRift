@@ -30,6 +30,21 @@ def test_extract_games_closes_source_and_dest_dbs_on_return_and_error(tmp_path: 
     dest_err.close.assert_called_once()
 
 
+def test_extract_games_preserves_existing_dest_when_source_cannot_be_opened(tmp_path: Path) -> None:
+    """If opening the source DB fails, extract_games must not delete an existing target file."""
+    existing_dest = tmp_path / "golden.db"
+    existing_dest.write_bytes(b"existing-golden-games")
+
+    with (
+        patch.object(extract_golden_games, "GameReplayDB", side_effect=OSError("unreadable source")),
+        pytest.raises(OSError, match="unreadable source"),
+    ):
+        extract_golden_games.extract_games(str(tmp_path / "bad_src.db"), ["g1"], str(existing_dest))
+
+    assert existing_dest.exists()
+    assert existing_dest.read_bytes() == b"existing-golden-games"
+
+
 def test_find_candidates_in_db_closes_db_on_return_and_error(tmp_path: Path) -> None:
     """find_candidates_in_db must close GameReplayDB on both normal return and query error."""
     db_ok = MagicMock()

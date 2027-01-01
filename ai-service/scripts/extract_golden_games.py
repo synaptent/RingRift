@@ -87,62 +87,60 @@ def extract_games(
     if not game_ids:
         raise SystemExit("At least one --game-id must be provided.")
 
-    # Ensure destination directory exists and initialise an empty DB there.
-    dest_path = Path(dest_db_path)
-    if dest_path.parent:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(GameReplayDB(source_db_path)) as src:
+        # Ensure destination directory exists and initialise an empty DB there.
+        dest_path = Path(dest_db_path)
+        if dest_path.parent:
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Remove existing destination DB to avoid stale data; callers are expected
-    # to treat the output as an artefact.
-    if dest_path.exists():
-        dest_path.unlink()
+        # Remove existing destination DB to avoid stale data; callers are expected
+        # to treat the output as an artefact.
+        if dest_path.exists():
+            dest_path.unlink()
 
-    with (
-        contextlib.closing(GameReplayDB(source_db_path)) as src,
-        contextlib.closing(GameReplayDB(str(dest_path))) as dest,
-    ):
-        for gid in game_ids:
-            meta = src.get_game_metadata(gid)
-            if meta is None:
-                print(f"[extract_golden_games] WARNING: game_id {gid!r} not found in {source_db_path}")
-                continue
+        with contextlib.closing(GameReplayDB(str(dest_path))) as dest:
+            for gid in game_ids:
+                meta = src.get_game_metadata(gid)
+                if meta is None:
+                    print(f"[extract_golden_games] WARNING: game_id {gid!r} not found in {source_db_path}")
+                    continue
 
-            initial = src.get_initial_state(gid)
-            if initial is None:
-                print(
-                    f"[extract_golden_games] WARNING: initial state missing for game_id {gid!r} " f"in {source_db_path}",
+                initial = src.get_initial_state(gid)
+                if initial is None:
+                    print(
+                        f"[extract_golden_games] WARNING: initial state missing for game_id {gid!r} " f"in {source_db_path}",
+                    )
+                    continue
+
+                moves = src.get_moves(gid)
+                final_state = _load_final_state(src, gid, meta, initial, moves)
+
+                # Decode existing metadata_json if present so we preserve provenance.
+                raw_meta_json = meta.get("metadata_json")
+                metadata: dict[str, Any] = {}
+                if raw_meta_json:
+                    try:
+                        metadata = json.loads(raw_meta_json)
+                    except (json.JSONDecodeError, TypeError):
+                        metadata = {}
+
+                # Tag this as part of the golden replay suite for future reference.
+                tags = metadata.get("tags")
+                if isinstance(tags, list):
+                    if "golden_candidate" not in tags:
+                        tags.append("golden_candidate")
+                else:
+                    metadata["tags"] = ["golden_candidate"]
+
+                dest.store_game(
+                    game_id=gid,
+                    initial_state=initial,
+                    final_state=final_state,
+                    moves=moves,
+                    metadata=metadata,
+                    store_history_entries=True,
+                    compress_states=False,
                 )
-                continue
-
-            moves = src.get_moves(gid)
-            final_state = _load_final_state(src, gid, meta, initial, moves)
-
-            # Decode existing metadata_json if present so we preserve provenance.
-            raw_meta_json = meta.get("metadata_json")
-            metadata: dict[str, Any] = {}
-            if raw_meta_json:
-                try:
-                    metadata = json.loads(raw_meta_json)
-                except (json.JSONDecodeError, TypeError):
-                    metadata = {}
-
-            # Tag this as part of the golden replay suite for future reference.
-            tags = metadata.get("tags")
-            if isinstance(tags, list):
-                if "golden_candidate" not in tags:
-                    tags.append("golden_candidate")
-            else:
-                metadata["tags"] = ["golden_candidate"]
-
-            dest.store_game(
-                game_id=gid,
-                initial_state=initial,
-                final_state=final_state,
-                moves=moves,
-                metadata=metadata,
-                store_history_entries=True,
-                compress_states=False,
-            )
 
     print(
         f"[extract_golden_games] Extraction complete. " f"Destination DB: {dest_db_path}",
