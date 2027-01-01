@@ -387,19 +387,17 @@ class MasterLoopWatchdog:
             log_file = logs_dir / "master_loop.log"
             error_log = logs_dir / "master_loop.error.log"
 
-            # Open log files for appending
-            stdout_file = open(log_file, "a")
-            stderr_file = open(error_log, "a")
-
+            # Open log files for appending and close parent handles once spawned
             command = build_master_loop_command()
-            process = subprocess.Popen(
-                command,
-                cwd=str(AI_SERVICE_ROOT),
-                env=env,
-                stdout=stdout_file,
-                stderr=stderr_file,
-                start_new_session=True,  # Detach from watchdog
-            )
+            with open(log_file, "a") as stdout_file, open(error_log, "a") as stderr_file:
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(AI_SERVICE_ROOT),
+                    env=env,
+                    stdout=stdout_file,
+                    stderr=stderr_file,
+                    start_new_session=True,  # Detach from watchdog
+                )
 
             # Wait a moment to check if it started
             time.sleep(2.0)
