@@ -25,7 +25,7 @@ export interface TurnGuidePanelProps {
   /** Why the last press did nothing. */
   warning?: string | null | undefined;
   /** The guided player’s gain before the opponent replied. */
-  yourLastScore?: string | null;
+  yourLastScore?: { points: number; text: string } | null;
   /** What the previous player did. */
   lastTurn?: string | null | undefined;
   /** This turn only, before the player commits a placement. */
@@ -193,6 +193,15 @@ export function TurnGuidePanel({
           yourLastScore && 'max-sm:gap-1'
         )}
       >
+        {yourLastScore && (
+          <span
+            data-turn-gain=""
+            aria-hidden="true"
+            className="me-16 hidden font-bold leading-tight tabular-nums"
+          >
+            +{yourLastScore.points} {yourLastScore.points === 1 ? 'pt' : 'pts'}
+          </span>
+        )}
         {/* Leave space for the controls even when the opponent's clock takes a second row. */}
         <h2
           className={clsx(
@@ -239,7 +248,7 @@ export function TurnGuidePanel({
       </div>
       {/* Keep the instruction first, then recap in play order. A long reply
           otherwise pushes the scoring calculation off a short phone. */}
-      {yourLastScore && <p className="text-pretty font-medium">{yourLastScore}</p>}
+      {yourLastScore && <p className="text-pretty font-medium">{yourLastScore.text}</p>}
       {!stackPaymentNotice && recap}
       {timeLeft !== null && (
         <p
