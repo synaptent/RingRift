@@ -11,22 +11,31 @@ export function usesClassicRules(state: { rulesOptions?: RulesOptions | undefine
   return !usesMultiplierScoring(state);
 }
 
-/** Play again follows the board just played. Setup may still show a different choice. */
+/**
+ * Play again follows the board just played. Setup may still show a different choice. It starts a new
+ * game, so an older save continues with today's rules and numbers for that kind of game.
+ */
 export function rematchChoice(
   state: { rulesOptions?: RulesOptions | undefined },
   setup?: RulesChoice
 ): RulesChoice {
   if (usesClassicRules(state)) return { classic: true };
   const rules = state.rulesOptions;
+  const played = {
+    leaveRing: rules?.leaveRing === 'either',
+    realMoves: rules?.realMoves === 'played',
+    claimStacks: rules?.claimStacks === 'one-player',
+  };
+  // A saved position alone cannot opt a player into a hidden trial, or out of a new game's rules.
+  const trial = (key: keyof typeof played) =>
+    setup?.[key] === played[key] && { [key]: played[key] };
   return {
     ...(rules?.territoryClaim !== 'keep-a-stack' && { claim: 'last-stack' }),
     ...(rules?.boardEdges === 'joined' && {
       edges: rules.territoryJoins === 'corners' ? 'corners' : 'sides',
     }),
-    // A saved position alone cannot opt a player into a hidden trial.
-    ...(rules?.leaveRing === 'either' && setup?.leaveRing && { leaveRing: true }),
-    ...(rules?.realMoves === 'played' && setup?.realMoves && { realMoves: true }),
-    ...(rules?.landTarget === 'alone' && setup?.landTarget && { landTarget: true }),
-    ...(rules?.claimStacks === 'one-player' && setup?.claimStacks && { claimStacks: true }),
+    ...trial('leaveRing'),
+    ...trial('realMoves'),
+    ...trial('claimStacks'),
   };
 }
