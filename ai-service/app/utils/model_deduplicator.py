@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 logger = logging.getLogger(__name__)
 
 # Default cache database location
@@ -148,7 +150,13 @@ class ModelDeduplicator:
         self, file_path: Path, file_size: int, mtime: float
     ) -> str | None:
         """Get cached checksum if file hasn't changed."""
-        with closing(sqlite3.connect(self._cache_db)) as conn, conn:
+        with closing(
+            open_readonly_sqlite(
+                self._cache_db,
+                recover_hot_journal=True,
+                allow_empty=True,
+            )
+        ) as conn:
             cursor = conn.execute(
                 "SELECT sha256 FROM file_cache "
                 "WHERE file_path = ? AND file_size = ? AND mtime = ?",
@@ -410,7 +418,13 @@ class ModelDeduplicator:
     def load_from_db(self) -> list[UniqueModel]:
         """Load cached unique models from database."""
         models = []
-        with closing(sqlite3.connect(self._cache_db)) as conn, conn:
+        with closing(
+            open_readonly_sqlite(
+                self._cache_db,
+                recover_hot_journal=True,
+                allow_empty=True,
+            )
+        ) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute("SELECT * FROM model_checksums")
             for row in cursor:
