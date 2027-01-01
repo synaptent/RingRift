@@ -307,21 +307,36 @@ class TestEventHandlers:
 
     @pytest.mark.asyncio
     async def test_on_training_completed_invalid_config(self, orchestrator: CascadeTrainingOrchestrator) -> None:
-        """Test handling invalid config_key."""
+        """Test handling invalid config_key leaves cascade states unchanged."""
+        initial_models = {
+            board: (state.model_2p, state.model_3p, state.model_4p, state.stage)
+            for board, state in orchestrator._states.items()
+        }
+
         event = {"config_key": "", "model_path": "models/test.pth"}
-        await orchestrator._on_training_completed(event)  # Should not raise
+        await orchestrator._on_training_completed(event)
 
         event = {"config_key": "invalid", "model_path": "models/test.pth"}
-        await orchestrator._on_training_completed(event)  # Should not raise
+        await orchestrator._on_training_completed(event)
+
+        after_models = {
+            board: (state.model_2p, state.model_3p, state.model_4p, state.stage)
+            for board, state in orchestrator._states.items()
+        }
+        assert after_models == initial_models
 
     @pytest.mark.asyncio
     async def test_on_training_completed_unknown_board(self, orchestrator: CascadeTrainingOrchestrator) -> None:
-        """Test handling unknown board type."""
+        """Test handling unknown board type does not create state or mutate known boards."""
+        known_boards = set(orchestrator._states.keys())
         event = {
             "config_key": "unknown_2p",
             "model_path": "models/unknown_2p.pth",
         }
-        await orchestrator._on_training_completed(event)  # Should not raise
+        await orchestrator._on_training_completed(event)
+
+        assert "unknown" not in orchestrator._states
+        assert set(orchestrator._states.keys()) == known_boards
 
     @pytest.mark.asyncio
     async def test_on_elo_updated_2p(self, orchestrator: CascadeTrainingOrchestrator) -> None:
