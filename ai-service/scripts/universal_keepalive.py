@@ -52,6 +52,12 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.file_utils import atomic_write
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -214,7 +220,7 @@ class EscalationManager:
         """Save escalation state to disk."""
         try:
             data = {k: v.to_dict() for k, v in self.states.items()}
-            with open(self.state_file, "w") as f:
+            with atomic_write(self.state_file, encoding="utf-8") as f:
                 json.dump(data, f)
         except (OSError, TypeError) as e:
             logger.warning(f"Failed to save escalation state: {e}")

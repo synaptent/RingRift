@@ -32,6 +32,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config.ladder_config import get_ladder_tier_config
 from app.models import AIType, BoardType
+from app.utils.file_utils import atomic_write
 
 BOARD_TYPE_BY_ARG = {
     "square8": BoardType.SQUARE8,
@@ -276,7 +277,8 @@ def _update_status_json(
     status["gating"] = gating
 
     status["updated_at"] = datetime.now(timezone.utc).isoformat()
-    status_path.write_text(json.dumps(status, indent=2, sort_keys=True), encoding="utf-8")
+    with atomic_write(status_path, encoding="utf-8") as f:
+        json.dump(status, f, indent=2, sort_keys=True)
 
 
 def _run_training_preflight(args: argparse.Namespace) -> None:
@@ -701,7 +703,7 @@ def run_search_persona(
             }
         )
 
-    with open(run_dir / "search_persona.json", "w", encoding="utf-8") as f:
+    with atomic_write(run_dir / "search_persona.json", encoding="utf-8") as f:
         json.dump(persona_config, f, indent=2)
 
     return {
@@ -780,7 +782,7 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     report_path = run_dir / "training_report.json"
-    with open(report_path, "w", encoding="utf-8") as f:
+    with atomic_write(report_path, encoding="utf-8") as f:
         json.dump(training_report, f, indent=2)
     print(f"\nTraining report saved to: {report_path}")
 
