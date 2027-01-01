@@ -97,7 +97,7 @@ python scripts/minimal_alphazero_loop.py \
 
 The checked-in evidence for the current frontier is under
 [`docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier`](/docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier).
-The promoted binary checkpoint remains gitignored; its SHA256 is recorded in
+The promoted network no longer exists; its SHA256 is recorded in
 [`ai-service/models/canonical_hex8_2p_v5_heavy_fv3.pth.sha256`](/ai-service/models/canonical_hex8_2p_v5_heavy_fv3.pth.sha256).
 The Elo scale is audited in
 [`docs/research/ELO_RATING_DRIFT_AUDIT_2026-05-12.md`](/docs/research/ELO_RATING_DRIFT_AUDIT_2026-05-12.md);

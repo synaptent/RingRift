@@ -131,10 +131,10 @@ Operational picture at that time:
 
 Older checked-in snapshot context:
 
-- `hex8_2p` is the strongest result at `1979.8` and remains the main headline path
-- `square8_2p` is the second clear improvement path at `1601.8`
-- `square8_3p` now has one corrected-threshold multiplayer promotion, but the evidence is still weak
-- `square8_4p` is still baseline and unproven
+- `hex8_2p` was the strongest result at `1979.8`, later `2583.9`
+- `square8_2p` was the second clear improvement path at `1601.8`, later `1782.0`
+- `square8_3p` had one corrected-threshold multiplayer promotion, but the evidence was weak
+- `square8_4p` was still baseline and unproven
 
 Large-board and some multiplayer configurations remain slower and less mature.
 
@@ -180,9 +180,8 @@ That distinction matters. The broader infrastructure is becoming usable again, b
 The near-term architecture work should stay narrow:
 
 - consolidate duplicated outcome-ranking code into one canonical training helper
-  after the current v4 multiplayer LR test settles
 - keep absolute victory metrics such as territory spaces, eliminated rings,
   markers, victory type, and elimination-turn state as auxiliary signals or
   metadata before making them part of any headline value target
-- avoid broad cleanup sweeps while live training gates are pending; the most
-  valuable code changes have been small contract fixes with direct validation
+- avoid broad cleanup sweeps; the most valuable code changes have been small
+  contract fixes with direct validation

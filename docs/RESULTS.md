@@ -141,14 +141,14 @@ A second architecture experiment was launched April 17 on `gh200-11`.
 | Success criteria | Promote above `1979.8` within the experiment window; the fv3 reference lane has now done this with a `2583.9` frontier                      |
 | Hardware         | `gh200-11`                                                                                                                                  |
 | Start date       | April 17, 2026                                                                                                                              |
-| Status           | Launched on April 17; completed v5-heavy iterations are in the replication study below                                                      |
+| Status           | No longer active; no usable result, see below                                                                                               |
 
 Prerequisites landed immediately before launch:
 
 - `6aff2c65c feat(training): export v5 heuristic features from selfplay jsonl`
 - `1848182b9 fix(training): align v5-heavy bootstrap schema`
 
-This section records the launch only. The replication study below has the results.
+Iterations `5` to `7` each won `47.5%` while the evaluation recorded a constant value of `0.0`. According to the [April 20 diagnosis](planning/V5_HEAVY_VALUE_HEAD_PATHOLOGY_2026-04-20.md), the evaluation most likely fed the network the wrong input format, so these iterations do not show how strong the architecture is. The replication study below used other runs, which started on April 24.
 
 ### `hex8_2p` v5-heavy + fv3 Replication Study (April 24–May 12)
 

@@ -43,7 +43,7 @@ These are the best contribution targets for most engineers:
 
 These areas exist but are not the best first stop:
 
-- `archive/`
+- `ai-service/archive/`
 - `docs/archive/`
 - older cluster orchestration and daemon surfaces
 - internal assistant memory files such as `CLAUDE.md`

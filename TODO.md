@@ -1,5 +1,10 @@
 # RingRift Task Tracker
 
+> **Note, January 1, 2027:** This tracker describes April 17, 2026. The best
+> reported `hex8_2p` result is now `2583.9`, the v4 experiment is no longer
+> active, and the training computers are no longer available. See
+> [RESULTS.md](docs/RESULTS.md).
+
 **Last Updated:** 2026-04-17
 **Project Health:** credible and cleanup-oriented, with active training still producing value
 **Current Focus:** preserve the working minimal loop, keep public result claims evidence-backed, and continue targeted repo quality improvements
