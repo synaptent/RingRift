@@ -92,10 +92,26 @@ export function useRematchPress(start: () => void, playing: boolean) {
   return { playAgain, guardDismiss, rememberDismiss, rememberUndo, guard };
 }
 
+function pressTarget(target: EventTarget) {
+  return target instanceof Element ? target.closest('button, a') : null;
+}
+
 /** Protect the board exposed by dismissing a panel, without delaying deliberate moves. */
 export function usePressGuard(playing = true) {
   const last = useRef<ReturnType<typeof remember>>(null);
   const repeated = useRef(false);
+  const touched = useRef<Element | null>(null);
+
+  // A scroll between touchend and click can exchange a landing with Undo
+  // or a ring count. The top bar and table share this guard.
+  function shifted(event: MouseEvent) {
+    const from = touched.current;
+    if (!from) return false;
+    const to = pressTarget(event.target);
+    if (!to || from === to) return false;
+    const controls = '.game-top-bar, [data-ring-count]';
+    return !!(from.closest(controls) || to.closest(controls));
+  }
 
   function rememberDismiss(event?: MouseEvent) {
     // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
@@ -110,17 +126,19 @@ export function usePressGuard(playing = true) {
   }
 
   function onPointerDownCapture(event: PointerEvent) {
+    touched.current = null;
     repeated.current = playing && repeats(last.current, event);
     last.current = null;
     if (repeated.current) event.stopPropagation();
   }
   function onTouchStartCapture(event: TouchEvent) {
+    touched.current = pressTarget(event.target);
     // Don't start a long press or prime the board's next double tap.
     if (repeated.current) event.stopPropagation();
   }
 
   function ignoreRepeat(event: MouseEvent) {
-    if (!repeated.current || !event.detail) return;
+    if (!event.detail || (!repeated.current && !shifted(event))) return;
     event.preventDefault();
     event.stopPropagation();
   }
@@ -133,7 +151,7 @@ export function usePressGuard(playing = true) {
       onPointerDownCapture,
       onMouseDownCapture(event: MouseEvent) {
         // The mouse event after a tap can move focus before we discard the click.
-        if (repeated.current && event.button === 0) event.preventDefault();
+        if (event.button === 0 && (repeated.current || shifted(event))) event.preventDefault();
       },
       onTouchStartCapture,
       onClickCapture: ignoreRepeat,
@@ -146,39 +164,14 @@ export function usePressGuard(playing = true) {
 // under the finger. A repeat on the toggle itself can still reopen it.
 export function useMorePress() {
   const { last, guard } = usePressGuard(true);
-  const touched = useRef<HTMLButtonElement | null>(null);
-  const button = (target: EventTarget) =>
-    target instanceof Element ? target.closest('button') : null;
   const toggle = (target: EventTarget) =>
     target instanceof Element && target.closest('[data-game-more]');
 
   return {
     ...guard,
     onPointerDownCapture(event: PointerEvent) {
-      touched.current = null;
       if (toggle(event.target)) last.current = null;
       guard.onPointerDownCapture(event);
-    },
-    onTouchStartCapture(event: TouchEvent) {
-      touched.current = button(event.target);
-      guard.onTouchStartCapture(event);
-    },
-    onClickCapture(event: MouseEvent) {
-      guard.onClickCapture(event);
-      // Reflow between touchend and click can swap a landing and a ring
-      // count under the finger. A new press or keyboard action is independent.
-      const from = touched.current;
-      touched.current = null;
-      if (!event.detail || !from) return;
-      const to = button(event.target);
-      if (
-        to &&
-        from !== to &&
-        (from.hasAttribute('data-ring-count') || to.hasAttribute('data-ring-count'))
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
     },
     onClick(event: MouseEvent) {
       // The native summary click toggles the details after bubbling.
