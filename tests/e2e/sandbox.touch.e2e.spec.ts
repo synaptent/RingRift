@@ -702,9 +702,23 @@ test.describe('First turn on a landscape phone', () => {
 
       // The human still has rings in hand and can place or skip into recovery.
       await expect(heading).toHaveText('Player 1: place a ring');
-      await page.getByRole('button', { name: 'Skip placing', exact: true }).tap();
+      const skip = page.getByRole('button', { name: 'Skip placing', exact: true });
+      await expect(skip).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: 320, height: 480 });
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      // Check before tapping. A locator tap can scroll a hidden option into view.
+      await expect(skip).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      const before = await board.boundingBox();
+      await skip.tap();
       await expect(heading).toHaveText('Player 1: slide a marker');
+      const decline = page.getByRole('button', { name: "Don't slide", exact: true });
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
       await marker.tap();
+      await expect(decline).toBeInViewport({ ratio: 1 });
       await expect(cell(n, n)).toHaveClass(/valid-move-cell/);
       await cell(n, n).tap();
       await expect(heading).toContainText('Player 2:');

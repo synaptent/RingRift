@@ -358,7 +358,8 @@
         .game-table:has(
           [data-phase='capture'],
           [data-phase='ring_placement'],
-          [data-phase='territory_processing']
+          [data-phase='territory_processing'],
+          [data-optional-step='recovery']
         )
         [data-turn-clock] {
         font-size: 0.875rem;
@@ -369,7 +370,8 @@
         :is(
           [data-phase='capture'],
           [data-phase='ring_placement'],
-          [data-phase='territory_processing']
+          [data-phase='territory_processing'],
+          [data-phase='movement']:has([data-optional-step='recovery'])
         )
         h2:first-child {
         /* Balancing the lines can strand the player number on the next line. */
@@ -399,20 +401,25 @@
 
 @media (35rem <= width < 64rem) and (orientation: landscape) {
   /* The board is pinned here. A long hint can still separate the marked
-     area from the option to leave it, so share the short phone layout. */
-  [data-local-game] .game-table-guide:has([data-optional-step='territory']) {
+     area from the option to leave it, or hide an optional marker slide. */
+  [data-local-game]
+    .game-table-guide:has([data-optional-step]:not([data-optional-step='capture'])) {
     container-name: local-guide local-actions;
   }
 }
 
 @media (width < 64rem) {
-  /* A long hint can hide Clear or Leave it for now on a short phone
-     or at large text. Share the heading and hint rows with the parent so
-     the same button can sit between them without losing keyboard focus.
+  /* A long hint can hide Clear or an optional action on a short phone
+     or at large text. Jumps already have their own layout. Share the heading
+     and hint rows so the button can sit between them without losing focus.
      Use the small viewport so hiding the address bar won't move it. */
   @supports (grid-template-rows: subgrid) {
     @container local-actions (width < 12rem) or (width > calc(100svh - 16rem)) {
-      .game-table-guide [data-phase]:has([data-clear-selection], [data-optional-step='territory']) {
+      .game-table-guide
+        [data-phase]:has(
+          [data-clear-selection],
+          [data-optional-step]:not([data-optional-step='capture'])
+        ) {
         grid-template-columns: minmax(0, 1fr);
         row-gap: 4px;
 
@@ -440,11 +447,11 @@
           grid-row: 3;
         }
 
-        & > div:has(> [data-clear-selection], > [data-optional-step='territory']) {
+        & > div:has(> [data-clear-selection], > [data-optional-step]) {
           display: contents;
         }
 
-        & :is([data-clear-selection], [data-optional-step='territory']) {
+        & :is([data-clear-selection], [data-optional-step]) {
           grid-area: 2 / 1;
           justify-self: stretch;
           padding: 2px 4px;
