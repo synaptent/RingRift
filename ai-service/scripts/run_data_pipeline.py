@@ -60,6 +60,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Unified logging setup
 import contextlib
 
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("run_data_pipeline")
@@ -799,7 +800,7 @@ def main():
         # Save stats to file
         stats_file = Path("logs/pipeline/data_pipeline_stats.json")
         stats_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(stats_file, "w") as f:
+        with atomic_write(stats_file, "w", encoding="utf-8") as f:
             json.dump({
                 "sync_started": stats.sync_started,
                 "sync_completed": stats.sync_completed,

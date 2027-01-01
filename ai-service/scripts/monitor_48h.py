@@ -30,6 +30,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import aiohttp
 
+from app.utils.file_utils import atomic_write
+
 # Configuration
 CLUSTER_ENDPOINTS = [
     ("nebius-h100-1", "http://100.106.19.6:8770/status"),
@@ -177,7 +179,7 @@ def log_status(status: dict[str, Any], alerts: list[str]) -> None:
         summary["total_alerts"] = len(alerts)
         summary["started_at"] = status["timestamp"]
 
-    with open(SUMMARY_FILE, "w") as f:
+    with atomic_write(SUMMARY_FILE, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
 
 
