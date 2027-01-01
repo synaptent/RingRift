@@ -29,6 +29,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 from app.config.cluster_auth import cluster_auth_headers
+from app.utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -585,22 +586,9 @@ class AtomicConfigDeployer:
                 backup_path = self._allocate_backup_path()
                 self._atomic_copy_file(path, backup_path)
 
-            # Write to unique sibling temp file, fsync, and atomically replace
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-            )
-            temp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(content)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(temp_path, path)
-            except BaseException:  # noqa: BLE001 - clean up temp file before re-raising
-                temp_path.unlink(missing_ok=True)
-                raise
+            # Write atomically while preserving existing file mode (or 0666 & ~umask for new files)
+            with atomic_write(path, mode="w", encoding="utf-8", sync=True) as f:
+                f.write(content)
 
             # Compute hash
             content_hash = hashlib.sha256(path.read_bytes()).hexdigest()

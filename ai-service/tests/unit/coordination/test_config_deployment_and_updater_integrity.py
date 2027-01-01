@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import time
 from pathlib import Path
 
@@ -149,3 +150,39 @@ def test_config_updater_cleans_temp_on_base_exception_and_rotates_nonpositive_ma
 
     updater._rotate_backups()
     assert list(backup_dir.glob("distributed_hosts_*.yaml")) == []
+
+
+def test_atomic_config_deployer_apply_preserves_existing_mode_and_uses_umask_for_new_file(
+    tmp_path: Path,
+) -> None:
+    """apply_config_atomic must preserve an existing file's mode and apply 0666 & ~umask to new files."""
+    backup_dir = tmp_path / "backups"
+
+    # 1. Existing file with explicit 0o644 mode keeps 0o644 after atomic overwrite
+    existing_cfg = tmp_path / "distributed_hosts.yaml"
+    existing_cfg.write_text("version: old\n", encoding="utf-8")
+    os.chmod(existing_cfg, 0o644)
+    assert stat.S_IMODE(existing_cfg.stat().st_mode) == 0o644
+
+    deployer = AtomicConfigDeployer(config_path=existing_cfg, backup_dir=backup_dir)
+    ok, _ = deployer.apply_config_atomic("version: new\n", existing_cfg)
+    assert ok is True
+    assert stat.S_IMODE(existing_cfg.stat().st_mode) == 0o644
+
+    # Existing file with restricted 0o640 mode also keeps 0o640
+    os.chmod(existing_cfg, 0o640)
+    ok, _ = deployer.apply_config_atomic("version: newer\n", existing_cfg)
+    assert ok is True
+    assert stat.S_IMODE(existing_cfg.stat().st_mode) == 0o640
+
+    # 2. Brand-new file gets normal kernel-created mode (0o666 & ~umask), not 0o600
+    probe = tmp_path / "umask_probe.yaml"
+    probe.write_text("probe\n", encoding="utf-8")
+    expected_new_mode = stat.S_IMODE(probe.stat().st_mode)
+    probe.unlink()
+
+    new_cfg = tmp_path / "brand_new_hosts.yaml"
+    ok, _ = deployer.apply_config_atomic("version: fresh\n", new_cfg)
+    assert ok is True
+    assert stat.S_IMODE(new_cfg.stat().st_mode) == expected_new_mode
+
