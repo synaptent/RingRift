@@ -67,7 +67,9 @@ import math
 import os
 import shutil
 import sqlite3
+import stat
 import threading
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -774,20 +776,51 @@ class ModelRegistry:
                 sha256.update(chunk)
         return sha256.hexdigest()
 
-    def _copy_to_storage(self, source_path: Path, model_id: str, version: int) -> Path:
-        """Copy model file to registry storage atomically."""
+    def _stage_to_storage(self, source_path: Path, model_id: str, version: int) -> tuple[Path, Path]:
+        """Stage a copy of *source_path* in registry storage without publishing it yet.
+
+        Returns ``(staged_temp_path, final_dest_path)``.
+        """
         dest_dir = self.model_storage_dir / model_id
         dest_dir.mkdir(parents=True, exist_ok=True)
 
         suffix = source_path.suffix or '.pt'
         dest_path = dest_dir / f"v{version}{suffix}"
-        temp_path = dest_dir / f".v{version}{suffix}.{os.getpid()}.{threading.get_ident()}.tmp"
+        temp_path = dest_dir / f".v{version}{suffix}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        staged_ok = False
         try:
             shutil.copy2(source_path, temp_path)
-            os.replace(temp_path, dest_path)
-        except Exception:
-            temp_path.unlink(missing_ok=True)
-            raise
+            with contextlib.suppress(OSError), open(temp_path, "rb") as f:
+                os.fsync(f.fileno())
+            staged_ok = True
+        finally:
+            if not staged_ok:
+                with contextlib.suppress(OSError):
+                    temp_path.unlink(missing_ok=True)
+        return temp_path, dest_path
+
+    @staticmethod
+    def _promote_staged_file(temp_path: Path, dest_path: Path) -> None:
+        """Atomically promote *temp_path* to *dest_path*, preserving existing permissions."""
+        existing_mode: int | None = None
+        with contextlib.suppress(OSError):
+            existing_mode = stat.S_IMODE(dest_path.stat().st_mode)
+        if existing_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(temp_path, existing_mode)
+        os.replace(temp_path, dest_path)
+
+    def _copy_to_storage(self, source_path: Path, model_id: str, version: int) -> Path:
+        """Copy model file to registry storage atomically."""
+        temp_path, dest_path = self._stage_to_storage(source_path, model_id, version)
+        replaced = False
+        try:
+            self._promote_staged_file(temp_path, dest_path)
+            replaced = True
+        finally:
+            if not replaced:
+                with contextlib.suppress(OSError):
+                    temp_path.unlink(missing_ok=True)
         return dest_path
 
     def register_model(
@@ -845,20 +878,29 @@ class ModelRegistry:
         file_hash = self._compute_file_hash(model_path)
         file_size = model_path.stat().st_size
 
-        # Copy to storage
-        storage_path = self._copy_to_storage(model_path, model_id, version)
-
-        # Create version entry
-        self.db.create_version(
-            model_id=model_id,
-            version=version,
-            stage=initial_stage,
-            file_path=str(storage_path),
-            file_hash=file_hash,
-            file_size=file_size,
-            metrics=metrics or ModelMetrics(),
-            training_config=training_config or TrainingConfig()
-        )
+        # Stage copy to a unique sibling temp path first; publish to the final
+        # v{version} filename only AFTER the DB INSERT succeeds so a losing
+        # concurrent registration for the same (model_id, version) can neither
+        # overwrite nor delete the winner's file.
+        staged_path, storage_path = self._stage_to_storage(model_path, model_id, version)
+        promoted = False
+        try:
+            self.db.create_version(
+                model_id=model_id,
+                version=version,
+                stage=initial_stage,
+                file_path=str(storage_path),
+                file_hash=file_hash,
+                file_size=file_size,
+                metrics=metrics or ModelMetrics(),
+                training_config=training_config or TrainingConfig()
+            )
+            self._promote_staged_file(staged_path, storage_path)
+            promoted = True
+        finally:
+            if not promoted:
+                with contextlib.suppress(OSError):
+                    staged_path.unlink(missing_ok=True)
 
         # Add tags
         if tags:
@@ -1051,30 +1093,52 @@ class ModelRegistry:
         dest_path = Path(dest_path)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Copy model file atomically
+        # Copy model file atomically, preserving existing destination permissions
         model_tmp = dest_path.with_name(
-            f".{dest_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            f".{dest_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         )
+        model_replaced = False
         try:
             shutil.copy2(model.file_path, model_tmp)
+            with contextlib.suppress(OSError), open(model_tmp, "rb") as f:
+                os.fsync(f.fileno())
+            existing_model_mode: int | None = None
+            with contextlib.suppress(OSError):
+                existing_model_mode = stat.S_IMODE(dest_path.stat().st_mode)
+            if existing_model_mode is not None:
+                with contextlib.suppress(OSError):
+                    os.chmod(model_tmp, existing_model_mode)
             os.replace(model_tmp, dest_path)
-        except Exception:
-            model_tmp.unlink(missing_ok=True)
-            raise
+            model_replaced = True
+        finally:
+            if not model_replaced:
+                with contextlib.suppress(OSError):
+                    model_tmp.unlink(missing_ok=True)
 
-        # Create metadata file atomically
+        # Create metadata file atomically, preserving existing permissions
         metadata = model.to_dict()
         metadata_path = dest_path.with_suffix('.json')
         meta_tmp = metadata_path.with_name(
-            f".{metadata_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            f".{metadata_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         )
+        meta_replaced = False
         try:
             with open(meta_tmp, 'w') as f:
                 json.dump(metadata, f, indent=2, default=str)
+                f.flush()
+                os.fsync(f.fileno())
+            existing_meta_mode: int | None = None
+            with contextlib.suppress(OSError):
+                existing_meta_mode = stat.S_IMODE(metadata_path.stat().st_mode)
+            if existing_meta_mode is not None:
+                with contextlib.suppress(OSError):
+                    os.chmod(meta_tmp, existing_meta_mode)
             os.replace(meta_tmp, metadata_path)
-        except Exception:
-            meta_tmp.unlink(missing_ok=True)
-            raise
+            meta_replaced = True
+        finally:
+            if not meta_replaced:
+                with contextlib.suppress(OSError):
+                    meta_tmp.unlink(missing_ok=True)
 
         logger.info(f"Exported {model_id}:v{version} to {dest_path}")
         return dest_path
