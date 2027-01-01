@@ -307,8 +307,11 @@ for every other job.
   and uploads the result to Codecov. It fails if a part's report is missing.
 - `e2e-tests` splits the functional browser tests across four machines and runs
   the move latency contract on a fifth. Playwright divides the tests, so new
-  spec files are included automatically. The latency machine needs no AI service
-  and no extra fonts, so it skips both installs. Its limits are in
+  spec files are included automatically. The browsers install in the background
+  from right after the checkout. A later step shows the log and fails the job if the
+  install failed. The test servers and the AI service also start during setup, and the
+  job fails before the tests if one does not answer. The latency machine needs no AI
+  service and no extra fonts, so it skips both installs. Its limits are in
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
   every move does not. If the first 36 moves break a limit, 36 more are measured
   and decide; the first result then shows as a warning on the run.

@@ -1103,22 +1103,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Setup Node toolchain
-        uses: ./.github/actions/setup-node
-        with:
-          run-prisma-generate: 'true'
-
-      - name: Run database migrations
-        run: npx prisma migrate deploy
-
-      - name: Setup Python AI toolchain
-        # The latency contract never reaches the opponent's turn.
-        if: matrix.slug != 'latency'
-        uses: ./.github/actions/setup-python-ai
-        with:
-          python-version: '3.11'
-
-      - name: Install Playwright browsers
+      - name: Start the browser install
         # For CI stability and speed, we default to Chromium only.
         # Multi-browser testing (Firefox, WebKit) is available locally:
         #   npx playwright install firefox webkit
@@ -1127,28 +1112,125 @@ jobs:
         #
         # Only the visual tests need the extra system packages, mostly fonts.
         # They normally take seconds, but Ubuntu's Azure mirror sometimes slows to
-        # 25 kB/s, which held up pull requests for 8 to 19 minutes. Each try has
-        # two minutes; later tries use Ubuntu's main archive instead.
+        # 25 kB/s, which held up pull requests for 8 to 19 minutes. So the step first
+        # downloads 6 MB. In 270 installs that much took at most 3 seconds from a
+        # healthy mirror and at least 26 from a slow one. If it takes over 10, the
+        # packages come from Ubuntu's main archive. Each try has two minutes; later
+        # tries use the main archive too.
+        #
+        # The install goes on while the next steps run. "Wait for the browsers" shows
+        # its log and result. This is a plain shell command because GitHub's background
+        # and parallel steps can fail at random (actions/runner issue 4789).
+        #
+        # `npm ci` has not run yet, so the install has its own copy of Playwright, in
+        # the version of the lock file and with its checksums. Each version looks for
+        # its own browser builds.
         env:
           SUITE: ${{ matrix.slug }}
+          npm_config_cache: ${{ runner.temp }}/playwright-npm-cache
         run: |
-          retry() {
-            for try in 1 2 3; do
-              "$@" && return
-              echo "::warning::Try $try failed or ran out of time: $*"
+          install_browsers() (
+            trap 'echo $? > "$RUNNER_TEMP/browsers.status"' EXIT
+            retry() {
+              for try in 1 2 3; do
+                "$@" && return
+                echo "::warning::Try $try failed or ran out of time: $*"
+                sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
+                sleep 5 # Let a stopped dpkg finish, then repair what it left half done.
+                sudo dpkg --configure -a || true
+              done
+              echo "::error::The browser install failed three times: $*"
+              return 1
+            }
+            # A lock file with only Playwright, so that npm checks the same checksums.
+            copy=$RUNNER_TEMP/playwright
+            mkdir "$copy"
+            jq '.packages |= ({"": {dependencies: {playwright: .["node_modules/playwright"].version}}}
+              + with_entries(select(.key == "node_modules/playwright" or .key == "node_modules/playwright-core")))' \
+              package-lock.json > "$copy/package-lock.json"
+            jq '.packages[""]' "$copy/package-lock.json" > "$copy/package.json"
+            retry timeout -k 10 120 npm ci --prefix "$copy" --ignore-scripts --no-audit --no-fund || {
+              echo "::error::Playwright was not installed. EINTEGRITY in the log means that its checksum differs from package-lock.json."
+              exit 1
+            }
+            playwright=$copy/node_modules/.bin/playwright
+            if [ "$SUITE" = latency ]; then
+              retry timeout -k 10 120 "$playwright" install chromium --only-shell
+              exit
+            fi
+            index=ubuntu/dists/$(lsb_release -cs)/universe/binary-amd64/Packages.gz
+            if ! curl -sf -m 10 -r 0-5999999 -o /dev/null "http://azure.archive.ubuntu.com/$index"; then
+              echo "::warning::Ubuntu's Azure mirror is slow or down, so the packages come from the main archive."
               sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
-              sleep 5 # Let a stopped dpkg finish, then repair what it left half done.
-              sudo dpkg --configure -a || true
-            done
-            return 1
-          }
-          if [ "$SUITE" = latency ]; then
-            retry timeout -k 10 120 npx playwright install chromium --only-shell
-            exit
+            fi
+            # timeout runs as root here, or it could not stop apt.
+            retry sudo timeout -k 10 120 env "PATH=$PATH" "$playwright" install-deps chromium
+            retry timeout -k 10 120 "$playwright" install chromium
+          )
+          install_browsers > "$RUNNER_TEMP/browsers.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/browsers.pid"
+
+      - name: Setup Node toolchain
+        uses: ./.github/actions/setup-node
+        with:
+          run-prisma-generate: 'true'
+
+      - name: Run database migrations
+        run: npx prisma migrate deploy
+
+      - name: Start the test servers
+        # They keep running in the background. For the latency contract Playwright
+        # starts them itself.
+        if: matrix.slug != 'latency'
+        env:
+          AI_SERVICE_URL: http://127.0.0.1:8001
+        run: |
+          npm run dev:e2e -- --kill-others-on-fail > "$RUNNER_TEMP/test-servers.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/test-servers.pid"
+
+      - name: Setup Python AI toolchain
+        # The latency contract never reaches the opponent's turn.
+        if: matrix.slug != 'latency'
+        uses: ./.github/actions/setup-python-ai
+        with:
+          python-version: '3.11'
+
+      - name: Start the AI service
+        # Serve real model-free opponents without starting background training jobs.
+        if: matrix.slug != 'latency'
+        working-directory: ai-service
+        env:
+          RINGRIFT_INFERENCE_ONLY: '1'
+          RINGRIFT_ORCHESTRATION: '0'
+          RINGRIFT_FORCE_CPU: '1'
+          OMP_NUM_THREADS: '1'
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --lifespan off > "$RUNNER_TEMP/ai-service.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/ai-service.pid"
+
+      - name: Wait for the browsers
+        run: |
+          tail --pid="$(cat "$RUNNER_TEMP/browsers.pid")" -s 0.5 -n +1 -f "$RUNNER_TEMP/browsers.log"
+          status=$(cat "$RUNNER_TEMP/browsers.status" || echo none)
+          if [ "$status" != 0 ]; then
+            echo "::error::The browsers are not installed (exit code $status). See the log of this step."
+            exit 1
           fi
-          # timeout runs as root here, or it could not stop apt.
-          retry sudo timeout -k 10 120 env "PATH=$PATH" node_modules/.bin/playwright install-deps chromium
-          retry timeout -k 10 120 npx playwright install chromium
+
+      - name: Wait for the servers
+        if: matrix.slug != 'latency'
+        run: |
+          answers() {
+            local name=$1 seconds=$2 url=$3 pid
+            pid=$(cat "$RUNNER_TEMP/$4.pid")
+            timeout "$seconds" bash -c 'until curl --fail --silent --max-time 5 --output /dev/null "$1"; do kill -0 "$2" || exit; sleep 0.5; done' _ "$url" "$pid" || {
+              echo "::error::$name stopped or did not answer within $seconds s at $url. See the step 'Show the server logs'."
+              return 1
+            }
+          }
+          answers 'The AI service' 30 "http://127.0.0.1:8001/internal/ladder/health?board_type=square8&num_players=2&difficulty=2" ai-service
+          # Vite passes this on to the API, so both servers must answer.
+          answers 'The test servers' 120 http://localhost:5173/api/health test-servers
 
       - name: Run Playwright E2E tests
         # Runs only Chromium in CI by default
@@ -1163,30 +1245,16 @@ jobs:
         # mistaken for WebSocket path latency, and a retry from hiding an SLO
         # breach. The limits are in tests/e2e/helpers/moveLatency.ts.
         env:
-          SUITE: ${{ matrix.slug }}
           RR_ATTEMPTS_FILE: ${{ runner.temp }}/playwright-attempts.json
           AI_SERVICE_URL: http://127.0.0.1:8001
-          RINGRIFT_INFERENCE_ONLY: '1'
-          RINGRIFT_ORCHESTRATION: '0'
-          RINGRIFT_FORCE_CPU: '1'
-          OMP_NUM_THREADS: '1'
-        run: |
-          if [ "$SUITE" = latency ]; then
-            npm run test:e2e:chromium -- ${{ matrix.args }}
-            exit
-          fi
-          # Serve real model-free opponents without starting background training jobs.
-          (cd ai-service && exec python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --lifespan off) > "$RUNNER_TEMP/ai-e2e.log" 2>&1 &
-          ai_pid=$!
-          trap 'kill "$ai_pid" 2>/dev/null || true' EXIT
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
-            "$AI_SERVICE_URL/internal/ladder/health?board_type=square8&num_players=2&difficulty=2" > /dev/null || {
-            tail -50 "$RUNNER_TEMP/ai-e2e.log"
-            exit 1
-          }
-          # Collect the full visual suite on layout changes. A single failing
-          # assertion still fails this job. Keep the cap for systemic outages.
-          npm run test:e2e:chromium -- ${{ matrix.args }}
+          E2E_SERVERS_RUNNING: ${{ matrix.slug != 'latency' }}
+        # Collect the full visual suite on layout changes. A single failing
+        # assertion still fails this job. Keep the cap for systemic outages.
+        run: npm run test:e2e:chromium -- ${{ matrix.args }}
+
+      - name: Show the server logs
+        if: always() && matrix.slug != 'latency'
+        run: tail -n +1 "$RUNNER_TEMP/test-servers.log" "$RUNNER_TEMP/ai-service.log" || true
 
       - name: Show first attempts and retry-assisted passes
         if: always()
