@@ -40,6 +40,7 @@ from typing import Any, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 from scripts.lib.logging_config import setup_script_logging
 
@@ -131,7 +132,7 @@ class HotDataPath:
 
     def _save_state(self):
         """Save persistent state to disk."""
-        with open(self.config.state_file, 'w') as f:
+        with atomic_write(self.config.state_file, encoding="utf-8") as f:
             json.dump(self.state.to_dict(), f, indent=2)
 
     def get_new_games(self) -> list[Path]:

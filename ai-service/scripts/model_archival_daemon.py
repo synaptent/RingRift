@@ -33,6 +33,8 @@ from typing import Optional
 # Add ai-service to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.utils.file_utils import atomic_write
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -321,7 +323,7 @@ class ModelArchiver:
             else:
                 manifest = [manifest]
 
-            with open(manifest_path, "w") as f:
+            with atomic_write(manifest_path, encoding="utf-8") as f:
                 json.dump(manifest, f, indent=2)
             logger.info(f"Manifest saved to {manifest_path}")
 
