@@ -336,7 +336,7 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell).toHaveAttribute('aria-pressed', 'true');
   });
 
-  async function readJumpHelp(page: Page) {
+  async function readTurnHelp(page: Page) {
     const help = page.getByTestId('turn-guide-help');
     await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await help.tap();
@@ -373,6 +373,24 @@ test.describe('First turn on a landscape phone', () => {
     ['sq8-2h', [4, 3], [4, 0], [2, 3], [2, 0]],
     ['hex8-2h', [0, -2], [0, 0], [-2, 2], [-2, 0]],
   ] as const) {
+    test(`${preset} restores the first instruction and ring choices after closing help`, async ({
+      page,
+    }) => {
+      await goToSandbox(page, `/sandbox?preset=${preset}`);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      const board = page.getByTestId('board-view');
+      await readTurnHelp(page);
+      await board.locator(`button[data-x="${first[0]}"][data-y="${first[1]}"]`).tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      const two = counts.getByRole('button', { name: '2', exact: true });
+      await two.tap();
+      await readTurnHelp(page);
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(two).toHaveAttribute('aria-pressed', 'true');
+    });
+
     const offerJump = async (page: Page) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await goToSandbox(page, `/sandbox?preset=${preset}`);
@@ -429,11 +447,11 @@ test.describe('First turn on a landscape phone', () => {
       const { board, guide } = await offerJump(page);
       const decline = guide.getByRole('button', { name: "Don't jump" });
       await expect(decline).toBeVisible();
-      await readJumpHelp(page);
+      await readTurnHelp(page);
       await expect(decline).toBeInViewport({ ratio: 1 });
 
       await page.setViewportSize({ width: 667, height: 375 });
-      await readJumpHelp(page);
+      await readTurnHelp(page);
       await expect(decline).toBeInViewport({ ratio: 1 });
       await expect(board.getByRole('button', { name: /Capture landing/ }).first()).toBeInViewport({
         ratio: 1,
@@ -508,7 +526,7 @@ test.describe('First turn on a landscape phone', () => {
     await readJumpAndRotate(page);
     await expect(decline).toHaveCount(0);
     await expect(cell(6, 0)).toHaveAccessibleName(/capture landing/i);
-    await readJumpHelp(page);
+    await readTurnHelp(page);
     await expect(heading).toHaveText('Keep jumping');
     await expect(decline).toHaveCount(0);
     await expect(cell(6, 0)).toBeInViewport({ ratio: 1 });

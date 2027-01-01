@@ -166,20 +166,24 @@ test('the line choices fit after a late resize in portrait', async ({ page }) =>
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
-test('scroll anchoring keeps the same line choices in view after rotation', async ({ page }) => {
-  const menu = await rotateWithTallMenu(page);
-  const shift = await menu.evaluate((el) => {
-    // Reflow above the menu changes the scroll offset but leaves the offer in place.
-    const top = el.getBoundingClientRect().top;
-    const y = window.scrollY;
-    document.body.style.paddingTop = '80px';
-    window.scrollTo({ top: y + 80, behavior: 'instant' });
-    el.style.removeProperty('min-height');
-    return Math.abs(el.getBoundingClientRect().top - top);
+for (const shift of [0, 32]) {
+  test(`scroll anchoring leaves the offer displaced by ${shift}px before it fits`, async ({
+    page,
+  }) => {
+    const menu = await rotateWithTallMenu(page);
+    const movement = await menu.evaluate((el, delta) => {
+      // Anchoring can compensate for the board resize while a heading still wraps.
+      const top = el.getBoundingClientRect().top;
+      const y = window.scrollY;
+      document.body.style.paddingTop = `${80 + delta}px`;
+      window.scrollTo({ top: y + 80, behavior: 'instant' });
+      el.style.removeProperty('min-height');
+      return el.getBoundingClientRect().top - top;
+    }, shift);
+    expect(Math.abs(movement - shift)).toBeLessThanOrEqual(1);
+    await expect(menu).toBeInViewport({ ratio: 1 });
   });
-  expect(shift).toBeLessThanOrEqual(1);
-  await expect(menu).toBeInViewport({ ratio: 1 });
-});
+}
 
 test('a late resize leaves the reader where they scrolled after rotation', async ({ page }) => {
   const menu = await rotateWithTallMenu(page);
@@ -290,9 +294,15 @@ test.describe('Leaving a corner unclaimed on a phone', () => {
         const guide = page.getByTestId('turn-guide');
         const leave = guide.getByRole('button', { name: 'Leave it for now' });
         await expect(leave).toBeVisible();
-        const target = square ? cell(3, 3) : cell(0, 0);
-        // Put the button over the spot where the empty cell will appear after scrolling.
         await expect(page.getByText('Loaded scenario: Five in a row')).toHaveCount(0);
+        // Both answers must be visible before a tap can scroll either into view.
+        await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+        await expect(leave).toBeInViewport({ ratio: 1 });
+        await expect(board).toBeInViewport({ ratio: 1 });
+
+        // Align Leave with a high empty cell so the entire board scrolls out
+        // of sight even with the shorter gap between the board and button.
+        const target = square ? cell(3, 1) : cell(-3, 2);
         const { x, y } = await target.evaluate((el) => {
           const rect = el.getBoundingClientRect();
           const board = el.closest('[role="grid"]') as HTMLElement;

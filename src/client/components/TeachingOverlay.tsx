@@ -345,13 +345,9 @@ function restoreLocalBoard(sideBoard: HTMLElement | null) {
   if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
 
   if (getComputedStyle(board).position === 'sticky') {
-    // Sideways, the landings stay pinned but the choice to decline a jump
-    // or the instruction to keep jumping can scroll out of sight.
-    if (
-      window.matchMedia('(width < 64rem)').matches &&
-      guide.getBoundingClientRect().top < 0 &&
-      board.querySelector('.decision-pulse-capture')
-    ) {
+    // Even on the first placement, reading Help can leave the opponent's
+    // score beside the board instead of the current player's instruction.
+    if (window.matchMedia('(width < 64rem)').matches && guide.getBoundingClientRect().top < 0) {
       guide.scrollIntoView({ block: 'start', behavior: 'instant' });
     }
   } else if (board.getBoundingClientRect().top < 0) {
