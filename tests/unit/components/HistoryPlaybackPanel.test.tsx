@@ -75,6 +75,33 @@ describe('HistoryPlaybackPanel', () => {
       }
     );
 
+    it.each([0, 5, 10])('shows the board once when tapping Play from %i', (from) => {
+      const reveal = jest.fn();
+      function Review() {
+        const [move, setMove] = React.useState(from);
+        return (
+          <Dialog isOpen onClose={jest.fn()} ariaLabel="Review">
+            <HistoryPlaybackPanel
+              {...defaultProps}
+              reviewOnly
+              currentMoveIndex={move}
+              onMoveIndexChange={setMove}
+              onPointerJump={reveal}
+            />
+          </Dialog>
+        );
+      }
+
+      render(<Review />);
+      fireEvent.click(screen.getByLabelText('Play'), { detail: 1 });
+      expect(reveal).toHaveBeenCalledTimes(1);
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByText(`Move ${from === 10 ? 1 : from + 1} of 10`)).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText('Pause'), { detail: 1 });
+      fireEvent.click(screen.getByLabelText('Play'), { detail: 0 });
+      expect(reveal).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps keyboard control when the return button disappears', () => {
       const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
       const back = screen.getByRole('button', { name: 'Back to the game' });

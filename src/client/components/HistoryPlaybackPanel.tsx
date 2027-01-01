@@ -53,7 +53,7 @@ export interface HistoryPlaybackPanelProps {
   hasSnapshots?: boolean;
   /** Finished games have no live position to return to. */
   reviewOnly?: boolean;
-  /** Reveal a requested endpoint after focus moves off the disabled button. */
+  /** Show the board for a pointer jump to an endpoint or a tap on Play. */
   onPointerJump?: () => void;
   /** A finished sidebar replay must still yield keyboard shortcuts to dialogs. */
   shortcutScope?: 'sidebar' | 'review';
@@ -381,7 +381,12 @@ export function HistoryPlaybackPanel({
         />
         <button
           type="button"
-          onClick={handlePlayPause}
+          onClick={(event) => {
+            // The player may have scrolled past the board to reach Play.
+            // Reveal it once, leaving scrolling during playback to the player.
+            if (event.detail && !isPlaying) onPointerJump?.();
+            handlePlayPause();
+          }}
           disabled={!hasSnapshots || (!reviewOnly && atEnd && isViewingHistory)}
           className="mx-1 grid h-12 w-12 place-items-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}

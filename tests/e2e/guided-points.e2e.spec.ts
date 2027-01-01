@@ -249,6 +249,15 @@ test('a guest can see how the computer passed 48 points and start over', async (
   await expect(review.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
   await expect(step).toBeInViewport();
   await expect(step).toContainText(explanation);
+
+  // With large text, tapping Play can require scrolling the whole board away.
+  await page.setViewportSize({ width: 320, height: 480 });
+  await review.getByRole('button', { name: 'Jump to start' }).tap();
+  await expect(step).toContainText('before the first move');
+  await review.getByRole('button', { name: '5x', exact: true }).tap();
+  await review.getByRole('button', { name: 'Play', exact: true }).tap();
+  await expect(step).toContainText(explanation);
+  await expect(review.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
   await review.getByRole('button', { name: 'Back to result' }).tap();
   await page.setViewportSize({ width: 320, height: 480 });
   await result.getByRole('button', { name: 'See the board' }).tap();
