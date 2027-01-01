@@ -33,6 +33,7 @@ from app.coordination.node_availability.state_checker import (
     ProviderInstanceState,
     StateChecker,
 )
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -78,10 +79,7 @@ class TailscaleChecker(StateChecker):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self._timeout,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=self._timeout)
 
             if proc.returncode != 0:
                 return False
@@ -119,10 +117,7 @@ class TailscaleChecker(StateChecker):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self._timeout,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=self._timeout)
 
             if proc.returncode != 0:
                 error_msg = stderr.decode().strip() if stderr else "Unknown error"

@@ -21,6 +21,7 @@ from app.coordination.distribution_shared import (
     build_ssh_options,
     get_adaptive_timeout,
 )
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -157,10 +158,7 @@ class DistributionDeliveryMixin:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            _, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.sync_timeout_seconds,
-            )
+            _, stderr = await communicate_or_kill(process, timeout=self.config.sync_timeout_seconds)
 
             if process.returncode == 0:
                 logger.debug(f"rsync to {host} succeeded: {file_path.name}")
@@ -283,10 +281,7 @@ class DistributionDeliveryMixin:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                stdout, _ = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=15.0,  # Quick timeout for path probing
-                )
+                stdout, _ = await communicate_or_kill(process, timeout=15.0)  # Quick timeout for path probing
 
                 if process.returncode == 0 and b"exists" in stdout:
                     logger.debug(
