@@ -57,6 +57,7 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 from app.config.training_autostart import may_autostart_training
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("unified_promotion_daemon")
@@ -611,7 +612,7 @@ class UnifiedPromotionDaemon:
     def _save_state(self) -> None:
         """Save persistent state."""
         try:
-            with open(STATE_FILE, "w") as f:
+            with atomic_write(STATE_FILE, encoding="utf-8") as f:
                 json.dump(self.state.to_dict(), f, indent=2)
         except Exception as e:
             logger.error(f"Failed to save state: {e}")
@@ -819,8 +820,7 @@ def run_elo_gate(args: argparse.Namespace) -> int:
     print(f"Stop reason: {result['stop_reason']}")
 
     if args.output:
-        import json
-        with open(args.output, "w") as f:
+        with atomic_write(args.output, encoding="utf-8") as f:
             json.dump(result, f, indent=2)
         print(f"\nResults saved to: {args.output}")
 
