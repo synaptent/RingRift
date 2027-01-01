@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import {
   goToSandbox,
   assertNoErrors,
@@ -335,6 +335,27 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell).toHaveAttribute('aria-pressed', 'true');
   });
 
+  // Reading the explanation beside the pinned board can leave all the
+  // marked landings above the viewport when the board moves above the guide.
+  async function readJumpAndRotate(page: Page) {
+    const board = page.getByTestId('board-view');
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await page.getByTestId('turn-guide-help').evaluate((el) => {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    });
+    await expect(heading).not.toBeInViewport();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const sideways = await board.evaluate((el) => el.getBoundingClientRect().width);
+    await page.setViewportSize({ width: 375, height: 667 });
+    // A still-pinned landscape board can briefly look like a pass.
+    await expect
+      .poll(() => board.evaluate((el) => el.getBoundingClientRect().width))
+      .toBeGreaterThan(sideways);
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+  }
+
   for (const [preset, first, landing, second, approach] of [
     ['sq8-2h', [4, 3], [4, 0], [2, 3], [2, 0]],
     ['hex8-2h', [0, -2], [0, 0], [-2, 2], [-2, 0]],
@@ -366,6 +387,9 @@ test.describe('First turn on a landscape phone', () => {
       await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
       await expect(board).toBeInViewport({ ratio: 1 });
       await expect(decline).toBeInViewport({ ratio: 1 });
+      await readJumpAndRotate(page);
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: 568, height: 320 });
       await decline.tap();
       await expect(guide.getByRole('heading')).toContainText('Player 1');
 
@@ -418,6 +442,10 @@ test.describe('First turn on a landscape phone', () => {
     await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
     await expect(decline).toHaveCount(0);
     expect(await board.boundingBox()).toEqual(start);
+    await readJumpAndRotate(page);
+    await expect(decline).toHaveCount(0);
+    await expect(cell(6, 0)).toHaveAccessibleName(/capture landing/i);
+    await expect(cell(6, 0)).toBeInViewport({ ratio: 1 });
   });
 
   test('keeps the board after reading the computer reply and choosing two rings', async ({

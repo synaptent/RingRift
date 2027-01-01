@@ -128,12 +128,12 @@ function useLocalGuide(
   const history = state.moveHistory;
   const moves = history.length;
   const human = state.players.some((p) => p.playerNumber === seat && p.type === 'human');
+  const jump = phase === 'capture' || phase === 'chain_capture';
 
   useLayoutEffect(() => {
     const before = previous.current;
     // Wait until the player can see the instruction and choose a landing.
     // During a jump animation the guide only explains how to skip ahead.
-    const jump = phase === 'capture' || phase === 'chain_capture';
     if ((helpOpen || (jump && playing)) && human && before?.engine === engine) return;
 
     // Declining a jump can end the computer's turn without another animation.
@@ -154,16 +154,17 @@ function useLocalGuide(
       const declined = handoff && before.human && history[before.moves]?.type === 'skip_capture';
       revealInstruction(panel.current, declined);
     }
-  }, [engine, helpOpen, history, human, moves, phase, playing, seat, title]);
+  }, [engine, helpOpen, history, human, jump, moves, phase, playing, seat, title]);
 
   // Turning upright can keep a long reply or hint in view but lose the
-  // board beside it, before either a placement or its required landing.
+  // board beside it. This includes a jump, even one the player can skip.
   const choosing =
     !!engine &&
     human &&
     !playing &&
     !helpOpen &&
-    (phase === 'ring_placement' ||
+    (jump ||
+      phase === 'ring_placement' ||
       (phase === 'movement' && history[moves - 1]?.type === 'place_ring'));
   useLayoutEffect(() => {
     if (!choosing) return;
@@ -190,8 +191,21 @@ function useLocalGuide(
         focus.scrollIntoView({ block: 'end', inline: 'nearest', behavior: 'instant' });
       }
     };
-    layout.addEventListener('change', restore);
-    return () => layout.removeEventListener('change', restore);
+    // The first frame can still use the landscape board height. Let
+    // portrait layout and browser scroll anchoring finish before aligning.
+    let frame: number | undefined;
+    const rotate = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (layout.matches) return;
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(restore);
+      });
+    };
+    layout.addEventListener('change', rotate);
+    return () => {
+      layout.removeEventListener('change', rotate);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
   }, [choosing]);
   return panel;
 }
