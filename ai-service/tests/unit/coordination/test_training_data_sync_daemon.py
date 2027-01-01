@@ -807,8 +807,9 @@ class TestDaemonEventEmission:
         # The method catches all exceptions in the import, so we patch the import
         # to raise and verify it doesn't propagate
         with patch.dict("sys.modules", {"app.distributed.data_events": None}):
-            # Should not raise - method catches all exceptions
-            await daemon._emit_sync_event(result)
+            emit_result = await daemon._emit_sync_event(result)
+
+        assert emit_result is None
 
 
 # =============================================================================

@@ -752,7 +752,9 @@ def export_report(report: ClusterAuditReport, output_path: Path) -> None:
             "audit_time_seconds": result.audit_time_seconds,
         }
 
-    with open(output_path, "w") as f:
+    from app.utils.file_utils import atomic_write
+
+    with atomic_write(output_path) as f:
         json.dump(data, f, indent=2)
 
     logger.info(f"Report exported to {output_path}")

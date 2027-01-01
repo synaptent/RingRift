@@ -18,20 +18,6 @@ from app.coordination.node_circuit_breaker import (
 )
 
 
-def _wait_for_half_open(
-    breaker: NodeCircuitBreaker,
-    node_id: str,
-    timeout_s: float = 0.5,
-) -> None:
-    """Wait until the breaker transitions into HALF_OPEN for a node."""
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        if breaker.get_state(node_id) == NodeCircuitState.HALF_OPEN:
-            return
-        time.sleep(0.005)
-    raise AssertionError(f"{node_id} did not transition to HALF_OPEN within {timeout_s}s")
-
-
 class TestNodeCircuitBreaker:
     """Tests for NodeCircuitBreaker class."""
 
@@ -75,7 +61,7 @@ class TestNodeCircuitBreaker:
         breaker.record_failure("test-node")
         assert breaker.can_check("test-node") is False
 
-    def test_recovery_timeout_triggers_half_open(self):
+    def test_recovery_timeout_triggers_half_open(self, manual_clock):
         """Test that circuit transitions to half-open after recovery timeout."""
         config = NodeCircuitConfig(failure_threshold=1, recovery_timeout=0.05)
         breaker = NodeCircuitBreaker(config=config)
@@ -83,30 +69,29 @@ class TestNodeCircuitBreaker:
         breaker.record_failure("test-node")
         assert breaker.can_check("test-node") is False
 
-        # Wait for recovery timeout
-        _wait_for_half_open(breaker, "test-node")
+        manual_clock.advance(0.1)
         assert breaker.can_check("test-node") is True
         assert breaker.get_state("test-node") == NodeCircuitState.HALF_OPEN
 
-    def test_success_in_half_open_closes_circuit(self):
+    def test_success_in_half_open_closes_circuit(self, manual_clock):
         """Test that success in half-open state closes circuit."""
         config = NodeCircuitConfig(failure_threshold=1, recovery_timeout=0.01)
         breaker = NodeCircuitBreaker(config=config)
 
         breaker.record_failure("test-node")
-        _wait_for_half_open(breaker, "test-node")
+        manual_clock.advance(0.2)
 
         assert breaker.get_state("test-node") == NodeCircuitState.HALF_OPEN
         breaker.record_success("test-node")
         assert breaker.get_state("test-node") == NodeCircuitState.CLOSED
 
-    def test_failure_in_half_open_reopens_circuit(self):
+    def test_failure_in_half_open_reopens_circuit(self, manual_clock):
         """Test that failure in half-open state reopens circuit."""
         config = NodeCircuitConfig(failure_threshold=1, recovery_timeout=0.1)
         breaker = NodeCircuitBreaker(config=config)
 
         breaker.record_failure("test-node")
-        _wait_for_half_open(breaker, "test-node")
+        manual_clock.advance(0.2)
 
         assert breaker.get_state("test-node") == NodeCircuitState.HALF_OPEN
         breaker.record_failure("test-node")

@@ -254,9 +254,12 @@ def test_a_bot_program_ends_a_game_counted_by_real_moves_as_the_rules_do(program
 
 
 def put_on_the_board(state, player, board, points):
-    """The position of a line of the bot programs (square8), at the start of ``player``'s turn."""
+    """The position of a line of the bot programs, at the start of ``player``'s turn."""
+    shift = bot_program._SHIFT[state.board.type]
+
     def at(cell):
-        return Position(x=ord(cell[0]) - ord("a"), y=int(cell[1:]) - 1)
+        x, y = ord(cell[0]) - ord("a") - shift, int(cell[1:]) - 1 - shift
+        return Position(x=x, y=y, z=-x - y if state.board.type == BoardType.HEX8 else None)
 
     def cells(part):
         return [] if part == "-" else part.split(",")
@@ -305,6 +308,23 @@ def test_a_turn_with_many_claims_is_found(programs, core):
         assert bot_program.position_line(state).split(" | ")[:2] == [f"P{me} {board}", points]
         turn = bot_program._Turn(state, after_turn, points_after, steps)
         assert turn.plan() and turn.tries < 1000
+
+
+def test_a_win_with_a_jump_still_to_make_is_found(core):
+    """A real turn. The program stops at the jump that takes the winning land; the rules (RR-CANON-R170) first ask for the last jump."""
+    board = ("e1:121,e2:2221,f2:1,g4:1,h1:1,h3:2 a5,b5,d2,e5,h2 - c3,e3 a7,a8,a9,b7,b8,b9,c7,c8,c9,d6,d7,d8,d9,"
+             "e6,e7,e8,e9,f6,f7,f8,g6,g7,h4,h5,h6,i1,i2,i3,i4,i5 11,11 2,13")
+    won = ("W2 e1:121,e2:22,f1:2122,f2:1,g4:1,h1:1,h3:2 d2,h2,a5,e5 a6 c3,e3 i1,i2,i3,h4,i4,b5,h5,i5,d6,e6,f6,g6,h6,"
+           "a7,b7,c7,d7,e7,f7,g7,a8,b8,c8,d8,e8,f8,a9,b9,c9,d9,e9 11,8 2,14")
+    state = with_points(start(BoardType.HEX8), 60)
+    put_on_the_board(state, 2, board, "10,28")
+    assert bot_program.position_line(state) == f"P2 {board} | 10,28"
+    plan = bot_program._Turn(state, won, "10,31", "place f1 x3 ; cap f1xe2-a6 ; cap a6xe2-f1").plan()
+    for _, key in plan:
+        state = GameEngine.apply_move(state, next(m for m in _moves_for(state) if fts.move_key(BoardType.HEX8, m) == key))
+    assert (state.game_status, state.winner) == (GameStatus.COMPLETED, 2)
+    assert [m.type.value for m in state.move_history[:4]] == [
+        "place_ring", "overtaking_capture", "continue_capture_segment", "continue_capture_segment"]
 
 
 @pytest.mark.parametrize("bot", ["tree", "styles"])
@@ -464,7 +484,7 @@ def new_ladder(core, monkeypatch, network, programs, tmp_path):
 
 
 NEW_PLAYERS = {BoardType.SQUARE8: ["random", *["whole_turn"] * 4, "heuristic", *["whole_turn"] * 4, "brs", "minimax"],  # then the mix
-               BoardType.HEX8: ["random", *["whole_turn"] * 3, "heuristic", "whole_turn", "brs", "minimax"]}
+               BoardType.HEX8: ["random", *["whole_turn"] * 3, "heuristic", "whole_turn", "brs", *["minimax"] * 2]}
 EVERY_NEW_LEVEL = [(board, level) for board, (_, rows) in NEW_LADDERS.items() for level in range(1, len(rows) + 1)]
 
 
@@ -496,7 +516,7 @@ def test_the_service_names_the_missing_parts_at_its_start(new_ladder, monkeypatc
         (tmp_path / "other" / name).write_bytes(b"not a network")
     monkeypatch.setattr(points_judgement, "MODELS_DIR", tmp_path / "other")
     assert [part.split(":")[0] for part in points_judgement.new_ladder_missing()] == [
-        *(f"square8 level {d}" for d in (8, 9, 10, 13, 14, 17)), *(f"hex8 level {d}" for d in (6, 9, 12))]
+        *(f"square8 level {d}" for d in (8, 9, 10, 13, 14, 17)), *(f"hex8 level {d}" for d in (6, 10, 13))]
     with TestClient(main.app):
         pass
     assert caplog.text.count("[New ladder] Missing") == 9
@@ -554,9 +574,9 @@ def test_the_new_ladder_is_off_and_only_for_the_settings_it_was_measured_with(mo
     new, *others, hex8 = [tiers(g, 17) for g in games]
     assert others == [[*game, *game[-1:] * 7] for game in before[1:-1]]  # above 10: level 10
     assert [new[0], new[5]] == before[0][:2] and [hex8[0], hex8[4]] == before[-1][:2]
-    assert hex8[11:] == hex8[11:12] * 6  # 12 levels
-    for ladder in (new, hex8[:12]):
-        assert len({(t.ai_type if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style), t.whole_turn_share)
+    assert hex8[12:] == hex8[12:13] * 5  # 13 levels
+    for ladder in (new, hex8[:13]):
+        assert len({((t.ai_type, t.think_time_ms) if not t.whole_turn_ms else None, t.whole_turn_ms and (t.whole_turn_bot or t.whole_turn_style), t.whole_turn_share)
                     for t in ladder}) == len(ladder)
 
 

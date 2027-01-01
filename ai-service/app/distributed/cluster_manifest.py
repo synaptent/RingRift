@@ -585,27 +585,17 @@ class ClusterManifest:
         # Initialize database
         self._init_db()
 
-        # Initialize data location registry (delegated component)
+        # Initialize delegated components
         self._registry = DataLocationRegistry(
-            db_path=self.db_path,
-            connection_factory=self._connection,
-            node_id=self.node_id,
+            db_path=self.db_path, connection_factory=self._connection, node_id=self.node_id,
         )
-
-        # Initialize node capacity manager (delegated component)
         self._capacity_manager = NodeCapacityManager(
-            db_path=self.db_path,
-            connection_factory=self._connection,
-            node_id=self.node_id,
-            hosts_config=self._hosts_config,
+            db_path=self.db_path, connection_factory=self._connection,
+            node_id=self.node_id, hosts_config=self._hosts_config,
         )
-
-        # Initialize sync target selector (delegated component)
         self._sync_selector = SyncTargetSelector(
-            capacity_manager=self._capacity_manager,
-            config_manager=self._config_manager,
-            registry=self._registry,
-            connection_factory=self._connection,
+            capacity_manager=self._capacity_manager, config_manager=self._config_manager,
+            registry=self._registry, connection_factory=self._connection,
             hosts_config=self._hosts_config,
         )
 
@@ -637,17 +627,25 @@ class ClusterManifest:
 
     @contextmanager
     def _connection(self) -> Generator[sqlite3.Connection, None, None]:
-        """Get a database connection with thread safety."""
+        """Get a thread-safe persistent connection, rolling back on error."""
         with self._lock:
             if self._conn is None:
-                self._conn = sqlite3.connect(
-                    self.db_path,
-                    check_same_thread=False,
-                    timeout=30.0,
+                conn = sqlite3.connect(
+                    self.db_path, check_same_thread=False, timeout=30.0, factory=sqlite3.Connection
                 )
-                self._conn.execute("PRAGMA journal_mode=WAL")
-                self._conn.execute("PRAGMA synchronous=NORMAL")
-            yield self._conn
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.execute("PRAGMA synchronous=NORMAL")
+                except BaseException:
+                    conn.close()
+                    raise
+                self._conn = conn
+            try:
+                yield self._conn
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.rollback()
+                raise
 
     def close(self) -> None:
         """Close the database connection."""

@@ -30,6 +30,7 @@ from app.ai.gmo_ai import GMOAI, GMOConfig
 from app.game_engine import GameEngine
 from app.models import AIConfig, AIType, BoardType, Move
 from app.training.train_gmo_selfplay import create_initial_state
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -281,7 +282,7 @@ def run_diversity_comparison(
 
     # Save results
     results_file = output_path / f"diversity_comparison_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-    with open(results_file, "w") as f:
+    with atomic_write(results_file, encoding="utf-8") as f:
         json.dump({
             "timestamp": datetime.now().isoformat(),
             "num_games_per_config": num_games,

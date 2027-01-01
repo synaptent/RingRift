@@ -94,8 +94,8 @@ class TestSafeMetric:
         metric.observe(0.3)
         metric.observe(2.0)
 
-        # Verify it works - histogram doesn't error on observe
-        # Cannot easily check count without labels
+        assert metric._sum.get() == pytest.approx(2.3)
+        assert list(metric._upper_bounds) == [0.1, 0.5, 1.0, 5.0, 10.0, float("inf")]
 
 
 class TestSafeHelpers:

@@ -51,7 +51,7 @@ from app.training.pfsp_pool import (
     PFSPOpponentPool,
 )
 from app.utils.numpy_utils import safe_load_npz
-from app.utils.torch_utils import safe_load_checkpoint
+from app.utils.torch_utils import safe_load_checkpoint, save_checkpoint_safe
 
 # Import unified sampler base class (2025-12)
 try:
@@ -992,7 +992,7 @@ class SmartCheckpointManager:
         if extra:
             checkpoint.update(extra)
 
-        torch.save(checkpoint, checkpoint_path)
+        save_checkpoint_safe(checkpoint, checkpoint_path)
 
         # Track checkpoint
         self._checkpoints.append((loss, checkpoint_path))
@@ -1841,7 +1841,7 @@ class ElasticTrainingManager:
         if extra:
             checkpoint.update(extra)
 
-        torch.save(checkpoint, checkpoint_path)
+        save_checkpoint_safe(checkpoint, checkpoint_path)
         self._last_checkpoint_step = step
 
         # Clean old checkpoints (keep last 3 by numeric step, not lexicographic name)

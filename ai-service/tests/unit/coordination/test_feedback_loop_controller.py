@@ -704,12 +704,15 @@ class TestFeedbackLoopEventHandlers:
     def test_on_training_complete_no_payload_attribute(self):
         """Test _on_training_complete handles event without payload attr."""
         controller = get_feedback_loop_controller()
+        before_states = dict(controller._states)
 
         # Event without payload attribute
         event = object()
 
-        # Should not raise
-        controller._on_training_complete(event)
+        result = controller._on_training_complete(event)
+
+        assert result is None
+        assert controller._states == before_states
 
     def test_on_evaluation_complete_updates_state(self):
         """Test _on_evaluation_complete updates state correctly."""
@@ -1078,6 +1081,7 @@ class TestTrainingTimeoutReachedHandler:
     def test_timeout_handler_handles_missing_config_key(self):
         """Test handler gracefully handles missing config_key."""
         controller = get_feedback_loop_controller()
+        before_states = dict(controller._states)
 
         event = MagicMock()
         event.payload = {
@@ -1085,8 +1089,10 @@ class TestTrainingTimeoutReachedHandler:
             # Missing config_key
         }
 
-        # Should not raise, just log warning
-        controller._on_training_timeout_reached(event)
+        result = controller._on_training_timeout_reached(event)
+
+        assert result is None
+        assert controller._states == before_states
 
     def test_timeout_handler_exception_safety(self):
         """Test handler doesn't raise on malformed events."""

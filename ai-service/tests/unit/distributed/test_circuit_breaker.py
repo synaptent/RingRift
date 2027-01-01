@@ -178,7 +178,7 @@ class TestCircuitBreakerStateTransitions:
         assert breaker.get_state("host1") == CircuitState.OPEN
         assert breaker.can_execute("host1") is False
 
-    def test_transitions_to_half_open_after_timeout(self):
+    def test_transitions_to_half_open_after_timeout(self, manual_clock):
         """Circuit should transition to HALF_OPEN after recovery_timeout."""
         # Use longer timeout to account for exponential backoff (2^1 = 2x base)
         # With consecutive_opens=1, timeout = 0.1 * 2 = 0.2s + jitter
@@ -193,11 +193,11 @@ class TestCircuitBreakerStateTransitions:
 
         assert breaker.get_state("host1") == CircuitState.OPEN
 
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         assert breaker.get_state("host1") == CircuitState.HALF_OPEN
 
-    def test_half_open_allows_limited_calls(self):
+    def test_half_open_allows_limited_calls(self, manual_clock):
         """HALF_OPEN should allow up to half_open_max_calls."""
         breaker = CircuitBreaker(
             failure_threshold=2,
@@ -209,7 +209,7 @@ class TestCircuitBreakerStateTransitions:
         breaker.record_failure("host1")
         breaker.record_failure("host1")
 
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         # Should allow 2 calls
         assert breaker.can_execute("host1") is True
@@ -217,7 +217,7 @@ class TestCircuitBreakerStateTransitions:
         # Third should be blocked
         assert breaker.can_execute("host1") is False
 
-    def test_success_in_half_open_closes_circuit(self):
+    def test_success_in_half_open_closes_circuit(self, manual_clock):
         """Success in HALF_OPEN should close the circuit."""
         breaker = CircuitBreaker(
             failure_threshold=2,
@@ -229,13 +229,13 @@ class TestCircuitBreakerStateTransitions:
         breaker.record_failure("host1")
         breaker.record_failure("host1")
 
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
         assert breaker.get_state("host1") == CircuitState.HALF_OPEN
 
         breaker.record_success("host1")
         assert breaker.get_state("host1") == CircuitState.CLOSED
 
-    def test_failure_in_half_open_reopens_circuit(self):
+    def test_failure_in_half_open_reopens_circuit(self, manual_clock):
         """Failure in HALF_OPEN should reopen the circuit."""
         breaker = CircuitBreaker(
             failure_threshold=2,
@@ -246,7 +246,7 @@ class TestCircuitBreakerStateTransitions:
         breaker.record_failure("host1")
         breaker.record_failure("host1")
 
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
         assert breaker.get_state("host1") == CircuitState.HALF_OPEN
 
         breaker.record_failure("host1")
@@ -256,7 +256,7 @@ class TestCircuitBreakerStateTransitions:
 class TestExponentialBackoff:
     """Tests for exponential backoff behavior."""
 
-    def test_consecutive_opens_tracked(self):
+    def test_consecutive_opens_tracked(self, manual_clock):
         """consecutive_opens should increment on each open."""
         breaker = CircuitBreaker(
             failure_threshold=1,
@@ -271,7 +271,7 @@ class TestExponentialBackoff:
         assert status.consecutive_opens == 1
 
         # Wait and transition to half-open
-        time.sleep(0.1)
+        manual_clock.advance(0.15)
         assert breaker.get_state("host1") == CircuitState.HALF_OPEN
 
         # Fail again (reopens)
@@ -279,7 +279,7 @@ class TestExponentialBackoff:
         status = breaker.get_status("host1")
         assert status.consecutive_opens == 2
 
-    def test_consecutive_opens_reset_on_success(self):
+    def test_consecutive_opens_reset_on_success(self, manual_clock):
         """consecutive_opens should reset after successful recovery."""
         breaker = CircuitBreaker(
             failure_threshold=1,
@@ -289,11 +289,11 @@ class TestExponentialBackoff:
         )
 
         breaker.record_failure("host1")
-        time.sleep(0.1)
+        manual_clock.advance(0.15)
         # Transition to half-open and fail again
         breaker.can_execute("host1")  # Triggers half-open check
         breaker.record_failure("host1")
-        time.sleep(0.1)
+        manual_clock.advance(0.15)
 
         assert breaker.get_status("host1").consecutive_opens >= 2
 
@@ -531,7 +531,7 @@ class TestStateChangeCallback:
             "host1", CircuitState.CLOSED, CircuitState.OPEN
         )
 
-    def test_callback_on_close(self):
+    def test_callback_on_close(self, manual_clock):
         """Callback should be called when circuit closes."""
         callback = MagicMock()
         breaker = CircuitBreaker(
@@ -543,7 +543,7 @@ class TestStateChangeCallback:
         )
 
         breaker.record_failure("host1")
-        time.sleep(0.1)
+        manual_clock.advance(0.15)
         breaker.can_execute("host1")  # Trigger half-open
         breaker.record_success("host1")
 

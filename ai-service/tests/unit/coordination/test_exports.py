@@ -335,16 +335,32 @@ class TestNoCircularImports:
     def test_all_exports_import_cleanly(self):
         """Test that all exports modules can be imported in sequence."""
         # Import in the order they might depend on each other
-        from app.coordination import _exports_utils  # noqa: F401
-        from app.coordination import _exports_events  # noqa: F401
-        from app.coordination import _exports_daemon  # noqa: F401
-        from app.coordination import _exports_sync  # noqa: F401
-        from app.coordination import _exports_core  # noqa: F401
-        from app.coordination import _exports_orchestrators  # noqa: F401
+        from app.coordination import (
+            _exports_core,
+            _exports_daemon,
+            _exports_events,
+            _exports_orchestrators,
+            _exports_sync,
+            _exports_utils,
+        )
+
+        modules = [
+            _exports_utils,
+            _exports_events,
+            _exports_daemon,
+            _exports_sync,
+            _exports_core,
+            _exports_orchestrators,
+        ]
+        assert all(m.__name__.startswith("app.coordination._exports_") for m in modules)
 
     def test_main_init_imports(self):
         """Test that the main coordination __init__ imports cleanly."""
-        import app.coordination  # noqa: F401
+        import app.coordination
+
+        assert app.coordination.__name__ == "app.coordination"
+        assert hasattr(app.coordination, "__all__")
+        assert len(app.coordination.__all__) > 0
 
 
 class TestExportsModuleAttributes:

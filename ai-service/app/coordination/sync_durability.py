@@ -194,9 +194,10 @@ class ConnectionPool:
         self.db_path = db_path
         self.timeout = timeout
 
-        # Thread-local storage for connections
+        # Thread-local storage and cross-thread registry for clean shutdown
         self._local = threading.local()
         self._lock = threading.RLock()
+        self._connections: dict[int, sqlite3.Connection] = {}
 
         # Stats
         self._connections_created = 0
@@ -208,6 +209,7 @@ class ConnectionPool:
             str(self.db_path),
             timeout=self.timeout,
             check_same_thread=False,
+            factory=sqlite3.Connection,
         )
         try:
             conn.row_factory = sqlite3.Row
@@ -233,37 +235,61 @@ class ConnectionPool:
         Yields:
             sqlite3.Connection for this thread
         """
-        # Check for existing thread-local connection
-        conn = getattr(self._local, 'conn', None)
+        thread_id = threading.get_ident()
+        with self._lock:
+            conn = self._connections.get(thread_id)
+            if conn is not None:
+                self._connections_reused += 1
 
         if conn is None:
             # Create new connection for this thread
             conn = self._create_connection()
-            self._local.conn = conn
-        else:
             with self._lock:
-                self._connections_reused += 1
+                self._connections[thread_id] = conn
+        self._local.conn = conn
 
         try:
             yield conn
         except sqlite3.Error:
-            # On error, invalidate the connection
-            self._local.conn = None
+            # On SQLite error, invalidate and close the connection
+            with self._lock:
+                if self._connections.get(thread_id) is conn:
+                    self._connections.pop(thread_id, None)
+            if getattr(self._local, 'conn', None) is conn:
+                self._local.conn = None
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
             try:
                 conn.close()
             except (sqlite3.Error, OSError) as close_err:
                 logger.debug(f"Error closing connection after failure: {close_err}")
             raise
+        except BaseException:
+            # Roll back any uncommitted transaction so the reused connection stays clean
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error as rollback_err:
+                logger.debug(f"Error rolling back connection after failure: {rollback_err}")
+            raise
 
     def close_all(self) -> None:
         """Close all connections in the pool."""
-        conn = getattr(self._local, 'conn', None)
-        if conn is not None:
+        with self._lock:
+            conns = list(self._connections.values())
+            self._connections.clear()
+        local_conn = getattr(self._local, 'conn', None)
+        if local_conn is not None and local_conn not in conns:
+            conns.append(local_conn)
+        self._local.conn = None
+        for conn in conns:
             try:
                 conn.close()
             except (sqlite3.Error, OSError) as close_err:
                 logger.debug(f"Error closing connection: {close_err}")
-            self._local.conn = None
 
     def get_stats(self) -> dict[str, int]:
         """Get connection pool statistics."""

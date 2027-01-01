@@ -219,7 +219,7 @@ class CoordinatorGovernor:
     def _ensure_schema(self) -> None:
         """Create the slots table if it doesn't exist."""
         try:
-            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS active_slots (
@@ -235,7 +235,6 @@ class CoordinatorGovernor:
                     CREATE INDEX IF NOT EXISTS idx_slots_operation
                     ON active_slots(operation)
                 """)
-                conn.commit()
         except sqlite3.Error as e:
             logger.warning(f"[Governor] Failed to create schema: {e}")
 
@@ -325,7 +324,7 @@ class CoordinatorGovernor:
             return None
 
         try:
-            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
                 conn.execute("PRAGMA journal_mode=WAL")
                 self._ensure_table_exists(conn)
                 self._cleanup_stale(conn)
@@ -406,7 +405,6 @@ class CoordinatorGovernor:
                     (operation.value, pid, now, estimated_ram_gb, description),
                 )
                 slot_id = cursor.lastrowid
-                conn.commit()
 
             logger.info(
                 f"[Governor] ACQUIRED {operation.value} slot {slot_id} "
@@ -442,12 +440,11 @@ class CoordinatorGovernor:
             return  # Synthetic slot from fail-open path
 
         try:
-            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
                 conn.execute(
                     "DELETE FROM active_slots WHERE id = ?",
                     (slot.slot_id,),
                 )
-                conn.commit()
             elapsed = time.time() - slot.acquired_at
             logger.info(
                 f"[Governor] RELEASED {slot.operation.value} slot {slot.slot_id} "
@@ -481,7 +478,7 @@ class CoordinatorGovernor:
     def get_status(self) -> dict[str, Any]:
         """Get current governor status for monitoring."""
         try:
-            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn:
+            with closing(sqlite3.connect(str(self.db_path), timeout=5.0)) as conn, conn:
                 self._cleanup_stale(conn)
 
                 slots = conn.execute(

@@ -160,6 +160,9 @@ function useLocalGuide(
   // Turning upright can keep a long reply or hint in view but lose the
   // board beside it, including a marked area or a choice of payment stacks.
   const scoring = phase === 'line_processing' || phase === 'territory_processing';
+  // Choosing between lines changes the instruction and mounts the reward
+  // menu without leaving line processing. Observe the new prompt on that step.
+  const linePrompt = phase === 'line_processing' ? title : null;
   const choosing =
     !!engine &&
     human &&
@@ -173,6 +176,20 @@ function useLocalGuide(
   useLayoutEffect(() => {
     if (!choosing) return;
     const layout = window.matchMedia(SIDE_BY_SIDE);
+    // The board can push an offer entirely below the screen on rotation.
+    // Only follow that offer if it was in view beside the board.
+    const offer =
+      linePrompt !== null
+        ? panel.current?.closest('.game-table-guide')?.querySelector('[data-line-reward]')
+        : null;
+    let visibleBesideBoard = false;
+    let visibility: IntersectionObserver | undefined;
+    if (offer && typeof IntersectionObserver !== 'undefined') {
+      visibility = new IntersectionObserver(([entry]) => {
+        if (layout.matches) visibleBesideBoard = entry.isIntersecting;
+      });
+      visibility.observe(offer);
+    }
     let resize: ResizeObserver | undefined;
     const restore = () => {
       if (
@@ -201,21 +218,33 @@ function useLocalGuide(
           return;
         const { top, bottom, height } = menu.getBoundingClientRect();
         const room = window.innerHeight;
-        if (top >= room || bottom <= 0) return;
+        if (bottom <= 0 || (top >= room && !(visibleBesideBoard && offer === menu))) return;
         if (height > room) {
           // The labels can still span an extra row after both frames.
           // Recheck the same offer once it fits, unless the reader moved.
           if (typeof ResizeObserver === 'undefined') return;
-          const start = window.scrollY;
+          let scroll = window.scrollY;
+          let documentTop = top + scroll;
           resize = new ResizeObserver((_, observer) => {
-            if (!menu.isConnected || window.scrollY !== start) {
+            // The browser may anchor the board while the heading also wraps.
+            // A reader scrolling leaves the menu in the same place on the page.
+            const bounds = menu.getBoundingClientRect();
+            const y = window.scrollY;
+            const nextTop = bounds.top + y;
+            const readerMoved = Math.abs(y - scroll) > 1 && Math.abs(nextTop - documentTop) <= 1;
+            if (!menu.isConnected || readerMoved) {
               observer.disconnect();
-            } else if (menu.getBoundingClientRect().height <= window.innerHeight) {
+            } else if (bounds.height <= window.innerHeight) {
               observer.disconnect();
               restore();
+            } else {
+              scroll = y;
+              documentTop = nextTop;
             }
           });
           resize.observe(menu);
+          // The board can finish resizing before the labels wrap.
+          if (table) resize.observe(table);
         } else if (top < 0 || bottom > room) {
           // Leave a little room on either side for late layout shifts.
           window.scrollBy({ top: (top + bottom - room) / 2, behavior: 'instant' });
@@ -242,16 +271,22 @@ function useLocalGuide(
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (layout.matches) return;
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(restore);
+        frame = requestAnimationFrame(() => {
+          // At large text the menu can already fit while its heading is
+          // still wrapping. Measure below the final heading before scrolling.
+          if (offer) frame = requestAnimationFrame(restore);
+          else restore();
+        });
       });
     };
     layout.addEventListener('change', rotate);
     return () => {
       layout.removeEventListener('change', rotate);
+      visibility?.disconnect();
       resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [choosing, scoring]);
+  }, [choosing, scoring, linePrompt]);
   return panel;
 }
 

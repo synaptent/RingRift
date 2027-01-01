@@ -717,8 +717,10 @@ class TrainingDataManifest:
                 },
             }
             def _write_cache() -> None:
+                from app.utils.file_utils import atomic_write
+
                 MANIFEST_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                with open(MANIFEST_CACHE_PATH, "w") as f:
+                with atomic_write(MANIFEST_CACHE_PATH) as f:
                     json.dump(data, f, indent=2)
 
             await asyncio.to_thread(_write_cache)

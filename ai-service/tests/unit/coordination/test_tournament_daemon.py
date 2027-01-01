@@ -25,6 +25,7 @@ from app.coordination.tournament_daemon import (
     get_tournament_daemon,
     reset_tournament_daemon,
 )
+from app.tournament import scheduler  # Before a test replaces app.models.BoardType
 
 
 @pytest.fixture
@@ -517,13 +518,14 @@ class TestTournamentDaemonEloUpdate:
             patch.dict("sys.modules", {"app.training.elo_service": None}),
             patch("builtins.__import__", side_effect=ImportError),
         ):
-            # Should not raise
-            await daemon._update_elo(
+            result = await daemon._update_elo(
                 model_path="/path/to/model.pth",
                 board_type="hex8",
                 num_players=2,
                 gauntlet_results=gauntlet_results,
             )
+
+        assert result is None
 
 
 class TestTournamentDaemonLadderTournament:

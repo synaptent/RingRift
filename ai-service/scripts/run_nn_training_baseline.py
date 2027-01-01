@@ -43,6 +43,7 @@ import logging
 import os
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,7 @@ from app.training.config import (  # noqa: E402
 )
 from app.training.seed_utils import seed_all  # noqa: E402
 from app.training.train import train_model  # noqa: E402
+from app.utils.file_utils import atomic_write
 
 import numpy as np
 
@@ -252,7 +254,7 @@ def _build_model_id(
 
 def _write_report(path: str, payload: Dict[str, Any]) -> None:
     """Write nn_training_report.json with pretty formatting."""
-    with open(path, "w", encoding="utf-8") as f:
+    with atomic_write(path, mode="w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, sort_keys=True)
 
 
@@ -289,22 +291,25 @@ def _write_demo_dataset(path: str, board_type: BoardType) -> None:
         weights = (weights / weights.sum()).astype(np.float32)
         demo_policy_values.append(weights)
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    np.savez_compressed(
-        path,
-        features=rng.random(
-            (dummy_count, dummy_input_channels, dummy_h, dummy_w),
-            dtype=np.float32,
-        ),
-        globals=rng.random((dummy_count, dummy_global_features), dtype=np.float32),
-        values=rng.choice([1.0, 0.0, -1.0], size=dummy_count).astype(np.float32),
-        policy_indices=np.array(demo_policy_indices, dtype=object),
-        policy_values=np.array(demo_policy_values, dtype=object),
-        board_type=np.asarray(board_type.value),
-        history_length=np.asarray(3),
-        feature_version=np.asarray(2),
-        policy_encoding=np.asarray("board_aware"),
-    )
+    out_path = Path(path)
+    if out_path.suffix != ".npz":
+        out_path = out_path.with_name(out_path.name + ".npz")
+    with atomic_write(out_path, mode="wb") as handle:
+        np.savez_compressed(
+            handle,
+            features=rng.random(
+                (dummy_count, dummy_input_channels, dummy_h, dummy_w),
+                dtype=np.float32,
+            ),
+            globals=rng.random((dummy_count, dummy_global_features), dtype=np.float32),
+            values=rng.choice([1.0, 0.0, -1.0], size=dummy_count).astype(np.float32),
+            policy_indices=np.array(demo_policy_indices, dtype=object),
+            policy_values=np.array(demo_policy_values, dtype=object),
+            board_type=np.asarray(board_type.value),
+            history_length=np.asarray(3),
+            feature_version=np.asarray(2),
+            policy_encoding=np.asarray("board_aware"),
+        )
 
 
 def main(argv: Optional[list[str]] = None) -> int:

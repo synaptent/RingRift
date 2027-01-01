@@ -234,6 +234,9 @@ class EloDatabase:
         self.db_path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._all_connections: set[sqlite3.Connection] = set()
+        self._connections_by_thread: dict[int, sqlite3.Connection] = {}
         self._init_db()
         logger.info(f"EloDatabase initialized at {self.db_path}")
 
@@ -247,15 +250,25 @@ class EloDatabase:
         (fixes "Cannot operate on a closed database" on long-running processes).
         """
         if hasattr(self._local, "conn") and self._local.conn is not None:
+            stale = self._local.conn
             try:
-                self._local.conn.execute("SELECT 1")
+                stale.execute("SELECT 1")
             except (sqlite3.ProgrammingError, sqlite3.OperationalError):
                 with contextlib.suppress(sqlite3.Error, OSError):
-                    self._local.conn.close()
+                    stale.close()
+                with self._connections_lock:
+                    self._all_connections.discard(stale)
+                    if self._connections_by_thread.get(threading.get_ident()) is stale:
+                        self._connections_by_thread.pop(threading.get_ident(), None)
                 self._local.conn = None
 
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            conn = sqlite3.connect(str(self.db_path), timeout=float(SQLITE_TIMEOUT))
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=float(SQLITE_TIMEOUT),
+                check_same_thread=False,
+                factory=sqlite3.Connection,
+            )
             try:
                 conn.row_factory = sqlite3.Row
 
@@ -272,6 +285,9 @@ class EloDatabase:
                 conn.close()
                 raise
             self._local.conn = conn
+            with self._connections_lock:
+                self._all_connections.add(conn)
+                self._connections_by_thread[threading.get_ident()] = conn
 
         return self._local.conn
 
@@ -653,10 +669,25 @@ class EloDatabase:
         conn.commit()
 
     def close(self):
-        """Close thread-local connection."""
-        if hasattr(self._local, "conn") and self._local.conn:
-            self._local.conn.close()
-            self._local.conn = None
+        """Close the current thread's connection and any connections from exited threads."""
+        current_tid = threading.get_ident()
+        current_conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        with self._connections_lock:
+            alive_others = {t.ident for t in threading.enumerate()} - {current_tid}
+            in_use = {
+                tid: conn
+                for tid, conn in self._connections_by_thread.items()
+                if tid in alive_others
+            }
+            to_close = self._all_connections - set(in_use.values())
+            if current_conn is not None:
+                to_close.add(current_conn)
+            self._all_connections = set(in_use.values())
+            self._connections_by_thread = in_use
+        for conn in to_close:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
     # =========================================================================
     # Participant Management
@@ -678,33 +709,33 @@ class EloDatabase:
         """Register a participant (model, baseline, or AI type)."""
         conn = self._get_connection()
         now = time.time()
-        conn.execute("""
-            INSERT INTO participants
-            (participant_id, participant_type, ai_type, difficulty, use_neural_net,
-             model_path, model_version, metadata, created_at, last_seen)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(participant_id) DO UPDATE SET
-                participant_type = COALESCE(excluded.participant_type, participant_type),
-                ai_type = COALESCE(excluded.ai_type, ai_type),
-                difficulty = COALESCE(excluded.difficulty, difficulty),
-                use_neural_net = COALESCE(excluded.use_neural_net, use_neural_net),
-                model_path = COALESCE(excluded.model_path, model_path),
-                model_version = COALESCE(excluded.model_version, model_version),
-                metadata = COALESCE(excluded.metadata, metadata),
-                last_seen = excluded.last_seen
-        """, (
-            participant_id,
-            participant_type,
-            ai_type,
-            difficulty,
-            int(use_neural_net) if use_neural_net else None,
-            model_path,
-            model_version,
-            json.dumps(metadata) if metadata else None,
-            now,
-            now,
-        ))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                INSERT INTO participants
+                (participant_id, participant_type, ai_type, difficulty, use_neural_net,
+                 model_path, model_version, metadata, created_at, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(participant_id) DO UPDATE SET
+                    participant_type = COALESCE(excluded.participant_type, participant_type),
+                    ai_type = COALESCE(excluded.ai_type, ai_type),
+                    difficulty = COALESCE(excluded.difficulty, difficulty),
+                    use_neural_net = COALESCE(excluded.use_neural_net, use_neural_net),
+                    model_path = COALESCE(excluded.model_path, model_path),
+                    model_version = COALESCE(excluded.model_version, model_version),
+                    metadata = COALESCE(excluded.metadata, metadata),
+                    last_seen = excluded.last_seen
+            """, (
+                participant_id,
+                participant_type,
+                ai_type,
+                difficulty,
+                int(use_neural_net) if use_neural_net else None,
+                model_path,
+                model_version,
+                json.dumps(metadata) if metadata else None,
+                now,
+                now,
+            ))
 
     def get_participant(self, participant_id: str) -> dict[str, Any] | None:
         """Get participant info."""
@@ -830,34 +861,34 @@ class EloDatabase:
             rating.rating = pinned_elo
 
         conn = self._get_connection()
-        conn.execute("""
-            INSERT INTO elo_ratings
-            (participant_id, board_type, num_players, rating, games_played,
-             wins, losses, draws, rating_deviation, peak_rating, last_update)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET
-                rating = excluded.rating,
-                games_played = excluded.games_played,
-                wins = excluded.wins,
-                losses = excluded.losses,
-                draws = excluded.draws,
-                rating_deviation = excluded.rating_deviation,
-                peak_rating = MAX(COALESCE(elo_ratings.peak_rating, 0), excluded.peak_rating),
-                last_update = excluded.last_update
-        """, (
-            rating.participant_id,
-            rating.board_type,
-            rating.num_players,
-            float(rating.rating),
-            rating.games_played,
-            rating.wins,
-            rating.losses,
-            rating.draws,
-            rating.calculated_rd,
-            float(rating.rating),
-            time.time(),
-        ))
-        conn.commit()
+        with conn:
+            conn.execute("""
+                INSERT INTO elo_ratings
+                (participant_id, board_type, num_players, rating, games_played,
+                 wins, losses, draws, rating_deviation, peak_rating, last_update)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(participant_id, board_type, num_players) DO UPDATE SET
+                    rating = excluded.rating,
+                    games_played = excluded.games_played,
+                    wins = excluded.wins,
+                    losses = excluded.losses,
+                    draws = excluded.draws,
+                    rating_deviation = excluded.rating_deviation,
+                    peak_rating = MAX(COALESCE(elo_ratings.peak_rating, 0), excluded.peak_rating),
+                    last_update = excluded.last_update
+            """, (
+                rating.participant_id,
+                rating.board_type,
+                rating.num_players,
+                float(rating.rating),
+                rating.games_played,
+                rating.wins,
+                rating.losses,
+                rating.draws,
+                rating.calculated_rd,
+                float(rating.rating),
+                time.time(),
+            ))
 
     def update_ratings_batch(self, ratings: list[UnifiedEloRating]) -> None:
         """Update multiple ratings in a single atomic transaction."""
@@ -915,30 +946,30 @@ class EloDatabase:
 
         from app.config.thresholds import get_pinned_baseline_rating
 
-        cursor = conn.execute("""
-            SELECT participant_id, board_type, num_players, rating
-            FROM elo_ratings
-        """)
+        with conn:
+            cursor = conn.execute("""
+                SELECT participant_id, board_type, num_players, rating
+                FROM elo_ratings
+            """)
 
-        for row in cursor.fetchall():
-            pid, board_type, num_players, current_rating = row
-            # Use canonical pinning function (handles prefix and exact-or-colon baselines)
-            actual_pin = get_pinned_baseline_rating(pid)
-            if actual_pin is not None and (
-                not _is_finite_number(current_rating) or current_rating != actual_pin
-            ):
-                conn.execute("""
-                    UPDATE elo_ratings
-                    SET rating = ?, last_update = ?
-                    WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                """, (actual_pin, time.time(), pid, board_type, num_players))
-                reset_count += 1
-                current_str = f"{current_rating:.0f}" if _is_finite_number(current_rating) else str(current_rating)
-                logger.info(
-                    f"Reset {pid} from {current_str} to {actual_pin:.0f}"
-                )
+            for row in cursor.fetchall():
+                pid, board_type, num_players, current_rating = row
+                # Use canonical pinning function (handles prefix and exact-or-colon baselines)
+                actual_pin = get_pinned_baseline_rating(pid)
+                if actual_pin is not None and (
+                    not _is_finite_number(current_rating) or current_rating != actual_pin
+                ):
+                    conn.execute("""
+                        UPDATE elo_ratings
+                        SET rating = ?, last_update = ?
+                        WHERE participant_id = ? AND board_type = ? AND num_players = ?
+                    """, (actual_pin, time.time(), pid, board_type, num_players))
+                    reset_count += 1
+                    current_str = f"{current_rating:.0f}" if _is_finite_number(current_rating) else str(current_rating)
+                    logger.info(
+                        f"Reset {pid} from {current_str} to {actual_pin:.0f}"
+                    )
 
-        conn.commit()
         return reset_count
 
     # =========================================================================

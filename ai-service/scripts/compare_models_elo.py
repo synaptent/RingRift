@@ -46,6 +46,7 @@ SCRIPT_DIR = Path(__file__).parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import (
     get_logger,
     get_metrics_logger,
@@ -511,7 +512,7 @@ class ComparisonReporter:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(output_path, "w") as f:
+        with atomic_write(output_path, mode="w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
         logger.info(f"Result saved to: {output_path}")

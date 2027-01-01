@@ -81,15 +81,37 @@ test('a saved line debt takes one ring, not the entire cap', async ({ page }, in
   expect(errors).toEqual([]);
 });
 
-async function loadFiveMarkers(page: Page, stacks: 1 | 2 = 2) {
+async function loadFiveMarkers(page: Page, stacks: 1 | 2 = 2, crossing = false) {
   const state = createTestGameState({ currentPlayer: 1, currentPhase: 'movement' });
   for (const x of [1, 2, 3, 4]) addMarker(state.board, { x, y: 1 }, 1);
+  if (crossing) {
+    for (const y of [0, 2, 3, 4]) addMarker(state.board, { x: 5, y }, 1);
+  }
   addStack(state.board, { x: 5, y: 1 }, 1, 2);
   if (stacks === 2) addStack(state.board, { x: 7, y: 0 }, 1, 3);
   addStack(state.board, { x: 0, y: 0 }, 2, 2);
   state.players[0].ringsInHand -= stacks === 2 ? 5 : 2;
   state.players[1].ringsInHand -= 2;
   await loadPosition(page, state);
+}
+
+async function playFiveMarkerLine(page: Page, crossing = false) {
+  const board = page.getByTestId('board-view');
+  const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+  await expect(cell(5, 1)).toHaveAccessibleName(/Stack height 2/);
+  await cell(5, 1).click();
+  const landing = cell(crossing ? 7 : 5, 3);
+  await expect(landing).toHaveClass(/valid-move-cell/);
+  await landing.click();
+  if (crossing) {
+    const lines = page.getByRole('option', { name: /Line of 5/ });
+    await expect(lines).toHaveCount(2);
+    await lines.first().click();
+  }
+  const menu = page.getByRole('group', { name: 'Ways to take this line' });
+  const buttons = menu.getByRole('button');
+  await expect(buttons).toHaveCount(3);
+  return { board, cell, landing, menu, buttons };
 }
 
 test('choosing a line brings the board back for automatic payment and a free choice after Undo', async ({
@@ -99,52 +121,38 @@ test('choosing a line brings the board back for automatic payment and a free cho
   await loadFiveMarkers(page, 1);
   await page.setViewportSize({ width: 320, height: 480 });
   await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
-  const board = page.getByTestId('board-view');
-  const start = board.locator('button[data-x="5"][data-y="1"]');
-  const end = board.locator('button[data-x="5"][data-y="3"]');
-  const menu = page.getByRole('group', { name: 'Ways to take this line' });
   const choose = async (name: string) => {
-    await expect(start).toHaveAccessibleName(/Stack height 2/);
-    await start.click();
-    await expect(end).toHaveClass(/valid-move-cell/);
-    await end.click();
+    const { board, landing, menu } = await playFiveMarkerLine(page);
     const choice = menu.getByRole('button', { name });
     await choice.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await expect(board).not.toBeInViewport();
     await choice.click();
     // Inspect the landing before another board or toolbar click can scroll.
     await expect(board).toBeInViewport({ ratio: 0.99 });
+    return { landing, menu };
   };
-  await choose('Take all 5 spaces for a ring');
-  await expect(end).toHaveAccessibleName(/Stack height 1, cap 1, player 1/);
+  const paid = await choose('Take all 5 spaces for a ring');
+  await expect(paid.landing).toHaveAccessibleName(/Stack height 1, cap 1, player 1/);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await choose('Take 4 spaces for free (c7–f7)');
-  await expect(menu).toHaveCount(0);
-  await expect(end).toHaveAccessibleName(/Stack height 2, cap 2, player 1/);
+  const free = await choose('Take 4 spaces for free (c7–f7)');
+  await expect(free.menu).toHaveCount(0);
+  await expect(free.landing).toHaveAccessibleName(/Stack height 2, cap 2, player 1/);
 });
 
-async function openLandscapeMenu(page: Page) {
+async function openLandscapeMenu(page: Page, crossing = false) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
-  await loadFiveMarkers(page);
+  await loadFiveMarkers(page, 2, crossing);
   await page.setViewportSize({ width: 667, height: 375 });
   await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  const board = page.getByTestId('board-view');
-  const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
-  await expect(cell(5, 1)).toHaveAccessibleName(/Stack height 2/);
-  await cell(5, 1).click();
-  await expect(cell(5, 3)).toHaveClass(/valid-move-cell/);
-  await cell(5, 3).click();
-  const menu = page.getByRole('group', { name: 'Ways to take this line' });
-  const buttons = menu.getByRole('button');
-  await expect(buttons).toHaveCount(3);
+  const { board, menu, buttons } = await playFiveMarkerLine(page, crossing);
   await menu.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
   await expect(buttons.first()).toBeInViewport();
   return { board, menu, buttons };
 }
 
-test('the line choices fit after a late resize in portrait', async ({ page }) => {
+async function rotateWithTallMenu(page: Page) {
   const { menu } = await openLandscapeMenu(page);
   // Keep the menu taller than the screen through the rotation frames,
   // as when the labels have yet to wrap to the new column width.
@@ -152,12 +160,82 @@ test('the line choices fit after a late resize in portrait', async ({ page }) =>
     el.style.minHeight = 'calc(100vh + 44px)';
   });
   await page.setViewportSize({ width: 320, height: 480 });
-  await menu.evaluate(async (el) => {
+  await page.evaluate(async () => {
     for (let i = 0; i < 4; i++) {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     }
-    el.style.removeProperty('min-height');
   });
+  return menu;
+}
+
+test('the line choices fit after a late resize in portrait', async ({ page }) => {
+  const menu = await rotateWithTallMenu(page);
+  await menu.evaluate((el) => el.style.removeProperty('min-height'));
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+for (const shift of [0, 32]) {
+  test(`scroll anchoring leaves the offer displaced by ${shift}px before it fits`, async ({
+    page,
+  }) => {
+    const menu = await rotateWithTallMenu(page);
+    const movement = await menu.evaluate((el, delta) => {
+      // Anchoring can compensate for the board resize while a heading still wraps.
+      const top = el.getBoundingClientRect().top;
+      const y = window.scrollY;
+      document.body.style.paddingTop = `${80 + delta}px`;
+      window.scrollTo({ top: y + 80, behavior: 'instant' });
+      el.style.removeProperty('min-height');
+      return el.getBoundingClientRect().top - top;
+    }, shift);
+    expect(Math.abs(movement - shift)).toBeLessThanOrEqual(1);
+    await expect(menu).toBeInViewport({ ratio: 1 });
+  });
+}
+
+test('a late resize leaves the reader where they scrolled after rotation', async ({ page }) => {
+  const menu = await rotateWithTallMenu(page);
+  const movement = await menu.evaluate(async (el) => {
+    window.scrollBy({ top: 80, behavior: 'instant' });
+    const y = window.scrollY;
+    el.style.removeProperty('min-height');
+    // Let the resize observer run before checking for an unwanted scroll.
+    for (let i = 0; i < 2; i++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    return window.scrollY - y;
+  });
+  expect(movement).toBe(0);
+});
+
+test('turning upright keeps the offer that appeared after choosing between lines', async ({
+  page,
+}) => {
+  const { menu, buttons } = await openLandscapeMenu(page, true);
+  // The board can push the price off screen. On a taller phone all three
+  // choices can fit before the heading above them has finished wrapping.
+  for (const [wide, high, width, height] of [
+    [896, 550, 320, 480],
+    [900, 600, 360, 520],
+  ] as const) {
+    await page.setViewportSize({ width: wide, height: high });
+    const price = buttons.first();
+    await price.evaluate((el) => el.scrollIntoView({ block: 'end', behavior: 'instant' }));
+    await expect(price).toBeInViewport();
+    await page.setViewportSize({ width, height });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test('turning upright recovers an offer pushed below the screen by the board', async ({ page }) => {
+  const { menu } = await openLandscapeMenu(page);
+  await page.addStyleTag({
+    content: `@media (orientation: portrait) {
+      html { overflow-anchor: none }
+      .game-table-board { min-height: 130vh }
+    }`,
+  });
+  await page.setViewportSize({ width: 320, height: 480 });
   await expect(menu).toBeInViewport({ ratio: 1 });
 });
 
@@ -189,13 +267,7 @@ test('a shared marker reveals both free ranges together at double text size', as
   await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
-  const board = page.getByTestId('board-view');
-  const cell = (x: number, y: number) => board.locator(`[data-x="${x}"][data-y="${y}"]`);
-  await cell(5, 1).click();
-  await cell(5, 3).click();
-  const menu = page.getByRole('group', { name: 'Ways to take this line' });
-  const buttons = menu.getByRole('button');
-  await expect(buttons).toHaveCount(3);
+  const { cell, menu, buttons } = await playFiveMarkerLine(page);
   await expect(cell(3, 1)).toHaveAttribute('data-decision-highlight', /.+/);
   await cell(3, 1).press('Enter');
   await expect(menu).toBeFocused();
@@ -243,9 +315,15 @@ test.describe('Leaving a corner unclaimed on a phone', () => {
         const guide = page.getByTestId('turn-guide');
         const leave = guide.getByRole('button', { name: 'Leave it for now' });
         await expect(leave).toBeVisible();
-        const target = square ? cell(3, 3) : cell(0, 0);
-        // Put the button over the spot where the empty cell will appear after scrolling.
         await expect(page.getByText('Loaded scenario: Five in a row')).toHaveCount(0);
+        // Both answers must be visible before a tap can scroll either into view.
+        await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+        await expect(leave).toBeInViewport({ ratio: 1 });
+        await expect(board).toBeInViewport({ ratio: 1 });
+
+        // Align Leave with a high empty cell so the entire board scrolls out
+        // of sight even with the shorter gap between the board and button.
+        const target = square ? cell(3, 1) : cell(-3, 2);
         const { x, y } = await target.evaluate((el) => {
           const rect = el.getBoundingClientRect();
           const board = el.closest('[role="grid"]') as HTMLElement;
@@ -278,6 +356,14 @@ test.describe('Leaving a corner unclaimed on a phone', () => {
         await expect(guide.getByRole('heading')).toContainText('Player 2: place a ring');
         await expect(board).toBeInViewport({ ratio: 1 });
         await expect(target).toHaveAccessibleName(/Empty cell/);
+        // Half a second later the same spot counts as a new tap.
+        await page.evaluate(() => {
+          const later = new Event('').timeStamp + 500;
+          Object.defineProperty(window.Event.prototype, 'timeStamp', {
+            configurable: true,
+            get: () => later,
+          });
+        });
         await target.tap();
         await expect(target).toHaveAccessibleName(/Stack height 1, cap 1, player 2/);
       }

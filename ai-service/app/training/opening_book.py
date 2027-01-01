@@ -46,6 +46,8 @@ from typing import Any
 
 import numpy as np
 
+from app.utils.sqlite_utils import open_readonly_sqlite
+
 logger = logging.getLogger(__name__)
 
 # Default paths
@@ -403,7 +405,7 @@ class OpeningBook:
 
     def _init_db(self):
         """Initialize SQLite database."""
-        with closing(sqlite3.connect(str(self.db_path))) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS openings (
                     opening_id TEXT PRIMARY KEY,
@@ -422,14 +424,19 @@ class OpeningBook:
                 CREATE INDEX IF NOT EXISTS idx_config
                 ON openings(board_type, num_players)
             """)
-            conn.commit()
 
         # Load into memory
         self._load_from_db()
 
     def _load_from_db(self):
         """Load openings from database into memory, skipping corrupt rows."""
-        with closing(sqlite3.connect(str(self.db_path))) as conn:
+        with closing(
+            open_readonly_sqlite(
+                self.db_path,
+                recover_hot_journal=True,
+                allow_empty=True,
+            )
+        ) as conn:
             conn.row_factory = sqlite3.Row
 
             cursor = conn.execute("""
@@ -507,7 +514,7 @@ class OpeningBook:
             openings: List of Opening objects
         """
         timestamp = time.time()
-        with closing(sqlite3.connect(str(self.db_path))) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             for opening in openings:
                 # Compute diversity score
                 diversity = self._compute_diversity(opening)
@@ -533,8 +540,6 @@ class OpeningBook:
                     ))
                 except (sqlite3.Error, TypeError, ValueError) as e:
                     logger.warning(f"Failed to add opening {opening.opening_id}: {e}")
-
-            conn.commit()
 
         # Reload
         self._load_from_db()
@@ -584,12 +589,11 @@ class OpeningBook:
 
     def _update_usage_in_db(self, opening_id: str):
         """Update usage count in database."""
-        with closing(sqlite3.connect(str(self.db_path))) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("""
                 UPDATE openings SET times_used = times_used + 1
                 WHERE opening_id = ?
             """, (opening_id,))
-            conn.commit()
 
     def update_stats(
         self,
@@ -626,13 +630,12 @@ class OpeningBook:
         opening.win_rate_p1 = (old_wr * (n - 1) + (1.0 if p1_won else 0.0)) / n
 
         # Update in database
-        with closing(sqlite3.connect(str(self.db_path))) as conn:
+        with closing(sqlite3.connect(str(self.db_path))) as conn, conn:
             conn.execute("""
                 UPDATE openings
                 SET times_used = ?, avg_game_length = ?, win_rate_p1 = ?
                 WHERE opening_id = ?
             """, (opening.times_used, opening.avg_game_length, opening.win_rate_p1, opening_id))
-            conn.commit()
         self._update_weights()
 
     def get_stats(self) -> dict[str, Any]:

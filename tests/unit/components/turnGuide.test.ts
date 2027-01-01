@@ -33,6 +33,22 @@ const picked = {
 };
 
 describe('getTurnGuide', () => {
+  it.each(['movement', 'capture', 'chain_capture'] as const)(
+    'describes a marker after leaving the top ring behind in %s',
+    (phase) => {
+      const guide = getTurnGuide({
+        ...base,
+        phase,
+        picked: { ...picked, canLandOnMarker: true },
+        leaving: 'It leaves its top ring behind.',
+        chain: { from: 'd5', over: ['d4'] },
+        jumpOnMarker: true,
+      });
+      expect(guide.text).toContain('top ring of the stack that lands');
+      expect(guide.text).not.toContain('costs your top ring');
+    }
+  );
+
   it('keeps the costs, distance and jump instructions with move marks off', () => {
     const hidden = { ...base, showValidTargets: false };
     const step = getTurnGuide({

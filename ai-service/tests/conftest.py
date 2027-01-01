@@ -16,6 +16,7 @@ import os
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 
 import sys
+import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -392,6 +393,29 @@ def clear_selfplay_pauses():
     yield
     if pauses := sys.modules.get("scripts.p2p.selfplay_pauses"):
         pauses.selfplay_pauses.clear()
+
+
+class ManualClock:
+    """The time that time.time() gives in a test. It stands still until the test moves it."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def manual_clock(monkeypatch) -> ManualClock:
+    """Let a test pass a time limit at once, however slow the machine is.
+
+    time.sleep(), time.monotonic() and other processes keep the real time.
+    So do dataclass fields with default_factory=time.time: pass such a field
+    manual_clock.now instead.
+    """
+    clock = ManualClock(time.time())
+    monkeypatch.setattr(time, "time", lambda: clock.now)
+    return clock
 
 
 @pytest.fixture

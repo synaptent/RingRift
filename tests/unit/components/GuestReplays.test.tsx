@@ -34,6 +34,16 @@ describe('guest replay listing', () => {
     fireEvent.click(screen.getByText('Saved on this device'));
   }
 
+  it('distinguishes two endings saved seconds apart after Undo', async () => {
+    const newer = { ...saved, id: 'after-undo', createdAt: '2026-01-01T00:00:07Z' };
+    list.mockResolvedValueOnce([newer, saved]);
+    open();
+
+    const rows = await screen.findAllByRole('button', { name: /^Small hex, 2 players/ });
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).not.toEqual(rows[1].textContent);
+  });
+
   describe('return from review', () => {
     it.each(['Back to saves', 'Escape'])(
       'refocuses the same older save with %s',

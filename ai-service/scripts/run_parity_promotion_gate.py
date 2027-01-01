@@ -353,9 +353,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     }
 
     if args.output_json:
+        from app.utils.file_utils import atomic_write
+
         output_path = os.path.abspath(args.output_json)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, "w", encoding="utf-8") as f:
+        with atomic_write(output_path, encoding="utf-8") as f:
             json.dump(report, f, indent=2, sort_keys=True)
         print(f"Wrote parity promotion gate report to {output_path}")
     else:

@@ -54,6 +54,7 @@ function RingCount({ counts, current, onChoose, onCancel }: PlacementCount) {
       {counts.map((count) => (
         <button
           key={count}
+          data-ring-count={count}
           type="button"
           aria-pressed={count === current}
           onClick={() => onChoose(count)}

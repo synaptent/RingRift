@@ -88,10 +88,62 @@ const card = (topic: string) => {
   return { title: heading, description: body };
 };
 
-const jumpLanding = [
-  'Landing on a marker costs your top ring. If a rival’s ring is now on top, they get the stack and your jumps end.',
-  'The ring you lose counts as one out. In a points game, that earns one point for each stack you own at the end of your turn.',
-];
+function movementLessons(canLeave: boolean) {
+  const marker =
+    'A ring left behind stays put. On a marker, the ring on top at landing comes off. It counts for you even if it belongs to a rival.';
+  const scoring =
+    'In a points game, each ring out earns one point per stack you own at the end of your turn.';
+  const moveLanding = canLeave
+    ? [marker, 'If a rival’s ring is now on top, they get the stack.', scoring]
+    : [
+        'Landing on any marker costs the stack its top ring. If that uncovers a rival’s ring, they get the stack.',
+        'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
+      ];
+  const jumpLanding = canLeave
+    ? [
+        'On each jump, a stack of two or more rings can leave its top or bottom ring instead of a marker.',
+        marker,
+        'If a rival’s ring is now on top, they get the stack and your jumps end.',
+        scoring,
+      ]
+    : [
+        'Landing on a marker costs your top ring. If a rival’s ring is now on top, they get the stack and your jumps end.',
+        'The ring you lose counts as one out. In a points game, that earns one point for each stack you own at the end of your turn.',
+      ];
+  return {
+    stack_movement: {
+      ...card('stack_movement'),
+      description: describeStackMovement(canLeave),
+      tips: [
+        'Stacks block a normal move. A jump lands beyond one stack and takes its top ring.',
+        ...moveLanding,
+        'Territory blocks both moves. You can pass over markers.',
+        'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
+      ],
+    },
+    capturing: {
+      ...card('capturing'),
+      alsoKnownAs: 'capture capturing overtaking cap height',
+      tips: [
+        ...jumpLanding,
+        'Count the rings of one colour at the top of each stack. You need at least as many as the stack you jump.',
+        'The stack can be next to you or further away, and it can be one of your own. Other stacks and territory block the way, but markers do not.',
+        'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings.',
+      ],
+    },
+    chain_capture: {
+      ...card('chain_capture'),
+      alsoKnownAs: 'chain capture',
+      tips: [
+        'Keep using the stack that just landed. If it can jump more than one stack, you choose which.',
+        'You can change direction, and even jump back the way you came.',
+        ...jumpLanding,
+      ],
+    },
+  };
+}
+
+const withRingChoice = movementLessons(true);
 
 const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   ring_placement: {
@@ -102,35 +154,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'If one of your stacks can already move, you may skip placing. If none can and you have rings left, you have to place, unless you can come back with a marker.',
     ],
   },
-  stack_movement: {
-    ...card('stack_movement'),
-    tips: [
-      'Stacks block a normal move. A jump lands beyond one stack and takes its top ring.',
-      'Landing on any marker costs the stack its top ring. If that uncovers a rival’s ring, they get the stack.',
-      'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
-      'Territory blocks both moves. You can pass over markers.',
-      'Passing over a rival’s marker turns it into yours. Passing over your own marker turns its space into your territory.',
-    ],
-  },
-  capturing: {
-    ...card('capturing'),
-    alsoKnownAs: 'capture capturing overtaking cap height',
-    tips: [
-      ...jumpLanding,
-      'Count the rings of one colour at the top of each stack. You need at least as many as the stack you jump.',
-      'The stack can be next to you or further away, and it can be one of your own. Other stacks and territory block the way, but markers do not.',
-      'Land on any open space beyond it, as long as you travel at least as many spaces as your stack has rings.',
-    ],
-  },
-  chain_capture: {
-    ...card('chain_capture'),
-    alsoKnownAs: 'chain capture',
-    tips: [
-      'Keep using the stack that just landed. If it can jump more than one stack, you choose which.',
-      'You can change direction, and even jump back the way you came.',
-      ...jumpLanding,
-    ],
-  },
+  ...movementLessons(false),
   line_bonus: {
     ...card('line_bonus'),
     alsoKnownAs: 'lines and rewards',
@@ -275,8 +299,12 @@ export function getTeachingContent(
   ctx?: TeachingRulesContext | null
 ): TeachingContent {
   const base = TEACHING_CONTENT[topic];
-  if (topic === 'stack_movement' && ctx && mayLeaveRings(ctx)) {
-    return { ...base, description: describeStackMovement(true) };
+  if (
+    ctx &&
+    mayLeaveRings(ctx) &&
+    (topic === 'stack_movement' || topic === 'capturing' || topic === 'chain_capture')
+  ) {
+    return withRingChoice[topic];
   }
   if (knownLineLength(ctx) === null) return base;
   const genericLine = describeLineLengthRequirement();
@@ -303,20 +331,32 @@ function visibleLocalBoard() {
 }
 
 function restoreLocalBoard(sideBoard: HTMLElement | null) {
-  // Reaching Help can hide the areas to claim or the stacks that can pay.
-  // Check on close because the markings can appear while the card is open.
   const board =
-    sideBoard ??
-    document
-      .querySelector(
-        '[data-local-game] :is(.decision-pulse-elimination, .decision-pulse-territory)'
-      )
-      ?.closest<HTMLElement>('.game-table-board');
-  if (!board?.isConnected || getComputedStyle(board).position === 'sticky') return;
-  if (board.getBoundingClientRect().top >= 0 || isSidebarPlaybackBlocked()) return;
+    sideBoard ?? document.querySelector<HTMLElement>('[data-local-game] .game-table-board');
+  if (!board?.isConnected || isSidebarPlaybackBlocked()) return;
   // Leave the page alone if the player has scrolled on to scores or tools.
   const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
-  if (guide && guide.getBoundingClientRect().bottom > 0) {
+  if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
+
+  if (!sideBoard) {
+    // On an upright phone, reading Help can hide every legal cell, even
+    // before the first placement. Leave a line menu in the guide alone.
+    const turn =
+      window.matchMedia('(width < 35rem)').matches &&
+      guide.querySelector('[data-phase="ring_placement"], [data-phase="movement"]');
+    const marked = board.querySelector(
+      '.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory'
+    );
+    if (!turn && !marked) return;
+  }
+
+  if (getComputedStyle(board).position === 'sticky') {
+    // Even on the first placement, reading Help can leave the opponent's
+    // score beside the board instead of the current player's instruction.
+    if (window.matchMedia('(width < 64rem)').matches && guide.getBoundingClientRect().top < 0) {
+      guide.scrollIntoView({ block: 'start', behavior: 'instant' });
+    }
+  } else if (board.getBoundingClientRect().top < 0) {
     board.scrollIntoView({ block: 'start', behavior: 'instant' });
   }
 }

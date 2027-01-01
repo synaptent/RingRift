@@ -401,7 +401,7 @@ These flags are read directly by runtime modules and bypass `unified_config`. De
 
 #### Provider idle controls (Lambda)
 
-> **Note:** Lambda account restored Dec 28, 2025. GH200 nodes being provisioned.
+> **Note:** The Lambda GH200 nodes that these settings were used with are no longer available.
 
 | Variable                         | Description                              | Default |
 | -------------------------------- | ---------------------------------------- | ------- |

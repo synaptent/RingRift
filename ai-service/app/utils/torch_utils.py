@@ -22,6 +22,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from app.utils.file_utils import atomic_write
+
 logger = logging.getLogger(__name__)
 
 
@@ -759,10 +761,11 @@ def save_checkpoint_safe(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    if use_new_format:
-        torch.save(checkpoint, path, _use_new_zipfile_serialization=True)
-    else:
-        torch.save(checkpoint, path)
+    with atomic_write(path, mode="wb") as f:
+        if use_new_format:
+            torch.save(checkpoint, f, _use_new_zipfile_serialization=True)
+        else:
+            torch.save(checkpoint, f)
 
 
 # =============================================================================

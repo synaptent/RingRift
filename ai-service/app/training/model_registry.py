@@ -59,6 +59,7 @@ Typical usage:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -198,24 +199,65 @@ class RegistryDatabase:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._all_connections: set[sqlite3.Connection] = set()
+        self._connections_by_thread: dict[int, sqlite3.Connection] = {}
         self._init_db()
 
     @property
     def conn(self) -> sqlite3.Connection:
-        if not hasattr(self._local, 'conn'):
-            if get_db_connection is not None:
-                self._local.conn = get_db_connection(self.db_path)
-            else:
-                self._local.conn = sqlite3.connect(str(self.db_path), timeout=30)
-                self._local.conn.row_factory = sqlite3.Row
-        return self._local.conn
-
-    def close(self) -> None:
-        """Close the current thread's SQLite connection if open."""
         conn = getattr(self._local, 'conn', None)
         if conn is not None:
-            conn.close()
+            try:
+                conn.execute("SELECT 1")
+            except sqlite3.Error:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.close()
+                with self._connections_lock:
+                    self._all_connections.discard(conn)
+                    if self._connections_by_thread.get(threading.get_ident()) is conn:
+                        self._connections_by_thread.pop(threading.get_ident(), None)
+                conn = None
+                self._local.conn = None
+        if conn is None:
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=30.0,
+                check_same_thread=False,
+                factory=sqlite3.Connection,
+            )
+            try:
+                conn.row_factory = sqlite3.Row
+            except BaseException:
+                conn.close()
+                raise
+            self._local.conn = conn
+            with self._connections_lock:
+                self._all_connections.add(conn)
+                self._connections_by_thread[threading.get_ident()] = conn
+        return conn
+
+    def close(self) -> None:
+        """Close the current thread's connection and any connections from exited threads."""
+        current_tid = threading.get_ident()
+        current_conn = getattr(self._local, 'conn', None)
+        if current_conn is not None:
             delattr(self._local, 'conn')
+        with self._connections_lock:
+            alive_others = {t.ident for t in threading.enumerate()} - {current_tid}
+            in_use = {
+                tid: conn
+                for tid, conn in self._connections_by_thread.items()
+                if tid in alive_others
+            }
+            to_close = self._all_connections - set(in_use.values())
+            if current_conn is not None:
+                to_close.add(current_conn)
+            self._all_connections = set(in_use.values())
+            self._connections_by_thread = in_use
+        for conn in to_close:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
 
     def _init_db(self):
         """Initialize database schema."""
@@ -317,11 +359,11 @@ class RegistryDatabase:
                      description: str = "") -> None:
         """Create a new model entry."""
         now = datetime.now().isoformat()
-        self.conn.execute("""
-            INSERT INTO models (model_id, name, description, model_type, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (model_id, name, description, model_type.value, now, now))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO models (model_id, name, description, model_type, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (model_id, name, description, model_type.value, now, now))
 
     def model_exists(self, model_id: str) -> bool:
         """Check if a model exists."""
@@ -343,25 +385,24 @@ class RegistryDatabase:
                        metrics: ModelMetrics, training_config: TrainingConfig) -> None:
         """Create a new version entry."""
         now = datetime.now().isoformat()
-        self.conn.execute("""
-            INSERT INTO versions
-            (model_id, version, stage, file_path, file_hash, file_size_bytes,
-             metrics_json, training_config_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            model_id, version, stage.value, file_path, file_hash, file_size,
-            json.dumps(metrics.to_dict()), json.dumps(training_config.to_dict()),
-            now, now
-        ))
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO versions
+                (model_id, version, stage, file_path, file_hash, file_size_bytes,
+                 metrics_json, training_config_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                model_id, version, stage.value, file_path, file_hash, file_size,
+                json.dumps(metrics.to_dict()), json.dumps(training_config.to_dict()),
+                now, now
+            ))
 
-        # Record stage transition
-        self.conn.execute("""
-            INSERT INTO stage_transitions
-            (model_id, version, from_stage, to_stage, reason, transitioned_at)
-            VALUES (?, ?, NULL, ?, 'Initial registration', ?)
-        """, (model_id, version, stage.value, now))
-
-        self.conn.commit()
+            # Record stage transition
+            self.conn.execute("""
+                INSERT INTO stage_transitions
+                (model_id, version, from_stage, to_stage, reason, transitioned_at)
+                VALUES (?, ?, NULL, ?, 'Initial registration', ?)
+            """, (model_id, version, stage.value, now))
 
     def update_stage(self, model_id: str, version: int, new_stage: ModelStage,
                      reason: str = "", transitioned_by: str = "system",
@@ -369,41 +410,45 @@ class RegistryDatabase:
         """Update the stage of a model version."""
         now = datetime.now().isoformat()
 
-        # Get current stage
-        cursor = self.conn.execute(
-            "SELECT stage FROM versions WHERE model_id = ? AND version = ?",
-            (model_id, version)
-        )
-        row = cursor.fetchone()
-        if not row:
-            raise ValueError(f"Version {model_id}:{version} not found")
+        def _apply_stage_update() -> None:
+            # Get current stage
+            cursor = self.conn.execute(
+                "SELECT stage FROM versions WHERE model_id = ? AND version = ?",
+                (model_id, version)
+            )
+            row = cursor.fetchone()
+            if not row:
+                raise ValueError(f"Version {model_id}:{version} not found")
 
-        old_stage = row['stage']
+            old_stage = row['stage']
 
-        # Update stage
-        self.conn.execute("""
-            UPDATE versions SET stage = ?, updated_at = ?
-            WHERE model_id = ? AND version = ?
-        """, (new_stage.value, now, model_id, version))
+            # Update stage
+            self.conn.execute("""
+                UPDATE versions SET stage = ?, updated_at = ?
+                WHERE model_id = ? AND version = ?
+            """, (new_stage.value, now, model_id, version))
 
-        # Record transition
-        self.conn.execute("""
-            INSERT INTO stage_transitions
-            (model_id, version, from_stage, to_stage, reason, transitioned_by, transitioned_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (model_id, version, old_stage, new_stage.value, reason, transitioned_by, now))
+            # Record transition
+            self.conn.execute("""
+                INSERT INTO stage_transitions
+                (model_id, version, from_stage, to_stage, reason, transitioned_by, transitioned_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (model_id, version, old_stage, new_stage.value, reason, transitioned_by, now))
 
         if commit:
-            self.conn.commit()
+            with self.conn:
+                _apply_stage_update()
+        else:
+            _apply_stage_update()
 
     def update_metrics(self, model_id: str, version: int, metrics: ModelMetrics) -> None:
         """Update metrics for a model version."""
         now = datetime.now().isoformat()
-        self.conn.execute("""
-            UPDATE versions SET metrics_json = ?, updated_at = ?
-            WHERE model_id = ? AND version = ?
-        """, (json.dumps(metrics.to_dict()), now, model_id, version))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                UPDATE versions SET metrics_json = ?, updated_at = ?
+                WHERE model_id = ? AND version = ?
+            """, (json.dumps(metrics.to_dict()), now, model_id, version))
 
     def add_tag(self, model_id: str, version: int, tag: str) -> None:
         """Add a tag to a model version."""
@@ -417,10 +462,10 @@ class RegistryDatabase:
 
     def remove_tag(self, model_id: str, version: int, tag: str) -> None:
         """Remove a tag from a model version."""
-        self.conn.execute("""
-            DELETE FROM tags WHERE model_id = ? AND version = ? AND tag = ?
-        """, (model_id, version, tag))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                DELETE FROM tags WHERE model_id = ? AND version = ? AND tag = ?
+            """, (model_id, version, tag))
 
     def get_version(self, model_id: str, version: int) -> dict[str, Any] | None:
         """Get a specific version."""
@@ -527,16 +572,16 @@ class RegistryDatabase:
                           elo_diff: float | None = None, notes: str = "") -> None:
         """Record a model comparison result."""
         now = datetime.now().isoformat()
-        self.conn.execute("""
-            INSERT INTO comparisons
-            (model_a_id, model_a_version, model_b_id, model_b_version,
-             games_played, model_a_wins, model_b_wins, draws, elo_diff, compared_at, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            model_a_id, model_a_version, model_b_id, model_b_version,
-            games, a_wins, b_wins, draws, elo_diff, now, notes
-        ))
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute("""
+                INSERT INTO comparisons
+                (model_a_id, model_a_version, model_b_id, model_b_version,
+                 games_played, model_a_wins, model_b_wins, draws, elo_diff, compared_at, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                model_a_id, model_a_version, model_b_id, model_b_version,
+                games, a_wins, b_wins, draws, elo_diff, now, notes
+            ))
 
     def get_stage_history(self, model_id: str, version: int) -> list[dict[str, Any]]:
         """Get stage transition history for a version."""
@@ -562,20 +607,20 @@ class RegistryDatabase:
         now = datetime.now().isoformat()
         baselines_str = json.dumps(baselines) if baselines else None
         try:
-            self.conn.execute("""
-                INSERT INTO validations
-                (model_id, version, status, baselines, games_per_matchup, created_at, updated_at)
-                VALUES (?, ?, 'pending', ?, ?, ?, ?)
-            """, (model_id, version, baselines_str, games_per_matchup, now, now))
-            self.conn.commit()
+            with self.conn:
+                self.conn.execute("""
+                    INSERT INTO validations
+                    (model_id, version, status, baselines, games_per_matchup, created_at, updated_at)
+                    VALUES (?, ?, 'pending', ?, ?, ?, ?)
+                """, (model_id, version, baselines_str, games_per_matchup, now, now))
         except sqlite3.IntegrityError:
             # Already exists, update instead
-            self.conn.execute("""
-                UPDATE validations
-                SET status = 'pending', baselines = ?, games_per_matchup = ?, updated_at = ?
-                WHERE model_id = ? AND version = ?
-            """, (baselines_str, games_per_matchup, now, model_id, version))
-            self.conn.commit()
+            with self.conn:
+                self.conn.execute("""
+                    UPDATE validations
+                    SET status = 'pending', baselines = ?, games_per_matchup = ?, updated_at = ?
+                    WHERE model_id = ? AND version = ?
+                """, (baselines_str, games_per_matchup, now, model_id, version))
 
     def get_validation_status(self, model_id: str, version: int) -> str | None:
         """Get validation status for a model version."""
@@ -616,12 +661,12 @@ class RegistryDatabase:
             params.append(now)
 
         params.extend([model_id, version])
-        self.conn.execute(f"""
-            UPDATE validations
-            SET {", ".join(updates)}
-            WHERE model_id = ? AND version = ?
-        """, params)
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute(f"""
+                UPDATE validations
+                SET {", ".join(updates)}
+                WHERE model_id = ? AND version = ?
+            """, params)
 
     def get_models_needing_validation(self) -> list[dict[str, Any]]:
         """Get all models that need validation (status = pending)."""

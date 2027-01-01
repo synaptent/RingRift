@@ -263,14 +263,24 @@ class TestScriptRunnerRunContext:
         assert executed is True
 
     def test_run_context_handles_keyboard_interrupt(self):
-        """Test run context handles KeyboardInterrupt."""
+        """Test run context suppresses KeyboardInterrupt and runs cleanup handlers."""
         runner = ScriptRunner("test")
         runner.parse_args([])
+        cleanup_called = False
+
+        def on_cleanup():
+            nonlocal cleanup_called
+            cleanup_called = True
+
+        runner.on_cleanup(on_cleanup)
+        reached_after = False
 
         with runner.run_context():
             raise KeyboardInterrupt()
 
-        # Should not propagate
+        reached_after = True
+        assert reached_after is True
+        assert cleanup_called is True
 
     def test_run_context_propagates_exceptions(self):
         """Test run context propagates other exceptions."""

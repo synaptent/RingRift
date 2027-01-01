@@ -325,7 +325,7 @@ class RegistrySyncManager(DatabaseSyncManager):
         versions_merged = 0
 
         try:
-            with closing(sqlite3.connect(str(self.db_path))) as local_conn:
+            with closing(sqlite3.connect(str(self.db_path))) as local_conn, local_conn:
                 cursor = local_conn.cursor()
 
                 # Get existing IDs
@@ -359,8 +359,6 @@ class RegistrySyncManager(DatabaseSyncManager):
                               version.get('metrics_json', '{}'), version.get('training_config_json', '{}'),
                               version['created_at'], version['updated_at']))
                         versions_merged += 1
-
-                local_conn.commit()
 
             self._update_local_stats()
 

@@ -25,6 +25,7 @@ from app.ai.gmo_ai import GMOAI, GMOConfig
 from app.game_engine import GameEngine
 from app.models import AIConfig, AIType, BoardType
 from app.training.train_gmo_selfplay import create_initial_state
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -284,7 +285,7 @@ def run_online_training(
 
     # Save stats
     stats_file = output_path / f"online_stats_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-    with open(stats_file, "w") as f:
+    with atomic_write(stats_file, encoding="utf-8") as f:
         json.dump(stats, f, indent=2)
 
     return stats

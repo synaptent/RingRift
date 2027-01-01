@@ -792,8 +792,9 @@ class _LegacyCheckpointManager:
             'timestamp': datetime.now().isoformat()
         }
 
-        # Save checkpoint
-        torch.save(checkpoint_data, file_path)
+        # Save checkpoint atomically
+        with atomic_write(file_path, mode="wb") as f:
+            torch.save(checkpoint_data, f)
 
         # Compute hash
         file_hash = self._compute_hash(file_path)

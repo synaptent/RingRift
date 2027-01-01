@@ -22,7 +22,6 @@ Integration:
 """
 from __future__ import annotations
 
-
 import asyncio
 import json
 import logging
@@ -32,6 +31,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+from app.utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -281,7 +282,7 @@ class PipelineFeedbackController:
         if self.state_path:
             try:
                 self.state_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(self.state_path, 'w') as f:
+                with atomic_write(self.state_path, encoding="utf-8") as f:
                     json.dump({
                         'curriculum_weights': dict(self.state.curriculum_weights),
                         'temperature_multiplier': self.state.temperature_multiplier,

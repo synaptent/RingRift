@@ -69,6 +69,7 @@ sys.path.insert(0, str(AI_SERVICE_ROOT))
 
 from app.models import BoardType
 from app.models.discovery import discover_models as unified_discover_models
+from app.utils.file_utils import atomic_write
 
 # Results directories
 STAGE1_DIR = AI_SERVICE_ROOT / "data" / "gauntlet_stage1"
@@ -626,7 +627,7 @@ def save_stage1_results(results: list[ModelResult], board_type: BoardType, num_p
         "timestamp": datetime.now().isoformat(),
         "results": [asdict(r) for r in results],
     }
-    with open(filename, "w") as f:
+    with atomic_write(filename) as f:
         json.dump(data, f, indent=2)
 
 
@@ -640,7 +641,7 @@ def save_stage2_results(results: list[ModelResult], board_type: BoardType, num_p
         "timestamp": datetime.now().isoformat(),
         "results": [asdict(r) for r in results],
     }
-    with open(filename, "w") as f:
+    with atomic_write(filename) as f:
         json.dump(data, f, indent=2)
 
 
@@ -766,7 +767,7 @@ def promote_gauntlet_winners(
     # Save promotion manifest
     if promoted and not dry_run:
         manifest_path = PROMOTED_DIR / f"promotion_{board_type}_{num_players}p_{timestamp}.json"
-        with open(manifest_path, "w") as f:
+        with atomic_write(manifest_path) as f:
             json.dump({
                 "board_type": board_type,
                 "num_players": num_players,

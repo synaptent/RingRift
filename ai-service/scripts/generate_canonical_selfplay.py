@@ -71,6 +71,7 @@ from app.db.replay_batch_queries import validate_replay_limit
 from app.db.replay_serialization import UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_config_for_game
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import open_readonly_sqlite
 
 try:
@@ -1559,7 +1560,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary:
         summary_path = Path(args.summary).resolve()
         summary_path.parent.mkdir(parents=True, exist_ok=True)
-        with summary_path.open("w", encoding="utf-8") as f:
+        with atomic_write(summary_path) as f:
             json.dump(summary, f, indent=2, sort_keys=True)
         print(
             f"[generate_canonical_selfplay] Wrote summary: {summary_path}",

@@ -545,8 +545,10 @@ class TestPipelineMetricsMixin:
     def test_reset_circuit_breaker_none(self):
         """Test reset_circuit_breaker with no circuit breaker."""
         orchestrator = self._create_mock_orchestrator(_circuit_breaker=None)
-        # Should not raise
-        orchestrator.reset_circuit_breaker()
+        result = orchestrator.reset_circuit_breaker()
+
+        assert result is None
+        assert orchestrator._circuit_breaker is None
 
     def test_format_pipeline_report(self):
         """Test format_pipeline_report generates readable output."""

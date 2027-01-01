@@ -118,6 +118,7 @@ from app.training.heuristic_features import (
 from app.training.territory_dataset_validation import (
     validate_territory_dataset_file,
 )
+from app.utils.file_utils import atomic_write
 
 
 @dataclass
@@ -386,7 +387,7 @@ def train_from_jsonl(
         "profiles": profiles,
     }
 
-    with open(output_path, "w", encoding="utf-8") as f:
+    with atomic_write(output_path, mode="w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, sort_keys=True)
 
     print(f"Wrote trained heuristic profiles to {output_path!r}")

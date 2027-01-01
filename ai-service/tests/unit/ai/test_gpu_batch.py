@@ -9,8 +9,11 @@ Comprehensive test coverage for:
 """
 
 import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -101,6 +104,23 @@ class TestModelCompilation:
         result = compile_model(simple_model, device=torch.device("cpu"))
         # Should return original model when disabled
         assert result is simple_model
+
+    def test_only_a_torch_with_cuda_loads_the_compiler_at_import(self):
+        """With CUDA its settings must be in place before any thread starts."""
+        code = """
+import importlib, sys
+import torch
+import app.ai.gpu_batch as gpu_batch
+assert ('torch._dynamo' in sys.modules) == torch.backends.cuda.is_built()
+torch.backends.cuda.is_built = lambda: True
+importlib.reload(gpu_batch)
+config = sys.modules['torch._dynamo'].config
+assert config.cache_size_limit == 64
+assert config.automatic_dynamic_shapes is True
+assert config.suppress_errors is True
+"""
+        root = Path(__file__).resolve().parents[3]
+        subprocess.run([sys.executable, "-c", code], cwd=root, timeout=120, check=True)
 
     def test_warmup_compiled_model(self, simple_model):
         """Test model warmup switches to eval mode and runs num_warmup no-grad passes."""

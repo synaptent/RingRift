@@ -16,6 +16,7 @@ import torch
 import torch.nn as nn
 import torch.utils.data
 
+from app.utils.file_utils import atomic_write
 from app.utils.torch_utils import safe_load_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -166,7 +167,8 @@ class EWCRegularizer:
             'lambda_ewc': self.lambda_ewc,
             'computed': self._computed,
         }
-        torch.save(state, path)
+        with atomic_write(path, mode="wb") as handle:
+            torch.save(state, handle)
 
     def load_state(self, path: str | Path) -> None:
         """Load EWC state from file."""

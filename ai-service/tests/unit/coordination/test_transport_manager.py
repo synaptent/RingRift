@@ -27,7 +27,6 @@ December 2025 - RingRift AI Service
 """
 
 import asyncio
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -433,7 +432,7 @@ class TestCircuitBreaker:
         manager._record_transport_success(Transport.P2P_GOSSIP)
         assert manager._circuit_breakers[Transport.P2P_GOSSIP]["failures"] == 0
 
-    def test_circuit_closes_after_timeout(self):
+    def test_circuit_closes_after_timeout(self, manual_clock):
         """Circuit should close after reset time expires."""
         manager = TransportManager()
         manager._circuit_breaker_reset_time = 0.1  # 100ms for test
@@ -444,7 +443,7 @@ class TestCircuitBreaker:
         assert manager._is_circuit_open(Transport.S3) is True
 
         # Wait for reset
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
         assert manager._is_circuit_open(Transport.S3) is False
 
 

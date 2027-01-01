@@ -89,6 +89,7 @@ from app.db import GameReplayDB
 from app.db.move_data_validator import MoveDataValidator
 from app.models import BoardType, GameState
 from app.training.checked_games import add_option, game_problem, marked_games
+from app.utils.file_utils import atomic_write
 
 
 @dataclass
@@ -509,7 +510,9 @@ def save_nnue_checkpoint(
     teacher_model_path: str,
 ) -> None:
     """Save NNUE checkpoint with metadata."""
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    parent_dir = os.path.dirname(output_path)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
 
     checkpoint = {
         "model_state_dict": model.state_dict(),
@@ -527,7 +530,8 @@ def save_nnue_checkpoint(
         "teacher_model_path": teacher_model_path,
     }
 
-    torch.save(checkpoint, output_path)
+    with atomic_write(output_path, mode="wb") as f:
+        torch.save(checkpoint, f)
     logger.info(f"Saved NNUE checkpoint to {output_path}")
 
 

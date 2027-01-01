@@ -190,5 +190,8 @@ class TestTriggerPredictiveSync:
             return_value=mock_facade,
         ):
             with patch("app.config.env.env", mock_env):
-                # Should not raise an exception
-                await mixin._trigger_predictive_sync_if_needed("hex8_2p")
+                result = await mixin._trigger_predictive_sync_if_needed("hex8_2p")
+
+        assert result is None
+        mixin._predict_training_node.assert_awaited_once_with("hex8_2p")
+        mock_facade.trigger_priority_sync.assert_awaited_once()

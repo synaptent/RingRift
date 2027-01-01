@@ -326,7 +326,9 @@ class TestNodeAvailabilityDaemon:
                 daemon = NodeAvailabilityDaemon()
 
         health = daemon.health_check()
-        # May be healthy or unhealthy depending on checker availability
+        assert health is not None
+        assert isinstance(health.healthy, bool)
+        assert isinstance(health.details, dict)
 
     def test_get_status(self) -> None:
         """Test get_status returns correct structure."""
