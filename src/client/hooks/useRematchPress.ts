@@ -146,14 +146,39 @@ export function usePressGuard(playing = true) {
 // under the finger. A repeat on the toggle itself can still reopen it.
 export function useMorePress() {
   const { last, guard } = usePressGuard(true);
+  const touched = useRef<HTMLButtonElement | null>(null);
+  const button = (target: EventTarget) =>
+    target instanceof Element ? target.closest('button') : null;
   const toggle = (target: EventTarget) =>
     target instanceof Element && target.closest('[data-game-more]');
 
   return {
     ...guard,
     onPointerDownCapture(event: PointerEvent) {
+      touched.current = null;
       if (toggle(event.target)) last.current = null;
       guard.onPointerDownCapture(event);
+    },
+    onTouchStartCapture(event: TouchEvent) {
+      touched.current = button(event.target);
+      guard.onTouchStartCapture(event);
+    },
+    onClickCapture(event: MouseEvent) {
+      guard.onClickCapture(event);
+      // Reflow between touchend and click can swap a landing and a ring
+      // count under the finger. A new press or keyboard action is independent.
+      const from = touched.current;
+      touched.current = null;
+      if (!event.detail || !from) return;
+      const to = button(event.target);
+      if (
+        to &&
+        from !== to &&
+        (from.hasAttribute('data-ring-count') || to.hasAttribute('data-ring-count'))
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     },
     onClick(event: MouseEvent) {
       // The native summary click toggles the details after bubbling.
