@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import {
@@ -7,7 +6,6 @@ import {
   useTeachingOverlay,
   TEACHING_TOPICS,
   parseTeachingTopic,
-  type TeachingTopic,
 } from '../../../src/client/components/TeachingOverlay';
 import type { Move } from '../../../src/shared/types/game';
 
@@ -26,6 +24,16 @@ describe('TeachingOverlay - Recovery Action Topic', () => {
 
   beforeEach(() => {
     onClose.mockClear();
+  });
+
+  it('explains skipping placement when no marker can slide', () => {
+    render(
+      <TeachingOverlay topic="recovery_action" isOpen={true} onClose={onClose} position="center" />
+    );
+
+    expect(
+      screen.getByText(/if no marker can slide, skipping placement leaves you without a move/i)
+    ).toBeVisible();
   });
 
   it('closes on close button click', () => {

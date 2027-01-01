@@ -186,10 +186,8 @@ function useLocalGuide(
     // Line choices already accept input while the landing finishes.
     (!playing || phase === 'line_processing') &&
     !helpOpen &&
-    (jump ||
-      scoring ||
-      phase === 'ring_placement' ||
-      (phase === 'movement' && history[moves - 1]?.type === 'place_ring'));
+    // A player can also reach movement by skipping placement to slide a marker.
+    (jump || scoring || phase === 'ring_placement' || phase === 'movement');
   useLayoutEffect(() => {
     if (!choosing) return;
     const layout = window.matchMedia(SIDE_BY_SIDE);

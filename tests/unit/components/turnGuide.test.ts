@@ -1,14 +1,17 @@
 import {
   areasOnOffer,
   describeChain,
+  describeRecovery,
   describeJumps,
   describePlacement,
+  recoverySkip,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
   whyClaimable,
   type TurnGuideInput,
 } from '../../../src/client/components/game/turnGuide';
+import { enumerateRecoveryMoves } from '../../../src/shared/engine/aggregates/RecoveryAggregate';
 import type {
   BoardState,
   Move,
@@ -34,12 +37,49 @@ const picked = {
 };
 
 describe('describePlacement', () => {
+  it('keeps a legal skip without promising a slide when a marker is surrounded', () => {
+    const state = createTestGameState({ currentPlayer: 1, currentPhase: 'ring_placement' });
+    const { board } = state;
+    addMarker(board, { x: 0, y: 0 }, 1);
+    board.stacks.set('5,2', {
+      position: { x: 5, y: 2 },
+      controllingPlayer: 2,
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+    });
+    const place = { ...createTestMove(), type: 'place_ring' } as const;
+    const skip = { ...createTestMove(), type: 'skip_placement' } as const;
+    expect(recoverySkip(state, null)).toBeUndefined();
+    expect(recoverySkip(state, [place])).toBeUndefined();
+    expect(recoverySkip(state, [place, { ...skip, player: 2 }])).toBeUndefined();
+    expect(describePlacement(state, [place, skip]).canSlideInstead).toBe(true);
+    for (const [x, y] of [
+      [0, 1],
+      [1, 1],
+      [1, 0],
+    ] as const)
+      addMarker(board, { x, y }, 2);
+    expect(recoverySkip(state, [place, skip])).toBe(skip);
+    const input = describePlacement(state, [place, skip]);
+    expect(input.canSlideInstead).toBe(false);
+    expect(getTurnGuide({ ...base, ...input, optionalStep: 'placement' }).text).toContain(
+      'no marker move'
+    );
+    addStack(board, { x: 3, y: 4 }, 1);
+    expect(recoverySkip(state, [place, skip])).toBeUndefined();
+  });
+
   it('offers moving instead only with both a legal skip and a stack under your control', () => {
     const state = createTestGameState({ currentPlayer: 2, currentPhase: 'ring_placement' });
     const place = { type: 'place_ring' } as const;
     const skip = { type: 'skip_placement' } as const;
     addStack(state.board, { x: 2, y: 2 }, 1);
-    expect(describePlacement(state, [place, skip])).toEqual({ canPlace: true, canMoveNow: false });
+    expect(describePlacement(state, [place, skip])).toEqual({
+      canPlace: true,
+      canMoveNow: false,
+      canSlideInstead: false,
+    });
 
     addStack(state.board, { x: 4, y: 4 }, 2);
     expect(describePlacement(state, [place, { type: 'swap_sides' }]).canMoveNow).toBe(false);
@@ -252,6 +292,84 @@ describe('getTurnGuide', () => {
   });
 });
 
+describe('the price of sliding a marker', () => {
+  const from = { x: 3, y: 3 };
+  const other = { x: 1, y: 2 };
+  const slide: Move = {
+    ...createTestMove(1, { from, to: { x: 4, y: 3 } }),
+    type: 'recovery_slide',
+    recoveryMode: 'fallback',
+    extractionStacks: ['4,4'],
+  };
+  const price = (moves: Move[], selected: Position | undefined, showValidTargets = true) =>
+    getTurnGuide({
+      ...base,
+      phase: 'movement',
+      canPlace: false,
+      showValidTargets,
+      ...describeRecovery(moves, selected),
+    });
+
+  it('only warns about strikes available from the chosen marker', () => {
+    const moves: Move[] = [slide, { ...slide, from: other, recoveryMode: 'stack_strike' }];
+    const empty = price(moves, { ...from });
+    expect(empty.title).toBe('Slide costs 1 ring');
+    expect(empty.text).toContain('A slide costs one buried ring.');
+    expect(empty.text).not.toContain('top ring');
+    const strike = price(moves, other, false);
+    expect(strike.text).toMatch(/one buried ring.*your marker.*top ring/);
+    expect(strike.text).not.toContain('marked space');
+    expect(price(moves, undefined).title).toBe('Your turn: slide a marker');
+  });
+
+  it('only offers a free part when that marker has an overlength line option', () => {
+    const paid: Move = { ...slide, recoveryMode: 'line', recoveryOption: 1 };
+    const free: Move = { ...paid, recoveryOption: 2, extractionStacks: [] };
+    const moves = [paid, free, { ...paid, from: other }];
+    expect(price(moves, from).title).toBe('Slide one space');
+    expect(price(moves, from).text).toMatch(/part of a longer line for free.*one buried ring/);
+    expect(price(moves, other).text).toContain('A slide costs one buried ring.');
+    expect(price(moves, other).text).not.toContain('free');
+  });
+
+  it('warns when only some landings of the chosen marker have a free part', () => {
+    const state = createTestGameState({ currentPlayer: 1, currentPhase: 'movement' });
+    state.board.stacks.set('7,7', {
+      position: { x: 7, y: 7 },
+      rings: [2, 1],
+      stackHeight: 2,
+      capHeight: 1,
+      controllingPlayer: 2,
+    });
+    // Four markers through (3,4) and five through (3,2).
+    for (const [x, y] of [
+      [3, 3],
+      [1, 2],
+      [2, 2],
+      [4, 2],
+      [5, 2],
+      [1, 4],
+      [2, 4],
+      [4, 4],
+    ] as const)
+      addMarker(state.board, { x, y }, 1);
+    state.players[0].ringsInHand = 0;
+    const moves = enumerateRecoveryMoves(state, 1);
+    const options = (y: number) =>
+      moves
+        .filter((move) => move.from?.x === 3 && move.from.y === 3 && move.to.y === y)
+        .map((move) => move.recoveryOption);
+    expect(options(4)).toEqual([1]);
+    expect(new Set(options(2))).toEqual(new Set([1, 2]));
+
+    const mixed = price(moves, from);
+    expect(mixed.title).toBe('Slide costs 1 ring');
+    expect(mixed.text).toMatch(/one buried ring, unless.*longer line.*part of it for free/);
+    const longer = moves.filter((move) => move.to.y === 2);
+    expect(price(longer, from).title).toBe('Slide one space');
+  });
+});
+
 describe('describeLandings', () => {
   const board = (stacks: string[], markers: string[]) =>
     ({
@@ -448,6 +566,20 @@ describe('describeLastTurn', () => {
   it.each(['line', 'fallback'] as const)('keeps the marker slide for %s', (recoveryMode) => {
     const turn = [move(2, 'recovery_slide', { recoveryMode })];
     expect(describeLastTurn(turn, 1, nameOf)).toBe('Computer slid a marker.');
+  });
+
+  it('distinguishes skipping placement with no move left from a forced pass', () => {
+    const rest = [
+      move(2, 'no_movement_action'),
+      move(2, 'no_line_action'),
+      move(2, 'no_territory_action'),
+    ];
+    expect(describeLastTurn([move(2, 'skip_placement'), ...rest], 1, nameOf)).toBe(
+      'Computer skipped placing and had no move left.'
+    );
+    expect(describeLastTurn([move(2, 'no_placement_action'), ...rest], 1, nameOf)).toBe(
+      'Computer could not move.'
+    );
   });
 
   it('reports a turn without any action', () => {

@@ -10,7 +10,11 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
-import { playerControlsAnyStack } from '../../../shared/engine/playerStateHelpers';
+import { hasAnyRecoveryMove } from '../../../shared/engine/aggregates/RecoveryAggregate';
+import {
+  isEligibleForRecovery,
+  playerControlsAnyStack,
+} from '../../../shared/engine/playerStateHelpers';
 import { storedKey } from '../../../shared/engine/positionKeys';
 import { isDeparture } from '../../../shared/engine/departures';
 import { groupLineDecisionOptions } from '../../../shared/engine/lineDecisionChoices';
@@ -20,10 +24,11 @@ import type { RingToLeave } from '../../hooks/useRingToLeave';
 import type { TeachingTopic } from '../TeachingOverlay';
 
 /** An optional step a player may turn down, in the order they can come up. */
-export type OptionalStep = 'capture' | 'territory' | 'recovery';
+export type OptionalStep = 'placement' | 'capture' | 'territory' | 'recovery';
 
 /** What to call the way out of each optional step. */
 export const DECLINE_LABEL: Record<OptionalStep, string> = {
+  placement: 'Skip placing',
   capture: "Don't jump",
   territory: 'Leave it for now',
   recovery: "Don't slide",
@@ -65,6 +70,8 @@ export interface TurnGuideInput {
   canPlace: boolean;
   /** The player may move without placing first. */
   canMoveNow: boolean;
+  /** A legal skip may lead to recovery even when no marker can slide. */
+  canSlideInstead?: boolean;
   /** The stack that is picked, with what it can do from here. */
   picked?: ({ height: number } & LandingOptions) | null | undefined;
   /** Pressing the picked stack again puts another ring on it. */
@@ -75,6 +82,8 @@ export interface TurnGuideInput {
   isSending?: boolean | undefined;
   /** The player holds no stack and can only slide a marker. */
   mustSlide: boolean;
+  /** What a slide from the selected marker would cost. */
+  slideCost?: 'ring' | 'strike' | 'lineChoice' | 'mixed';
   /** One of the offered jump landings would cost the top ring. */
   jumpOnMarker?: boolean;
   /** The stack in the middle of a chain of jumps, and what it can jump next. */
@@ -131,6 +140,28 @@ export function describeChain(moves: readonly Move[], board: BoardState): TurnGu
 
 function hasMarker(board: Pick<BoardState, 'type' | 'markers'>, to: Position) {
   return board.markers.has(storedKey(board.markers, to, board.type));
+}
+
+/** A single legal slide can go through without a payment dialog. Warn before the tap. */
+export function describeRecovery(
+  moves: readonly Move[],
+  selected: Position | undefined
+): Pick<TurnGuideInput, 'mustSlide' | 'slideCost'> {
+  const mustSlide = moves.some((move) => move.type === 'recovery_slide');
+  if (!mustSlide || !selected) return { mustSlide };
+  const slides = moves.filter(
+    (move) => move.type === 'recovery_slide' && move.from && positionsEqual(move.from, selected)
+  );
+  if (!slides.length) return { mustSlide };
+  const free = slides.filter((move) => move.recoveryOption === 2);
+  if (free.length) {
+    // An exact line has no free part, even beside a landing that has one.
+    const everywhere = slides.every(({ to }) => free.some((move) => positionsEqual(move.to, to)));
+    return { mustSlide, slideCost: everywhere ? 'lineChoice' : 'mixed' };
+  }
+  if (slides.some((move) => move.recoveryMode === 'stack_strike'))
+    return { mustSlide, slideCost: 'strike' };
+  return { mustSlide, slideCost: 'ring' };
 }
 
 /** A jump can be offered before the player selects anything. Use the actual landing choices. */
@@ -307,13 +338,23 @@ function forChoice(
   }
 }
 
+// Players with a stack can move it directly. Those with only buried rings
+// need an explicit way to skip into recovery while still holding rings (R110).
+export function recoverySkip(state: GameState, moves: readonly Move[] | null) {
+  if (state.currentPhase !== 'ring_placement' || !moves?.length) return;
+  const skip = moves.find((m) => m.type === 'skip_placement' && m.player === state.currentPlayer);
+  if (!skip || !moves.some((m) => m.type === 'place_ring' && m.player === state.currentPlayer))
+    return;
+  return isEligibleForRecovery(state, state.currentPlayer) ? skip : undefined;
+}
+
 export function describePlacement(state: GameState, moves: readonly Pick<Move, 'type'>[]) {
+  const skip = moves.some((move) => move.type === 'skip_placement');
+  const canMoveNow = skip && playerControlsAnyStack(state.board, state.currentPlayer);
   return {
     canPlace: moves.some((move) => move.type === 'place_ring'),
-    // Recovery also allows a skip with every ring buried (R110).
-    canMoveNow:
-      moves.some((move) => move.type === 'skip_placement') &&
-      playerControlsAnyStack(state.board, state.currentPlayer),
+    canMoveNow,
+    canSlideInstead: skip && !canMoveNow && hasAnyRecoveryMove(state, state.currentPlayer),
   };
 }
 
@@ -400,19 +441,30 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   }
 
   if (mustSlide) {
-    return picked
-      ? {
-          title: 'Slide one space',
-          text: marks
-            ? 'Press a marked space next to your marker.'
-            : 'Choose a space next to your marker.',
-          topic: 'recovery_action',
-        }
-      : {
-          title: opening(actor, 'slide a marker'),
-          text: 'You have no stacks left, but you can still slide one of your markers.',
-          topic: 'recovery_action',
-        };
+    if (!picked && !input.slideCost) {
+      return {
+        title: opening(actor, 'slide a marker'),
+        text: 'You have no stacks left, but you can still slide one of your markers.',
+        topic: 'recovery_action',
+      };
+    }
+    return {
+      title:
+        input.slideCost && input.slideCost !== 'lineChoice'
+          ? 'Slide costs 1 ring'
+          : 'Slide one space',
+      text: sentences(
+        marks ? 'Press a marked space next to your marker.' : 'Choose a space next to your marker.',
+        input.slideCost === 'lineChoice'
+          ? 'Take part of a longer line for free or pay one buried ring for a whole line.'
+          : input.slideCost === 'mixed'
+            ? 'A slide costs one buried ring, unless it makes a longer line and you take part of it for free.'
+            : input.slideCost && 'A slide costs one buried ring.',
+        input.slideCost === 'strike' &&
+          'Landing on a stack also uses up your marker and removes the top ring of that stack.'
+      ),
+      topic: 'recovery_action',
+    };
   }
 
   if (picked) {
@@ -474,6 +526,18 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
   }
 
   if (phase === 'ring_placement' && canPlace) {
+    if (optionalStep === 'placement') {
+      return {
+        title: opening(actor, 'place a ring'),
+        text: sentences(
+          marks ? 'Press a marked space.' : 'Choose where to place a ring.',
+          input.canSlideInstead
+            ? 'Or skip placing to slide a marker.'
+            : 'If you skip placing, there is no marker move.'
+        ),
+        topic: 'recovery_action',
+      };
+    }
     return canMoveNow
       ? {
           title: opening(actor, 'place a ring or move a stack'),
@@ -730,7 +794,12 @@ export function describeLastTurn(
     has('forced_elimination') && 'got stuck and lost rings',
   ].filter((part): part is string => !!part);
 
-  if (did.length === 0) return say(`${nameOf(player)} could not move.`);
+  if (did.length === 0) {
+    const passed = has('skip_placement') && has('no_movement_action');
+    return say(
+      `${nameOf(player)} ${passed ? 'skipped placing and had no move left' : 'could not move'}.`
+    );
+  }
   const last = did.pop();
   return say(`${nameOf(player)} ${did.length ? `${did.join(', ')} and ${last}` : last}.`);
 }

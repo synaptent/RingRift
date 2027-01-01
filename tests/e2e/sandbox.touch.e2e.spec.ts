@@ -350,7 +350,7 @@ test.describe('First turn on a landscape phone', () => {
 
   // Reading the explanation beside the pinned board can leave all the
   // marked landings above the viewport when the board moves above the guide.
-  async function readJumpAndRotate(page: Page) {
+  async function readHintAndRotate(page: Page, player: 1 | 2) {
     const board = page.getByTestId('board-view');
     const heading = page.getByTestId('turn-guide').getByRole('heading');
     await page.getByTestId('turn-guide-help').evaluate((el) => {
@@ -366,7 +366,7 @@ test.describe('First turn on a landscape phone', () => {
       .toBeGreaterThan(sideways);
     await expect(board).toBeInViewport({ ratio: 1 });
     await expect(heading).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId(`player-clock-${player}`)).toBeInViewport({ ratio: 1 });
   }
 
   for (const [preset, first, landing, second, approach] of [
@@ -500,7 +500,7 @@ test.describe('First turn on a landscape phone', () => {
       await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
       await expect(board).toBeInViewport({ ratio: 1 });
       await expect(decline).toBeInViewport({ ratio: 1 });
-      await readJumpAndRotate(page);
+      await readHintAndRotate(page, 2);
       await expect(decline).toBeInViewport({ ratio: 1 });
       await page.setViewportSize({ width: 568, height: 320 });
       await decline.tap();
@@ -555,7 +555,7 @@ test.describe('First turn on a landscape phone', () => {
     await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
     await expect(decline).toHaveCount(0);
     expect(await board.boundingBox()).toEqual(start);
-    await readJumpAndRotate(page);
+    await readHintAndRotate(page, 2);
     await expect(decline).toHaveCount(0);
     await expect(cell(6, 0)).toHaveAccessibleName(/capture landing/i);
     await readTurnHelp(page);
@@ -678,6 +678,58 @@ test.describe('First turn on a landscape phone', () => {
     await cell(5, 2).tap();
     await expect(instruction).toHaveText('Player 1: move 3 or more spaces');
   });
+
+  for (const [preset, n] of [
+    ['sq8-2h', 3],
+    ['hex8-2h', 0],
+  ] as const) {
+    test(`${preset} can skip placing to slide a marker after losing the only stack`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await goToSandbox(page, '/sandbox?preset=' + preset);
+      const board = page.getByTestId('board-view');
+      const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+      const heading = page.getByTestId('turn-guide').getByRole('heading');
+      const marker = cell(n, n + 1);
+      const stack = cell(n, n - 1);
+      await marker.tap();
+      await stack.tap();
+      await expect(heading).toContainText('Player 2: place a ring');
+      await stack.tap();
+      await stack.tap();
+      await cell(n + 2, n - 1).tap();
+
+      // The human still has rings in hand and can place or skip into recovery.
+      await expect(heading).toHaveText('Player 1: place a ring');
+      const skip = page.getByRole('button', { name: 'Skip placing', exact: true });
+      await expect(skip).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: 320, height: 480 });
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      // Check before tapping. A locator tap can scroll a hidden option into view.
+      await expect(skip).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      const before = await board.boundingBox();
+      await skip.tap();
+      await expect(heading).toHaveText('Player 1: slide a marker');
+      const decline = page.getByRole('button', { name: "Don't slide", exact: true });
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
+      await marker.tap();
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await expect(cell(n, n)).toHaveClass(/valid-move-cell/);
+
+      // Reading the hint beside the board must not strand a picked marker.
+      await page.setViewportSize({ width: 568, height: 320 });
+      await readHintAndRotate(page, 1);
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await expect(cell(n, n)).toBeInViewport({ ratio: 1 });
+      await cell(n, n).tap();
+      await expect(heading).toContainText('Player 2:');
+    });
+  }
 
   test('shows how to take a stack without moving it under the next tap', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=sq8-2h');

@@ -311,3 +311,67 @@ test('a guest can see how the computer passed 48 points and start over', async (
   await expect(page.getByTestId('player-panel-2')).toContainText('0 of 48');
   expect(errors).toEqual([]);
 });
+
+for (const boardType of ['square8', 'hex8'] as const) {
+  test(`${boardType}: the last gain leaves the placement choice clear after a jump`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const state = createTestGameState({
+      boardType,
+      currentPlayer: 1,
+      currentPhase: 'movement',
+      rulesOptions: rulesForNewGame(boardType, 2),
+      turnPoints: { points: [0, 0], ringsAtTurnStart: 0 },
+      totalRingsInPlay: 48,
+    });
+    const point = (x: number, y: number) =>
+      boardType === 'square8' ? { x: x + 3, y: y + 3 } : { x, y, z: -x - y };
+    const start = point(0, -3);
+    const marker = point(0, 0);
+    const from = point(-2, 0);
+    addStack(state.board, start, 1, 2);
+    addMarker(state.board, marker, 1);
+    addStack(state.board, from, 2, 1);
+    state.players[0].ringsInHand = 22;
+    state.players[1].ringsInHand = 23;
+    await openPosition(page, state);
+    // Landing on our marker earns a point. The reply takes our only stack,
+    // so we can now choose between placing and sliding the marker we left.
+    await page.route('**/sandbox/ai/move', (route) => {
+      const phase = route.request().postDataJSON().state.currentPhase;
+      const move =
+        phase === 'ring_placement'
+          ? { type: 'skip_placement', player: 2, to: from }
+          : { type: 'overtaking_capture', player: 2, from, captureTarget: marker, to: point(1, 0) };
+      return route.fulfill({ json: { move } });
+    });
+    await page.getByRole('button', { name: 'Load', exact: true }).tap();
+    const board = page.getByTestId('board-view');
+    const cell = ({ x, y }: { x: number; y: number }) =>
+      board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    await cell(start).tap();
+    await expect(cell(marker)).toHaveClass(/valid-move-cell/);
+    await cell(marker).tap();
+    const guide = page.getByTestId('turn-guide');
+    await guide.getByRole('button', { name: "Don't jump" }).tap();
+    const skip = guide.getByRole('button', { name: 'Skip placing', exact: true });
+    await expect(skip).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    for (const size of ['100%', '200%']) {
+      await page.evaluate((value) => {
+        document.documentElement.style.fontSize = value;
+      }, size);
+      await expect(guide.getByText('+1 pt', { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(skip).toBeInViewport({ ratio: 1 });
+      const heading = await guide.getByRole('heading').boundingBox();
+      const button = await skip.boundingBox();
+      if (!heading || !button) throw new Error('Missing placement instruction or skip button');
+      expect(heading.y + heading.height).toBeLessThanOrEqual(button.y);
+    }
+    await skip.tap();
+    await expect(guide.getByRole('heading')).toHaveText(/slide a marker/);
+  });
+}

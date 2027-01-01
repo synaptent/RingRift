@@ -30,7 +30,13 @@ function guide(
   choice: RegionOrderChoice | null,
   onDecline: () => void,
   moveHistory: Move[] = [],
-  update?: { phase: GamePhase; moves: Move[]; myTurn?: boolean; blocked?: boolean }
+  update?: {
+    phase: GamePhase;
+    moves: Move[];
+    myTurn?: boolean;
+    blocked?: boolean;
+    selected?: Move['from'];
+  }
 ) {
   const gameState = createTestGameState({
     id: 'game',
@@ -66,7 +72,7 @@ function guide(
         validMoves={update?.moves ?? []}
         pendingChoice={choice}
         onChoose={jest.fn()}
-        selected={undefined}
+        selected={update?.selected}
         landings={[]}
         placement={null}
         onPlacementCount={jest.fn()}
@@ -83,6 +89,21 @@ function guide(
     </AccessibilityProvider>
   );
 }
+
+it('warns about a marker strike before the player picks the stack', () => {
+  const selected = { x: 2, y: 2 };
+  const strike: Move = {
+    ...createTestMove(1, { from: selected, to: { x: 3, y: 2 } }),
+    type: 'recovery_slide',
+    recoveryMode: 'stack_strike',
+    extractionStacks: ['3,2'],
+  };
+  const onDecline = jest.fn();
+  render(guide(null, onDecline, [], { phase: 'movement', moves: [strike], selected }));
+  expect(screen.getByRole('heading', { name: 'Slide costs 1 ring' })).toBeVisible();
+  expect(screen.getByText(/one buried ring.*your marker.*top ring/i)).toBeVisible();
+  expect(onDecline).not.toHaveBeenCalled();
+});
 
 describe('explaining a forced step', () => {
   it.each([
