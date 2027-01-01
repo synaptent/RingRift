@@ -792,8 +792,7 @@ export const SandboxGameHost: React.FC = () => {
   }
 
   const handleResetScenario = useCallback(() => {
-    const scenario = originalScenarioRef.current;
-    if (scenario) handleLoadScenario(scenario);
+    if (originalScenarioRef.current) handleLoadScenario(originalScenarioRef.current);
   }, [handleLoadScenario, originalScenarioRef]);
 
   const onlyComputers = !!sandboxGameState?.players.every((p) => p.type === 'ai');
@@ -2621,6 +2620,7 @@ export const SandboxGameHost: React.FC = () => {
             className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
             disabled={!!launchStage}
             ref={setup.boardReset}
+            data-game-start=""
             onClick={handleResetScenario}
           >
             Reset
