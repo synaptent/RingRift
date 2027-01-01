@@ -721,9 +721,9 @@ body:has(.choice-connection) .room-reconnected {
   pointer-events: none;
 }
 
-/* On short screens the result opens under the toast. Keep the save
-   announcement without covering the title or the reason the game ended. */
-@media (max-height: 30rem) {
+/* On phones and in low windows the result opens under the toast. Keep the
+   save announcement without covering the title or the reason the game ended. */
+@media (width < 64rem) or (max-height: 45rem) {
   body:has(#victory-title) .sandbox-save-success {
     clip-path: inset(50%);
     pointer-events: none;

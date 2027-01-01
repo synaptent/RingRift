@@ -42,6 +42,10 @@ for (const [preset, width, cells, goal] of [
       await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
       const result = page.getByTestId('victory-modal');
       await expect(result).toContainText('You ran out of time.');
+      // The save notice opens over the result's title where there is no room above it.
+      const notice = page.locator('.sandbox-save-success');
+      await expect(notice).toHaveText('Game saved on this device');
+      await expect(notice).toHaveCSS('clip-path', touch ? 'inset(50%)' : 'none');
       await info.attach(`clock-result-${width}`, {
         body: await page.screenshot({ animations: 'disabled' }),
         contentType: 'image/png',
@@ -50,9 +54,6 @@ for (const [preset, width, cells, goal] of [
       const review = page.getByRole('dialog', { name: 'Game review', exact: true });
       const back = review.getByRole('button', { name: 'Back to result' });
       if (touch) {
-        const notice = page.locator('.sandbox-save-success');
-        await expect(notice).toHaveText('Game saved on this device');
-        await expect(notice).toHaveCSS('clip-path', 'none');
         await press(openReview);
         // A tap can wait for the save notice to expire. Check the header immediately.
         const title = review.getByRole('heading', { name: 'Game review' });
@@ -156,7 +157,6 @@ test.describe('Reading the result on a short phone', () => {
       const reason = result.getByText('You ran out of time.');
       const notice = page.locator('.sandbox-save-success');
       await expect(notice).toHaveText('Game saved on this device');
-      await expect(notice).toHaveCSS('clip-path', 'none');
       await page.setViewportSize({ width: 640, height: 320 });
       await page.evaluate(() => {
         document.documentElement.style.fontSize = '200%';
