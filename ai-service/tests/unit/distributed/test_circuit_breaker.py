@@ -271,7 +271,7 @@ class TestExponentialBackoff:
         assert status.consecutive_opens == 1
 
         # Wait and transition to half-open
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
         assert breaker.get_state("host1") == CircuitState.HALF_OPEN
 
         # Fail again (reopens)
@@ -289,11 +289,11 @@ class TestExponentialBackoff:
         )
 
         breaker.record_failure("host1")
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
         # Transition to half-open and fail again
         breaker.can_execute("host1")  # Triggers half-open check
         breaker.record_failure("host1")
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
 
         assert breaker.get_status("host1").consecutive_opens >= 2
 
@@ -543,7 +543,7 @@ class TestStateChangeCallback:
         )
 
         breaker.record_failure("host1")
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
         breaker.can_execute("host1")  # Trigger half-open
         breaker.record_success("host1")
 

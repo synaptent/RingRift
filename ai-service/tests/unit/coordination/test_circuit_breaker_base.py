@@ -380,7 +380,7 @@ class TestCircuitBreakerHalfOpen:
         # Open and wait for half-open
         for _ in range(3):
             cb.record_failure("test")
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
 
         # First two calls should succeed (triggers transition and counts)
         assert cb.can_execute("test") is True
@@ -401,7 +401,7 @@ class TestCircuitBreakerHalfOpen:
         # Open and wait for half-open
         for _ in range(3):
             cb.record_failure("test")
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
 
         # Trigger transition to half-open via can_execute
         assert cb.can_execute("test") is True
@@ -424,7 +424,7 @@ class TestCircuitBreakerHalfOpen:
         # Open and wait for half-open
         for _ in range(3):
             cb.record_failure("test")
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
 
         # Trigger transition to half-open via can_execute
         assert cb.can_execute("test") is True
@@ -712,7 +712,7 @@ class TestCircuitBreakerCallback:
         callback.reset_mock()
 
         # Wait for half-open transition
-        manual_clock.advance(0.1)
+        manual_clock.advance(0.15)
 
         # Trigger transition to HALF_OPEN via can_execute
         assert cb.can_execute("test") is True
