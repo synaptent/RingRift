@@ -333,6 +333,14 @@ def check_socket_connections() -> dict[str, Any]:
         }
 
 
+def _finite_float(value: Any) -> float | None:
+    """Return a finite float or None (rejecting bool, NaN, and Inf)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    return fval if math.isfinite(fval) else None
+
+
 class HealthChecker:
     """Checks health of all pipeline components."""
 
@@ -351,14 +359,28 @@ class HealthChecker:
 
     def check_all(self) -> HealthSummary:
         """Run all health checks and return summary."""
-        components = [
-            self.check_data_sync(),
-            self.check_training(),
-            self.check_evaluation(),
-            self.check_coordinator(),
-            self.check_coordinators(),  # New: coordinator metrics
-            self.check_resources(),
-        ]
+        checks = (
+            ("data_sync", self.check_data_sync),
+            ("training", self.check_training),
+            ("evaluation", self.check_evaluation),
+            ("coordinator", self.check_coordinator),
+            ("coordinator_managers", self.check_coordinators),  # New: coordinator metrics
+            ("resources", self.check_resources),
+        )
+        components: list[ComponentHealth] = []
+        for component_name, check_fn in checks:
+            try:
+                components.append(check_fn())
+            except Exception as e:  # noqa: BLE001 - isolate single component failure
+                logger.warning("Health check %s failed: %s", component_name, e)
+                components.append(
+                    ComponentHealth(
+                        name=component_name,
+                        healthy=False,
+                        status="error",
+                        message=f"Health check failed: {e}",
+                    )
+                )
 
         issues = []
         warnings = []
@@ -392,7 +414,22 @@ class HealthChecker:
                 message="Merged training database not found",
             )
 
-        mtime = self.merged_db_path.stat().st_mtime
+        try:
+            mtime = self.merged_db_path.stat().st_mtime
+        except FileNotFoundError:
+            return ComponentHealth(
+                name=name,
+                healthy=False,
+                status="error",
+                message="Merged training database not found",
+            )
+        except OSError as e:
+            return ComponentHealth(
+                name=name,
+                healthy=False,
+                status="error",
+                message=f"Failed to stat merged database: {e}",
+            )
         age = time.time() - mtime
 
         if age > self.DATA_SYNC_STALE_THRESHOLD:
@@ -444,7 +481,16 @@ class HealthChecker:
 
         # Find most recent run directory (ignore loose files like .DS_Store)
         runs_with_mtime: list[tuple[float, Path]] = []
-        for entry in runs_dir.iterdir():
+        try:
+            entries = list(runs_dir.iterdir())
+        except OSError as e:
+            return ComponentHealth(
+                name=name,
+                healthy=False,
+                status="warning",
+                message=f"Failed to scan training runs: {e}",
+            )
+        for entry in entries:
             try:
                 if entry.is_dir():
                     runs_with_mtime.append((entry.stat().st_mtime, entry))
@@ -467,7 +513,7 @@ class HealthChecker:
         if report_path.exists():
             import json
             try:
-                with open(report_path) as f:
+                with open(report_path, encoding="utf-8") as f:
                     report = json.load(f)
                 if not isinstance(report, dict):
                     status = "warning"
@@ -744,29 +790,35 @@ class HealthChecker:
 
             issues = []
 
+            mem_percent = _finite_float(mem.percent)
+            disk_percent = _finite_float(disk.percent)
+            cpu_pct = _finite_float(cpu_percent)
+            mem_avail = _finite_float(mem.available)
+            disk_free = _finite_float(disk.free)
+
             # Memory thresholds - 80% max (flag non-finite readings explicitly)
-            if not isinstance(mem.percent, (int, float)) or not math.isfinite(mem.percent):
+            if mem_percent is None:
                 issues.append(f"Memory invalid reading: {mem.percent!r}")
-            elif mem.percent > MEMORY_CRITICAL_THRESHOLD:
-                issues.append(f"Memory critical: {mem.percent:.1f}%")
-            elif mem.percent > MEMORY_WARNING_THRESHOLD:
-                issues.append(f"Memory high: {mem.percent:.1f}%")
+            elif mem_percent > MEMORY_CRITICAL_THRESHOLD:
+                issues.append(f"Memory critical: {mem_percent:.1f}%")
+            elif mem_percent > MEMORY_WARNING_THRESHOLD:
+                issues.append(f"Memory high: {mem_percent:.1f}%")
 
             # Disk thresholds - 70% max (tighter because cleanup takes time)
-            if not isinstance(disk.percent, (int, float)) or not math.isfinite(disk.percent):
+            if disk_percent is None:
                 issues.append(f"Disk invalid reading: {disk.percent!r}")
-            elif disk.percent > DISK_CRITICAL_THRESHOLD:
-                issues.append(f"Disk critical: {disk.percent:.1f}%")
-            elif disk.percent > DISK_WARNING_THRESHOLD:
-                issues.append(f"Disk high: {disk.percent:.1f}%")
+            elif disk_percent > DISK_CRITICAL_THRESHOLD:
+                issues.append(f"Disk critical: {disk_percent:.1f}%")
+            elif disk_percent > DISK_WARNING_THRESHOLD:
+                issues.append(f"Disk high: {disk_percent:.1f}%")
 
             # CPU thresholds - 80% max
-            if not isinstance(cpu_percent, (int, float)) or not math.isfinite(cpu_percent):
+            if cpu_pct is None:
                 issues.append(f"CPU invalid reading: {cpu_percent!r}")
-            elif cpu_percent > CPU_CRITICAL_THRESHOLD:
-                issues.append(f"CPU critical: {cpu_percent:.1f}%")
-            elif cpu_percent > CPU_WARNING_THRESHOLD:
-                issues.append(f"CPU high: {cpu_percent:.1f}%")
+            elif cpu_pct > CPU_CRITICAL_THRESHOLD:
+                issues.append(f"CPU critical: {cpu_pct:.1f}%")
+            elif cpu_pct > CPU_WARNING_THRESHOLD:
+                issues.append(f"CPU high: {cpu_pct:.1f}%")
 
             # File descriptor check - prevents "too many open files" crash
             fd_check = check_file_descriptors()
@@ -782,11 +834,11 @@ class HealthChecker:
                     issues.append(socket_check["message"])
 
             details = {
-                "memory_percent": mem.percent,
-                "memory_available_gb": mem.available / (1024**3),
-                "disk_percent": disk.percent,
-                "disk_free_gb": disk.free / (1024**3),
-                "cpu_percent": cpu_percent,
+                "memory_percent": mem_percent,
+                "memory_available_gb": mem_avail / (1024**3) if mem_avail is not None else None,
+                "disk_percent": disk_percent,
+                "disk_free_gb": disk_free / (1024**3) if disk_free is not None else None,
+                "cpu_percent": cpu_pct,
                 "file_descriptors": fd_check,
                 "sockets": socket_check,
             }
