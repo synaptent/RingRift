@@ -495,8 +495,7 @@ def _combine_npz_files(npz_files: list[Path], output_path: Path) -> tuple[Path, 
     if has_checksums:
         merged = embed_checksums_in_save_kwargs(merged)
 
-    with atomic_write(output_path, mode="wb") as handle:
-        np.savez_compressed(handle, **merged)
+    np.savez_compressed(str(output_path), **merged)
     n_samples = int(len(merged.get("features", [])))
     return output_path, n_samples
 
@@ -1124,7 +1123,9 @@ def staged_evaluate(
             }
             if tracker is not None:
                 payload["tracker_state"] = tracker.to_checkpoint()
-            write_atomic(checkpoint_path, json.dumps(payload))
+            tmp = checkpoint_path.with_suffix(checkpoint_path.suffix + ".tmp")
+            tmp.write_text(json.dumps(payload))
+            tmp.replace(checkpoint_path)
         except OSError:
             pass
 
@@ -1645,7 +1646,7 @@ def main() -> None:
 
         # Write progress at iteration start
         try:
-            write_atomic(wdir / "progress.json", json.dumps({
+            (wdir / "progress.json").write_text(json.dumps({
                 "iteration": it, "stage": "selfplay_started",
                 "estimated_elo": round(elo, 1),
                 "total_promotions": promos,
@@ -1689,7 +1690,7 @@ def main() -> None:
 
         # Update progress file after selfplay
         try:
-            write_atomic(wdir / "progress.json", json.dumps({
+            (wdir / "progress.json").write_text(json.dumps({
                 "iteration": it, "stage": "selfplay_done",
                 "selfplay_games": sp["completed"],
                 "selfplay_elapsed_s": round(sp["elapsed_s"], 1),
@@ -1799,7 +1800,7 @@ def main() -> None:
             last_error_stage = "training"
             consec_failures += 1
             try:
-                write_atomic(wdir / "progress.json", json.dumps({
+                (wdir / "progress.json").write_text(json.dumps({
                     "iteration": it,
                     "stage": "training_failed",
                     "error": last_error,
@@ -1821,7 +1822,7 @@ def main() -> None:
 
         # Update progress file after training
         try:
-            write_atomic(wdir / "progress.json", json.dumps({
+            (wdir / "progress.json").write_text(json.dumps({
                 "iteration": it, "stage": "training_done",
                 "training_elapsed_s": round(ti.get("elapsed_s", 0), 1),
                 "estimated_elo": round(elo, 1),
@@ -1857,7 +1858,7 @@ def main() -> None:
 
         # Update progress before evaluation (the longest stage)
         try:
-            write_atomic(wdir / "progress.json", json.dumps({
+            (wdir / "progress.json").write_text(json.dumps({
                 "iteration": it, "stage": "evaluation_started",
                 "estimated_elo": round(elo, 1),
                 "total_promotions": promos,
@@ -2050,7 +2051,7 @@ def main() -> None:
         # Write a human-readable progress file so observers don't need to parse JSONL
         try:
             progress = wdir / "progress.json"
-            write_atomic(progress, json.dumps({
+            progress.write_text(json.dumps({
                 "iteration": it,
                 "stage": "complete",
                 "estimated_elo": round(elo, 1),
