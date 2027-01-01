@@ -48,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
 from app.db.parity_validator import _find_npx
+from app.utils.file_utils import atomic_write
 from app.utils.sqlite_utils import sqlite_cantopen_error
 from scripts.lib.paths import REPO_ROOT
 
@@ -465,7 +466,7 @@ def generate_vectors(
                     status = "MATCH" if is_match else f"MISMATCH({','.join(mismatches)})"
                     print(f"  Would write: {fixture_name} [{status}]")
                 else:
-                    with open(fixture_path, "w", encoding="utf-8") as f:
+                    with atomic_write(fixture_path, encoding="utf-8") as f:
                         json.dump(fixture, f, indent=2, sort_keys=True)
 
                     status = "MATCH" if is_match else f"MISMATCH({','.join(mismatches)})"
