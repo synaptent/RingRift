@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.coordination.sync_ephemeral_mixin import SyncEphemeralMixin
 from tests.fixtures.only_inside import only_inside
-
 
 # ============================================
 # Mock Classes
@@ -132,49 +133,60 @@ def temp_wal_dir(tmp_path):
 
 class TestWALInitialization:
     """Tests for WAL initialization and recovery."""
-    
+
     def test_init_creates_wal_file(self, mock_mixin, temp_wal_dir):
         """Test that WAL file is created on init."""
         mock_mixin.config.wal_path = temp_wal_dir["wal"]
-        
+
         mock_mixin._init_ephemeral_wal()
-        
+
         assert mock_mixin._wal_initialized is True
-    
+
     def test_init_recovers_pending_games(self, mock_mixin, temp_wal_dir):
-        """Test recovery of pending games from WAL."""
+        """Test recovery of unsynced pending games from WAL."""
         wal_path = temp_wal_dir["wal"]
-        mock_mixin.config.wal_path = wal_path
-        
-        # Write some entries to WAL
+        mock_mixin._wal_initialized = True
+        mock_mixin._wal_path = wal_path
+
+        # Write two unsynced entries and one already-synced entry to WAL
         with open(wal_path, "w") as f:
             f.write(json.dumps({"game_id": "game1", "db_path": "games/db1.db"}) + "\n")
             f.write(json.dumps({"game_id": "game2", "db_path": "games/db2.db"}) + "\n")
-        
+            f.write(json.dumps({"game_id": "done", "db_path": "games/db3.db", "synced": True}) + "\n")
+
         mock_mixin._load_ephemeral_wal()
-        
-        assert len(mock_mixin._pending_games) >= 0  # May be empty if file not parsed
-    
+
+        assert [g["game_id"] for g in mock_mixin._pending_games] == ["game1", "game2"]
+
     def test_init_handles_corrupted_wal(self, mock_mixin, temp_wal_dir):
-        """Test graceful handling of corrupted WAL entries."""
+        """Test graceful handling of corrupted WAL entries skips bad lines and keeps valid ones."""
         wal_path = temp_wal_dir["wal"]
-        mock_mixin.config.wal_path = wal_path
-        
-        # Write corrupted entries
+        mock_mixin._wal_initialized = True
+        mock_mixin._wal_path = wal_path
+
+        # Write corrupted entries mixed with valid JSONL entries
         with open(wal_path, "w") as f:
-            f.write('{"valid": true}\n')
-            f.write('not valid json\n')  # Corrupted
-            f.write('{"also_valid": true}\n')
-        
-        # Should not raise
+            f.write('{"game_id": "g1", "valid": true}\n')
+            f.write("not valid json\n")  # Corrupted
+            f.write('{"game_id": "g2", "also_valid": true}\n')
+
         mock_mixin._load_ephemeral_wal()
-    
+
+        assert mock_mixin._pending_games == [
+            {"game_id": "g1", "valid": True},
+            {"game_id": "g2", "also_valid": True},
+        ]
+
     def test_init_handles_missing_wal(self, mock_mixin, temp_wal_dir):
         """Test graceful handling when WAL file doesn't exist."""
-        mock_mixin.config.wal_path = temp_wal_dir["dir"] / "nonexistent.jsonl"
-        
-        # Should not raise
+        missing_wal = temp_wal_dir["dir"] / "nonexistent.jsonl"
+        mock_mixin._wal_initialized = True
+        mock_mixin._wal_path = missing_wal
+
         mock_mixin._load_ephemeral_wal()
+
+        assert mock_mixin._pending_games == []
+        assert not missing_wal.exists()
 
 
 # ============================================
@@ -199,7 +211,7 @@ class TestWALPersistence:
         mock_mixin._append_to_wal(game_entry)
 
         # Check WAL contents
-        with open(wal_path, "r") as f:
+        with open(wal_path) as f:
             content = f.read()
             assert "new_game" in content
 
@@ -541,56 +553,84 @@ class TestOnGameComplete:
 
 class TestPendingWritesManagement:
     """Tests for pending writes queue management."""
-    
+
     def test_persist_failed_write(self, mock_mixin, temp_wal_dir):
-        """Test persisting failed write to queue."""
+        """Test persisting failed write writes a fresh JSONL queue entry."""
         mock_mixin._pending_writes_file = temp_wal_dir["pending"]
-        
-        game_entry = {"game_id": "failed_game", "db_path": "games/test.db"}
+
+        game_entry = {"game_id": "failed_game", "db_path": "games/test.db", "wal_id": "old-id"}
         mock_mixin._persist_failed_write(game_entry)
-        
-        # Check file was written
-        assert mock_mixin._pending_writes_file.exists() or True  # May batch writes
-    
+
+        assert mock_mixin._pending_writes_file.exists()
+        lines = [
+            json.loads(line)
+            for line in mock_mixin._pending_writes_file.read_text().splitlines()
+            if line.strip()
+        ]
+        assert len(lines) == 1
+        assert lines[0]["game_id"] == "failed_game"
+        assert lines[0]["db_path"] == "games/test.db"
+        assert lines[0]["retry_count"] == 0
+        assert lines[0]["failed_at"] > 0
+        assert lines[0]["wal_id"] != "old-id"
+
     @pytest.mark.asyncio
     async def test_process_pending_writes_retries(self, mock_mixin, temp_wal_dir):
-        """Test background processing of pending writes."""
+        """Test background processing retries recent pending writes and removes succeeded ones."""
         mock_mixin._pending_writes_file = temp_wal_dir["pending"]
         mock_mixin._running = True
-        
-        # Write pending entry
+
         pending_entry = {
             "game_id": "pending_game",
             "db_path": "games/test.db",
-            "failed_at": 0,  # Very old
-            "retry_count": 0
+            "failed_at": time.time() - 60,
+            "retry_count": 0,
+            "wal_id": "retry-1",
         }
-        with open(mock_mixin._pending_writes_file, "w") as f:
-            json.dump([pending_entry], f)
-        
-        with patch.object(mock_mixin, "_push_with_retry", new_callable=AsyncMock) as mock_push:
-            mock_push.return_value = True
-            
-            # Would run as background task
-    
+        mock_mixin._pending_writes_file.write_text(json.dumps(pending_entry) + "\n")
+
+        async def _run_one_pass(_delay: float) -> None:
+            mock_mixin._running = False
+
+        with patch("app.coordination.sync_ephemeral_mixin.asyncio.sleep", side_effect=_run_one_pass), \
+             patch.object(mock_mixin, "_push_with_retry", new_callable=AsyncMock, return_value=True) as mock_push:
+            await asyncio.wait_for(mock_mixin._process_pending_writes(), timeout=10.0)
+
+        mock_push.assert_awaited_once_with(pending_entry, max_attempts=2)
+        remaining = [
+            line for line in mock_mixin._pending_writes_file.read_text().splitlines() if line.strip()
+        ]
+        assert remaining == []
+
     @pytest.mark.asyncio
-    async def test_abandons_stale_entries(self, mock_mixin, temp_wal_dir):
-        """Test abandoning entries older than 24 hours."""
-        import time
-        
+    async def test_abandons_stale_entries(self, mock_mixin, temp_wal_dir, caplog):
+        """Test abandoning entries older than 24 hours without retrying."""
         mock_mixin._pending_writes_file = temp_wal_dir["pending"]
-        
-        # Entry from 25 hours ago
+        mock_mixin._running = True
+
         stale_entry = {
             "game_id": "stale_game",
             "db_path": "games/test.db",
             "failed_at": time.time() - (25 * 3600),
-            "retry_count": 10
+            "retry_count": 2,
+            "wal_id": "stale-1",
         }
-        with open(mock_mixin._pending_writes_file, "w") as f:
-            json.dump([stale_entry], f)
-        
-        # Should be abandoned (not retried)
+        mock_mixin._pending_writes_file.write_text(json.dumps(stale_entry) + "\n")
+
+        async def _run_one_pass(_delay: float) -> None:
+            mock_mixin._running = False
+
+        with caplog.at_level(logging.WARNING, logger="app.coordination.sync_ephemeral_mixin"), \
+             patch("app.coordination.sync_ephemeral_mixin.asyncio.sleep", side_effect=_run_one_pass), \
+             patch.object(mock_mixin, "_push_with_retry", new_callable=AsyncMock) as mock_push:
+            await asyncio.wait_for(mock_mixin._process_pending_writes(), timeout=10.0)
+
+        mock_push.assert_not_awaited()
+        assert "Abandoning stale pending write" in caplog.text
+        remaining = [
+            line for line in mock_mixin._pending_writes_file.read_text().splitlines() if line.strip()
+        ]
+        assert remaining == []
 
 
 # ============================================
@@ -622,14 +662,18 @@ class TestEventEmission:
             assert call_kwargs["source"] == "AutoSyncDaemon"
 
     @pytest.mark.asyncio
-    async def test_event_emission_handles_missing_bus(self, mock_mixin):
+    async def test_event_emission_handles_missing_bus(self, mock_mixin, caplog):
         """Test graceful handling when unified publish helper fails."""
-        with patch(
-            "app.coordination.event_router.publish",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("boom"),
-        ):
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.sync_ephemeral_mixin"), \
+             patch(
+                 "app.coordination.event_router.publish",
+                 new_callable=AsyncMock,
+                 side_effect=RuntimeError("boom"),
+             ) as mock_publish:
             await mock_mixin._emit_game_synced(0, [], [])
+
+        mock_publish.assert_awaited_once()
+        assert "Could not emit GAME_SYNCED event: boom" in caplog.text
 
 
 # ============================================
@@ -644,7 +688,13 @@ class TestErrorHandling:
     async def test_circuit_breaker_integration(self, mock_mixin):
         """Test circuit breaker prevents sync to failing nodes."""
         mock_mixin._circuit_breaker = MagicMock()
-        mock_mixin._circuit_breaker.is_open.return_value = True
+        mock_mixin._circuit_breaker.allow_request.return_value = False
 
-        # Circuit breaker open means sync should be skipped
-        # This is tested implicitly since the method checks circuit breaker state
+        with patch.object(mock_mixin, "_ephemeral_remote_name", return_value="vast-12345/test-abc.db"), \
+             patch.object(mock_mixin, "_push_was_refused", return_value=False), \
+             patch("app.config.cluster_config.get_cluster_nodes") as mock_get_nodes:
+            result = await mock_mixin._send_prepared("games/test.db", "target-node")
+
+        assert result is False
+        mock_mixin._circuit_breaker.allow_request.assert_called_once_with("target-node")
+        mock_get_nodes.assert_not_called()

@@ -10,20 +10,23 @@ Tests cover:
 
 from __future__ import annotations
 
-import pytest
+import logging
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+from app.coordination.contracts import CoordinatorStatus
 from app.coordination.idle_resource_daemon import (
+    ConfigSpawnHistory,
     IdleResourceConfig,
     IdleResourceDaemon,
     NodeIdleState,
+    NodeSpawnHistory,
     NodeStatus,
     SpawnAttempt,
-    NodeSpawnHistory,
-    ConfigSpawnHistory,
 )
-from app.coordination.contracts import CoordinatorStatus
 
 
 class TestIdleResourceConfig:
@@ -1092,44 +1095,138 @@ class TestAsyncClusterOperations:
         assert isinstance(nodes, list)
 
     @pytest.mark.asyncio
-    async def test_broadcast_local_state(self, daemon):
-        """Test broadcasting local state doesn't crash."""
-        # Should complete without error even if P2P unavailable
-        await daemon._broadcast_local_state(force=True)
+    async def test_broadcast_local_state(self, daemon, caplog):
+        """Test broadcast handles publish failure gracefully and rate-limits non-forced calls."""
+        state = NodeIdleState(
+            node_id="local-node",
+            host="127.0.0.1",
+            is_idle=True,
+            gpu_utilization=2.0,
+            gpu_memory_free_gb=20.0,
+            gpu_memory_total_gb=24.0,
+            idle_duration_seconds=60.0,
+            recommended_config="hex8_2p",
+            provider="local",
+            active_jobs=0,
+        )
+        with caplog.at_level(logging.DEBUG, logger="app.coordination.idle_resource_daemon"), \
+             patch.object(daemon, "_get_local_idle_state", return_value=state), \
+             patch(
+                 "app.coordination.event_router.publish",
+                 new_callable=AsyncMock,
+                 side_effect=RuntimeError("router unavailable"),
+             ) as mock_publish:
+            await daemon._broadcast_local_state(force=True)
+            # Immediate non-forced call is rate-limited
+            await daemon._broadcast_local_state(force=False)
+
+        mock_publish.assert_awaited_once()
+        assert daemon._last_broadcast_time > 0
+        assert "Failed to broadcast local state: router unavailable" in caplog.text
 
     @pytest.mark.asyncio
     async def test_update_scheduler_priorities(self, daemon):
-        """Test updating scheduler priorities."""
-        # Should complete without error
-        await daemon._update_scheduler_priorities()
+        """Test updating scheduler priorities delegates to SelfplayScheduler."""
+        mock_scheduler = MagicMock()
+        mock_scheduler._update_priorities = AsyncMock()
+        with patch(
+            "app.coordination.selfplay_scheduler.get_selfplay_scheduler",
+            return_value=mock_scheduler,
+        ):
+            await daemon._update_scheduler_priorities()
+
+        mock_scheduler._update_priorities.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_refresh_backpressure_signal(self, daemon):
-        """Test refreshing backpressure signal."""
-        # Should complete without error
-        await daemon._refresh_backpressure_signal()
+    async def test_refresh_backpressure_signal(self, daemon, caplog):
+        """Test refreshing backpressure signal queries monitor with force_refresh."""
+        signal = SimpleNamespace(
+            overall_pressure=0.55,
+            queue_pressure=0.4,
+            training_pressure=0.3,
+            disk_pressure=0.2,
+            spawn_rate_multiplier=0.75,
+        )
+        mock_monitor = MagicMock()
+        mock_monitor.get_signal = AsyncMock(return_value=signal)
+
+        with caplog.at_level(logging.INFO, logger="app.coordination.idle_resource_daemon"), \
+             patch("app.coordination.idle_resource_daemon.HAS_BACKPRESSURE", True), \
+             patch(
+                 "app.coordination.idle_resource_daemon.get_backpressure_monitor",
+                 return_value=mock_monitor,
+             ):
+            await daemon._refresh_backpressure_signal()
+
+        mock_monitor.get_signal.assert_awaited_once_with(force_refresh=True)
+        assert "Backpressure: overall=0.55" in caplog.text
 
     @pytest.mark.asyncio
     async def test_enforce_process_limits(self, daemon):
-        """Test enforcing process limits."""
-        # Mock SSH executor to prevent actual network calls
-        with patch("app.coordination.idle_resource_spawn_mixin.SSHExecutor", None):
-            # Should complete without error
+        """Test enforcing process limits skips SSH when executor is unavailable and kills excess otherwise."""
+        # When SSHExecutor is unavailable, host lookup is skipped
+        mock_get_hosts = MagicMock()
+        with patch("app.coordination.idle_resource_spawn_mixin.SSHExecutor", None), \
+             patch("app.coordination.idle_resource_spawn_mixin.get_configured_hosts", mock_get_hosts):
             await daemon._enforce_process_limits()
+        mock_get_hosts.assert_not_called()
+
+        # When a node exceeds max_selfplay_processes_per_node, oldest excess processes are killed
+        daemon.config.max_selfplay_processes_per_node = 3
+        fake_host = SimpleNamespace(
+            best_ip="10.0.0.5",
+            ssh_user="ubuntu",
+            ssh_port=22,
+            ssh_key="~/.ssh/id_test",
+        )
+        mock_executor = MagicMock()
+        mock_executor.run = AsyncMock(
+            side_effect=[
+                SimpleNamespace(success=True, stdout="5\n"),
+                SimpleNamespace(success=True, stdout=""),
+            ]
+        )
+        with patch("app.coordination.idle_resource_spawn_mixin.HAS_SSH_FALLBACK", True), \
+             patch(
+                 "app.coordination.idle_resource_spawn_mixin.get_configured_hosts",
+                 return_value={"gpu-node-1": fake_host},
+             ), \
+             patch(
+                 "app.coordination.idle_resource_spawn_mixin.SSHExecutor",
+                 return_value=mock_executor,
+             ):
+            await daemon._enforce_process_limits()
+
+        assert mock_executor.run.await_count == 2
+        kill_cmd = mock_executor.run.await_args_list[1].args[0]
+        assert "head -n 2" in kill_cmd
 
     @pytest.mark.asyncio
     async def test_emit_idle_resource_events(self, daemon):
-        """Test emitting idle resource events."""
+        """Test emitting idle resource events forwards node details to data_events."""
         idle_nodes = [
             NodeStatus(
                 node_id="idle-1",
                 host="10.0.0.1",
                 gpu_utilization=5.0,
                 gpu_memory_total_gb=24.0,
+                gpu_memory_used_gb=2.0,
             )
         ]
-        # Should complete without error
-        await daemon._emit_idle_resource_events(idle_nodes)
+        with patch(
+            "app.distributed.data_events.emit_idle_resource_detected",
+            new_callable=AsyncMock,
+        ) as mock_emit:
+            await daemon._emit_idle_resource_events(idle_nodes)
+
+        mock_emit.assert_awaited_once()
+        kwargs = mock_emit.await_args.kwargs
+        assert kwargs["node_id"] == "idle-1"
+        assert kwargs["host"] == "10.0.0.1"
+        assert kwargs["gpu_utilization"] == 5.0
+        assert kwargs["gpu_memory_gb"] == 22.0
+        assert kwargs["recommended_config"] == daemon._get_recommended_config(idle_nodes[0])
+        assert kwargs["source"] == "idle_resource_daemon"
 
 
 # =============================================================================
