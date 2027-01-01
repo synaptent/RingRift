@@ -38,14 +38,14 @@ class TestCacheEntry:
         assert entry.ttl_seconds == 60.0
         assert not entry.is_expired()
 
-    def test_entry_expiration(self):
+    def test_entry_expiration(self, manual_clock):
         """Test entry expiration check."""
         from app.caching import CacheEntry
 
-        entry = CacheEntry(value="test", ttl_seconds=0.01)
+        entry = CacheEntry(value="test", ttl_seconds=60)
 
         assert not entry.is_expired()
-        time.sleep(0.02)
+        manual_clock.advance(3600)
         assert entry.is_expired()
 
     def test_entry_no_expiration_without_ttl(self):
@@ -57,27 +57,27 @@ class TestCacheEntry:
 
         assert not entry.is_expired()
 
-    def test_entry_touch(self):
+    def test_entry_touch(self, manual_clock):
         """Test touching an entry updates access time and count."""
         from app.caching import CacheEntry
 
         entry = CacheEntry(value="test")
         original_access_time = entry.last_accessed
 
-        time.sleep(0.01)
+        manual_clock.advance(3600)
         entry.touch()
 
         assert entry.access_count == 1
         assert entry.last_accessed > original_access_time
 
-    def test_entry_age(self):
+    def test_entry_age(self, manual_clock):
         """Test entry age calculation."""
         from app.caching import CacheEntry
 
-        entry = CacheEntry(value="test")
-        time.sleep(0.01)
+        entry = CacheEntry(value="test", created_at=manual_clock.now)
+        manual_clock.advance(3600)
 
-        assert entry.age_seconds >= 0.01
+        assert entry.age_seconds == 3600
 
 
 class TestCacheStats:
@@ -188,15 +188,15 @@ class TestMemoryCache:
         assert cache.get("key1") is None
         assert cache.get("key2") is None
 
-    def test_ttl_expiration(self):
+    def test_ttl_expiration(self, manual_clock):
         """Test TTL-based expiration."""
         from app.caching import MemoryCache
 
-        cache = MemoryCache(ttl_seconds=0.01)
+        cache = MemoryCache(ttl_seconds=60)
         cache.set("key", "value")
 
         assert cache.get("key") == "value"
-        time.sleep(0.02)
+        manual_clock.advance(3600)
         assert cache.get("key") is None
 
     def test_size_limit_eviction(self):
@@ -313,19 +313,19 @@ class TestTTLCache:
         cache = TTLCache(ttl_seconds=60)
         assert cache is not None
 
-    def test_ttl_per_key(self):
+    def test_ttl_per_key(self, manual_clock):
         """Test per-key TTL override."""
         from app.caching import TTLCache
 
-        cache = TTLCache(ttl_seconds=60)
+        cache = TTLCache(ttl_seconds=86400)
 
         # Set with default TTL
         cache.set("long_lived", "value1")
 
         # Set with short TTL
-        cache.set("short_lived", "value2", ttl_seconds=0.01)
+        cache.set("short_lived", "value2", ttl_seconds=60)
 
-        time.sleep(0.02)
+        manual_clock.advance(3600)
 
         assert cache.get("long_lived") == "value1"
         assert cache.get("short_lived") is None
@@ -370,20 +370,20 @@ class TestCachedDecorator:
 
         assert call_count == 2  # Called twice for different args
 
-    def test_cached_expiration(self):
+    def test_cached_expiration(self, manual_clock):
         """Test that cached values expire."""
         from app.caching import cached
 
         call_count = 0
 
-        @cached(ttl_seconds=0.01)
+        @cached(ttl_seconds=60)
         def expensive_function(x):
             nonlocal call_count
             call_count += 1
             return x * 2
 
         expensive_function(5)
-        time.sleep(0.02)
+        manual_clock.advance(3600)
         expensive_function(5)
 
         assert call_count == 2  # Called twice due to expiration
