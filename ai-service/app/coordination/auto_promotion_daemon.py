@@ -31,6 +31,7 @@ import logging
 import math
 import os
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -54,6 +55,7 @@ from app.coordination.promotion_value_guards import (
 )
 from app.utils.candidate_names import candidate_config, newest_candidates
 from app.utils.game_discovery import count_games_for_config
+from app.utils.sqlite_utils import has_sqlite_sidecar, sqlite_cantopen_error
 
 logger = logging.getLogger(__name__)
 
@@ -519,29 +521,40 @@ class AutoPromotionDaemon(HandlerBase):
                 else:
                     old_hash = None
 
-                # Download from S3 into a temporary file, then atomically replace local_path
+                # Download from S3 into a sibling temporary directory (preserving kernel
+                # umask for new files and existing mode for replacements), verify size,
+                # fsync, then atomically replace local_path.
                 s3_uri = f"{s3_prefix}{filename}"
-                tmp_fd, tmp_name = tempfile.mkstemp(
-                    prefix=f".{filename}.",
-                    suffix=".tmp",
-                    dir=str(models_dir),
-                )
-                os.close(tmp_fd)
-                tmp_path = Path(tmp_name)
                 try:
-                    dl = await asyncio.to_thread(
-                        subprocess.run,
-                        ["aws", "s3", "cp", s3_uri, str(tmp_path), "--region", region],
-                        capture_output=True, text=True, timeout=600,
-                    )
-                    if dl.returncode != 0 or not tmp_path.exists():
+                    with tempfile.TemporaryDirectory(
+                        prefix=f".{filename}.",
+                        dir=str(models_dir),
+                    ) as tmp_dir:
+                        tmp_path = Path(tmp_dir) / filename
+                        dl = await asyncio.to_thread(
+                            subprocess.run,
+                            ["aws", "s3", "cp", s3_uri, str(tmp_path), "--region", region],
+                            capture_output=True, text=True, timeout=600,
+                        )
+                        if dl.returncode != 0 or not tmp_path.is_file():
+                            continue
+                        downloaded_size = tmp_path.stat().st_size
+                        if downloaded_size == 0 or (s3_size > 0 and downloaded_size != s3_size):
+                            logger.warning(
+                                f"[AutoPromotion] Rejecting S3 candidate {filename}: "
+                                f"downloaded {downloaded_size} bytes, expected {s3_size}"
+                            )
+                            continue
+                        with contextlib.suppress(OSError), open(tmp_path, "rb") as f:
+                            os.fsync(f.fileno())
+                        existing_mode: int | None = None
                         with contextlib.suppress(OSError):
-                            tmp_path.unlink()
-                        continue
-                    os.replace(tmp_path, local_path)
+                            existing_mode = stat.S_IMODE(local_path.stat().st_mode)
+                        if existing_mode is not None:
+                            with contextlib.suppress(OSError):
+                                os.chmod(tmp_path, existing_mode)
+                        os.replace(tmp_path, local_path)
                 except (OSError, subprocess.SubprocessError):
-                    with contextlib.suppress(OSError):
-                        tmp_path.unlink()
                     continue
 
                 new_hash = await asyncio.to_thread(_file_sha256, local_path)
@@ -587,6 +600,10 @@ class AutoPromotionDaemon(HandlerBase):
 
         try:
             def _do_reset():
+                if db_path.stat().st_size == 0 and has_sqlite_sidecar(db_path):
+                    raise sqlite_cantopen_error(
+                        f"Refusing to open empty database {db_path} beside pending SQLite sidecar"
+                    )
                 conn = sqlite3.connect(str(db_path), timeout=5)
                 try:
                     # Delete exact stem or harness-qualified entries only (never prefix siblings)
