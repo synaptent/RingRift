@@ -17,6 +17,7 @@ import logging
 import shutil
 import sqlite3
 import threading
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -332,11 +333,13 @@ class TransactionIsolation(SingletonMixin):
             dest_path_obj = Path(dest_path)
 
             if dest_path_obj.exists() and operation_type in ("update", "delete", "append"):
-                backup_path = str(
-                    self.backup_dir / f"txn_{transaction_id}" / dest_path_obj.name
-                )
-                Path(backup_path).parent.mkdir(parents=True, exist_ok=True)
-                atomic_copy(Path(dest_path), Path(backup_path))
+                txn_backup_dir = self.backup_dir / f"txn_{transaction_id}"
+                txn_backup_dir.mkdir(parents=True, exist_ok=True)
+                backup_candidate = txn_backup_dir / f"{uuid.uuid4().hex[:12]}_{dest_path_obj.name}"
+                while backup_candidate.exists():
+                    backup_candidate = txn_backup_dir / f"{uuid.uuid4().hex[:12]}_{dest_path_obj.name}"
+                backup_path = str(backup_candidate)
+                atomic_copy(Path(dest_path), backup_candidate)
                 checksum_before = self._compute_checksum(dest_path)
 
             with conn:
@@ -453,14 +456,19 @@ class TransactionIsolation(SingletonMixin):
             )
 
             for row in cursor.fetchall():
-                if Path(row["dest_path"]).exists():
-                    current_checksum = self._compute_checksum(row["dest_path"])
-                    if current_checksum != row["checksum_after"]:
-                        logger.error(
-                            f"Checksum mismatch for operation {row['operation_id']}: "
-                            f"expected {row['checksum_after']}, got {current_checksum}"
-                        )
-                        return False
+                dest_file = Path(row["dest_path"])
+                if not dest_file.exists():
+                    logger.error(
+                        f"Destination missing for operation {row['operation_id']}: {dest_file}"
+                    )
+                    return False
+                current_checksum = self._compute_checksum(row["dest_path"])
+                if current_checksum != row["checksum_after"]:
+                    logger.error(
+                        f"Checksum mismatch for operation {row['operation_id']}: "
+                        f"expected {row['checksum_after']}, got {current_checksum}"
+                    )
+                    return False
 
             logger.info(f"Transaction {transaction_id} passed validation")
             return True
@@ -500,17 +508,8 @@ class TransactionIsolation(SingletonMixin):
                 )
 
             try:
-                # Clean up backups since we're committing
-                backup_dir = self.backup_dir / f"txn_{transaction_id}"
-                if backup_dir.exists():
-                    shutil.rmtree(backup_dir)
-
-                # Remove WAL file
-                wal_path = self.wal_dir / f"txn_{transaction_id}.wal"
-                if wal_path.exists():
-                    wal_path.unlink()
-
-                # Mark as committed
+                # Mark as committed in SQLite BEFORE removing backups/WAL so any DB
+                # commit failure can still roll back cleanly using the intact backups.
                 with conn:
                     conn.execute(
                         """
@@ -520,18 +519,31 @@ class TransactionIsolation(SingletonMixin):
                         """,
                         (TransactionState.COMMITTED.value, now, now, transaction_id)
                     )
-
-                # Remove from active transactions
-                self._active_transactions.pop(transaction_id, None)
-
-                logger.info(f"Transaction {transaction_id} committed successfully")
-                return True
-
             except Exception as e:
                 logger.error(f"Failed to commit transaction {transaction_id}: {e}")
-                # Attempt rollback
+                # Backups are still intact; roll back cleanly
                 self._rollback_transaction(transaction_id)
                 return False
+
+            # Clean up backups and WAL after commit durability is recorded
+            try:
+                backup_dir = self.backup_dir / f"txn_{transaction_id}"
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir)
+
+                wal_path = self.wal_dir / f"txn_{transaction_id}.wal"
+                if wal_path.exists():
+                    wal_path.unlink()
+            except OSError as cleanup_err:
+                logger.warning(
+                    f"Transaction {transaction_id} committed, but cleanup failed: {cleanup_err}"
+                )
+
+            # Remove from active transactions
+            self._active_transactions.pop(transaction_id, None)
+
+            logger.info(f"Transaction {transaction_id} committed successfully")
+            return True
 
     def rollback(self, transaction_id: int) -> bool:
         """Rollback a transaction.
@@ -569,11 +581,19 @@ class TransactionIsolation(SingletonMixin):
                 (transaction_id,)
             )
 
+            rollback_errors = 0
             for row in cursor.fetchall():
                 try:
-                    if row["backup_path"] and Path(row["backup_path"]).exists():
+                    if row["backup_path"]:
+                        backup_file = Path(row["backup_path"])
+                        if not backup_file.exists():
+                            rollback_errors += 1
+                            logger.error(
+                                f"Backup missing for operation {row['operation_id']}: {backup_file}"
+                            )
+                            continue
                         # Restore from backup
-                        atomic_copy(Path(row["backup_path"]), Path(row["dest_path"]))
+                        atomic_copy(backup_file, Path(row["dest_path"]))
                         logger.debug(
                             f"Restored {row['dest_path']} from {row['backup_path']}"
                         )
@@ -582,9 +602,23 @@ class TransactionIsolation(SingletonMixin):
                         Path(row["dest_path"]).unlink()
                         logger.debug(f"Removed {row['dest_path']}")
                 except Exception as e:
+                    rollback_errors += 1
                     logger.error(f"Failed to rollback operation {row['operation_id']}: {e}")
 
-            # Clean up backup directory
+            if rollback_errors > 0:
+                logger.error(
+                    f"Transaction {transaction_id} rollback had {rollback_errors} error(s); "
+                    "preserving backups for manual recovery"
+                )
+                with conn:
+                    conn.execute(
+                        "UPDATE transactions SET state = ?, updated_at = ? WHERE transaction_id = ?",
+                        (TransactionState.FAILED.value, now, transaction_id)
+                    )
+                self._active_transactions.pop(transaction_id, None)
+                return False
+
+            # Clean up backup directory only after all operations rolled back cleanly
             backup_dir = self.backup_dir / f"txn_{transaction_id}"
             if backup_dir.exists():
                 shutil.rmtree(backup_dir)
