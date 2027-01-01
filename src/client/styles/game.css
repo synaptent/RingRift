@@ -246,6 +246,39 @@
     }
   }
 
+  /* Let the second line of the jump prompt use the space under the
+     clock. Scrolling the board can put a landing under the last tap. */
+  @media (height < 32rem) {
+    @container local-table (width <= 11rem) {
+      /* The next player's instruction is measured before paint. Even
+         a reduced-motion transition can leave the jump size in place. */
+      .game-table-guide h2 {
+        transition-property: none;
+      }
+
+      [data-local-game] .game-table:has([data-phase='capture']) [data-turn-clock] {
+        font-size: 0.875rem;
+      }
+
+      .game-table-guide [data-phase='capture'] [role='status'] {
+        row-gap: 2px;
+      }
+
+      .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2 {
+        padding-top: 0;
+        margin-inline-end: 0;
+        font-size: 0.875rem;
+      }
+
+      .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2::before {
+        content: '';
+        float: right;
+        width: 3rem;
+        height: 1em;
+      }
+    }
+  }
+
   /* A long hint can push Clear off a short phone or a guide narrowed
      by large text. Share the heading and hint rows with the parent so
      the same button can sit between them without losing keyboard focus.

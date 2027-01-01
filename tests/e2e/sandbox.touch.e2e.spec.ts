@@ -361,9 +361,7 @@ test.describe('First turn on a landscape phone', () => {
     ['sq8-2h', [4, 3], [4, 0], [2, 3], [2, 0]],
     ['hex8-2h', [0, -2], [0, 0], [-2, 2], [-2, 0]],
   ] as const) {
-    test(`${preset} shows the choice to decline a jump beside the pinned board`, async ({
-      page,
-    }) => {
+    const offerJump = async (page: Page) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await goToSandbox(page, `/sandbox?preset=${preset}`);
       await page.evaluate(() => {
@@ -381,7 +379,36 @@ test.describe('First turn on a landscape phone', () => {
       await cell(second).tap();
       await expect(cell(second)).toHaveAttribute('aria-pressed', 'true');
       await expect(cell(approach)).toHaveClass(/valid-move-cell/);
+      const before = await board.boundingBox();
       await cell(approach).tap();
+      return { board, guide, before };
+    };
+
+    test(`${preset} offers both ways to finish a jump decision on a short phone`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 480 });
+      await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+      const { board, guide, before } = await offerJump(page);
+
+      // Neither way to finish should require scrolling past the other.
+      await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
+      const decline = guide.getByRole('button', { name: "Don't jump" });
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+      const target = board.getByRole('button', { name: /Capture landing/ }).first();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
+      await target.tap();
+      await expect(decline).toHaveCount(0);
+      await expect(guide.getByRole('heading')).toContainText('Player 1: place');
+    });
+
+    test(`${preset} shows the choice to decline a jump beside the pinned board`, async ({
+      page,
+    }) => {
+      const { board, guide } = await offerJump(page);
 
       // Check before tapping. A locator tap can scroll an offscreen choice into view.
       const decline = guide.getByRole('button', { name: "Don't jump" });
