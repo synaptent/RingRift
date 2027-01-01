@@ -127,7 +127,8 @@ class PagerDutyNotificationHook(NotificationHook):
                 data=data,
                 headers={"Content-Type": "application/json"},
             )
-            urllib.request.urlopen(req, timeout=self.timeout)
+            with urllib.request.urlopen(req, timeout=self.timeout):
+                pass
             return True
 
         except Exception as e:
@@ -219,7 +220,8 @@ class OpsGenieNotificationHook(NotificationHook):
                     "Authorization": f"GenieKey {self.api_key}",
                 },
             )
-            urllib.request.urlopen(req, timeout=self.timeout)
+            with urllib.request.urlopen(req, timeout=self.timeout):
+                pass
             return True
 
         except Exception as e:
@@ -244,7 +246,8 @@ class OpsGenieNotificationHook(NotificationHook):
                 },
                 method="POST",
             )
-            urllib.request.urlopen(req, timeout=self.timeout)
+            with urllib.request.urlopen(req, timeout=self.timeout):
+                pass
             return True
 
         except Exception as e:

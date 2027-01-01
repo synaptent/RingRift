@@ -178,7 +178,8 @@ def send_alert(title: str, message: str, slack_url: str | None = None):
             }).encode()
             req = urllib.request.Request(slack_url, data=payload,
                                          headers={'Content-Type': 'application/json'})
-            urllib.request.urlopen(req, timeout=10)
+            with urllib.request.urlopen(req, timeout=10):
+                pass
         except Exception as e:
             print(f"Slack alert failed: {e}")
 
