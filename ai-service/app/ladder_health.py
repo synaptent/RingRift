@@ -37,6 +37,8 @@ def new_ladder_row(level: int, tier: LadderTierConfig, fields: dict, whole_turn:
     """
     tier, net = replace(tier, **fields), fields.get("whole_turn_net")
     kind = "heuristic" if tier.whole_turn_bot == "careful" else "easy" if tier.whole_turn_bot in EASY else whole_turn if tier.whole_turn_ms else tier.ai_type.value
+    # Two levels of one board can be minimax. The picker names a level by its player, so they need two names.
+    method = "minimax_brief" if kind == "minimax" and (tier.think_time_ms or 1_000) < 1_000 else kind
     return {
         "difficulty": level,
         "board_type": tier.board_type.value,
@@ -52,7 +54,7 @@ def new_ladder_row(level: int, tier: LadderTierConfig, fields: dict, whole_turn:
         "overridden": False,
         "rules": new_ladder_rules(tier.board_type),
         "artifacts": {"new_ladder": {
-            "player": f"{tier.ai_type.value}_or_{tier.whole_turn_bot}" if tier.whole_turn_share < 1 else tier.whole_turn_bot or (tier.whole_turn_style if tier.whole_turn_ms else kind),
+            "player": f"{tier.ai_type.value}_or_{tier.whole_turn_bot}" if tier.whole_turn_share < 1 else tier.whole_turn_bot or (tier.whole_turn_style if tier.whole_turn_ms else method),
             "missing": [],
         }},
     }
