@@ -40,11 +40,10 @@ import logging
 import os
 import re
 import shlex
-import stat
 import subprocess
 import tempfile
 import zipfile
-from contextlib import suppress
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -59,6 +58,7 @@ except ImportError:
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.event_utils import make_config_key
+from app.utils.file_utils import prepare_staged_file
 
 # Dec 30, 2025: Centralized SSH configuration
 try:
@@ -384,16 +384,16 @@ class TrainingDataManifest:
                 with zipfile.ZipFile(staged, "r") as zf:
                     if not zf.namelist() or zf.testzip() is not None:
                         return False
-            except (zipfile.BadZipFile, OSError):
+            except (
+                zipfile.BadZipFile,
+                zlib.error,
+                EOFError,
+                RuntimeError,
+                NotImplementedError,
+                OSError,
+            ):
                 return False
-            with suppress(OSError), open(staged, "rb") as f:
-                os.fsync(f.fileno())
-            existing_mode: int | None = None
-            with suppress(OSError):
-                existing_mode = stat.S_IMODE(dest.stat().st_mode)
-            if existing_mode is not None:
-                with suppress(OSError):
-                    os.chmod(staged, existing_mode)
+            prepare_staged_file(staged, dest)
             os.replace(staged, dest)
             return True
 

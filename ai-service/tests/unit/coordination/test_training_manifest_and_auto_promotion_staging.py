@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import subprocess
 import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -122,6 +123,53 @@ async def test_training_manifest_ensure_available_rejects_escaping_config_key(
     assert res is None
     assert calls == []
     assert not (tmp_path / "escaped.npz").exists()
+
+
+@pytest.mark.asyncio
+async def test_training_manifest_ensure_available_handles_zlib_error_from_damaged_deflate_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RINGRIFT_S3_ENABLED", "1")
+    target_dir = tmp_path / "training"
+    target_dir.mkdir()
+    live_npz = target_dir / "hex8_2p.npz"
+    _write_valid_npz_zip(live_npz, b"EXISTING_GOOD_NPZ")
+    original_bytes = live_npz.read_bytes()
+
+    # Build a deflated ZIP whose compressed payload triggers zlib.error inside testzip().
+    damaged_zip = tmp_path / "damaged_deflate.npz"
+    with zipfile.ZipFile(damaged_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("features.npy", (b"ringrift-training-sample-" * 200))
+    raw = bytearray(damaged_zip.read_bytes())
+    with zipfile.ZipFile(damaged_zip, "r") as zf:
+        info = zf.getinfo("features.npy")
+        # Local file header is 30 bytes + filename length + extra length
+        data_offset = info.header_offset + 30 + len(info.filename.encode("utf-8")) + len(info.extra)
+    raw[data_offset : data_offset + 12] = b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+    damaged_zip.write_bytes(bytes(raw))
+
+    # Confirm the fixture actually triggers zlib.error in zipfile.ZipFile.testzip()
+    with zipfile.ZipFile(damaged_zip, "r") as zf, pytest.raises(zlib.error):
+        zf.testzip()
+
+    manifest = TrainingDataManifest()
+    s3_entry = TrainingDataEntry(
+        source=DataSource.S3,
+        path="s3://bucket/consolidated/training/hex8_2p.npz",
+        config_key="hex8_2p",
+        size_bytes=len(raw),
+    )
+
+    def damaged_s3_run(cmd: list[str], **_kwargs):
+        Path(cmd[4]).write_bytes(damaged_zip.read_bytes())
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    with patch("app.coordination.training_data_manifest.subprocess.run", side_effect=damaged_s3_run):
+        res = await manifest.ensure_available(s3_entry, target_dir=target_dir)
+
+    assert res is None
+    assert live_npz.read_bytes() == original_bytes
+    assert list(target_dir.iterdir()) == [live_npz]
 
 
 @pytest.mark.asyncio

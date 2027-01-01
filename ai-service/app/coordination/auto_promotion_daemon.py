@@ -31,9 +31,7 @@ import logging
 import math
 import os
 import sqlite3
-import stat
 import subprocess
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -54,6 +52,7 @@ from app.coordination.promotion_value_guards import (
     _sanitize_json_value,
 )
 from app.utils.candidate_names import candidate_config, newest_candidates
+from app.utils.file_utils import atomic_output_path, prepare_staged_file
 from app.utils.game_discovery import count_games_for_config
 from app.utils.sqlite_utils import has_sqlite_sidecar, sqlite_cantopen_error
 
@@ -521,39 +520,21 @@ class AutoPromotionDaemon(HandlerBase):
                 else:
                     old_hash = None
 
-                # Download from S3 into a sibling temporary directory (preserving kernel
-                # umask for new files and existing mode for replacements), verify size,
-                # fsync, then atomically replace local_path.
-                s3_uri = f"{s3_prefix}{filename}"
+                # Stage download in a private sibling directory, verify size, fsync/preserve mode, and replace atomically.
                 try:
-                    with tempfile.TemporaryDirectory(
-                        prefix=f".{filename}.",
-                        dir=str(models_dir),
-                    ) as tmp_dir:
-                        tmp_path = Path(tmp_dir) / filename
+                    with atomic_output_path(local_path, staging_prefix=f".{filename}.") as tmp_path:
                         dl = await asyncio.to_thread(
                             subprocess.run,
-                            ["aws", "s3", "cp", s3_uri, str(tmp_path), "--region", region],
+                            ["aws", "s3", "cp", f"{s3_prefix}{filename}", str(tmp_path), "--region", region],
                             capture_output=True, text=True, timeout=600,
                         )
                         if dl.returncode != 0 or not tmp_path.is_file():
-                            continue
-                        downloaded_size = tmp_path.stat().st_size
-                        if downloaded_size == 0 or (s3_size > 0 and downloaded_size != s3_size):
-                            logger.warning(
-                                f"[AutoPromotion] Rejecting S3 candidate {filename}: "
-                                f"downloaded {downloaded_size} bytes, expected {s3_size}"
-                            )
-                            continue
-                        with contextlib.suppress(OSError), open(tmp_path, "rb") as f:
-                            os.fsync(f.fileno())
-                        existing_mode: int | None = None
-                        with contextlib.suppress(OSError):
-                            existing_mode = stat.S_IMODE(local_path.stat().st_mode)
-                        if existing_mode is not None:
-                            with contextlib.suppress(OSError):
-                                os.chmod(tmp_path, existing_mode)
-                        os.replace(tmp_path, local_path)
+                            raise OSError(f"S3 download failed for {filename}")
+                        dl_size = tmp_path.stat().st_size
+                        if dl_size == 0 or (s3_size > 0 and dl_size != s3_size):
+                            logger.warning(f"[AutoPromotion] Rejecting S3 candidate {filename}: got {dl_size}B, expected {s3_size}B")
+                            raise OSError(f"Size mismatch for {filename}")
+                        prepare_staged_file(tmp_path, local_path)
                 except (OSError, subprocess.SubprocessError):
                     continue
 
