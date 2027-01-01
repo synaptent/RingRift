@@ -10,6 +10,7 @@ import {
   type Position,
   type RingEliminationChoice,
 } from '../../../shared/types/game';
+import { playerControlsAnyStack } from '../../../shared/engine/playerStateHelpers';
 import { storedKey } from '../../../shared/engine/positionKeys';
 import { isDeparture } from '../../../shared/engine/departures';
 import { groupLineDecisionOptions } from '../../../shared/engine/lineDecisionChoices';
@@ -304,6 +305,16 @@ function forChoice(
         topic: 'capturing',
       };
   }
+}
+
+export function describePlacement(state: GameState, moves: readonly Pick<Move, 'type'>[]) {
+  return {
+    canPlace: moves.some((move) => move.type === 'place_ring'),
+    // Recovery also allows a skip with every ring buried (R110).
+    canMoveNow:
+      moves.some((move) => move.type === 'skip_placement') &&
+      playerControlsAnyStack(state.board, state.currentPlayer),
+  };
 }
 
 /** The one thing the player should do next, in plain words. */

@@ -2,6 +2,7 @@ import {
   areasOnOffer,
   describeChain,
   describeJumps,
+  describePlacement,
   describeLandings,
   describeLastTurn,
   getTurnGuide,
@@ -15,7 +16,7 @@ import type {
   Position,
   RingStack,
 } from '../../../src/shared/types/game';
-import { addMarker, createTestGameState, createTestMove } from '../../utils/fixtures';
+import { addMarker, addStack, createTestGameState, createTestMove } from '../../utils/fixtures';
 
 const base: TurnGuideInput = {
   phase: 'ring_placement',
@@ -31,6 +32,20 @@ const picked = {
   canJump: false,
   canLandOnMarker: false,
 };
+
+describe('describePlacement', () => {
+  it('offers moving instead only with both a legal skip and a stack under your control', () => {
+    const state = createTestGameState({ currentPlayer: 2, currentPhase: 'ring_placement' });
+    const place = { type: 'place_ring' } as const;
+    const skip = { type: 'skip_placement' } as const;
+    addStack(state.board, { x: 2, y: 2 }, 1);
+    expect(describePlacement(state, [place, skip])).toEqual({ canPlace: true, canMoveNow: false });
+
+    addStack(state.board, { x: 4, y: 4 }, 2);
+    expect(describePlacement(state, [place, { type: 'swap_sides' }]).canMoveNow).toBe(false);
+    expect(describePlacement(state, [place, skip]).canMoveNow).toBe(true);
+  });
+});
 
 describe('getTurnGuide', () => {
   it.each(['movement', 'capture', 'chain_capture'] as const)(
