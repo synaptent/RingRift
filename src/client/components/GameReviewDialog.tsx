@@ -23,7 +23,7 @@ import { ReviewAnalysis } from './ReviewAnalysis';
 import { BoardView } from './BoardView';
 import { HistoryPlaybackPanel } from './HistoryPlaybackPanel';
 import { ReviewScoreChart } from './ReviewScoreChart';
-import { winningTurnText } from './sandbox/lastTurnScore';
+import { turnGain, winningTurnText } from './sandbox/lastTurnScore';
 
 // Allow time for large recordings. A stalled read must still leave a way to retry.
 const REVIEW_TIMEOUT_MS = 30_000;
@@ -91,6 +91,26 @@ function describeStep(move: Move, board: BoardState, nameOf: (player: number) =>
     }
   };
   return `${actor} ${did()}.`;
+}
+
+// Points can post on an automatic step, well after the move that cost the rings.
+// Leave the final frame to the result explanation, including clock endings.
+function reviewTurnScore(review: GameReview, step: number) {
+  if (!review.stateAt || !step || step >= review.moves.length || review.source) return null;
+  const move = review.moves[step - 1];
+  const after = review.stateAt(step);
+  if (
+    !move ||
+    !after ||
+    after.gameStatus !== 'active' ||
+    after.players.length !== 2 ||
+    after.currentPlayer === move.player ||
+    after.moveHistory?.length !== step ||
+    after.moveHistory[step - 1]?.type !== move.type
+  )
+    return null;
+  const before = review.stateAt(step - 1);
+  return before?.moveHistory ? turnGain(before, after, move.player) : null;
 }
 
 /** Give one legal example, not a ranking or a prediction of the outcome. */
@@ -313,6 +333,7 @@ export function GameReviewDialog({
   }
   const decisionHighlights = reviewStepHighlights(last, board?.type, board?.edges === 'joined');
   const alternative = useMemo(() => (review ? skippedJump(review, step) : ''), [review, step]);
+  const gain = review && reviewTurnScore(review, step);
   const ending = review ? describeEnding(review, step, nameOf) : '';
   const issue = !load
     ? 'The game result changed. Try again to review the updated game.'
@@ -534,6 +555,7 @@ export function GameReviewDialog({
               >
                 {last && describeStep(last, board, nameAtStep)}
                 {alternative && ` ${alternative}`}
+                {gain && ` Turn score: ${gain}`}
                 {ending
                   ? `${last ? ' ' : ''}${ending}`
                   : !last && 'The board before the first move.'}

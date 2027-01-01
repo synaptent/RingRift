@@ -64,10 +64,10 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
   await expect(decline.or(gain)).toBeVisible();
   if (await decline.isVisible()) await decline.tap();
   await expect(turn).toBeVisible();
-  const explanation = held
-    ? 'Your last turn: 1 ring out × 2 stacks = 2 points.'
-    : 'Your last turn: 1 ring out × 1 stack = 1 point.';
-  await expect(gain).toHaveText(explanation);
+  const calculation = held
+    ? '1 ring out × 2 stacks = 2 points.'
+    : '1 ring out × 1 stack = 1 point.';
+  await expect(gain).toHaveText(`Your last turn: ${calculation}`);
   await expect(gain).toBeInViewport({ ratio: 1 });
   const points = held + 1;
   await expect(you.getByText(`${points} of 48`, { exact: true })).toBeVisible();
@@ -102,11 +102,15 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
   // Find the guest's gain without assuming how many actions the computer took.
   const jump = review.getByRole('button', { name: /^Step \d+ · Colour 1 \+/ });
   await jump.tap();
-  await expect(review.getByTestId('review-step')).not.toContainText('ran out of time');
+  const step = review.getByTestId('review-step');
+  await expect(step).not.toContainText('ran out of time');
+  await expect(step).toContainText(`Turn score: ${calculation}`);
+  await expect(step).toBeInViewport({ ratio: 1 });
   const scrubber = review.getByRole('slider', { name: 'Move scrubber' });
   await expect(jump).toHaveText(`Step ${await scrubber.inputValue()} · Colour 1 +${points}`);
   const landing = review.locator(`button[data-x="${x}"][data-y="${y}"]`);
   await expect(landing).toHaveAccessibleName(/Stack height 1, cap 1, player 1/);
+  await expect(landing).toBeInViewport({ ratio: 1 });
   await expect(total).toBeVisible();
   await info.attach('guided-score-jump', {
     body: await page.screenshot({ animations: 'disabled' }),
@@ -114,8 +118,10 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
   });
 
   await review.getByRole('button', { name: 'Step back' }).tap();
+  await expect(step).not.toContainText('Turn score:');
   await expect(review.getByText('Colour 1: 0', { exact: true })).toBeVisible();
   await review.getByRole('button', { name: 'Step forward' }).tap();
+  await expect(step).toContainText(`Turn score: ${calculation}`);
   await expect(total).toBeVisible();
 
   await review.getByRole('button', { name: 'Back to result' }).tap();

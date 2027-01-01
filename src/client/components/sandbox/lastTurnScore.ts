@@ -11,7 +11,7 @@ function total(state: GameState, seat: number) {
 }
 
 /** Only explain a gain if the recorded change agrees with the board that earned it. */
-function turnGain(before: GameState | null, after: GameState, seat: number) {
+export function turnGain(before: GameState | null, after: GameState, seat: number) {
   const last = after.moveHistory[after.moveHistory.length - 1];
   if (
     !last ||
