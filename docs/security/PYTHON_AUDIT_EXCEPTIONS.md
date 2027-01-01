@@ -30,10 +30,13 @@ exception a short review window, not a permanent audit bypass.
 4. Before expiry, remove the exception after upgrading or renew it through a reviewed change with
    current evidence and a new approval window.
 
-There is one exception as of 2026-12-21: `CVE-2026-137940` in `pillow`, which has no
-fixed release. It expires on 2027-02-04. See [#195](https://github.com/synaptent/RingRift/issues/195).
+There are no exceptions as of 2027-01-02.
 
-The previous exception for `PYSEC-2026-1325` expired. The default requirements now omit
+The exception for `CVE-2026-137940` in `pillow` was removed because Pillow 13.1.0 fixes it. New
+installs get that release without a limit in the requirements. Update Pillow in existing
+environments. See [#195](https://github.com/synaptent/RingRift/issues/195).
+
+The earlier exception for `PYSEC-2026-1325` expired. The default requirements now omit
 `p2pd` and its transitive `ecdsa` dependency. The optional NAT detection and
 transport adapters handle missing imports and the mesh, tunnel, and relay
 paths remain available. Rebuild existing environments from a clean install to

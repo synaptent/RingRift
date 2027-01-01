@@ -7,7 +7,7 @@ Use Python 3.11 or later for the default requirements. The filelock fixes requir
 the Thrift Jaeger adapter used in tracing. The obsolete combined exporter pulls
 in an incompatible gRPC adapter. The standard install omits the optional p2pd
 transport. See [Python audit exceptions](../docs/security/PYTHON_AUDIT_EXCEPTIONS.md)
-for the separate Pillow exception and its expiry.
+for the rules on temporary exceptions. There are none at the moment.
 
 `requirements.txt` holds what the service needs to run, for the Docker images and the web
 server. Development, GitHub's checks and training machines install `requirements-dev.txt`,
