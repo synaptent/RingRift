@@ -1017,10 +1017,11 @@ export function GameProvider({
           return;
         }
 
-        // An answer can beat the offer lookup on rejoin. Retire that ID even if
-        // a different offer is on screen, without changing the visible decision.
+        // A retry can precede the old answer on rejoin. Keep a missed acceptance
+        // available, but never let another invitation's decline end the retry.
         retiredRematches.current.add(requestId);
         if (rematchRequestId.current === requestId) rematchRequestId.current = undefined;
+        else if (rematchRequestId.current && !nextGame) return;
         if (activeRematch.current !== null && activeRematch.current.offer.id !== requestId) return;
         // A late expiry or decline of the old offer does not confirm a new request.
         if (!activeRematch.current || nextGame !== undefined) finishRematchRequest();
