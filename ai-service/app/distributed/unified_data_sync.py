@@ -63,6 +63,7 @@ import sqlite3
 import sys
 import time
 import warnings
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,7 @@ logger = logging.getLogger(__name__)
 # Use centralized path constants
 from app.utils.file_names import databases_below
 from app.utils.paths import AI_SERVICE_ROOT
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 # Use centralized port constants
 from app.config.ports import UNIFIED_SYNC_API_PORT
@@ -521,81 +523,76 @@ class _LegacyDataManifest:
     def _init_db(self):
         """Initialize the manifest database."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.executescript("""
-            CREATE TABLE IF NOT EXISTS synced_games (
-                game_id TEXT PRIMARY KEY,
-                source_host TEXT NOT NULL,
-                source_db TEXT NOT NULL,
-                synced_at REAL NOT NULL,
-                board_type TEXT,
-                num_players INTEGER,
-                content_hash TEXT
-            );
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.executescript("""
+                CREATE TABLE IF NOT EXISTS synced_games (
+                    game_id TEXT PRIMARY KEY,
+                    source_host TEXT NOT NULL,
+                    source_db TEXT NOT NULL,
+                    synced_at REAL NOT NULL,
+                    board_type TEXT,
+                    num_players INTEGER,
+                    content_hash TEXT
+                );
 
-            CREATE INDEX IF NOT EXISTS idx_synced_games_host
-            ON synced_games(source_host);
+                CREATE INDEX IF NOT EXISTS idx_synced_games_host
+                ON synced_games(source_host);
 
-            CREATE INDEX IF NOT EXISTS idx_synced_games_time
-            ON synced_games(synced_at);
+                CREATE INDEX IF NOT EXISTS idx_synced_games_time
+                ON synced_games(synced_at);
 
-            CREATE INDEX IF NOT EXISTS idx_synced_games_content
-            ON synced_games(content_hash);
+                CREATE INDEX IF NOT EXISTS idx_synced_games_content
+                ON synced_games(content_hash);
 
-            CREATE TABLE IF NOT EXISTS host_states (
-                host_name TEXT PRIMARY KEY,
-                last_sync_time REAL,
-                last_game_count INTEGER,
-                total_games_synced INTEGER,
-                consecutive_failures INTEGER,
-                last_error TEXT,
-                last_error_time REAL
-            );
+                CREATE TABLE IF NOT EXISTS host_states (
+                    host_name TEXT PRIMARY KEY,
+                    last_sync_time REAL,
+                    last_game_count INTEGER,
+                    total_games_synced INTEGER,
+                    consecutive_failures INTEGER,
+                    last_error TEXT,
+                    last_error_time REAL
+                );
 
-            CREATE TABLE IF NOT EXISTS sync_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                host_name TEXT NOT NULL,
-                sync_time REAL NOT NULL,
-                games_synced INTEGER NOT NULL,
-                duration_seconds REAL,
-                success INTEGER NOT NULL,
-                sync_method TEXT
-            );
+                CREATE TABLE IF NOT EXISTS sync_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    host_name TEXT NOT NULL,
+                    sync_time REAL NOT NULL,
+                    games_synced INTEGER NOT NULL,
+                    duration_seconds REAL,
+                    success INTEGER NOT NULL,
+                    sync_method TEXT
+                );
 
-            CREATE TABLE IF NOT EXISTS dead_letter_queue (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                game_id TEXT NOT NULL,
-                source_host TEXT NOT NULL,
-                source_db TEXT NOT NULL,
-                error_message TEXT NOT NULL,
-                error_type TEXT NOT NULL,
-                added_at REAL NOT NULL,
-                retry_count INTEGER DEFAULT 0,
-                last_retry_at REAL,
-                resolved INTEGER DEFAULT 0
-            );
-        """)
-        conn.commit()
-        conn.close()
+                CREATE TABLE IF NOT EXISTS dead_letter_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    game_id TEXT NOT NULL,
+                    source_host TEXT NOT NULL,
+                    source_db TEXT NOT NULL,
+                    error_message TEXT NOT NULL,
+                    error_type TEXT NOT NULL,
+                    added_at REAL NOT NULL,
+                    retry_count INTEGER DEFAULT 0,
+                    last_retry_at REAL,
+                    resolved INTEGER DEFAULT 0
+                );
+            """)
+            conn.commit()
 
     def is_game_synced(self, game_id: str) -> bool:
         """Check if a game has already been synced."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT 1 FROM synced_games WHERE game_id = ?", (game_id,))
-        result = cursor.fetchone() is not None
-        conn.close()
-        return result
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM synced_games WHERE game_id = ?", (game_id,))
+            return cursor.fetchone() is not None
 
     def is_content_synced(self, content_hash: str) -> bool:
         """Check if content with this hash has been synced."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT 1 FROM synced_games WHERE content_hash = ?", (content_hash,))
-        result = cursor.fetchone() is not None
-        conn.close()
-        return result
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM synced_games WHERE content_hash = ?", (content_hash,))
+            return cursor.fetchone() is not None
 
     def mark_games_synced(
         self,
@@ -607,58 +604,50 @@ class _LegacyDataManifest:
         content_hashes: list[str] | None = None,
     ):
         """Mark games as synced."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        now = time.time()
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            cursor = conn.cursor()
+            now = time.time()
 
-        for i, game_id in enumerate(game_ids):
-            content_hash = content_hashes[i] if content_hashes and i < len(content_hashes) else None
-            cursor.execute("""
-                INSERT OR IGNORE INTO synced_games
-                (game_id, source_host, source_db, synced_at, board_type, num_players, content_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (game_id, source_host, source_db, now, board_type, num_players, content_hash))
-
-        conn.commit()
-        conn.close()
+            for i, game_id in enumerate(game_ids):
+                content_hash = content_hashes[i] if content_hashes and i < len(content_hashes) else None
+                cursor.execute("""
+                    INSERT OR IGNORE INTO synced_games
+                    (game_id, source_host, source_db, synced_at, board_type, num_players, content_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (game_id, source_host, source_db, now, board_type, num_players, content_hash))
 
     def get_synced_count(self) -> int:
         """Get total number of synced games."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM synced_games")
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM synced_games")
+            return cursor.fetchone()[0]
 
     def save_host_state(self, state: HostSyncState):
         """Save host sync state."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT OR REPLACE INTO host_states
-            (host_name, last_sync_time, last_game_count, total_games_synced,
-             consecutive_failures, last_error, last_error_time)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (
-            state.name, state.last_sync_time, state.last_game_count,
-            state.total_games_synced, state.consecutive_failures,
-            state.last_error, state.last_error_time
-        ))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR REPLACE INTO host_states
+                (host_name, last_sync_time, last_game_count, total_games_synced,
+                 consecutive_failures, last_error, last_error_time)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                state.name, state.last_sync_time, state.last_game_count,
+                state.total_games_synced, state.consecutive_failures,
+                state.last_error, state.last_error_time
+            ))
 
     def load_host_state(self, host_name: str) -> HostSyncState | None:
         """Load host sync state."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT host_name, last_sync_time, last_game_count, total_games_synced,
-                   consecutive_failures, last_error, last_error_time
-            FROM host_states WHERE host_name = ?
-        """, (host_name,))
-        row = cursor.fetchone()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT host_name, last_sync_time, last_game_count, total_games_synced,
+                       consecutive_failures, last_error, last_error_time
+                FROM host_states WHERE host_name = ?
+            """, (host_name,))
+            row = cursor.fetchone()
 
         if row:
             return HostSyncState(
@@ -681,15 +670,13 @@ class _LegacyDataManifest:
         sync_method: str = "ssh",
     ):
         """Record a sync event to history."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO sync_history
-            (host_name, sync_time, games_synced, duration_seconds, success, sync_method)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (host_name, time.time(), games_synced, duration, int(success), sync_method))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO sync_history
+                (host_name, sync_time, games_synced, duration_seconds, success, sync_method)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (host_name, time.time(), games_synced, duration, int(success), sync_method))
 
     def add_to_dead_letter(
         self,
@@ -700,24 +687,20 @@ class _LegacyDataManifest:
         error_type: str,
     ):
         """Add a failed game to the dead-letter queue."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO dead_letter_queue
-            (game_id, source_host, source_db, error_message, error_type, added_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (game_id, source_host, source_db, error_message, error_type, time.time()))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO dead_letter_queue
+                (game_id, source_host, source_db, error_message, error_type, added_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (game_id, source_host, source_db, error_message, error_type, time.time()))
 
     def get_dead_letter_count(self) -> int:
         """Get count of unresolved dead-letter entries."""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM dead_letter_queue WHERE resolved = 0")
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM dead_letter_queue WHERE resolved = 0")
+            return cursor.fetchone()[0]
 
 
 # DataManifest - use unified implementation if available
@@ -1052,115 +1035,107 @@ class UnifiedDataSyncService:
             return 0
 
         try:
-            # Open source database
-            source_conn = sqlite3.connect(source_db)
-            source_cursor = source_conn.cursor()
+            # Open source database read-only so empty DBs beside pending -wal are preserved
+            with closing(open_readonly_sqlite(source_db, recover_hot_journal=True)) as source_conn:
+                source_cursor = source_conn.cursor()
 
-            # Check if source has games table
-            source_cursor.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
-            )
-            if not source_cursor.fetchone():
-                source_conn.close()
-                return 0
-
-            # Check if source has game_moves table (canonical schema)
-            source_cursor.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
-            )
-            has_game_moves_table = source_cursor.fetchone() is not None
-
-            # Get game count before
-            agg_conn = sqlite3.connect(aggregated_path)
-            agg_cursor = agg_conn.cursor()
-
-            # Ensure aggregated DB has the games table
-            agg_cursor.execute("""
-                CREATE TABLE IF NOT EXISTS games (
-                    game_id TEXT PRIMARY KEY,
-                    board_type TEXT,
-                    num_players INTEGER,
-                    moves_json TEXT,
-                    winner INTEGER,
-                    final_scores TEXT,
-                    timestamp REAL,
-                    source_host TEXT,
-                    source_db TEXT
+                # Check if source has games table
+                source_cursor.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='games'"
                 )
-            """)
-            agg_cursor.execute("CREATE INDEX IF NOT EXISTS idx_games_board ON games(board_type, num_players)")
+                if not source_cursor.fetchone():
+                    return 0
 
-            count_before = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
-
-            # Attach source database
-            agg_cursor.execute(f"ATTACH DATABASE ? AS source", (str(source_db),))
-
-            # Get columns from source
-            source_cursor.execute("PRAGMA table_info(games)")
-            source_columns = {row[1] for row in source_cursor.fetchall()}
-
-            # Build insert statement with available columns
-            common_cols = ["game_id", "board_type", "num_players", "moves_json", "winner", "final_scores", "timestamp"]
-            available_cols = [c for c in common_cols if c in source_columns]
-
-            if "game_id" not in available_cols:
-                source_conn.close()
-                agg_conn.close()
-                return 0
-
-            # Add source metadata
-            select_cols = ", ".join(f"source.games.{c}" for c in available_cols)
-            insert_cols = ", ".join(available_cols) + ", source_host, source_db"
-            placeholders = f"{select_cols}, '{host_name}', '{source_db.name}'"
-
-            # CRITICAL: Only insert games that have move data
-            # This prevents orphan games (metadata without moves) from polluting the database
-            if has_game_moves_table:
-                # Source uses canonical schema with separate game_moves table
-                # Only copy games that have sufficient moves in game_moves table
-                agg_cursor.execute(f"""
-                    INSERT OR IGNORE INTO games ({insert_cols})
-                    SELECT {placeholders}
-                    FROM source.games g
-                    INNER JOIN (
-                        SELECT game_id, COUNT(*) as move_count
-                        FROM source.game_moves
-                        GROUP BY game_id
-                        HAVING move_count >= {MIN_MOVES_REQUIRED}
-                    ) gm ON g.game_id = gm.game_id
-                """)
-            elif "moves_json" in source_columns:
-                # Source uses embedded moves_json column
-                # Only copy games with non-empty moves_json
-                agg_cursor.execute(f"""
-                    INSERT OR IGNORE INTO games ({insert_cols})
-                    SELECT {placeholders}
-                    FROM source.games
-                    WHERE moves_json IS NOT NULL AND moves_json != '' AND moves_json != '[]'
-                """)
-            else:
-                # Source has no move data at all - skip this database
-                logger.warning(
-                    f"Skipping {source_db.name} from {host_name}: "
-                    f"no game_moves table or moves_json column (metadata-only database)"
+                # Check if source has game_moves table (canonical schema)
+                source_cursor.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='game_moves'"
                 )
-                agg_cursor.execute("DETACH DATABASE source")
-                source_conn.close()
-                agg_conn.close()
-                return 0
+                has_game_moves_table = source_cursor.fetchone() is not None
 
-            agg_conn.commit()
-            mark_undamaged(aggregated_path)
+                # Get columns from source
+                source_cursor.execute("PRAGMA table_info(games)")
+                source_columns = {row[1] for row in source_cursor.fetchall()}
 
-            # Get count after
-            count_after = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+                common_cols = ["game_id", "board_type", "num_players", "moves_json", "winner", "final_scores", "timestamp"]
+                available_cols = [c for c in common_cols if c in source_columns]
+                if "game_id" not in available_cols:
+                    return 0
 
-            agg_cursor.execute("DETACH DATABASE source")
-            source_conn.close()
-            agg_conn.close()
+                with closing(sqlite3.connect(aggregated_path)) as agg_conn:
+                    agg_cursor = agg_conn.cursor()
 
-            new_games = count_after - count_before
-            return new_games
+                    # Ensure aggregated DB has the games table
+                    agg_cursor.execute("""
+                        CREATE TABLE IF NOT EXISTS games (
+                            game_id TEXT PRIMARY KEY,
+                            board_type TEXT,
+                            num_players INTEGER,
+                            moves_json TEXT,
+                            winner INTEGER,
+                            final_scores TEXT,
+                            timestamp REAL,
+                            source_host TEXT,
+                            source_db TEXT
+                        )
+                    """)
+                    agg_cursor.execute("CREATE INDEX IF NOT EXISTS idx_games_board ON games(board_type, num_players)")
+
+                    count_before = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+
+                    # Attach source database
+                    agg_cursor.execute("ATTACH DATABASE ? AS source", (str(source_db),))
+
+                    insert_cols = ", ".join(available_cols) + ", source_host, source_db"
+                    select_cols = ", ".join(f"source.games.{c}" for c in available_cols)
+                    g_select_cols = ", ".join(f"g.{c}" for c in available_cols)
+
+                    # CRITICAL: Only insert games that have move data
+                    # This prevents orphan games (metadata without moves) from polluting the database
+                    if has_game_moves_table:
+                        # Source uses canonical schema with separate game_moves table
+                        # Only copy games that have sufficient moves in game_moves table
+                        agg_cursor.execute(
+                            f"""
+                            INSERT OR IGNORE INTO games ({insert_cols})
+                            SELECT {g_select_cols}, ?, ?
+                            FROM source.games g
+                            INNER JOIN (
+                                SELECT game_id, COUNT(*) as move_count
+                                FROM source.game_moves
+                                GROUP BY game_id
+                                HAVING move_count >= ?
+                            ) gm ON g.game_id = gm.game_id
+                            """,
+                            (host_name, source_db.name, MIN_MOVES_REQUIRED),
+                        )
+                    elif "moves_json" in source_columns:
+                        # Source uses embedded moves_json column
+                        # Only copy games with non-empty moves_json
+                        agg_cursor.execute(
+                            f"""
+                            INSERT OR IGNORE INTO games ({insert_cols})
+                            SELECT {select_cols}, ?, ?
+                            FROM source.games
+                            WHERE moves_json IS NOT NULL AND moves_json != '' AND moves_json != '[]'
+                            """,
+                            (host_name, source_db.name),
+                        )
+                    else:
+                        # Source has no move data at all - skip this database
+                        logger.warning(
+                            f"Skipping {source_db.name} from {host_name}: "
+                            f"no game_moves table or moves_json column (metadata-only database)"
+                        )
+                        agg_cursor.execute("DETACH DATABASE source")
+                        return 0
+
+                    agg_conn.commit()
+                    mark_undamaged(aggregated_path)
+
+                    # Get count after
+                    count_after = agg_cursor.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+                    agg_cursor.execute("DETACH DATABASE source")
+                    return count_after - count_before
 
         except Exception as e:
             logger.warning(f"Failed to merge {source_db.name} from {host_name}: {e}")
@@ -1431,14 +1406,11 @@ class UnifiedDataSyncService:
                     )
                     checksums[str(db_file.relative_to(local_dir))] = file_checksum
 
-                    # Verify SQLite integrity
-                    conn = sqlite3.connect(db_file)
-                    try:
+                    # Verify SQLite integrity read-only so empty DBs beside pending -wal are preserved
+                    with closing(open_readonly_sqlite(db_file, recover_hot_journal=True)) as conn:
                         cursor = conn.cursor()
                         cursor.execute("PRAGMA integrity_check")
                         result = cursor.fetchone()
-                    finally:
-                        conn.close()
 
                     if result[0] != "ok":
                         errors.append(f"{db_file.name}: SQLite integrity check failed: {result[0]}")
@@ -1482,22 +1454,18 @@ class UnifiedDataSyncService:
             if failed:
                 return 0, f"{failed} copies failed, see the errors above"
 
-            # Count games in synced DBs
+            # Count games in synced DBs read-only so empty DBs beside pending -wal are preserved
             total = 0
             for db_file in databases_below(local_dir):
-                conn = None
                 try:
-                    conn = sqlite3.connect(db_file)
-                    cursor = conn.cursor()
-                    cursor.execute("SELECT COUNT(*) FROM games")
-                    total += cursor.fetchone()[0]
+                    with closing(open_readonly_sqlite(db_file, recover_hot_journal=True)) as conn:
+                        cursor = conn.cursor()
+                        cursor.execute("SELECT COUNT(*) FROM games")
+                        total += cursor.fetchone()[0]
                 except sqlite3.Error as e:
                     logger.debug(f"Could not count games in {db_file.name}: {e}")
                 except Exception as e:
                     logger.warning(f"Unexpected error counting games in {db_file.name}: {e}")
-                finally:
-                    if conn is not None:
-                        conn.close()
 
             return total, ""
 
