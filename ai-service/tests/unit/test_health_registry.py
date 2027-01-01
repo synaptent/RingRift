@@ -9,10 +9,11 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import main as app_main
 from app.distributed import health_registry
-from app.distributed.health_registry import HealthLevel, HealthRegistry
+from app.distributed.health_registry import ComponentHealthStatus, HealthLevel, HealthRegistry
 
 
 def test_check_disk_falls_back_to_existing_parent_when_data_dir_missing(
@@ -168,3 +169,83 @@ async def test_health_and_ready_routes_offload_sync_checks_off_event_loop(
     assert health_threads[0] is not loop_thread
     assert len(ready_threads) == 1
     assert ready_threads[0] is not loop_thread
+
+
+def test_broken_db_symlink_warns_without_failing_health_and_ready_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken .db symlink in data/games must produce WARNING, keeping /health and /ready at 200."""
+    games_dir = tmp_path / "games"
+    games_dir.mkdir()
+
+    good_db = games_dir / "good.db"
+    conn = sqlite3.connect(good_db)
+    conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+
+    broken_link = games_dir / "aaa_offline_drive.db"
+    broken_link.symlink_to(tmp_path / "unmounted" / "missing.db")
+
+    loop_link = games_dir / "aab_loop.db"
+    loop_link.symlink_to(loop_link)
+
+    monkeypatch.setattr("app.utils.paths.DATA_DIR", tmp_path)
+    monkeypatch.setattr(
+        "app.distributed.db_utils.get_db_path",
+        lambda *_a, **_kw: tmp_path / "missing_elo.db",
+    )
+
+    status = health_registry.check_database()
+    assert status.level == HealthLevel.WARNING
+    assert status.healthy is True
+    assert status.details["valid_count"] == 1
+    assert "aaa_offline_drive.db" in status.details["invalid_files"]
+    assert "aab_loop.db" in status.details["invalid_files"]
+
+    fake_mem = MagicMock(percent=40.0, available=4 * 1024**3)
+    fake_disk = MagicMock(percent=40.0, free=50 * 1024**3)
+    with (
+        patch("psutil.cpu_percent", return_value=10.0),
+        patch("psutil.virtual_memory", return_value=fake_mem),
+        patch("psutil.disk_usage", return_value=fake_disk),
+    ):
+        client = TestClient(app_main.app)
+        health_resp = client.get("/health")
+        ready_resp = client.get("/ready")
+
+    assert health_resp.status_code == 200
+    assert health_resp.json()["components"]["database"] == "warning"
+    assert ready_resp.status_code == 200
+    assert ready_resp.json() == {"ready": True}
+
+
+def test_registry_tracks_counts_cleans_history_on_unregister_and_honors_nonpositive_limit() -> None:
+    """run_check tracks check/error counts, unregister clears history, and limit<=0 returns []."""
+    registry = HealthRegistry()
+    name = "unit_test_counter_check"
+    outcomes = iter(
+        [
+            ComponentHealthStatus.ok("fine"),
+            ComponentHealthStatus.error("down"),
+            ComponentHealthStatus.warning("slow"),
+        ]
+    )
+
+    registry.register(name, lambda: next(outcomes), override=True)
+    try:
+        r1 = registry.run_check(name)
+        r2 = registry.run_check(name)
+        r3 = registry.run_check(name)
+
+        assert (r1.check_count, r1.error_count) == (1, 0)
+        assert (r2.check_count, r2.error_count) == (2, 1)
+        assert (r3.check_count, r3.error_count) == (3, 1)
+        assert registry.get_check_history(name, limit=0) == []
+        assert registry.get_check_history(name, limit=-3) == []
+        assert len(registry.get_check_history(name, limit=2)) == 2
+    finally:
+        assert registry.unregister(name) is True
+
+    assert registry.get_check_history(name) == []
+    assert name not in registry._check_history
