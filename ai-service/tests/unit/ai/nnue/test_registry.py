@@ -9,11 +9,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
-# Skip entire module if the registry module doesn't exist
-pytest.importorskip("app.ai.nnue_registry", reason="NNUE registry module not yet implemented")
-
 from app.ai.nnue_registry import (
     CANONICAL_CONFIGS,
     NNUEModelInfo,

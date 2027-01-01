@@ -39,30 +39,24 @@ from tests.fixtures.module_state import preserve_modules
 # Suppress the deprecation warning during import for testing
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore", category=DeprecationWarning)
-    try:
-        from app.distributed.unified_data_sync import (
-            SyncConfig,
-            SyncHostConfig,
-            HostConfig,
-            HostSyncState,
-            DataManifest,
-            UnifiedDataSyncService,
-            _LegacyDataManifest,
-            load_hosts_from_yaml,
-            resolve_hosts_config_path,
-            HAS_CIRCUIT_BREAKER,
-            HAS_P2P_FALLBACK,
-            HAS_MANIFEST_REPLICATION,
-            HAS_CONTENT_DEDUP,
-            HAS_INGESTION_WAL,
-            HAS_UNIFIED_MANIFEST,
-            HAS_GOSSIP_SYNC,
-            HAS_ARIA2_TRANSPORT,
-        )
-        UNIFIED_DATA_SYNC_AVAILABLE = True
-    except ImportError as e:
-        UNIFIED_DATA_SYNC_AVAILABLE = False
-        IMPORT_ERROR = str(e)
+    from app.distributed.unified_data_sync import (
+        SyncConfig,
+        SyncHostConfig,
+        HostConfig,
+        HostSyncState,
+        DataManifest,
+        UnifiedDataSyncService,
+        _LegacyDataManifest,
+        load_hosts_from_yaml,
+        resolve_hosts_config_path,
+        HAS_P2P_FALLBACK,
+        HAS_MANIFEST_REPLICATION,
+        HAS_CONTENT_DEDUP,
+        HAS_INGESTION_WAL,
+        HAS_UNIFIED_MANIFEST,
+        HAS_GOSSIP_SYNC,
+        HAS_ARIA2_TRANSPORT,
+    )
 
 
 # =============================================================================
@@ -141,7 +135,6 @@ def mock_manifest(temp_dir):
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestSyncConfig:
     """Tests for SyncConfig dataclass."""
 
@@ -244,7 +237,6 @@ class TestSyncConfig:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestSyncHostConfig:
     """Tests for SyncHostConfig dataclass."""
 
@@ -298,7 +290,6 @@ class TestSyncHostConfig:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestHostSyncState:
     """Tests for HostSyncState dataclass."""
 
@@ -332,7 +323,6 @@ class TestHostSyncState:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestLegacyDataManifest:
     """Tests for _LegacyDataManifest class."""
 
@@ -504,7 +494,6 @@ class TestLegacyDataManifest:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestUnifiedDataSyncServiceInit:
     """Tests for UnifiedDataSyncService initialization."""
 
@@ -601,7 +590,6 @@ class TestUnifiedDataSyncServiceInit:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestSyncHostSSH:
     """Tests for SSH/rsync sync method."""
 
@@ -683,7 +671,6 @@ class TestSyncHostSSH:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestSyncHostP2P:
     """Tests for P2P HTTP fallback sync method."""
 
@@ -763,7 +750,6 @@ class TestSyncHostP2P:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestSyncHostAria2:
     """Tests for aria2 high-performance sync method."""
 
@@ -824,7 +810,6 @@ class TestSyncHostAria2:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestMultiTransportFailover:
     """Tests for multi-transport failover logic."""
 
@@ -912,7 +897,6 @@ class TestMultiTransportFailover:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestRetryAndBackoff:
     """Tests for retry logic and exponential backoff."""
 
@@ -980,8 +964,6 @@ class TestRetryAndBackoff:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
-@pytest.mark.skipif(not HAS_CIRCUIT_BREAKER, reason="Circuit breaker not available")
 class TestCircuitBreakerIntegration:
     """Tests for circuit breaker integration."""
 
@@ -1042,7 +1024,6 @@ class TestCircuitBreakerIntegration:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestStatisticsTracking:
     """Tests for sync statistics tracking."""
 
@@ -1128,7 +1109,6 @@ class TestStatisticsTracking:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestCollectionCycle:
     """Tests for collection cycle behavior."""
 
@@ -1211,7 +1191,6 @@ class TestCollectionCycle:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestServiceLifecycle:
     """Tests for service start/stop lifecycle."""
 
@@ -1250,7 +1229,6 @@ class TestServiceLifecycle:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestBuildSSHArgs:
     """Tests for SSH arguments building."""
 
@@ -1317,7 +1295,6 @@ class TestBuildSSHArgs:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestLoadHostsFromYAML:
     """Tests for YAML host loading."""
 
@@ -1365,7 +1342,6 @@ hosts:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestChecksumValidation:
     """Tests for checksum validation."""
 
@@ -1426,7 +1402,6 @@ class TestChecksumValidation:
 # =============================================================================
 
 
-@pytest.mark.skipif(not UNIFIED_DATA_SYNC_AVAILABLE, reason="Module not available")
 class TestAggregatorNode:
     """Tests for aggregator node functionality."""
 
