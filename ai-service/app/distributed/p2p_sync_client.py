@@ -27,11 +27,13 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import sqlite3
+import stat
 import time
 from contextlib import closing
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,22 @@ except ImportError:
 
 # Health check should be fast - don't wait 300s for a health check!
 HEALTH_CHECK_TIMEOUT = 5  # seconds
+
+
+def _safe_local_filename(remote_path: str) -> str | None:
+    """Extract a safe single-component filename from a remote sync path."""
+    if not isinstance(remote_path, str) or not remote_path or "\x00" in remote_path:
+        return None
+    normalized = remote_path.replace("\\", "/")
+    if normalized.endswith("/"):
+        return None
+    parsed = PurePosixPath(normalized)
+    if ".." in parsed.parts:
+        return None
+    filename = parsed.name
+    if not filename or filename in {".", ".."} or "/" in filename or "\\" in filename:
+        return None
+    return filename
 
 
 @dataclass
@@ -221,36 +239,44 @@ class P2PSyncClient:
                 sha256 = hashlib.sha256()
                 bytes_written = 0
 
-                with open(temp_path, 'wb') as f:
-                    async for chunk in resp.content.iter_chunked(self.config.chunk_size):
-                        f.write(chunk)
-                        sha256.update(chunk)
-                        bytes_written += len(chunk)
+                try:
+                    with open(temp_path, 'wb') as f:
+                        async for chunk in resp.content.iter_chunked(self.config.chunk_size):
+                            f.write(chunk)
+                            sha256.update(chunk)
+                            bytes_written += len(chunk)
+                        f.flush()
+                        os.fsync(f.fileno())
 
-                checksum = sha256.hexdigest()
+                    checksum = sha256.hexdigest()
 
-                # Verify checksum if provided in headers
-                expected_checksum = resp.headers.get("X-Checksum")
-                if expected_checksum and self.config.verify_checksum and checksum != expected_checksum:
-                    logger.error(f"Checksum mismatch for {remote_path}: expected {expected_checksum}, got {checksum}")
-                    temp_path.unlink(missing_ok=True)
-                    if HAS_CIRCUIT_BREAKER:
-                        get_operation_breaker("p2p").record_failure(peer_host)
-                    return False, 0, ""
-
-                # Move to final location
-                if local_path.suffix.lower() == ".db":
-                    # Here, as app.coordination imports this package
-                    from app.coordination.database_downloads import INSTALL_ERRORS, install_download
-
-                    try:
-                        await install_download(temp_path, local_path)
-                    except INSTALL_ERRORS as e:
-                        logger.error(f"Kept {local_path}, {remote_path} from {peer_host} isn't stored: {e}")
+                    # Verify checksum if provided in headers
+                    expected_checksum = resp.headers.get("X-Checksum")
+                    if expected_checksum and self.config.verify_checksum and checksum != expected_checksum:
+                        logger.error(f"Checksum mismatch for {remote_path}: expected {expected_checksum}, got {checksum}")
                         temp_path.unlink(missing_ok=True)
+                        if HAS_CIRCUIT_BREAKER:
+                            get_operation_breaker("p2p").record_failure(peer_host)
                         return False, 0, ""
-                else:
-                    temp_path.rename(local_path)
+
+                    # Move to final location
+                    if local_path.suffix.lower() == ".db":
+                        # Here, as app.coordination imports this package
+                        from app.coordination.database_downloads import INSTALL_ERRORS, install_download
+
+                        try:
+                            await install_download(temp_path, local_path)
+                        except INSTALL_ERRORS as e:
+                            logger.error(f"Kept {local_path}, {remote_path} from {peer_host} isn't stored: {e}")
+                            temp_path.unlink(missing_ok=True)
+                            return False, 0, ""
+                    else:
+                        if local_path.exists() and not local_path.is_symlink():
+                            os.chmod(temp_path, stat.S_IMODE(local_path.stat().st_mode))
+                        os.replace(temp_path, local_path)
+                except BaseException:  # remove partial temp file before re-raising
+                    temp_path.unlink(missing_ok=True)
+                    raise
                 # Record success
                 if HAS_CIRCUIT_BREAKER:
                     get_operation_breaker("p2p").record_success(peer_host)
@@ -356,10 +382,23 @@ class P2PSyncClient:
         errors = []
         checksums = {}
 
+        local_dir_resolved = local_dir.resolve()
         for remote_path in files:
-            # Determine local path
-            filename = Path(remote_path).name
+            # Determine local path safely inside local_dir
+            filename = _safe_local_filename(remote_path)
+            if filename is None:
+                msg = f"Invalid remote path skipped: {remote_path!r}"
+                logger.warning(msg)
+                errors.append(msg)
+                continue
             local_path = local_dir / filename
+            try:
+                local_path.resolve().relative_to(local_dir_resolved)
+            except ValueError:
+                msg = f"Remote path escapes local_dir: {remote_path!r}"
+                logger.warning(msg)
+                errors.append(msg)
+                continue
             if keep_existing and local_path.exists():
                 continue
 
