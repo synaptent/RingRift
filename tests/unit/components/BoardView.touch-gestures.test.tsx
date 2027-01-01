@@ -222,6 +222,48 @@ describe('BoardView Touch Gestures', () => {
       fireEvent(cell, event);
     }
 
+    it('does not place on a different cell when the board moves under a released tap', () => {
+      const { cell, other, click, doubleClick } = setup();
+      fireEvent.touchEnd(cell);
+      nativeTouch(other, 'click');
+      nativeTouch(other, 'dblclick');
+      expect(click).not.toHaveBeenCalled();
+      expect(doubleClick).not.toHaveBeenCalled();
+
+      // A retry at the original spot must not take the two-ring shortcut.
+      fireEvent(cell, createTouchEvent('touchstart', cell));
+      fireEvent.touchEnd(cell);
+      nativeTouch(cell, 'click');
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(doubleClick).not.toHaveBeenCalled();
+
+      fireEvent(other, createTouchEvent('touchstart', other));
+      fireEvent.touchEnd(other);
+      nativeTouch(other, 'click');
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps mouse and keyboard input after a tap, even on a different cell', () => {
+      const { cell, other, click } = setup();
+      fireEvent.touchEnd(cell);
+      fireEvent.click(other, { detail: 1 });
+      fireEvent.click(other, { detail: 0 });
+      expect(click).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps a cancelled tap off a different cell until a new touch begins', () => {
+      const { cell, other, click } = setup();
+      fireEvent.touchEnd(cell);
+      fireEvent.blur(window);
+      nativeTouch(other, 'click');
+      expect(click).not.toHaveBeenCalled();
+
+      fireEvent(other, createTouchEvent('touchstart', other));
+      fireEvent.touchEnd(other);
+      nativeTouch(other, 'click');
+      expect(click).toHaveBeenCalledTimes(1);
+    });
+
     const interruptions: [string, (cell: Element, other: Element) => void][] = [
       ['touch cancellation', (cell) => fireEvent.touchCancel(cell)],
       [

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
   goToSandbox,
+  openGameTools,
   assertNoErrors,
   startAgainstLevel2,
   startSharedDeviceGame,
@@ -649,6 +650,92 @@ test.describe('Keeping the opening cell under a finger', () => {
     await expect(title).toHaveText('Player 2: place a ring');
     await expect(stack).toHaveAccessibleName(/Stack height 1, cap 1, player 1/i);
     await expect(board).toBeInViewport({ ratio: 1 });
+  });
+
+  test('shows both opening instructions without scrolling at double text size', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
+    await goToSandbox(page, '/sandbox?preset=learn-basics');
+    const board = page.getByTestId('board-view');
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await expect(heading).toContainText('Your turn: place a ring');
+    await expect(page.locator('[data-local-game] .game-table')).toHaveCSS('row-gap', '10px');
+    await expect(page.locator('[data-local-game] [data-turn-clock]')).toHaveCSS(
+      'line-height',
+      '20px'
+    );
+    await page.evaluate(async () => {
+      document.documentElement.style.fontSize = '200%';
+      await document.fonts.ready;
+    });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+    await board.locator('button[data-x="4"][data-y="0"]').tap();
+    await expect(heading).toContainText('Now move');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeInViewport({
+      ratio: 1,
+    });
+    expect(await board.boundingBox()).toEqual(start);
+  });
+
+  test('keeps a restored opening in view when Reset wraps the board title', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+    await goToSandbox(page, '/sandbox?preset=learn-basics');
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await openGameTools(page);
+    await button('Save this position').click();
+    await page.getByPlaceholder('My saved game').fill('First choice');
+    await button('Save').click();
+    await openGameTools(page);
+    await button('Load a position').click();
+    await page.getByRole('button', { name: /My Scenarios/ }).click();
+    await button('Load').click();
+    await expect(button('Reset')).toBeVisible();
+
+    await page.evaluate(async () => {
+      document.documentElement.style.fontSize = '200%';
+      await document.fonts.ready;
+    });
+    const heading = page.getByTestId('turn-guide').getByRole('heading');
+    const board = page.getByTestId('board-view');
+    await expect(heading).toContainText('Your turn: place a ring');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    const start = await board.boundingBox();
+    await board.locator('button[data-x="4"][data-y="3"]').tap();
+    await expect(heading).toContainText('Now move');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    expect(await board.boundingBox()).toEqual(start);
+
+    // A third toolbar row can hide the clock and the entire instruction.
+    // Include both sizes of the phone's toolbar labels.
+    for (const [width, height] of [
+      [360, 520],
+      [412, 610],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      await expect(heading).toBeInViewport({ ratio: 1 });
+    }
+    await button('Undo').tap();
+    await expect(heading).toContainText('Your turn: place a ring');
+    await expect(heading).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 568, height: 320 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(button('Reset')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Show board controls' })).toBeInViewport({
+      ratio: 1,
+    });
   });
 
   test('declining a jump leaves both ways to start the next turn in view', async ({ page }) => {

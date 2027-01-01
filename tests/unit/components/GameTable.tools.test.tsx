@@ -22,7 +22,11 @@ function table() {
             Place
           </button>
         }
-        guide={<button onClick={play}>Two rings</button>}
+        guide={
+          <button data-ring-count={2} onClick={play}>
+            <span>Two rings</span>
+          </button>
+        }
         tools={
           <MorePanel open onToggle={() => {}} testId="tools">
             Help
@@ -69,4 +73,27 @@ it('can reopen More immediately when the toggle stays under the finger', () => {
   const { toggle } = table();
   tap(toggle, 1080);
   expect(screen.getByTestId('tools').hasAttribute('open')).toBe(true);
+});
+
+it.each([
+  ['Place', 'Two rings'],
+  ['Two rings', 'Place'],
+])('does not turn a touch on %s into a click on %s when the layout shifts', (from, to) => {
+  const { play } = table();
+  const start = screen.getByText(from);
+  const end = screen.getByText(to);
+  const down = new MouseEvent('pointerdown', { bubbles: true });
+  Object.defineProperty(down, 'pointerType', { value: 'touch' });
+  fireEvent(start, down);
+  fireEvent.touchStart(start);
+  play.mockClear();
+  fireEvent.touchEnd(start);
+  fireEvent.click(end, { detail: 1 });
+  expect(play).not.toHaveBeenCalled();
+
+  // A keyboard activation and a fresh press need no delay.
+  fireEvent.click(end, { detail: 0 });
+  expect(play).toHaveBeenCalledTimes(1);
+  tap(screen.getByText('Two rings'), 2010);
+  expect(play).toHaveBeenCalledTimes(2);
 });
