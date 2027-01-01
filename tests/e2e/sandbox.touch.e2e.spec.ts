@@ -368,6 +368,15 @@ test.describe('First turn on a landscape phone', () => {
       await expect(decline).toBeInViewport({ ratio: 1 });
       await decline.tap();
       await expect(guide.getByRole('heading')).toContainText('Player 1');
+
+      // In portrait, Undo puts the jump back below the board. Its label
+      // must fit before a tap or a scroll moves the choice into view.
+      await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+      await expect(decline).toBeVisible();
+      await page.setViewportSize({ width: 320, height: 568 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+      await expect(decline).toBeInViewport({ ratio: 1 });
     });
   }
 
