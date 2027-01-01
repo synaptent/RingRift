@@ -1,5 +1,6 @@
 """A level that the whole-turn player plays (LadderTierConfig.whole_turn_ms). No level does now."""
 
+import random
 import resource
 import shutil
 import struct
@@ -282,6 +283,38 @@ def test_a_bot_programs_turns_in_a_standard_game_are_turns_of_the_rules(core, mo
         left.add(move.leaves)
         state = GameEngine.apply_move(state, move)
     assert left - {None}, "no ring was left behind"
+
+
+@pytest.mark.parametrize("board", BOARDS)
+def test_the_bot_programs_find_every_win_with_rings_left_behind(core, programs, board):
+    """Two engines of their own, the programs' and the compiled search's, agree whether this turn can win."""
+    wins, others = 0, 0
+    for seed in range(60):
+        rng = random.Random(seed)
+        state = create_initial_state(board, 2, rules="standard")
+        for _ in range(rng.randrange(8, 40)):
+            if state.game_status == GameStatus.ACTIVE:
+                state = GameEngine.apply_move(state, rng.choice(_moves_for(state)))
+        while state.game_status == GameStatus.ACTIVE and state.current_phase != GamePhase.RING_PLACEMENT:
+            state = GameEngine.apply_move(state, rng.choice(_moves_for(state)))
+        if state.game_status != GameStatus.ACTIVE:
+            continue
+        me, target = state.current_player, state.rules_options["pointsTarget"]
+        points = [0, 0]
+        points[me - 1] = target - rng.choice((4, 9, 16, 60))
+        state.turn_points = TurnPoints(points=tuple(points), rings_at_turn_start=state.players[me - 1].eliminated_rings)
+        found = fts.search(state, me, float("inf"), 200_000)
+        if found is None or found[0] is None:
+            continue
+        ai = bot_program.bot_player("greedy", me, AIConfig(difficulty=5), state)
+        program = ai.command(1)
+        program[0] = str(programs / Path(program[0]).name)
+        line = bot_program.position_line(state) + "\n"
+        answer = subprocess.run(program, input=line, capture_output=True, text=True, cwd=programs, check=True).stdout
+        assert answer.startswith(f"W{me}") is found[0], line
+        wins += found[0] and any(move.leaves for move in found[1])
+        others += not found[0]
+    assert wins >= 5 and others >= 3, (wins, others)
 
 
 def put_on_the_board(state, player, board, points):
