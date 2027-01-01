@@ -1,5 +1,8 @@
 """Tests for scripts/gauntlet_to_elo.py."""
 
+import json
+import logging
+
 import pytest
 
 from app.tournament import EloDatabase
@@ -44,3 +47,39 @@ def test_results_are_stored_with_their_wins_and_losses(tmp_path):
     assert (b.wins, b.losses, b.games_played) == (0, 20, 20)
     assert a.rating == pytest.approx(gauntlet_to_elo.calibrate_elo_from_gauntlet(0.9, 0.5, None))
     assert b.rating < a.rating
+
+
+@pytest.mark.parametrize("mode", ["--process", "--dry-run"])
+@pytest.mark.parametrize("rate", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(
+    ("field", "opponent"), [("vs_random", "random"), ("vs_heuristic", "heuristic"), ("vs_mcts", "mcts")]
+)
+def test_win_rate_that_is_not_a_number_is_an_error(
+    tmp_path, monkeypatch, caplog, capsys, field, opponent, rate, mode
+):
+    valid = {"vs_random": 0.9, "vs_heuristic": 0.5, "vs_mcts": 0.4, "games_played": 20}
+    source, database = tmp_path / "results.json", tmp_path / "elo.db"
+    source.write_text(json.dumps({"results": [
+        {"model_path": "models/faulty_hex8_2p.pth", **valid, field: rate},
+        {"model_path": "models/good_hex8_2p.pth", **valid},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["gauntlet_to_elo.py", mode, "--input", str(source), "--db", str(database)])
+
+    gauntlet_to_elo.main()
+
+    (message,) = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+    for part in (str(source), "models/faulty_hex8_2p.pth", f"against {opponent}", "not a number"):
+        assert part in message
+    printed = capsys.readouterr().out
+    assert "Processed: 1\n" in printed
+    assert "Errors: 1\n" in printed
+    assert "faulty_hex8_2p" not in printed
+    assert ("good_hex8_2p" in printed) == (mode == "--dry-run")
+    db = EloDatabase(database)
+    assert db.get_rating("model_faulty_hex8_2p", "hex8", 2).games_played == 0
+    good = db.get_rating("model_good_hex8_2p", "hex8", 2)
+    if mode == "--process":
+        assert good.games_played == 20
+        assert good.rating == pytest.approx(gauntlet_to_elo.calibrate_elo_from_gauntlet(0.9, 0.5, 0.4))
+    else:
+        assert good.games_played == 0

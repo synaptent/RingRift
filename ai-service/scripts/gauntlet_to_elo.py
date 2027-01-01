@@ -170,6 +170,7 @@ def process_gauntlet_results(
     db: EloDatabase,
     config_filter: str | None = None,
     dry_run: bool = False,
+    source: Path | None = None,
 ) -> dict[str, Any]:
     """Process gauntlet results and update Elo database.
 
@@ -178,6 +179,7 @@ def process_gauntlet_results(
         db: EloDatabase instance
         config_filter: Optional config key to filter (e.g., "square8_2p")
         dry_run: If True, don't write to database
+        source: File the results come from, named in error messages
 
     Returns:
         Summary dict with processing stats
@@ -220,6 +222,18 @@ def process_gauntlet_results(
         vs_random = result.get("vs_random")
         vs_heuristic = result.get("vs_heuristic")
         vs_mcts = result.get("vs_mcts") or None
+        faulty = [
+            f"{opponent} ({rate})"
+            for opponent, rate in (("random", vs_random), ("heuristic", vs_heuristic), ("mcts", vs_mcts))
+            if rate is not None and not math.isfinite(rate)
+        ]
+        if faulty:
+            logger.error(
+                f"{source or 'Gauntlet results'}: win rate of {model_path} against {', '.join(faulty)} "
+                "is not a number. The model is not rated."
+            )
+            errors += 1
+            continue
         played = [rate for rate in (vs_random, vs_heuristic, vs_mcts) if rate is not None]
         if not played:
             logger.warning(f"No win rates for {model_path}, skipping")
@@ -317,6 +331,7 @@ def main():
         db=db,
         config_filter=args.config,
         dry_run=args.dry_run,
+        source=input_path,
     )
 
     # Print summary
