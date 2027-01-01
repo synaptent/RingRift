@@ -11,6 +11,7 @@ import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEn
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { useSandboxInteractions } from '../../../src/client/hooks/useSandboxInteractions';
+import { PAYMENT_PREVIEW_MS } from '../../../src/client/hooks/solePayment';
 import * as SandboxContextModule from '../../../src/client/contexts/SandboxContext';
 import type {
   Position,
@@ -77,13 +78,34 @@ function createMockSandboxContext(engine: { getGameState: () => any } | null = n
   };
 }
 
-// Test harness component
-interface HarnessProps {
-  engine?: ReturnType<typeof createMockEngine> | null;
-  contextOverrides?: Partial<ReturnType<typeof createMockSandboxContext>>;
+function territoryPayment(
+  gameId: string,
+  ...stacks: [position: Position, capHeight: number, totalHeight: number][]
+): PlayerChoice {
+  return {
+    id: 'choice-1',
+    type: 'ring_elimination',
+    gameId,
+    playerNumber: 1,
+    prompt: 'Choose ring to eliminate',
+    eliminationContext: 'territory',
+    options: stacks.map(([stackPosition, capHeight, totalHeight], index) => ({
+      stackPosition,
+      capHeight,
+      totalHeight,
+      ringsToEliminate: capHeight,
+      moveId: `move-${index + 1}`,
+    })),
+  };
 }
 
-function TestHarness({ engine, contextOverrides }: HarnessProps) {
+// Test harness component
+interface HarnessProps {
+  autoPlay?: boolean;
+  engine?: ReturnType<typeof createMockEngine> | null;
+}
+
+function TestHarness({ engine, autoPlay }: HarnessProps) {
   const [selected, setSelected] = useState<Position | undefined>(undefined);
   const [validTargets, setValidTargets] = useState<Position[]>([]);
   const choiceResolverRef = useRef<
@@ -108,6 +130,7 @@ function TestHarness({ engine, contextOverrides }: HarnessProps) {
     recoveryChoicePromptOpen,
     resolveRecoveryChoice,
   } = useSandboxInteractions({
+    autoPlay,
     selected,
     setSelected,
     validTargets,
@@ -355,6 +378,88 @@ describe('useSandboxInteractions', () => {
     expect(engine.canAdjustPlacement(landing)).toBe(false);
   });
 
+  it('lets the new board pay its sole cap while an old payment is completing', async () => {
+    const move = { type: 'eliminate_rings_from_stack', player: 1, to: pos(0, 0) };
+    const load = (id: string) => {
+      const gameState = createTestGameState({
+        id,
+        currentPhase: 'territory_processing',
+        currentPlayer: 1,
+      });
+      const engine = createMockEngine({ gameState, validMoves: [move] });
+      mockContext.sandboxEngine = engine;
+      mockContext.sandboxPendingChoice = territoryPayment(id, [move.to, 1, 1]);
+      return engine;
+    };
+    const old = load('old');
+    let finish: () => void;
+    old.applyCanonicalMove.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+    );
+    const { rerender } = render(<TestHarness autoPlay />);
+    fireEvent.click(screen.getByTestId('click-0-0'));
+    expect(old.applyCanonicalMove).toHaveBeenCalledTimes(1);
+    const current = load('new');
+    rerender(<TestHarness autoPlay />);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(PAYMENT_PREVIEW_MS);
+    });
+    expect(current.applyCanonicalMove).toHaveBeenCalledWith(move);
+    mockContext.setSandboxPendingChoice.mockClear();
+    await act(async () => finish());
+    expect(current.applyCanonicalMove).toHaveBeenCalledTimes(1);
+    expect(mockContext.setSandboxPendingChoice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['territory_processing', 'eliminate_rings_from_stack', 'replace'],
+    ['line_processing', 'eliminate_rings_from_stack', 'replace'],
+    ['territory_processing', 'no_territory_action', 'replace'],
+    ['line_processing', 'no_line_action', 'replace'],
+    ['movement', 'no_movement_action', 'replace'],
+    ['territory_processing', 'eliminate_rings_from_stack', 'unmount'],
+    ['territory_processing', 'eliminate_rings_from_stack', 'stay'],
+  ] as const)(
+    'only hands off to the computer on the current board (%s, %s, %s)',
+    async (currentPhase, type, navigation) => {
+      const state = createTestGameState({ currentPhase, currentPlayer: 1 });
+      state.players[1].type = 'ai';
+      const action = { type, player: 1, to: pos(0, 0) };
+      const engine = createMockEngine({ gameState: state, validMoves: [action] });
+      let finish: () => void;
+      const applying = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      engine.applyCanonicalMove.mockImplementation(async () => {
+        await applying;
+        state.currentPlayer = 2;
+        state.currentPhase = 'ring_placement';
+      });
+      engine.maybeRunAITurn.mockImplementation(async () => {
+        state.currentPlayer = 1;
+      });
+      mockContext.sandboxEngine = engine;
+      const { rerender, unmount } = render(<TestHarness />);
+      fireEvent.click(screen.getByTestId('click-0-0'));
+      expect(engine.applyCanonicalMove).toHaveBeenCalledWith(action);
+      if (navigation === 'replace') {
+        mockContext.sandboxEngine = mockEngine;
+        rerender(<TestHarness />);
+      } else if (navigation === 'unmount') unmount();
+      mockContext.setSandboxStateVersion.mockClear();
+
+      await act(async () => {
+        finish();
+        await jest.advanceTimersByTimeAsync(120);
+      });
+      expect(engine.maybeRunAITurn).toHaveBeenCalledTimes(navigation === 'stay' ? 1 : 0);
+      if (navigation !== 'stay') expect(mockContext.setSandboxStateVersion).not.toHaveBeenCalled();
+    }
+  );
+
   describe('handleCellClick', () => {
     describe('without engine', () => {
       it('should do nothing when engine is null', async () => {
@@ -374,19 +479,11 @@ describe('useSandboxInteractions', () => {
 
     describe('ring_elimination choice handling', () => {
       it('should resolve ring_elimination choice when clicking highlighted stack', async () => {
-        const eliminationChoice: PlayerChoice = {
-          id: 'choice-1',
-          type: 'ring_elimination',
-          gameId: 'test-game-123',
-          playerNumber: 1,
-          prompt: 'Choose ring to eliminate',
-          options: [
-            { stackPosition: pos(0, 0), capHeight: 3, totalHeight: 5, moveId: 'move-1' },
-            { stackPosition: pos(1, 1), capHeight: 2, totalHeight: 4, moveId: 'move-2' },
-          ],
-        };
-
-        mockContext.sandboxPendingChoice = eliminationChoice;
+        mockContext.sandboxPendingChoice = territoryPayment(
+          'test-game-123',
+          [pos(0, 0), 3, 5],
+          [pos(1, 1), 2, 4]
+        );
         (SandboxContextModule.useSandbox as jest.Mock).mockReturnValue(mockContext);
 
         render(<TestHarness />);
@@ -412,16 +509,7 @@ describe('useSandboxInteractions', () => {
       });
 
       it('should ignore clicks not on highlighted elimination stacks', async () => {
-        const eliminationChoice: PlayerChoice = {
-          id: 'choice-1',
-          type: 'ring_elimination',
-          gameId: 'test-game-123',
-          playerNumber: 1,
-          prompt: 'Choose ring to eliminate',
-          options: [{ stackPosition: pos(5, 5), capHeight: 3, totalHeight: 5, moveId: 'move-1' }],
-        };
-
-        mockContext.sandboxPendingChoice = eliminationChoice;
+        mockContext.sandboxPendingChoice = territoryPayment('test-game-123', [pos(5, 5), 3, 5]);
         (SandboxContextModule.useSandbox as jest.Mock).mockReturnValue(mockContext);
 
         render(<TestHarness />);
