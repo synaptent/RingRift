@@ -73,6 +73,7 @@ import fcntl
 import logging
 import os
 import socket
+import sys
 import threading
 import time
 import uuid
@@ -146,6 +147,13 @@ def _check_raft_available() -> bool:
 
             if not RAFT_ENABLED or not PYSYNCOBJ_AVAILABLE:
                 logger.debug("Raft locks disabled: RAFT_ENABLED=%s, PYSYNCOBJ=%s", RAFT_ENABLED, PYSYNCOBJ_AVAILABLE)
+                _raft_available = False
+                return False
+
+            # An orchestrator can only run in a process that has loaded its module.
+            # Importing it here just to find none takes seconds and 400 MB.
+            if "scripts.p2p_orchestrator" not in sys.modules:
+                logger.debug("Raft locks: P2P orchestrator not running")
                 _raft_available = False
                 return False
 

@@ -719,6 +719,7 @@ def test_locked_canonical_database_keeps_the_import(daemon, tmp_path, monkeypatc
     ensure_canonical_schema(canonical)
     monkeypatch.setattr("app.coordination.data_consolidation_daemon.ensure_canonical_schema", lambda path: None)
     monkeypatch.setattr("app.coordination.data_consolidation_daemon.SQLITE_TIMEOUT", 0.1)
+    monkeypatch.setattr("app.coordination.canonical_replay_check.SQLITE_TIMEOUT", 0.1)
     source = _make_db(tmp_path / "owc_imports" / "a.db", {"a": SQUARE8_2P})
 
     with closing(sqlite3.connect(canonical)) as other:

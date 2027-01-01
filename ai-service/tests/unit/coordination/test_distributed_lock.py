@@ -8,6 +8,8 @@ Comprehensive tests for distributed locking infrastructure including:
 """
 
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -244,6 +246,17 @@ class TestDistributedLockExpiry:
             # Cleanup
             with patch.object(lock1, "_file_fd", None):
                 lock1.release()
+
+
+def test_raft_check_does_not_load_the_p2p_orchestrator():
+    """Without a loaded orchestrator there is no Raft lock, and nothing to import."""
+    code = (
+        "import sys\n"
+        "from app.coordination import distributed_lock\n"
+        "assert not distributed_lock._check_raft_available()\n"
+        "assert 'scripts.p2p_orchestrator' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
 class TestFileLockHasOneHolder:
