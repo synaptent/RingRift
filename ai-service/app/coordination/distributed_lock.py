@@ -738,6 +738,24 @@ class DistributedLock:
         except FileNotFoundError:
             return False
 
+    @staticmethod
+    @contextmanager
+    def _removal_guard() -> Generator[bool, None, None]:
+        """Let one process at a time check a lock file and then remove it.
+
+        Yields False while another process is doing so. The guard file stays.
+        """
+        fd = os.open(str(LOCK_DIR / ".removal-guard"), os.O_RDWR | os.O_CREAT)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+        finally:
+            os.close(fd)
+
     def _acquire_file(self) -> bool:
         """Acquire lock using file locking."""
         lock_path = self._get_lock_path()
@@ -770,8 +788,11 @@ class DistributedLock:
             if fd is not None and self._is_file_lock_expired():
                 # Force remove and retry, unless someone else replaced the file already
                 try:
-                    if self._is_lock_file(fd):
-                        lock_path.unlink(missing_ok=True)
+                    with self._removal_guard() as alone:
+                        if not alone:
+                            return False
+                        if self._is_lock_file(fd):
+                            lock_path.unlink(missing_ok=True)
                     return self._acquire_file()
                 except OSError as e:
                     logger.debug(f"Failed to take over expired lock {self.name}: {e}")
@@ -791,9 +812,10 @@ class DistributedLock:
             return
 
         # Remove the file while it is still locked: afterwards it may belong to the
-        # next holder. After a takeover it belongs to someone else already.
-        with suppress(OSError):
-            if self._is_lock_file(self._file_fd):
+        # next holder. After a takeover it belongs to someone else already. A file
+        # that stays because the guard is busy does no harm: anyone can lock it.
+        with suppress(OSError), self._removal_guard() as alone:
+            if alone and self._is_lock_file(self._file_fd):
                 self._get_lock_path().unlink(missing_ok=True)
 
         try:
