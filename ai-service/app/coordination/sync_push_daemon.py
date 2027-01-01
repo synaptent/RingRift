@@ -258,8 +258,14 @@ class SyncPushDaemon(HandlerBase):
             timeout=aiohttp.ClientTimeout(total=self.config.push_timeout_seconds)
         )
 
-        # Discover coordinator
-        await self._discover_coordinator()
+        # Discover coordinator (close session if startup fails because
+        # HandlerBase does not call _on_stop() on _on_start() errors)
+        try:
+            await self._discover_coordinator()
+        except BaseException:
+            await self._session.close()
+            self._session = None
+            raise
 
         logger.info(
             f"[{self.name}] Started with thresholds: "
