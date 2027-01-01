@@ -265,10 +265,10 @@ function forChoice(
       };
     case 'line_reward_option':
       return {
-        title: 'You made an extra-long line',
+        title: 'Take all or part?',
         text: linePaymentWaived
-          ? 'You control no stacks. Take all or part of the line for free.'
-          : 'Take all of it as territory and give up a ring, or take part of it for free.',
+          ? 'You made an extra-long line. You control no stacks, so you can take all or part for free.'
+          : 'You made an extra-long line. Give up a ring to take it all as territory, or take part for free.',
         topic: 'line_bonus',
       };
     case 'ring_elimination':
