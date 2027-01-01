@@ -46,6 +46,7 @@ Usage:
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
 import socket
@@ -252,31 +253,39 @@ class CrossProcessEventQueue:
             )
 
             for attempt in retry_config.attempts():
+                new_conn = None
                 try:
-                    self._local.conn = sqlite3.connect(
+                    new_conn = sqlite3.connect(
                         str(self.db_path),
                         timeout=float(SQLITE_TIMEOUT * 2),  # 60s for cross-process events
                         isolation_level=None,  # Autocommit for better concurrency
                         check_same_thread=False,
                     )
-                    self._local.conn.row_factory = sqlite3.Row
+                    new_conn.row_factory = sqlite3.Row
                     # WAL mode for concurrent access
-                    self._local.conn.execute('PRAGMA journal_mode=WAL')
-                    self._local.conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_LONG_MS}')
-                    self._local.conn.execute('PRAGMA synchronous=NORMAL')
+                    new_conn.execute('PRAGMA journal_mode=WAL')
+                    new_conn.execute(f'PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_LONG_MS}')
+                    new_conn.execute('PRAGMA synchronous=NORMAL')
                     # Feb 2026: Memory-limiting pragmas to prevent OOM on coordinator
-                    self._local.conn.execute('PRAGMA cache_size=-65536')  # 64 MB max
-                    self._local.conn.execute('PRAGMA mmap_size=67108864')  # 64 MB max
-                    self._local.conn.execute('PRAGMA wal_autocheckpoint=500')
-                    self._local.conn.execute('PRAGMA cache_size=-4000')  # 4MB cache
-                    self._local.conn_thread_id = threading.get_ident()
+                    new_conn.execute('PRAGMA cache_size=-65536')  # 64 MB max
+                    new_conn.execute('PRAGMA mmap_size=67108864')  # 64 MB max
+                    new_conn.execute('PRAGMA wal_autocheckpoint=500')
+                    new_conn.execute('PRAGMA cache_size=-4000')  # 4MB cache
+                    thread_id = threading.get_ident()
                     with self._connections_lock:
-                        self._connections_by_thread[self._local.conn_thread_id] = (
-                            self._local.conn
-                        )
+                        self._connections_by_thread[thread_id] = new_conn
+                    self._local.conn = new_conn
+                    self._local.conn_thread_id = thread_id
                     break
-                except sqlite3.OperationalError as e:
-                    if "database is locked" in str(e) and attempt.should_retry:
+                except BaseException as e:
+                    if new_conn is not None:
+                        with contextlib.suppress(Exception):
+                            new_conn.close()
+                    if (
+                        isinstance(e, sqlite3.OperationalError)
+                        and "database is locked" in str(e)
+                        and attempt.should_retry
+                    ):
                         logger.warning(f"Database locked, retry {attempt.number} after {attempt.delay:.2f}s")
                         attempt.wait()
                     else:
