@@ -42,12 +42,15 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import stat as stat_mod
 import subprocess
+import threading
 import time
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+from typing import Any
 
 from app.utils.parallel_defaults import maybe_parallel_map
 from app.utils.sqlite_utils import open_readonly_sqlite
@@ -67,6 +70,15 @@ ALL_BOARD_TYPES = ["square8", "square19", "hexagonal", "hex8"]
 
 # All player counts
 ALL_PLAYER_COUNTS = [2, 3, 4]
+
+
+def _is_nonempty_regular_file(path: Path) -> bool:
+    """Return True when path resolves to a readable, non-empty regular file."""
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    return stat_mod.S_ISREG(st.st_mode) and st.st_size > 0
 
 
 @dataclass
@@ -100,7 +112,7 @@ class JsonlFileInfo:
         """Count games in JSONL file if not already set."""
         if self.game_count == 0 and self.path.exists():
             try:
-                with open(self.path) as f:
+                with open(self.path, encoding="utf-8") as f:
                     self.game_count = sum(1 for _ in f)
             except (OSError, UnicodeDecodeError):
                 # File read errors (permission, not found, encoding)
@@ -233,7 +245,8 @@ class GameDiscovery:
                 root_path = Path.cwd()
 
         self.root_path = Path(root_path)
-        self._cache: dict[str, list[DatabaseInfo]] = {}
+        self._cache: dict[str, list[Any]] = {}
+        self._cache_lock = threading.RLock()
 
     def find_all_databases(self, use_cache: bool = True) -> list[DatabaseInfo]:
         """Find all game databases using known patterns.
@@ -245,8 +258,11 @@ class GameDiscovery:
             List of DatabaseInfo objects for all found databases.
         """
         cache_key = "all"
-        if use_cache and cache_key in self._cache:
-            return self._cache[cache_key]
+        if use_cache:
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    return list(cached)
 
         databases = []
         seen_paths: set[Path] = set()
@@ -257,7 +273,8 @@ class GameDiscovery:
                     seen_paths.add(db_info.path)
                     databases.append(db_info)
 
-        self._cache[cache_key] = databases
+        with self._cache_lock:
+            self._cache[cache_key] = list(databases)
         return databases
 
     def find_databases_for_config(
@@ -279,8 +296,11 @@ class GameDiscovery:
             List of DatabaseInfo objects matching the configuration.
         """
         cache_key = f"{board_type}_{num_players}p_central={include_central}"
-        if use_cache and cache_key in self._cache:
-            return self._cache[cache_key]
+        if use_cache:
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    return list(cached)
 
         all_dbs = self.find_all_databases(use_cache=use_cache)
         matching = []
@@ -311,7 +331,8 @@ class GameDiscovery:
                 if db_info.board_type in aliases and db_info.num_players == num_players:
                     matching.append(db_info)
 
-        self._cache[cache_key] = matching
+        with self._cache_lock:
+            self._cache[cache_key] = list(matching)
         return matching
 
     def _count_single_db(self, db_info: DatabaseInfo) -> dict[str, int]:
@@ -325,10 +346,9 @@ class GameDiscovery:
         Returns:
             Dict mapping config_key (e.g., "hex8_2p") to game count
         """
-        if not db_info.path.exists():
-            return {}
-
         try:
+            if not db_info.path.exists():
+                return {}
             return self._get_config_counts(db_info.path)
         except (sqlite3.Error, OSError, PermissionError) as e:
             logger.debug(f"Error querying {db_info.path}: {e}")
@@ -445,7 +465,8 @@ class GameDiscovery:
 
     def clear_cache(self):
         """Clear the discovery cache."""
-        self._cache.clear()
+        with self._cache_lock:
+            self._cache.clear()
 
     # =========================================================================
     # Event-Driven Cache Invalidation (Dec 30, 2025)
@@ -516,18 +537,21 @@ class GameDiscovery:
         self, pattern: str, is_central: bool
     ) -> Iterator[DatabaseInfo]:
         """Find databases matching a pattern."""
-        # Handle patterns with placeholders
-        if "{board_type}" in pattern or "{num_players}" in pattern:
-            for board_type in ALL_BOARD_TYPES:
-                for num_players in ALL_PLAYER_COUNTS:
-                    expanded = pattern.format(
-                        board_type=board_type, num_players=num_players
-                    )
-                    yield from self._glob_pattern(
-                        expanded, is_central, board_type, num_players, pattern
-                    )
-        else:
-            yield from self._glob_pattern(pattern, is_central, None, None, pattern)
+        has_board = "{board_type}" in pattern
+        has_players = "{num_players}" in pattern
+        board_types: list[str | None] = list(ALL_BOARD_TYPES) if has_board else [None]
+        player_counts: list[int | None] = list(ALL_PLAYER_COUNTS) if has_players else [None]
+
+        for board_type in board_types:
+            for num_players in player_counts:
+                expanded = pattern
+                if board_type is not None:
+                    expanded = expanded.replace("{board_type}", board_type)
+                if num_players is not None:
+                    expanded = expanded.replace("{num_players}", str(num_players))
+                yield from self._glob_pattern(
+                    expanded, is_central, board_type, num_players, pattern
+                )
 
     def _glob_pattern(
         self,
@@ -545,14 +569,19 @@ class GameDiscovery:
             parent = full_pattern.parent
             while "*" in str(parent):
                 parent = parent.parent
-            if parent.exists():
-                for match in self.root_path.glob(pattern):
-                    if match.is_file() and match.stat().st_size > 0:
-                        yield self._create_db_info(
-                            match, is_central, board_type, num_players, source_pattern
-                        )
+            try:
+                if not parent.exists():
+                    return
+                matches = list(self.root_path.glob(pattern))
+            except OSError:
+                return
+            for match in matches:
+                if _is_nonempty_regular_file(match):
+                    yield self._create_db_info(
+                        match, is_central, board_type, num_players, source_pattern
+                    )
         else:
-            if full_pattern.exists() and full_pattern.stat().st_size > 0:
+            if _is_nonempty_regular_file(full_pattern):
                 yield self._create_db_info(
                     full_pattern, is_central, board_type, num_players, source_pattern
                 )
@@ -599,12 +628,24 @@ class GameDiscovery:
         """Try to infer board_type and num_players from the database path."""
         path_str = str(path).lower()
 
-        # Check for board type
+        # Check for board type (canonical names first, then unambiguous aliases)
         board_type = None
         for bt in ALL_BOARD_TYPES:
             if bt in path_str:
                 board_type = bt
                 break
+        if board_type is None:
+            for alias, canonical in (
+                ("/hex_", "hexagonal"),
+                ("_hex_", "hexagonal"),
+                ("/sq8_", "square8"),
+                ("_sq8_", "square8"),
+                ("/sq19_", "square19"),
+                ("_sq19_", "square19"),
+            ):
+                if alias in path_str:
+                    board_type = canonical
+                    break
 
         # Check for player count
         num_players = None
@@ -676,14 +717,13 @@ class GameDiscovery:
         self, db_path: Path, board_type: str, num_players: int
     ) -> int:
         """Count games for a specific config in a database."""
-        if not db_path.exists():
-            return 0
-
         # Get all aliases for this board type
         aliases = BOARD_TYPE_ALIASES.get(board_type, [board_type])
         placeholders = ",".join("?" * len(aliases))
 
         try:
+            if not db_path.exists():
+                return 0
             with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
                 # Phase 5.3: Validate schema before querying
                 if not self._validate_schema(conn):
@@ -702,10 +742,9 @@ class GameDiscovery:
 
     def _count_all_games(self, db_path: Path) -> int:
         """Count all completed games in a database."""
-        if not db_path.exists():
-            return 0
-
         try:
+            if not db_path.exists():
+                return 0
             with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
                 # Phase 5.3: Validate schema before querying
                 if not self._validate_schema(conn):
@@ -727,9 +766,6 @@ class GameDiscovery:
 
     def _get_config_counts_dict(self, db_path: Path) -> dict[tuple[str, int], int]:
         """Get game counts broken down by board_type and num_players (tuple keys)."""
-        if not db_path.exists():
-            return {}
-
         # Mar 2026: Skip large evaluation databases that aren't training data.
         # Gauntlet/tournament DBs can be 18GB+ and full table scans take 60-120s,
         # causing queue_populator timeouts. These are evaluation data, not training data.
@@ -745,6 +781,8 @@ class GameDiscovery:
 
         _query_timeout = 10.0
         try:
+            if not db_path.exists():
+                return {}
             with closing(open_readonly_sqlite(db_path, timeout=5.0)) as conn:
                 # Phase 5.3: Validate schema before querying
                 if not self._validate_schema(conn):
@@ -797,8 +835,11 @@ class GameDiscovery:
             List of JsonlFileInfo objects for all found JSONL files.
         """
         cache_key = "jsonl_all"
-        if use_cache and cache_key in self._cache:
-            return self._cache[cache_key]
+        if use_cache:
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    return list(cached)
 
         jsonl_files = []
         seen_paths: set[Path] = set()
@@ -809,7 +850,8 @@ class GameDiscovery:
                     seen_paths.add(jsonl_info.path)
                     jsonl_files.append(jsonl_info)
 
-        self._cache[cache_key] = jsonl_files
+        with self._cache_lock:
+            self._cache[cache_key] = list(jsonl_files)
         return jsonl_files
 
     def find_jsonl_for_config(
@@ -829,8 +871,11 @@ class GameDiscovery:
             List of JsonlFileInfo objects matching the configuration.
         """
         cache_key = f"jsonl_{board_type}_{num_players}p"
-        if use_cache and cache_key in self._cache:
-            return self._cache[cache_key]
+        if use_cache:
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    return list(cached)
 
         all_jsonl = self.find_all_jsonl_files(use_cache=use_cache)
         aliases = BOARD_TYPE_ALIASES.get(board_type, [board_type])
@@ -840,7 +885,8 @@ class GameDiscovery:
             if j.board_type in aliases and j.num_players == num_players
         ]
 
-        self._cache[cache_key] = matching
+        with self._cache_lock:
+            self._cache[cache_key] = list(matching)
         return matching
 
     def count_jsonl_games_by_config(self) -> dict[str, int]:
@@ -868,34 +914,37 @@ class GameDiscovery:
         Yields:
             JsonlFileInfo for each matching file
         """
-        # Generate all board/player combinations
-        for board_type in ALL_BOARD_TYPES:
-            for num_players in ALL_PLAYER_COUNTS:
-                concrete_pattern = pattern.replace(
-                    "{board_type}", board_type
-                ).replace(
-                    "{num_players}", str(num_players)
-                )
+        has_board = "{board_type}" in pattern
+        has_players = "{num_players}" in pattern
+        board_types: list[str | None] = list(ALL_BOARD_TYPES) if has_board else [None]
+        player_counts: list[int | None] = list(ALL_PLAYER_COUNTS) if has_players else [None]
 
-                for match in self.root_path.glob(concrete_pattern):
-                    if match.is_file() and match.stat().st_size > 0:
-                        yield JsonlFileInfo(
-                            path=match,
-                            board_type=board_type,
-                            num_players=num_players,
-                            source_pattern=pattern,
-                        )
+        for board_type in board_types:
+            for num_players in player_counts:
+                concrete_pattern = pattern
+                if board_type is not None:
+                    concrete_pattern = concrete_pattern.replace("{board_type}", board_type)
+                if num_players is not None:
+                    concrete_pattern = concrete_pattern.replace("{num_players}", str(num_players))
 
-        # Also try pattern as-is (for catch-all patterns without placeholders)
-        if "{board_type}" not in pattern and "{num_players}" not in pattern:
-            for match in self.root_path.glob(pattern):
-                if match.is_file() and match.stat().st_size > 0:
-                    # Infer config from filename
-                    board_type, num_players = self._infer_config_from_path(match)
+                try:
+                    matches = list(self.root_path.glob(concrete_pattern))
+                except OSError:
+                    continue
+
+                for match in matches:
+                    if not _is_nonempty_regular_file(match):
+                        continue
+                    inferred_board: str | None = board_type
+                    inferred_players: int | None = num_players
+                    if inferred_board is None or inferred_players is None:
+                        path_board, path_players = self._infer_config_from_path(match)
+                        inferred_board = inferred_board or path_board
+                        inferred_players = inferred_players or path_players
                     yield JsonlFileInfo(
                         path=match,
-                        board_type=board_type,
-                        num_players=num_players,
+                        board_type=inferred_board,
+                        num_players=inferred_players,
                         source_pattern=pattern,
                     )
 
