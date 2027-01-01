@@ -42,6 +42,10 @@ import {
 } from './helpers/test-utils';
 import { HomePage } from './pages';
 
+// Each test makes its own users and games. Run one after another, they would keep
+// one worker busy long after the others in the same CI part have finished.
+test.describe.configure({ mode: 'parallel' });
+
 test.describe('Network Partition Simulation with NetworkSimulator', () => {
   // Mark all tests as slow since they involve network simulation
   test.slow();

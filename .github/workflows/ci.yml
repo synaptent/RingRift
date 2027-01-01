@@ -1023,19 +1023,24 @@ jobs:
         # number of parts. The latency contract gets a machine to itself.
         include:
           - {
-              name: 'part 1 of 3',
+              name: 'part 1 of 4',
               slug: 'part-1',
-              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=1/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=1/4',
             }
           - {
-              name: 'part 2 of 3',
+              name: 'part 2 of 4',
               slug: 'part-2',
-              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=2/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=2/4',
             }
           - {
-              name: 'part 3 of 3',
+              name: 'part 3 of 4',
               slug: 'part-3',
-              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=3/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=3/4',
+            }
+          - {
+              name: 'part 4 of 4',
+              slug: 'part-4',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=4/4',
             }
           - {
               name: 'move latency',
@@ -1054,8 +1059,9 @@ jobs:
       ORCHESTRATOR_ROLLOUT_PERCENTAGE: 100
       # The functional Chromium gate excludes the dedicated latency SLO
       # contract below. One worker consistently exhausts the
-      # 30-minute job timeout on main, while Playwright still keeps tests
-      # sequential within each file when using this bounded file-level pool.
+      # 30-minute job timeout on main. Playwright keeps the tests of a file in
+      # sequence, except in files that set parallel mode, and never runs more
+      # than this many at once.
       PLAYWRIGHT_WORKERS: 4
       # Database and Redis URLs for E2E tests
       DATABASE_URL: postgresql://ringrift:ringrift@localhost:5432/ringrift_test

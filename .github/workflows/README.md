@@ -305,8 +305,8 @@ for every other job.
 - `test` splits the Jest suite across five machines with Jest's `--shard`. Each part
   saves its coverage, and `test-coverage` merges the five reports, prints the totals
   and uploads the result to Codecov. It fails if a part's report is missing.
-- `e2e-tests` splits the functional browser tests across three machines and runs
-  the move latency contract on a fourth. Playwright divides the tests, so new
+- `e2e-tests` splits the functional browser tests across four machines and runs
+  the move latency contract on a fifth. Playwright divides the tests, so new
   spec files are included automatically. The latency machine needs no AI service
   and no extra fonts, so it skips both installs. Its limits are in
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
