@@ -33,6 +33,7 @@ from typing import Any, Optional
 from app.coordination.contracts import HealthCheckResult
 from app.coordination.event_router import get_event_payload
 from app.coordination.handler_base import HandlerBase
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -456,10 +457,7 @@ tailscale ip -4
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self._config.ssh_timeout_seconds,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=self._config.ssh_timeout_seconds)
 
             if proc.returncode == 0:
                 # Check if Tailscale IP is in output

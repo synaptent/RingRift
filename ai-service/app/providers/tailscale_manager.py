@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from app.providers.base import HealthCheckResult
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ class TailscaleManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            stdout, stderr = await communicate_or_kill(proc, timeout=15)
 
             if proc.returncode != 0:
                 logger.warning(f"tailscale status failed: {stderr.decode()}")
@@ -158,7 +159,7 @@ class TailscaleManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout + 5)
+            stdout, stderr = await communicate_or_kill(proc, timeout=timeout + 5)
             return proc.returncode == 0
         except (asyncio.TimeoutError, OSError):
             return False
@@ -190,7 +191,7 @@ class TailscaleManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+            stdout, stderr = await communicate_or_kill(proc, timeout=30)
 
             if proc.returncode != 0:
                 logger.debug(f"Remote tailscale status failed: {stderr.decode()}")
@@ -229,7 +230,7 @@ class TailscaleManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20)
+            stdout, stderr = await communicate_or_kill(proc, timeout=20)
 
             if proc.returncode == 0:
                 ip = stdout.decode().strip().split("\n")[0]
@@ -270,7 +271,7 @@ class TailscaleManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=45)
+            stdout, stderr = await communicate_or_kill(proc, timeout=45)
 
             if proc.returncode == 0:
                 logger.info(f"Tailscale restarted on {ssh_host}")
@@ -314,7 +315,7 @@ class TailscaleManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+            stdout, stderr = await communicate_or_kill(proc, timeout=60)
 
             if proc.returncode == 0:
                 logger.info(f"Tailscale re-authenticated on {ssh_host}")

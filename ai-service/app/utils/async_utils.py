@@ -160,6 +160,11 @@ class SubprocessResult:
         return self.returncode == 0
 
 
+# A command that the killed process had started can hold its pipes open, and
+# Process.wait() waits for the pipes as well. Do not wait for that.
+_REAP_TIMEOUT_SECONDS = 2.0
+
+
 async def _kill_and_reap(proc: asyncio.subprocess.Process | None) -> None:
     """Kill and reap a running subprocess, tolerating concurrent exit."""
     if proc is None:
@@ -167,7 +172,28 @@ async def _kill_and_reap(proc: asyncio.subprocess.Process | None) -> None:
     if proc.returncode is None:
         with suppress(ProcessLookupError):
             proc.kill()
-    await proc.wait()
+    with suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(proc.wait(), timeout=_REAP_TIMEOUT_SECONDS)
+
+
+async def communicate_or_kill(
+    proc: asyncio.subprocess.Process,
+    input: bytes | None = None,
+    *,
+    timeout: float | None,
+) -> tuple[bytes, bytes]:
+    """`proc.communicate()` with a time limit that also ends the process.
+
+    `asyncio.wait_for(proc.communicate(), ...)` only stops waiting: the process
+    itself keeps running. Use this in its place. It raises the same
+    asyncio.TimeoutError, after killing the process, and also kills it when the
+    calling task is cancelled.
+    """
+    try:
+        return await asyncio.wait_for(proc.communicate(input), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        await _kill_and_reap(proc)
+        raise
 
 
 async def async_subprocess_run(

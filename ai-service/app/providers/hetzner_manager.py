@@ -22,6 +22,7 @@ from app.providers.base import (
     ProviderInstance,
     ProviderManager,
 )
+from app.utils.async_utils import communicate_or_kill
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ class HetznerManager(ProviderManager):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+            stdout, stderr = await communicate_or_kill(proc, timeout=30)
 
             if proc.returncode != 0:
                 logger.error(f"hcloud error: {stderr.decode()}")
@@ -136,7 +137,7 @@ class HetznerManager(ProviderManager):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+            stdout, stderr = await communicate_or_kill(proc, timeout=60)
 
             if proc.returncode != 0:
                 logger.error(f"hcloud action error: {stderr.decode()}")
