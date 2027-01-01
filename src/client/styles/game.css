@@ -460,6 +460,36 @@
           font-size: clamp(0.8rem, 10cqi, 1rem);
         }
 
+        /* A scoring turn can end with the computer taking our last stack.
+           Give the gain its own row beside the clock before Skip placing. */
+        &:has([data-turn-gain]) {
+          row-gap: 0;
+
+          & > [role='status'] {
+            grid-row-end: 5;
+          }
+
+          & [data-turn-gain] {
+            display: block;
+            line-height: 1;
+          }
+
+          & [data-turn-gain] + h2 {
+            margin-inline-end: 0;
+            padding-top: 0;
+            font-family: var(--font-sans);
+            font-size: clamp(0.8rem, 10cqi, 1rem);
+          }
+
+          & [data-optional-step] {
+            grid-row: 3;
+          }
+
+          & h2 + div {
+            grid-row: 4;
+          }
+        }
+
         /* Leave one line for the longer label, even in Lattice. */
         & [data-optional-step='territory'] {
           font-size: clamp(0.75rem, 9.5cqi, 1rem);
