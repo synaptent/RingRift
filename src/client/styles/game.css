@@ -103,6 +103,7 @@
   }
 
   /* At double text size the clock gets a line of its own. */
+  [data-local-game] .game-table:has([data-phase='capture']) [data-turn-clock],
   [data-local-game] .game-table:has(h2 + fieldset[aria-live='off']) [data-turn-clock] {
     line-height: 1;
   }
@@ -111,8 +112,17 @@
      could hide the top rows of legal landings. Keep the label and
      buttons together. The accessible name remains "Rings to place". */
   @container local-guide (width < 16rem) {
+    .game-table-guide [data-phase='capture'] [role='status'],
     .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
       row-gap: 4px;
+    }
+
+    /* At double text size the choice to decline a jump can fall below
+       the screen or wrap onto a second line in Lattice. */
+    .game-table-guide [data-phase='capture'] h2 + div button {
+      padding-inline: 4px;
+      min-height: 44px;
+      line-height: 1;
     }
 
     .game-table-guide fieldset[aria-live='off'] {
@@ -141,6 +151,7 @@
   }
 
   @container local-guide (width < 10rem) {
+    .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2,
     .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
       padding-top: calc(1rem + 4px);
     }
