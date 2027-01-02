@@ -28,6 +28,23 @@ def test_find_jsonl_files_skips_directories_named_jsonl(tmp_path: Path) -> None:
     assert found_flat == [real_file]
 
 
+def test_find_jsonl_files_keeps_broken_symlink_so_conversion_fails_loudly(tmp_path: Path) -> None:
+    """Broken *.jsonl symlinks must not be silently dropped by find_jsonl_files()."""
+    good = tmp_path / "good.jsonl"
+    good.write_text("", encoding="utf-8")
+    broken = tmp_path / "unplugged_drive.jsonl"
+    missing_target = tmp_path / "unmounted" / "games.jsonl"
+    broken.symlink_to(missing_target)
+
+    found = j2n.find_jsonl_files(tmp_path, recursive=True)
+    assert broken in found
+    assert found == sorted([good, broken])
+
+    out = tmp_path / "out.npz"
+    with pytest.raises(j2n.ConversionError, match=r"games\.jsonl"):
+        j2n.convert_jsonl_to_npz(found, out, "square8")
+
+
 def test_convert_jsonl_to_npz_rejects_negative_history_length_and_invalid_inputs(tmp_path: Path) -> None:
     """convert_jsonl_to_npz() must fail fast with ConversionError on history_length < 0 or missing/dir inputs."""
     sample = tmp_path / "sample.jsonl"

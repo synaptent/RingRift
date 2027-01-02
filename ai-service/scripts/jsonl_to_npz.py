@@ -2120,11 +2120,11 @@ def process_jsonl_file(
 
 
 def find_jsonl_files(input_path: Path, recursive: bool = True) -> list[Path]:
-    """Find all JSONL files in the given path."""
+    """Find all JSONL files in the given path, skipping directories only."""
     if input_path.is_file():
         return [input_path]
     pattern = "**/*.jsonl" if recursive else "*.jsonl"
-    return sorted(p for p in input_path.glob(pattern) if p.is_file())
+    return sorted(p for p in input_path.glob(pattern) if not p.is_dir())
 
 
 def convert_jsonl_to_npz(
