@@ -1,7 +1,12 @@
-"""Two programs lost the module that played their games. They say so and stop."""
+"""Two programs lost the module that played their games. They say so and stop.
+
+Their old code is kept on purpose for a repair, so nothing may reach it until then.
+"""
 
 from __future__ import annotations
 
+import argparse
+import itertools
 import json
 import os
 import subprocess
@@ -10,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import ab_test_gpu_training_quality
+from scripts import ab_test_gpu_training_quality, weekly_gauntlet
 
 SCRIPTS = Path(__file__).resolve().parents[3] / "scripts"
 
@@ -83,3 +88,48 @@ def test_gpu_comparison_still_compares_existing_statistics(monkeypatch, tmp_path
 
     write("hybrid_gpu", 4, 2)
     assert ab_test_gpu_training_quality.main() == 1, "too few territory victories"
+
+
+def every_option(program, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """All options that a program knows, each with a value that it accepts."""
+    parsers: list[argparse.ArgumentParser] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(argparse.ArgumentParser, "parse_args", lambda self: sys.exit(parsers.append(self)))
+        with pytest.raises(SystemExit):
+            program.main()
+    options = []
+    for action in parsers[0]._actions:
+        if action.dest == "help":
+            continue
+        value = action.choices[0] if action.choices else 1 if action.type is int else "hex8_2p"
+        options.append(action.option_strings[:1] + ([] if action.nargs == 0 else [str(value)]))
+    return options
+
+
+@pytest.mark.parametrize(
+    ("program", "kept", "works"),
+    [
+        (weekly_gauntlet, "run_gauntlet", "--report"),
+        (ab_test_gpu_training_quality, "run_selfplay", "--skip-generation"),
+    ],
+)
+def test_no_option_reaches_the_kept_code(monkeypatch, tmp_path, program, kept: str, works: str) -> None:
+    # With a model in place, the old gauntlet would start.
+    model = tmp_path / weekly_gauntlet.CANONICAL_MODELS["hex8_2p"]
+    model.parent.mkdir()
+    model.touch()
+    monkeypatch.chdir(tmp_path)
+    for name in ("get_elo_data", "get_elo_history"):  # Not the ratings of this computer
+        monkeypatch.setattr(weekly_gauntlet, name, lambda *_args, **_kwargs: {})
+    started: list[str] = []
+    monkeypatch.setattr(program, kept, lambda *_args, **_kwargs: started.append(kept))
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: started.append("a process"))
+
+    options = every_option(program, monkeypatch)
+    assert [works] in options and len(options) >= 4
+    for chosen in itertools.product((False, True), repeat=len(options)):
+        call = [word for option, use in zip(options, chosen, strict=True) if use for word in option]
+        monkeypatch.setattr(sys, "argv", [kept, *call])
+        assert (program.main() == 2) == (works not in call), call
+        assert not started, call
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["models"]
