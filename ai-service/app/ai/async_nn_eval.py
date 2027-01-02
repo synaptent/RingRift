@@ -16,13 +16,21 @@ import os
 import queue
 import threading
 import time
+import weakref
 from collections import deque
 from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
 
 import numpy as np
 
 from ..models import GameState
+from .inference_evidence import (
+    SearchEvidence,
+    current_search_evidence,
+    merge_search_evidence,
+    observe_search,
+)
 from .neural_net import NeuralNetAI
 
 
@@ -67,6 +75,7 @@ class _EvalRequest:
     game_states: list[GameState]
     future: Future
     value_head: int | None = None
+    evidence: SearchEvidence | None = None
 
 
 class _GlobalNNMicroBatcher:
@@ -119,6 +128,7 @@ class _GlobalNNMicroBatcher:
         game_states: list[GameState],
         *,
         value_head: int | None = None,
+        evidence: SearchEvidence | None = None,
     ) -> Future:
         fut: Future = Future()
         if self._stop.is_set():
@@ -130,6 +140,7 @@ class _GlobalNNMicroBatcher:
                 game_states=game_states,
                 future=fut,
                 value_head=value_head,
+                evidence=current_search_evidence() if evidence is None else evidence,
             )
         )
         if self._stop.is_set():
@@ -232,22 +243,27 @@ class _GlobalNNMicroBatcher:
             end = len(combined_states)
             offsets.append((req, start, end))
 
-        try:
-            value_head = group[0].value_head
-            values, policies = rep.evaluate_batch(combined_states, value_head=value_head)
-            expected = len(combined_states)
-            if expected > 0 and (len(values) != expected or len(policies) != expected):
-                raise RuntimeError(
-                    f"evaluate_batch returned mismatched batch size: expected {expected}, "
-                    f"got values={len(values)}, policies={len(policies)}"
-                )
-            for req, start, end in offsets:
-                self._safe_set_result(req.future, (values[start:end], policies[start:end]))
-        except Exception as e:  # noqa: BLE001
-            # Propagate any evaluation failure to the waiting futures without
-            # letting the global microbatcher thread terminate.
-            for req, _, _ in offsets:
-                self._safe_set_exception(req.future, e)
+        with observe_search() as batch_evidence:
+            try:
+                value_head = group[0].value_head
+                values, policies = rep.evaluate_batch(combined_states, value_head=value_head)
+                expected = len(combined_states)
+                if expected > 0 and (len(values) != expected or len(policies) != expected):
+                    raise RuntimeError(
+                        f"evaluate_batch returned mismatched batch size: expected {expected}, "
+                        f"got values={len(values)}, policies={len(policies)}"
+                    )
+            except Exception as e:  # noqa: BLE001
+                # Propagate any evaluation failure to the waiting futures without
+                # letting the global microbatcher thread terminate.
+                for req, start, end in offsets:
+                    merge_search_evidence(req.evidence, batch_evidence, cnn_positions=end - start)
+                    self._safe_set_exception(req.future, e)
+                return
+
+        for req, start, end in offsets:
+            merge_search_evidence(req.evidence, batch_evidence, cnn_positions=end - start)
+            self._safe_set_result(req.future, (values[start:end], policies[start:end]))
 
     def _request_key(self, req: _EvalRequest) -> tuple:
         game_states = req.game_states
@@ -305,13 +321,29 @@ def _acquire_global_batcher() -> _GlobalNNMicroBatcher:
         return _GLOBAL_BATCHER
 
 
-def _release_global_batcher() -> None:
+def _release_global_batcher(expected: _GlobalNNMicroBatcher | None = None) -> None:
     global _GLOBAL_BATCHER, _GLOBAL_BATCHER_REFS
     with _GLOBAL_BATCHER_LOCK:
+        if expected is not None and _GLOBAL_BATCHER is not expected:
+            return
         _GLOBAL_BATCHER_REFS = max(0, _GLOBAL_BATCHER_REFS - 1)
         if _GLOBAL_BATCHER_REFS == 0 and _GLOBAL_BATCHER is not None:
             _GLOBAL_BATCHER.shutdown()
             _GLOBAL_BATCHER = None
+
+
+def _cleanup_batcher_resources(
+    resources: list[ThreadPoolExecutor | _GlobalNNMicroBatcher | None],
+    lock: threading.RLock,
+) -> None:
+    with lock:
+        executor, global_batcher = resources[0], resources[1]
+        resources[0] = None
+        resources[1] = None
+    if executor is not None:
+        executor.shutdown(wait=False)
+    if global_batcher is not None:
+        _release_global_batcher(global_batcher)
 
 
 class AsyncNeuralBatcher:
@@ -342,6 +374,13 @@ class AsyncNeuralBatcher:
             else ThreadPoolExecutor(max_workers=max_workers)
         )
         self._closed = False
+        self._resources: list[ThreadPoolExecutor | _GlobalNNMicroBatcher | None] = [
+            self._executor,
+            self._global_batcher,
+        ]
+        self._finalizer = weakref.finalize(
+            self, _cleanup_batcher_resources, self._resources, self._lock
+        )
 
     def evaluate(
         self,
@@ -363,29 +402,35 @@ class AsyncNeuralBatcher:
         *,
         value_head: int | None = None,
     ) -> Future:
-        if self._closed:
-            raise RuntimeError("AsyncNeuralBatcher is shut down")
-        if self._use_microbatcher and self._global_batcher is not None:
-            return self._global_batcher.submit(
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("AsyncNeuralBatcher is shut down")
+            global_batcher = self._global_batcher if self._use_microbatcher else None
+            executor = self._executor
+
+        if global_batcher is not None:
+            return global_batcher.submit(
                 self.neural_net,
                 game_states,
                 value_head=value_head,
+                evidence=current_search_evidence(),
             )
 
-        if self._executor is None:
+        if executor is None:
             raise RuntimeError("AsyncNeuralBatcher is shut down")
+
+        ctx = copy_context()
 
         def _run():
             with self._lock:
                 return self.neural_net.evaluate_batch(game_states, value_head=value_head)
 
-        return self._executor.submit(_run)
+        return executor.submit(ctx.run, _run)
 
     def shutdown(self) -> None:
-        self._closed = True
-        if self._executor is not None:
-            self._executor.shutdown(wait=False)
+        with self._lock:
+            self._closed = True
             self._executor = None
-        if self._global_batcher is not None:
-            _release_global_batcher()
             self._global_batcher = None
+        self._finalizer.detach()
+        _cleanup_batcher_resources(self._resources, self._lock)
