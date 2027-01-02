@@ -212,18 +212,24 @@ class TestHashVerification:
     """Tests for checkpoint hash verification."""
 
     def test_hash_computation_method_exists(self, temp_checkpoint_dir):
-        """Test that hash computation is available."""
+        """Test that checkpoint SHA-256 hash computation is deterministic and content-sensitive."""
+        import hashlib
+
         config = UnifiedCheckpointConfig(checkpoint_dir=temp_checkpoint_dir)
         manager = UnifiedCheckpointManager(config)
 
-        # Check for hash-related methods
-        (
-            hasattr(manager, '_compute_hash') or
-            hasattr(manager, 'compute_hash') or
-            hasattr(manager, '_compute_file_hash')
-        )
-        # Hash verification is a feature, so it may or may not be implemented
-        assert True  # Pass if no hash method (optional feature)
+        payload_a = b"checkpoint-bytes-a"
+        payload_b = b"checkpoint-bytes-b"
+        sample = temp_checkpoint_dir / "sample.pt"
+        sample.write_bytes(payload_a)
+
+        digest_a = manager._compute_hash(sample)
+        assert digest_a == hashlib.sha256(payload_a).hexdigest()[:16]
+
+        sample.write_bytes(payload_b)
+        digest_b = manager._compute_hash(sample)
+        assert digest_b == hashlib.sha256(payload_b).hexdigest()[:16]
+        assert digest_b != digest_a
 
 
 class TestRetentionPolicy:

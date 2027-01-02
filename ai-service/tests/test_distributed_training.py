@@ -469,14 +469,20 @@ class TestSeedEverything:
         self, mock_dist: mock.MagicMock
     ) -> None:
         """Test seeds are set without rank offset when not distributed."""
+        import random
+
+        import numpy as np
+
         mock_dist.is_available.return_value = False
         mock_dist.is_initialized.return_value = False
 
         seed_everything(42, rank_offset=True)
+        draw_with_flag = (random.random(), float(np.random.rand()), torch.rand(3).tolist())
 
-        # Verify torch seed was set (we can't easily verify the exact value)
-        # But we can verify no errors occurred
-        assert True
+        seed_everything(42, rank_offset=False)
+        draw_without_flag = (random.random(), float(np.random.rand()), torch.rand(3).tolist())
+
+        assert draw_with_flag == draw_without_flag
 
     @mock.patch("app.training.distributed.dist")
     @mock.patch("app.training.distributed.get_rank")
@@ -484,15 +490,21 @@ class TestSeedEverything:
         self, mock_get_rank: mock.MagicMock, mock_dist: mock.MagicMock
     ) -> None:
         """Test rank is added to seed when distributed and rank_offset=True."""
+        import random
+
         mock_dist.is_available.return_value = True
         mock_dist.is_initialized.return_value = True
         mock_get_rank.return_value = 2
 
         # This should use seed = 42 + 2 = 44
         seed_everything(42, rank_offset=True)
+        distributed_draw = (random.random(), torch.rand(3).tolist())
 
-        # Verify get_rank was called
         mock_get_rank.assert_called()
+
+        seed_everything(44, rank_offset=False)
+        expected_draw = (random.random(), torch.rand(3).tolist())
+        assert distributed_draw == expected_draw
 
 
 class TestGetDeviceForRank:
