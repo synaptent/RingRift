@@ -20,11 +20,19 @@ npm install
 cd ai-service && ./setup.sh
 ```
 
+`setup.sh` creates the Python environment `ai-service/venv`. Switch it on once in each terminal before the Python commands on this page. From the repo root:
+
+```bash
+source ai-service/venv/bin/activate
+```
+
 Run the web app:
 
 ```bash
 npm run dev
 ```
+
+The backend needs a database. Before you create one with `npm run db:migrate` or `npm run play:full`, read the warning in [QUICKSTART.md](/QUICKSTART.md#run-the-web-app): both can change a database that you already have. The server itself reads the address from `.env`.
 
 Run the Python AI service separately if needed:
 
@@ -88,7 +96,7 @@ Run the end-to-end product smoke:
 npm run smoke:product
 ```
 
-Run the supported-path validation:
+Run the supported-path validation, with the Python environment switched on:
 
 ```bash
 bash scripts/check_supported_path.sh
@@ -114,20 +122,30 @@ Full Python suite:
 cd ai-service && PYTHONPATH=. python -m pytest tests/ -x -q --timeout=300
 ```
 
-TypeScript check:
+TypeScript check, first the server and shared code, then the client:
 
 ```bash
 npx tsc --noEmit
+npx tsc --noEmit -p tsconfig.client.json
+```
+
+One TypeScript test file:
+
+```bash
+npm test -- tests/unit/board.test.ts
 ```
 
 Root test entry points:
 
 ```bash
 npm test
+npm run test:ci
 npm run test:core
 npm run test:coverage:rules-critical
 npm run test:e2e
 ```
+
+`test:e2e` signs up users and creates games in the database that the server uses. GitHub runs `test:ci` on pull requests. `test:core` is a smaller selection for local use.
 
 ## Where To Work
 

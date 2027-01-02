@@ -20,7 +20,7 @@ The RingRift test suite is organized into categories based on runtime requiremen
 
 **Purpose:** Core functionality tests that must always pass for merge.
 
-**Run:** `npm run test:core` or `npm run test:ci`
+**Run:** `npm run test:ci`, as GitHub does. `npm run test:core` is a smaller selection for local use.
 
 **Requirements:** Node.js only (no external services)
 
@@ -361,6 +361,7 @@ PYTHONPATH=. pytest tests/parity/test_differential_replay.py
 
 - Backend server running
 - Browser environment
+- A database that may be written to. The tests sign up users and create games in the one that the server uses, which is the one in `.env` unless the shell names another.
 
 **Files:** Playwright specs under `tests/e2e/`:
 

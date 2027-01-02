@@ -29,9 +29,10 @@ Useful endpoints:
 
 ### 2. Reproduce the proven training path
 
-From the repo root:
+From the repo root, with the environment that `setup.sh` created:
 
 ```bash
+source ai-service/venv/bin/activate
 ./scripts/run_proven_experiment.sh hex8_2p
 ./scripts/run_proven_experiment.sh square8_2p
 ```
@@ -52,6 +53,7 @@ That deploy path runs a local minimal-loop preflight before it restarts trainer 
 
 ```bash
 cd ai-service
+source venv/bin/activate
 PYTHONPATH=. python scripts/check_ts_python_replay_parity.py --db <path-to-db>
 ```
 

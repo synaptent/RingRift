@@ -47,6 +47,8 @@ This document outlines the requirements and configuration for deploying RingRift
 
 ### Quick Start
 
+**Read this before step 4:** `npm run db:migrate` changes the database that `DATABASE_URL` names in your shell, and it doesn't read `.env`. The example settings name `ringrift`, which you may already have. Step 4 uses a separate database. See [QUICKSTART.md](../../QUICKSTART.md#run-the-web-app).
+
 ```bash
 # 1. Clone and install
 git clone <repo>
@@ -60,12 +62,15 @@ cp .env.example .env
 # 3. Start database (via Docker)
 docker-compose up -d postgres redis
 
-# 4. Run migrations
+# 4. Run migrations on a separate database
+export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
 npm run db:migrate
 
 # 5. Start development server
 npm run dev
 ```
+
+Put the same address in `.env` too. The server reads `.env`, so it then finds this database from a new terminal as well.
 
 ### Optional Services
 
@@ -485,6 +490,8 @@ docker-compose --profile monitoring up -d
 export COMPOSE_PROFILES=monitoring
 docker-compose up -d
 ```
+
+Both commands also start the app container. It always uses the database `ringrift` in the Postgres container, whatever `DATABASE_URL` says in your shell.
 
 ### Monitoring Services
 

@@ -61,7 +61,8 @@ This table mirrors the Jest layer/profile mapping in `../docs/testing/TEST_INFRA
 | Goal / Layer                             | What it runs (high level)                                                                                              | Command                                    |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | **Run all unit tests**                   | All `tests/unit/**` Jest suites (shared-engine, backend, sandbox, middleware, UI unit tests)                           | `npm run test:unit`                        |
-| **Core PR/CI gate (fast core profile)**  | Unit + most integration tests, excluding heavy diagnostics and large parity/scenario suites                            | `npm run test:core`                        |
+| **Jest profile that GitHub runs on PRs** | Almost all Jest tests, with coverage                                                                                   | `npm run test:ci`                          |
+| **Smaller core profile for local use**   | Unit + most integration tests, excluding heavy diagnostics and large parity/scenario suites                            | `npm run test:core`                        |
 | **Check coverage (core focus)**          | All Jest tests except e2e/archive/heavy diagnostics, with coverage thresholds from `jest.config.js`                    | `npm run test:coverage`                    |
 | **Run only heavy diagnostics**           | Heavy suites (`ClientSandboxEngine.territoryDecisionPhases.MoveDriven`, `MovementCaptureParity.RuleEngine_vs_Sandbox`) | `npm run test:diagnostics`                 |
 | **TS rules engine / RulesMatrix focus**  | Shared-engine rules suites: `RefactoredEngine`, `*.rules.*`, `RulesMatrix.*`, FAQ/RulesMatrix scenarios                | `npm run test:ts-rules-engine`             |
@@ -74,6 +75,9 @@ This table mirrors the Jest layer/profile mapping in `../docs/testing/TEST_INFRA
 | **All Jest tests (TS, no Playwright)**   | Everything under Jest except `tests/e2e/**` and archived suites filtered by `jest.config.js`                           | `npm test`                                 |
 | **All Playwright E2E tests**             | Browser-based journeys in `tests/e2e/**`                                                                               | `npm run test:e2e`                         |
 | **Python contract vectors (AI/rules)**   | `ai-service/tests/contracts/test_contract_vectors.py` and related parity/contract tests                                | `cd ai-service && pytest tests/contracts/` |
+
+The Python commands need the environment from `ai-service/setup.sh`. Switch it on first with
+`source ai-service/venv/bin/activate`.
 
 For a more detailed explanation of layers and which suites are semantic gates vs diagnostics, see:
 
@@ -89,21 +93,22 @@ For a more detailed explanation of layers and which suites are semantic gates vs
 
 ### Test Profiles (P0-TEST-001)
 
-The test suite is split into two core profiles to ensure CI reliability:
+GitHub runs `npm run test:ci` on pull requests, with the coverage thresholds set to 0. It has its own list of excluded suites
+in `package.json`. Two more profiles are for your own computer:
 
 #### Core Profile (`npm run test:core`)
 
-- **Purpose**: Fast, reliable tests for PR gates.
+- **Purpose**: A smaller selection for quick local checks.
 - **Runs**: All unit and integration tests EXCEPT heavy suites (see `package.json` and `jest.config.js` for ignore patterns).
 - **Duration**: Should complete in under 5 minutes.
-- **Used by**: `npm run test:ci`.
+- **Used by**: Local runs. No GitHub workflow runs it.
 
 #### Diagnostics Profile (`npm run test:diagnostics`)
 
 - **Purpose**: Heavy combinatorial/enumeration suites.
 - **Runs**: Only the heavy diagnostic suites.
 - **Duration**: May take 10+ minutes and require increased heap size.
-- **Used by**: Nightly CI runs, manual debugging.
+- **Used by**: Manual debugging. No GitHub workflow runs it.
 
 > **Orchestrator defaults:** Unless explicitly overridden, both profiles are
 > expected to run with `ORCHESTRATOR_ADAPTER_ENABLED=true` and
@@ -156,7 +161,10 @@ NODE_OPTIONS="--max-old-space-size=8192" npm run test:diagnostics
 # Run all tests (local development)
 npm test
 
-# Run core tests only (excludes heavy suites) - RECOMMENDED FOR CI
+# Run one test file
+npm test -- tests/unit/board.test.ts
+
+# Run core tests only (excludes heavy suites)
 npm run test:core
 
 # Run heavy diagnostic suites only
@@ -171,7 +179,7 @@ npm run test:coverage
 # Run tests with coverage in watch mode
 npm run test:coverage:watch
 
-# Run tests for CI/CD (uses core profile, optimized)
+# Run the tests that GitHub runs on pull requests
 npm run test:ci
 
 # Run only unit tests
@@ -630,7 +638,9 @@ GAME_PHASES.forEach((phase) => {
 
 The `tests/e2e` directory contains Playwright tests, shared helpers, and
 Page Object Models (POMs) for end‑to‑end coverage of auth, lobby, game
-flows, and the sandbox host:
+flows, and the sandbox host. They sign up users and create games in the
+database that the server uses, which is the one in `.env` unless the shell
+names another:
 
 - `tests/e2e/helpers/test-utils.ts` – canonical E2E helper surface:
   - Auth helpers: `generateTestUser`, `registerUser`, `loginUser`,
@@ -874,8 +884,8 @@ The `npm run test:ci` command is optimized for CI/CD pipelines:
 # Run single test file
 npm test -- tests/unit/board.test.ts
 
-# Run tests matching pattern
-npm test -- --testNamePattern="createTestBoard"
+# Run only the tests in it with a matching name
+npm test -- tests/unit/board.test.ts --testNamePattern="square8"
 
 # Run in debug mode
 node --inspect-brk node_modules/.bin/jest --runInBand
