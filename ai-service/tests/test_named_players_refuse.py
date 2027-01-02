@@ -96,6 +96,9 @@ def no_optional_network(monkeypatch):
 
     monkeypatch.setattr("app.utils.torch_utils.safe_load_checkpoint", refuse)
     monkeypatch.setattr(mcts_tree, "_NNUE_POLICY_CACHE", {})
+    from app.ai import nnue
+
+    monkeypatch.setattr(nnue, "_NNUE_POLICY_CACHE", {})
 
 
 @pytest.mark.parametrize("player", [MinimaxAI, MCTSAI])
