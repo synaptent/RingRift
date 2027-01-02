@@ -54,17 +54,21 @@ class ValidationStats:
         return (self.valid_games / self.total_games) * 100
 
 
-def _closed_file(path: Path) -> os.stat_result:
+def _closed_file(path: Path, *, alias: Path | None = None) -> os.stat_result:
     """Immutable SQLite access requires a closed, unaliased file without pending writes."""
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise OSError("Expected a regular database with one link")
-    for ext in ("-wal", "-shm", "-journal"):
-        try:
-            Path(f"{path}{ext}").lstat()
-        except FileNotFoundError:
-            continue
-        raise OSError("Expected a closed database without SQLite sidecars")
+    bases = [path]
+    if alias is not None and alias != path:
+        bases.append(alias)
+    for base in bases:
+        for ext in ("-wal", "-shm", "-journal"):
+            try:
+                Path(f"{base}{ext}").lstat()
+            except FileNotFoundError:
+                continue
+            raise OSError("Expected a closed database without SQLite sidecars")
     return info
 
 
@@ -154,15 +158,16 @@ def validate_sqlite_db(db_path: str, fix: bool = False) -> ValidationStats:
         stats.errors.append(READ_ONLY)
         return stats
     try:
-        path = Path(db_path).resolve(strict=True)
-        before = _closed_file(path)
+        raw_path = Path(db_path)
+        path = raw_path.resolve(strict=True)
+        before = _closed_file(path, alias=raw_path)
         if before.st_size == 0:
             stats.empty_file = True
             stats.errors.append("Empty file")
             return stats
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
             _scan_games(conn, stats)
-        after = _closed_file(path)
+        after = _closed_file(path, alias=raw_path)
         if not os.path.samestat(before, after) or (before.st_size, before.st_mtime_ns) != (
             after.st_size,
             after.st_mtime_ns,
@@ -280,12 +285,14 @@ def find_data_files(directory: str, recursive: bool = True) -> tuple[list[str], 
     else:
         for f in os.listdir(directory):
             path = os.path.join(directory, f)
+            if os.path.isdir(path):
+                continue
             if f.endswith(".db"):
                 db_paths.append(path)
             elif f.endswith(".jsonl") or f.endswith(".jsonl.gz"):
                 jsonl_paths.append(path)
 
-    return db_paths, jsonl_paths
+    return sorted(db_paths), sorted(jsonl_paths)
 
 
 def print_stats(stats: ValidationStats, verbose: bool = False) -> None:
@@ -353,6 +360,13 @@ def main():
             elif path.endswith(".jsonl") or path.endswith(".jsonl.gz"):
                 stats = validate_jsonl_file(path)
                 all_stats.append(stats)
+            else:
+                all_stats.append(
+                    ValidationStats(
+                        path=path,
+                        errors=["Unsupported file type (expected .db, .jsonl, or .jsonl.gz)"],
+                    )
+                )
         elif os.path.isdir(path):
             db_paths, jsonl_paths = find_data_files(path, recursive=not args.no_recursive)
 
