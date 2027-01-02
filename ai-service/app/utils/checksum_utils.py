@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import hashlib
+import hmac
 from pathlib import Path
 
 __all__ = [
@@ -45,6 +46,19 @@ DEFAULT_CHUNK_SIZE = 8192
 
 # Large chunk size for big files (64KB - better for large files)
 LARGE_CHUNK_SIZE = 65536
+
+
+def _validate_positive_int(value: int, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
+
+
+def _new_hasher(algorithm: str):
+    try:
+        return hashlib.new(algorithm)
+    except ValueError as e:
+        raise ValueError(f"Unsupported hash algorithm: {algorithm}") from e
 
 
 def compute_file_checksum(
@@ -72,7 +86,7 @@ def compute_file_checksum(
 
     Raises:
         FileNotFoundError: If file doesn't exist and return_empty_for_missing=False
-        ValueError: If algorithm is not supported
+        ValueError: If algorithm, chunk_size, or truncate is invalid
 
     Example:
         # Full SHA256 checksum
@@ -87,6 +101,11 @@ def compute_file_checksum(
             chunk_size=LARGE_CHUNK_SIZE
         )
     """
+    _validate_positive_int(chunk_size, name="chunk_size")
+    if truncate is not None:
+        _validate_positive_int(truncate, name="truncate")
+    hasher = _new_hasher(algorithm)
+
     path = Path(path)
 
     if not path.exists():
@@ -94,17 +113,12 @@ def compute_file_checksum(
             return ""
         raise FileNotFoundError(f"File not found: {path}")
 
-    try:
-        hasher = hashlib.new(algorithm)
-    except ValueError as e:
-        raise ValueError(f"Unsupported hash algorithm: {algorithm}") from e
-
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(chunk_size), b""):
             hasher.update(chunk)
 
     digest = hasher.hexdigest()
-    return digest[:truncate] if truncate else digest
+    return digest[:truncate] if truncate is not None else digest
 
 
 def compute_bytes_checksum(
@@ -127,14 +141,13 @@ def compute_bytes_checksum(
         checksum = compute_bytes_checksum(file_content)
         short_id = compute_bytes_checksum(data, truncate=32)
     """
-    try:
-        hasher = hashlib.new(algorithm)
-    except ValueError as e:
-        raise ValueError(f"Unsupported hash algorithm: {algorithm}") from e
+    if truncate is not None:
+        _validate_positive_int(truncate, name="truncate")
+    hasher = _new_hasher(algorithm)
 
     hasher.update(data)
     digest = hasher.hexdigest()
-    return digest[:truncate] if truncate else digest
+    return digest[:truncate] if truncate is not None else digest
 
 
 def compute_string_checksum(
@@ -192,18 +205,26 @@ def verify_file_checksum(
         else:
             raise IntegrityError("Checksum mismatch")
     """
+    _validate_positive_int(chunk_size, name="chunk_size")
+    _new_hasher(algorithm)
+
     if not expected_checksum:
         return False
 
+    path_obj = Path(path)
+    if not path_obj.is_file():
+        return False
+
+    expected = expected_checksum.lower()
     actual = compute_file_checksum(
-        path,
+        path_obj,
         algorithm=algorithm,
         chunk_size=chunk_size,
-        truncate=len(expected_checksum),
+        truncate=len(expected),
         return_empty_for_missing=True,
     )
 
-    return actual == expected_checksum
+    return bool(actual) and hmac.compare_digest(actual, expected)
 
 
 def compute_content_id(
