@@ -1164,6 +1164,36 @@ test.describe('Keeping the opening cell under a finger', () => {
     expect(await board.boundingBox()).toEqual(start);
   });
 
+  test('can undo immediately after saving and scrolling back with More open', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await goToSandbox(page, '/sandbox?preset=learn-basics');
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const guide = page.getByTestId('turn-guide');
+    await expect(guide).toContainText('Your turn: place a ring');
+    await page.getByTestId('board-view').locator('button[data-x="4"][data-y="3"]').tap();
+    await expect(guide).toContainText('Now move');
+
+    await openGameTools(page);
+    await button('Save this position').tap();
+    const name = 'A position I want to play again';
+    await page.getByPlaceholder('My saved game').fill(name);
+    await button('Save').tap();
+    await expect(page.getByText(`Saved state: ${name}`, { exact: true })).toBeVisible();
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await expect(page.getByTestId('sandbox-advanced-sidebar-panels')).toHaveAttribute('open', '');
+
+    // Locator.tap would wait for a covering notification to expire.
+    const undo = button('Undo');
+    await expect(undo).toBeInViewport({ ratio: 1 });
+    const { x, y } = await undo.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    await page.touchscreen.tap(x, y);
+    await expect(guide).toContainText('Your turn: place a ring');
+  });
+
   test('keeps a restored opening in view when Reset wraps the board title', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 480 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -1174,11 +1204,15 @@ test.describe('Keeping the opening cell under a finger', () => {
     await button('Save this position').click();
     await page.getByPlaceholder('My saved game').fill('First choice');
     await button('Save').click();
+    const confirmation = page.getByText('Saved state: First choice', { exact: true });
+    await expect(confirmation).toBeVisible();
     await openGameTools(page);
     await button('Load a position').click();
     await page.getByRole('button', { name: /My Scenarios/ }).click();
     await button('Load').click();
     await expect(button('Reset')).toBeVisible();
+    // Waiting for the old notification to time out would mask a blocked Undo tap.
+    expect(await confirmation.count()).toBe(0);
 
     await page.evaluate(async () => {
       document.documentElement.style.fontSize = '200%';

@@ -39,7 +39,7 @@ import { getReplayService } from '../services/ReplayService';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { ScenarioPickerModal } from '../components/ScenarioPickerModal';
 import { SelfPlayBrowser } from '../components/SelfPlayBrowser';
-import { SaveStateDialog } from '../components/SaveStateDialog';
+import { SandboxSaveDialog } from '../components/sandbox/SandboxSaveDialog';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { LastStackDialog } from '../components/LastStackDialog';
 import { MoveChoiceDialog } from '../components/MoveChoiceDialog';
@@ -2891,7 +2891,7 @@ export const SandboxGameHost: React.FC = () => {
         developerToolsEnabled={developerToolsEnabled}
       />
 
-      <SaveStateDialog
+      <SandboxSaveDialog
         key={`save-${session.generation}`}
         isOpen={diagnosticsState.showSaveStateDialog}
         notice={notice}
@@ -2899,7 +2899,7 @@ export const SandboxGameHost: React.FC = () => {
         gameState={reviewPosition ?? sandboxGameState}
         // Only local history shares the live game's opening.
         getOpening={isInReplayMode && replayState ? undefined : getSavedOpening}
-        onSaved={(scenario) => toast.success(`Saved state: ${scenario.name}`)}
+        scope={{ engine: sandboxEngine, showAdvancedSidebarPanels, showScenarioPicker }}
       />
 
       {lesson && <TeachingOverlay {...lesson} position="bottom-right" />}
