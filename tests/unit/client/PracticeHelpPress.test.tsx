@@ -321,3 +321,35 @@ it.each([
   tap(target, 2000);
   expect(act).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  ['beside the button, page still', 0, 0, 1],
+  ['beside the button, page moved', 0, 40, 0],
+  ['far from the button, page still', 60, 0, 0],
+])('a touch on text %s', (_, distance, shift, presses) => {
+  const act = jest.fn();
+  function Game() {
+    const { guard } = usePressGuard();
+    return (
+      <main className="game-table-guide" {...guard}>
+        <h2>Place a ring</h2>
+        <button onClick={act}>Two rings</button>
+      </main>
+    );
+  }
+  render(<Game />);
+  const text = screen.getByText('Place a ring');
+  const button = screen.getByText('Two rings');
+  const place = (top: number) => {
+    const box = { left: 100, top, right: 144, bottom: top + 44 } as DOMRect;
+    jest.spyOn(button, 'getBoundingClientRect').mockReturnValue(box);
+  };
+  place(200);
+  fireEvent.pointerDown(text, { pointerType: 'touch' });
+  fireEvent.touchStart(text, { touches: [{ clientX: 120, clientY: 190 - distance }] });
+  fireEvent.touchEnd(text);
+  place(200 - shift);
+  fireEvent.mouseDown(button, { button: 0 });
+  fireEvent.click(button, { detail: 1 });
+  expect(act).toHaveBeenCalledTimes(presses);
+});

@@ -1037,6 +1037,43 @@ test.describe('First turn on a landscape phone', () => {
 test.describe('Keeping the opening cell under a finger', () => {
   test.use({ hasTouch: true });
 
+  test('a finger just beside a ring count still chooses it, unless the page moved', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.getByTestId('board-view').locator('button[data-x="4"][data-y="3"]').tap();
+    const two = page.locator('[data-ring-count="2"]');
+    const three = page.locator('[data-ring-count="3"]');
+    await expect(three).toBeVisible();
+    // Safari can report the text under the finger, then click the button beside it.
+    const miss = (count: number, shift: number) =>
+      page.evaluate(
+        ([count, shift]) => {
+          const button = document.querySelector<HTMLElement>(`[data-ring-count="${count}"]`)!;
+          const text = document.querySelector('[data-testid="turn-guide"] h2')!;
+          const { left, top } = button.getBoundingClientRect();
+          const touch = new Touch({
+            identifier: 1,
+            target: text,
+            clientX: left + 10,
+            clientY: top - 6,
+          });
+          const at = { bubbles: true, cancelable: true };
+          text.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerType: 'touch' }));
+          text.dispatchEvent(new TouchEvent('touchstart', { ...at, touches: [touch] }));
+          text.dispatchEvent(new TouchEvent('touchend', at));
+          window.scrollBy({ top: shift, behavior: 'instant' });
+          button.dispatchEvent(new MouseEvent('click', { ...at, detail: 1 }));
+        },
+        [count, shift] as const
+      );
+    await miss(2, 0);
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await miss(3, 40);
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('keeps the board in sight when clearing a stack pick on a short phone', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });

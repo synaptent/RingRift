@@ -87,12 +87,34 @@ function pressTarget(target: EventTarget) {
   return target instanceof Element ? target.closest('button, a') : null;
 }
 
+/**
+ * The buttons a finger can mean when it lands just beside them, and where they are.
+ * A browser can report the touch on the text it hit, but send the click to the button.
+ */
+function pressesNearby({ target, touches }: TouchEvent) {
+  const nearby = new Map<Element, DOMRect>();
+  const finger = touches[0];
+  if (!finger || !(target instanceof Element)) return nearby;
+  const { clientX: x, clientY: y } = finger;
+  for (const button of target.ownerDocument.querySelectorAll('button, a')) {
+    const box = button.getBoundingClientRect();
+    const dx = Math.max(box.left - x, 0, x - box.right);
+    const dy = Math.max(box.top - y, 0, y - box.bottom);
+    if (Math.hypot(dx, dy) <= 24) nearby.set(button, box);
+  }
+  return nearby;
+}
+
 /** Protect the board exposed by dismissing a panel, without delaying deliberate moves. */
 export function usePressGuard(playing = true) {
   const last = useRef<ReturnType<typeof remember>>(null);
   const repeated = useRef(false);
   const controls = '.game-top-bar, .game-table-guide';
-  const touched = useRef<{ target: Element | null; control: boolean } | null>(null);
+  const touched = useRef<{
+    target: Element | null;
+    control: boolean;
+    nearby?: Map<Element, DOMRect> | undefined;
+  } | null>(null);
 
   // Scrolling between touchend and click can turn a free choice into a paid one.
   // Guard the whole guide, in both directions, without blocking board gestures.
@@ -101,6 +123,11 @@ export function usePressGuard(playing = true) {
     if (!from) return false;
     const to = pressTarget(event.target);
     if (!to || from.target === to) return false;
+    const before = from.nearby?.get(to);
+    if (before) {
+      const now = to.getBoundingClientRect();
+      if (Math.hypot(now.left - before.left, now.top - before.top) < 2) return false;
+    }
     return from.control || !!to.closest(controls);
   }
 
@@ -127,8 +154,10 @@ export function usePressGuard(playing = true) {
   function onTouchStartCapture(event: TouchEvent) {
     // A finger can start on the instruction itself. Remember the region even
     // when there is no button or the original button leaves before the click.
+    const target = pressTarget(event.target);
     touched.current = {
-      target: pressTarget(event.target),
+      target,
+      nearby: target ? undefined : pressesNearby(event),
       control: event.target instanceof Element && !!event.target.closest(controls),
     };
     // Don't start a long press or prime the board's next double tap.
