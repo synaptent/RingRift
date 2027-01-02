@@ -15,11 +15,14 @@ Additional boards or player counts can be added incrementally.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.models import AIType, BoardType
 from app.utils.file_utils import atomic_write
+
+logger = logging.getLogger(__name__)
 
 LadderKey = tuple[int, BoardType, int]
 
@@ -1533,6 +1536,59 @@ from app.utils.paths import AI_SERVICE_ROOT
 # Runtime overrides loaded from JSON file
 _RUNTIME_OVERRIDES: dict[LadderKey, dict[str, str]] = {}
 _RUNTIME_OVERRIDES_PATH = AI_SERVICE_ROOT / "data" / "ladder_runtime_overrides.json"
+_RUNTIME_OVERRIDE_BOARD_TYPES: dict[str, BoardType] = {
+    board.value: board for board in BoardType
+}
+
+
+def _parse_runtime_override_entry(
+    key_str: object,
+    overrides: object,
+) -> tuple[LadderKey, dict[str, str]] | None:
+    """Validate and parse a single runtime override entry from JSON."""
+    if not isinstance(key_str, str):
+        logger.warning("Ignoring non-string ladder override key: %r", key_str)
+        return None
+    parts = key_str.split("_")
+    if len(parts) != 3:
+        logger.warning("Ignoring malformed ladder override key: %r", key_str)
+        return None
+    try:
+        difficulty = int(parts[0])
+        num_players = int(parts[2])
+    except ValueError:
+        logger.warning("Ignoring malformed ladder override key: %r", key_str)
+        return None
+
+    board_type = _RUNTIME_OVERRIDE_BOARD_TYPES.get(parts[1])
+    if board_type is None:
+        logger.warning("Ignoring unknown board type in ladder override key: %r", key_str)
+        return None
+
+    key: LadderKey = (difficulty, board_type, num_players)
+    if key not in _LADDER_TIER_CONFIGS:
+        logger.warning("Ignoring unknown tier in ladder runtime overrides: %r", key_str)
+        return None
+
+    if not isinstance(overrides, dict):
+        logger.warning(
+            "Ignoring non-object ladder override for %r (got %s)",
+            key_str,
+            type(overrides).__name__,
+        )
+        return None
+
+    for field in ("model_id", "heuristic_profile_id"):
+        if field in overrides and not isinstance(overrides[field], str):
+            logger.warning(
+                "Ignoring invalid %s in ladder override for %r (got %s)",
+                field,
+                key_str,
+                type(overrides[field]).__name__,
+            )
+            return None
+
+    return key, dict(overrides)
 
 
 def load_runtime_overrides() -> None:
@@ -1543,35 +1599,50 @@ def load_runtime_overrides() -> None:
     """
     global _RUNTIME_OVERRIDES
 
-    if not _RUNTIME_OVERRIDES_PATH.exists():
+    try:
+        _RUNTIME_OVERRIDES_PATH.lstat()
+    except FileNotFoundError:
+        _RUNTIME_OVERRIDES = {}
+        return
+    except OSError as e:
+        logger.warning("Failed to access ladder runtime overrides %s: %s", _RUNTIME_OVERRIDES_PATH, e)
+        _RUNTIME_OVERRIDES = {}
+        return
+
+    try:
+        is_file = _RUNTIME_OVERRIDES_PATH.is_file()
+    except OSError as e:
+        logger.warning("Failed to access ladder runtime overrides %s: %s", _RUNTIME_OVERRIDES_PATH, e)
+        _RUNTIME_OVERRIDES = {}
+        return
+    if not is_file:
+        logger.warning("Ladder runtime overrides path is not a readable file: %s", _RUNTIME_OVERRIDES_PATH)
         _RUNTIME_OVERRIDES = {}
         return
 
     try:
         with _RUNTIME_OVERRIDES_PATH.open("r", encoding="utf-8") as f:
             data = json.load(f)
-
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        logger.warning("Failed to load ladder runtime overrides: %s", e)
         _RUNTIME_OVERRIDES = {}
-        for key_str, overrides in data.items():
-            # Parse key like "6_square8_2" -> (6, BoardType.SQUARE8, 2)
-            parts = key_str.split("_")
-            if len(parts) >= 3:
-                difficulty = int(parts[0])
-                board_type_str = parts[1]
-                num_players = int(parts[2])
+        return
 
-                # Convert board type string to enum
-                board_type_map = {
-                    "square8": BoardType.SQUARE8,
-                    "square19": BoardType.SQUARE19,
-                    "hexagonal": BoardType.HEXAGONAL,
-                }
-                if board_type_str in board_type_map:
-                    key = (difficulty, board_type_map[board_type_str], num_players)
-                    _RUNTIME_OVERRIDES[key] = overrides
-    except Exception as e:
-        print(f"Warning: Failed to load ladder runtime overrides: {e}")
+    if not isinstance(data, dict):
+        logger.warning(
+            "Failed to load ladder runtime overrides: expected JSON object, got %s",
+            type(data).__name__,
+        )
         _RUNTIME_OVERRIDES = {}
+        return
+
+    loaded: dict[LadderKey, dict[str, str]] = {}
+    for key_str, overrides in data.items():
+        parsed = _parse_runtime_override_entry(key_str, overrides)
+        if parsed is not None:
+            key, cleaned = parsed
+            loaded[key] = cleaned
+    _RUNTIME_OVERRIDES = loaded
 
 
 def save_runtime_overrides() -> None:
@@ -1586,6 +1657,21 @@ def save_runtime_overrides() -> None:
 
     with atomic_write(_RUNTIME_OVERRIDES_PATH, encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+
+
+def _persist_runtime_override(key: LadderKey, override: dict[str, str]) -> None:
+    """Store an override and persist atomically, rolling back memory on write error."""
+    had_previous = key in _RUNTIME_OVERRIDES
+    previous = dict(_RUNTIME_OVERRIDES[key]) if had_previous else None
+    _RUNTIME_OVERRIDES[key] = override
+    try:
+        save_runtime_overrides()
+    except BaseException:
+        if had_previous and previous is not None:
+            _RUNTIME_OVERRIDES[key] = previous
+        else:
+            _RUNTIME_OVERRIDES.pop(key, None)
+        raise
 
 
 def update_tier_model(
@@ -1621,8 +1707,7 @@ def update_tier_model(
     if heuristic_profile_id:
         override["heuristic_profile_id"] = heuristic_profile_id
 
-    _RUNTIME_OVERRIDES[key] = override
-    save_runtime_overrides()
+    _persist_runtime_override(key, override)
 
     return True
 
@@ -1664,7 +1749,7 @@ def get_all_runtime_overrides() -> dict[str, dict[str, str]]:
     result = {}
     for (difficulty, board_type, num_players), overrides in _RUNTIME_OVERRIDES.items():
         key_str = f"D{difficulty}_{board_type.value}_{num_players}p"
-        result[key_str] = overrides
+        result[key_str] = dict(overrides)
     return result
 
 
@@ -1694,12 +1779,11 @@ def update_tier_heuristic_profile(
     if key not in _LADDER_TIER_CONFIGS:
         return False
 
-    # Get existing override or create new one
-    existing = _RUNTIME_OVERRIDES.get(key, {})
-    existing["heuristic_profile_id"] = heuristic_profile_id
+    # Copy existing override before mutating so a failed write leaves memory intact
+    updated = dict(_RUNTIME_OVERRIDES.get(key, {}))
+    updated["heuristic_profile_id"] = heuristic_profile_id
 
-    _RUNTIME_OVERRIDES[key] = existing
-    save_runtime_overrides()
+    _persist_runtime_override(key, updated)
 
     return True
 

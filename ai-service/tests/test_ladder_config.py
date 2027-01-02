@@ -368,3 +368,143 @@ def test_runtime_model_override_keeps_the_turn_guard(monkeypatch) -> None:
     cfg = get_effective_ladder_config(7, BoardType.HEX8, 2)
     assert cfg.model_id == "promoted_hex8_2p"
     assert cfg.turn_guard == "full"
+
+
+def test_runtime_overrides_round_trip_all_board_types_including_hex8(
+    tmp_path, monkeypatch
+) -> None:
+    """Saved runtime overrides for all 4 board types (including hex8) reload intact."""
+    overrides_path = tmp_path / "ladder_runtime_overrides.json"
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES_PATH", overrides_path)
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+
+    assert ladder_config_mod.update_tier_model(6, BoardType.HEX8, 2, "promoted_hex8_2p")
+    assert ladder_config_mod.update_tier_heuristic_profile(
+        6, BoardType.HEX8, 2, "heuristic_v1_balanced"
+    )
+    assert ladder_config_mod.update_tier_model(6, BoardType.SQUARE8, 2, "promoted_sq8_2p")
+    assert ladder_config_mod.update_tier_model(4, BoardType.SQUARE19, 2, "promoted_sq19_2p")
+    assert ladder_config_mod.update_tier_model(4, BoardType.HEXAGONAL, 2, "promoted_hex_2p")
+
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+    ladder_config_mod.load_runtime_overrides()
+
+    hex8_cfg = get_effective_ladder_config(6, BoardType.HEX8, 2)
+    assert hex8_cfg.model_id == "promoted_hex8_2p"
+    assert hex8_cfg.heuristic_profile_id == "heuristic_v1_balanced"
+    assert get_effective_ladder_config(6, BoardType.SQUARE8, 2).model_id == "promoted_sq8_2p"
+    assert get_effective_ladder_config(4, BoardType.SQUARE19, 2).model_id == "promoted_sq19_2p"
+    assert get_effective_ladder_config(4, BoardType.HEXAGONAL, 2).model_id == "promoted_hex_2p"
+
+
+def test_load_runtime_overrides_isolates_malformed_entries_and_prevents_lookup_crash(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """Malformed keys or non-dict entries are skipped without wiping valid overrides or crashing lookup."""
+    import json
+    import logging
+
+    overrides_path = tmp_path / "ladder_runtime_overrides.json"
+    overrides_path.write_text(
+        json.dumps(
+            {
+                "6_square8_2": {"model_id": "good_sq8"},
+                "7_hex8_2": {
+                    "model_id": "good_hex8",
+                    "heuristic_profile_id": "heuristic_v1_balanced",
+                },
+                "_comment": "human note",
+                "bad_square8_2": {"model_id": "ignored_bad_diff"},
+                "6_square8_2_extra": {"model_id": "ignored_extra"},
+                "99_square8_2": {"model_id": "ignored_unknown_tier"},
+                "5_square8_2": "not-a-dict",
+                "4_square8_2": {"model_id": 12345},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES_PATH", overrides_path)
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+
+    with caplog.at_level(logging.WARNING, logger=ladder_config_mod.__name__):
+        ladder_config_mod.load_runtime_overrides()
+
+    assert get_effective_ladder_config(6, BoardType.SQUARE8, 2).model_id == "good_sq8"
+    assert get_effective_ladder_config(7, BoardType.HEX8, 2).model_id == "good_hex8"
+    # Malformed entries must be ignored so live requests never hit AttributeError or bad types.
+    assert get_effective_ladder_config(5, BoardType.SQUARE8, 2) == get_ladder_tier_config(
+        5, BoardType.SQUARE8, 2
+    )
+    assert get_effective_ladder_config(4, BoardType.SQUARE8, 2) == get_ladder_tier_config(
+        4, BoardType.SQUARE8, 2
+    )
+    assert caplog.records
+
+
+@pytest.mark.parametrize("kind", ["non_dict_root", "broken_symlink"])
+def test_load_runtime_overrides_handles_non_dict_root_and_broken_symlink(
+    tmp_path, monkeypatch, caplog, kind: str
+) -> None:
+    import logging
+
+    overrides_path = tmp_path / "ladder_runtime_overrides.json"
+    if kind == "non_dict_root":
+        overrides_path.write_text('["not", "an", "object"]', encoding="utf-8")
+    else:
+        overrides_path.symlink_to(tmp_path / "missing_overrides.json")
+
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES_PATH", overrides_path)
+    monkeypatch.setattr(
+        ladder_config_mod,
+        "_RUNTIME_OVERRIDES",
+        {(6, BoardType.SQUARE8, 2): {"model_id": "stale"}},
+    )
+
+    with caplog.at_level(logging.WARNING, logger=ladder_config_mod.__name__):
+        ladder_config_mod.load_runtime_overrides()
+
+    assert ladder_config_mod._RUNTIME_OVERRIDES == {}
+    assert caplog.records
+
+
+def test_update_tier_rolls_back_in_memory_override_when_save_fails(monkeypatch) -> None:
+    """A failed disk write must not leave divergent overrides in live memory."""
+    key = (6, BoardType.SQUARE8, 2)
+    monkeypatch.setattr(
+        ladder_config_mod,
+        "_RUNTIME_OVERRIDES",
+        {key: {"model_id": "original_model"}},
+    )
+
+    def _fail_save() -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ladder_config_mod, "save_runtime_overrides", _fail_save)
+
+    with pytest.raises(OSError, match="disk full"):
+        ladder_config_mod.update_tier_model(6, BoardType.SQUARE8, 2, "failed_model")
+    assert dict(ladder_config_mod._RUNTIME_OVERRIDES) == {key: {"model_id": "original_model"}}
+
+    with pytest.raises(OSError, match="disk full"):
+        ladder_config_mod.update_tier_heuristic_profile(
+            6, BoardType.SQUARE8, 2, "failed_profile"
+        )
+    assert dict(ladder_config_mod._RUNTIME_OVERRIDES) == {key: {"model_id": "original_model"}}
+
+    # Also verify rollback when no override existed before
+    new_key = (7, BoardType.HEX8, 2)
+    with pytest.raises(OSError, match="disk full"):
+        ladder_config_mod.update_tier_model(7, BoardType.HEX8, 2, "failed_new")
+    assert new_key not in ladder_config_mod._RUNTIME_OVERRIDES
+
+
+def test_get_all_runtime_overrides_returns_defensive_copies(monkeypatch) -> None:
+    key = (6, BoardType.SQUARE8, 2)
+    monkeypatch.setattr(
+        ladder_config_mod,
+        "_RUNTIME_OVERRIDES",
+        {key: {"model_id": "original_model"}},
+    )
+    snapshot = ladder_config_mod.get_all_runtime_overrides()
+    snapshot["D6_square8_2p"]["model_id"] = "mutated_by_caller"
+    assert get_effective_ladder_config(6, BoardType.SQUARE8, 2).model_id == "original_model"
