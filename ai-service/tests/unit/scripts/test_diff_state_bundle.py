@@ -179,3 +179,54 @@ def test_diff_state_bundle_cli_clean_errors_and_success(tmp_path: Path) -> None:
     assert proc.returncode == 2
     assert "Traceback" not in proc.stderr
     assert "Invalid JSON" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("mutator_name", "expected_fragment"),
+    [
+        ("player_not_dict", "players"),
+        ("player_missing_field", "ringsInHand"),
+        ("player_str_number", "playerNumber"),
+        ("player_bool_number", "playerNumber"),
+        ("stack_not_dict", "board.stacks"),
+        ("stack_missing_field", "capHeight"),
+        ("stack_non_list_rings", "rings"),
+        ("marker_not_dict", "board.markers"),
+        ("marker_missing_player", "player"),
+    ],
+)
+def test_diff_state_from_bundle_rejects_malformed_nested_state_entries(
+    tmp_path: Path, mutator_name: str, expected_fragment: str
+) -> None:
+    """Malformed nested players/stacks/markers raise ValueError and exit 2 cleanly via CLI."""
+    bundle = _make_valid_bundle()
+    py_state = bundle["python_states"]["3"]
+    if mutator_name == "player_not_dict":
+        py_state["players"] = ["bad-player"]
+    elif mutator_name == "player_missing_field":
+        del py_state["players"][0]["ringsInHand"]
+    elif mutator_name == "player_str_number":
+        py_state["players"][0]["playerNumber"] = "1"
+    elif mutator_name == "player_bool_number":
+        py_state["players"][0]["playerNumber"] = True
+    elif mutator_name == "stack_not_dict":
+        py_state["board"]["stacks"]["1,2"] = "corrupt-stack"
+    elif mutator_name == "stack_missing_field":
+        del py_state["board"]["stacks"]["1,2"]["capHeight"]
+    elif mutator_name == "stack_non_list_rings":
+        py_state["board"]["stacks"]["1,2"]["rings"] = "12"
+    elif mutator_name == "marker_not_dict":
+        py_state["board"]["markers"]["0,0"] = "corrupt-marker"
+    elif mutator_name == "marker_missing_player":
+        py_state["board"]["markers"]["0,0"] = {}
+
+    bundle_path = tmp_path / f"{mutator_name}.state_bundle.json"
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=expected_fragment):
+        diff_state_from_bundle(bundle_path)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--bundle", str(bundle_path)])
+    assert exc.value.code == 2
+

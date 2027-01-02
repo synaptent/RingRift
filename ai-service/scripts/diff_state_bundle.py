@@ -68,6 +68,44 @@ def _validate_state(state: Any, *, side: str, ts_k: int) -> dict[str, Any]:
             raise ValueError(f"{side} state board.{board_key} at ts_k={ts_k} must be a JSON object")
     if not isinstance(state["players"], list):
         raise ValueError(f"{side} state players at ts_k={ts_k} must be a list")
+    for idx, player in enumerate(state["players"]):
+        if not isinstance(player, dict):
+            raise ValueError(
+                f"{side} state players[{idx}] at ts_k={ts_k} must be a JSON object"
+            )
+        for pkey in ("playerNumber", "eliminatedRings", "territorySpaces", "ringsInHand"):
+            if pkey not in player:
+                raise ValueError(
+                    f"{side} state players[{idx}] at ts_k={ts_k} is missing required field '{pkey}'"
+                )
+        pnum = player["playerNumber"]
+        if isinstance(pnum, bool) or not isinstance(pnum, int):
+            raise ValueError(
+                f"{side} state players[{idx}].playerNumber at ts_k={ts_k} must be an integer"
+            )
+    for cell, stack in board["stacks"].items():
+        if not isinstance(stack, dict):
+            raise ValueError(
+                f"{side} state board.stacks[{cell!r}] at ts_k={ts_k} must be a JSON object"
+            )
+        for skey in ("stackHeight", "controllingPlayer", "capHeight", "rings"):
+            if skey not in stack:
+                raise ValueError(
+                    f"{side} state board.stacks[{cell!r}] at ts_k={ts_k} is missing required field '{skey}'"
+                )
+        if not isinstance(stack["rings"], list):
+            raise ValueError(
+                f"{side} state board.stacks[{cell!r}].rings at ts_k={ts_k} must be a list"
+            )
+    for cell, marker in board["markers"].items():
+        if not isinstance(marker, dict):
+            raise ValueError(
+                f"{side} state board.markers[{cell!r}] at ts_k={ts_k} must be a JSON object"
+            )
+        if "player" not in marker:
+            raise ValueError(
+                f"{side} state board.markers[{cell!r}] at ts_k={ts_k} is missing required field 'player'"
+            )
     return state
 
 
