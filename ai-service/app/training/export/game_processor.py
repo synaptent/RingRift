@@ -461,6 +461,8 @@ class GameIterator:
                     )
 
             if not result.has_game_moves_table:
+                if result.errors and "metadata-only" not in result.errors[0].lower():
+                    return False, result.errors[0]
                 return False, "Metadata-only database (no game_moves table)"
 
             return True, "Database valid"

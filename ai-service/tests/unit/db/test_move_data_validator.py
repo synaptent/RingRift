@@ -668,3 +668,91 @@ class TestMoveDataValidatorHardeningRegressions:
         wal.write_bytes(b"pending-frames")
         with pytest.raises(ValueError, match="Cannot open database"):
             validate_database_for_training(empty_wal, strict=True)
+
+
+class TestValidateDatabaseCallerReporting:
+    """Every MoveDataValidator.validate_database() caller must surface result.errors[0] on read/open errors."""
+
+    @staticmethod
+    def _make_broken_schema_db(tmp_path: Path, name: str = "broken.db") -> Path:
+        db_path = tmp_path / name
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.execute("CREATE TABLE game_moves (wrong_col INTEGER)")
+        conn.commit()
+        conn.close()
+        return db_path
+
+    def test_game_iterator_reports_real_read_error_not_metadata_only(self, tmp_path: Path):
+        from app.training.export.game_processor import GameIterator, GameIteratorConfig
+
+        broken = self._make_broken_schema_db(tmp_path, "gp_broken.db")
+        iterator = GameIterator(GameIteratorConfig(board_type="square8", num_players=2))
+        ok, msg = iterator._validate_database(str(broken))
+        assert ok is False
+        assert "cannot read database" in msg.lower()
+        assert "metadata-only" not in msg.lower()
+
+        # Negative control: genuine metadata-only DB still reports metadata-only
+        meta_only = tmp_path / "gp_meta.db"
+        conn = sqlite3.connect(str(meta_only))
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.commit()
+        conn.close()
+        ok_meta, msg_meta = iterator._validate_database(str(meta_only))
+        assert ok_meta is False
+        assert "metadata-only" in msg_meta.lower()
+
+    def test_replay_export_reports_real_read_error_not_no_move_data(self, tmp_path: Path):
+        from unittest.mock import MagicMock
+
+        from app.models import BoardType
+        from app.training.replay_export import export_replay_dataset_multi
+
+        broken = self._make_broken_schema_db(tmp_path, "re_broken.db")
+        out_npz = tmp_path / "out.npz"
+        fake_reader = MagicMock()
+        fake_reader.query_games.return_value = []
+        with pytest.raises(ValueError, match="Cannot read database"):
+            export_replay_dataset_multi(
+                db_paths=[str(broken)],
+                board_type=BoardType.SQUARE8,
+                num_players=2,
+                output_path=str(out_npz),
+                register_with_manifest=False,
+                readers={str(broken): fake_reader},
+            )
+
+    def test_export_replay_dataset_strict_reports_real_read_error(
+        self, tmp_path: Path, monkeypatch, capsys
+    ):
+        from scripts import export_replay_dataset as export_cli
+
+        broken = self._make_broken_schema_db(tmp_path, "cli_broken.db")
+        out_npz = tmp_path / "experimental_cli_out.npz"
+
+        # Bypass pre-export validation so strict MoveDataValidator.validate_database runs on broken DB
+        monkeypatch.setattr(
+            "app.training.data_quality.validate_database_for_export",
+            lambda *_a, **_kw: (True, "OK"),
+        )
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "export_replay_dataset.py",
+                "--db",
+                str(broken),
+                "--board-type",
+                "square8",
+                "--num-players",
+                "2",
+                "--output",
+                str(out_npz),
+                "--allow-noncanonical",
+            ],
+        )
+        rc = export_cli.main()
+        captured = capsys.readouterr().out
+        assert rc == 1
+        assert "Cannot read database" in captured
+        assert "No move data (metadata-only database)" not in captured

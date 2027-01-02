@@ -1291,9 +1291,14 @@ def main(argv: list[str] | None = None, *, archive_existing: bool = False) -> in
             try:
                 result = MoveDataValidator.validate_database(db_path)
                 if not result.has_any_move_data:
-                    strict_failures.append(
-                        f"  {os.path.basename(db_path)}: No move data (metadata-only database)"
-                    )
+                    if result.errors and "metadata-only" not in result.errors[0].lower():
+                        strict_failures.append(
+                            f"  {os.path.basename(db_path)}: {result.errors[0]}"
+                        )
+                    else:
+                        strict_failures.append(
+                            f"  {os.path.basename(db_path)}: No move data (metadata-only database)"
+                        )
                 elif result.has_inline_moves and not result.has_game_moves_table:
                     # Inline moves only - not a failure, just informational
                     print(f"  INFO: {os.path.basename(db_path)} ({result.inline_moves_count} games with inline moves)")
