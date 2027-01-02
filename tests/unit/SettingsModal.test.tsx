@@ -1,6 +1,9 @@
 import React from 'react';
 import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
+import { GameTopBar } from '../../src/client/components/game/GameTopBar';
+import { usePressGuard } from '../../src/client/hooks/useRematchPress';
 import { SettingsModal } from '../../src/client/components/SettingsModal';
 import { SoundSettingsPanel } from '../../src/client/components/SoundSettingsPanel';
 import { SoundProvider, useSound } from '../../src/client/contexts/SoundContext';
@@ -162,6 +165,51 @@ describe('SettingsModal', () => {
   });
 
   describe('Close Behavior', () => {
+    it.each(['backdrop', 'button'])(
+      'does not move a stack with a repeat on the settings %s',
+      (target) => {
+        const move = jest.fn();
+        function Game() {
+          const press = usePressGuard();
+          return (
+            <MemoryRouter>
+              <GameTopBar title="Small square" onShowControls={jest.fn()} pressGuard={press} />
+              <main {...press.guard}>
+                <button onClick={move}>Land</button>
+              </main>
+            </MemoryRouter>
+          );
+        }
+        render(<Game />, { wrapper: Wrapper });
+        const tap = (element: Element, time: number) => {
+          for (const type of ['pointerdown', 'click']) {
+            const event = new MouseEvent(type, {
+              bubbles: true,
+              detail: 1,
+              clientX: 136,
+              clientY: 89,
+            });
+            Object.defineProperty(event, 'timeStamp', { value: time });
+            fireEvent(element, event);
+          }
+        };
+        fireEvent.click(screen.getByRole('button', { name: 'Theme and settings' }));
+        const dialog = screen.getByRole('dialog');
+        const close =
+          target === 'button'
+            ? screen.getByRole('button', { name: 'Close settings' })
+            : dialog.parentElement?.querySelector('[aria-hidden="true"]');
+        if (!close) throw new Error('Missing settings backdrop');
+        tap(close, 1000);
+        expect(dialog).not.toBeInTheDocument();
+        const land = screen.getByText('Land');
+        tap(land, 1080);
+        expect(move).not.toHaveBeenCalled();
+        tap(land, 1300);
+        expect(move).toHaveBeenCalledTimes(1);
+      }
+    );
+
     it('calls onClose when close button is clicked', () => {
       const onClose = jest.fn();
       render(<SettingsModal isOpen={true} onClose={onClose} />, { wrapper: Wrapper });

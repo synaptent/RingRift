@@ -10,9 +10,11 @@ import { Button } from '../ui/Button';
 export function ThemeButton({
   compact = false,
   onOpen,
+  guardDismiss = (close) => close,
 }: {
   compact?: boolean;
   onOpen?: () => void;
+  guardDismiss?: (close: () => void) => (event?: React.MouseEvent) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -40,7 +42,7 @@ export function ThemeButton({
         </svg>
         <span className={clsx(compact && 'max-sm:hidden')}>Theme</span>
       </Button>
-      {open && <SettingsModal isOpen onClose={() => setOpen(false)} />}
+      {open && <SettingsModal isOpen onClose={guardDismiss(() => setOpen(false))} />}
     </>
   );
 }

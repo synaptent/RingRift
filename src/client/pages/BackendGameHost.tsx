@@ -1165,7 +1165,7 @@ const BackendGameContent: React.FC<BackendGameHostProps> = ({ gameId: routeGameI
       <GameTopBar
         title={boardName}
         serverQuiet={serverQuiet}
-        pressGuard={controlsPress.guard}
+        pressGuard={controlsPress}
         onShowControls={controls.open}
       >
         {!isPlayer && <span className="text-base text-soft">Watching</span>}

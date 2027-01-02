@@ -13,7 +13,7 @@ import { Dialog } from './ui/Dialog';
 
 interface SettingsModalProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose: (event?: React.MouseEvent) => void;
 }
 
 export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
