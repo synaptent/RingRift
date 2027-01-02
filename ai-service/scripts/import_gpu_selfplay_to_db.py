@@ -126,6 +126,10 @@ def import_game(
 
     Returns True on success, False on failure.
     """
+    if not isinstance(game_record, dict):
+        print(f"  Warning: Expected JSON object for game record, got {type(game_record).__name__}")
+        return False
+
     game_id = game_record.get("game_id", "unknown")
     board_type_str = game_record.get("board_type", "square8")
     board_type = get_board_type(board_type_str)
@@ -148,11 +152,15 @@ def import_game(
 
     # Parse moves with coordinate conversion for hex boards
     moves_data = game_record.get("moves", [])
+    if not isinstance(moves_data, list):
+        print(f"  Warning: Expected moves list for {game_id}, got {type(moves_data).__name__}")
+        return False
     timestamp = game_record.get("timestamp", datetime.now().isoformat())
 
     # Detect if data is from random/CPU selfplay (already has canonical coordinates)
     # Random selfplay outputs canonical move types and coordinates - no conversion needed
-    source = game_record.get("source", "")
+    raw_source = game_record.get("source")
+    source = raw_source if isinstance(raw_source, str) else ""
     is_canonical_source = "random" in source.lower() or "run_random_selfplay" in source
     skip_coord_conversion = is_canonical_source
 
@@ -275,7 +283,7 @@ def import_game(
         return False
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Import GPU selfplay JSONL games into GameReplayDB format"
     )
@@ -304,7 +312,19 @@ def main():
         help="Skip invalid GPU moves instead of failing (use for GPU data with phase machine bugs)"
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.limit < 0:
+        parser.error("--limit must be non-negative (0 = all)")
+
+    input_path = Path(args.input)
+    output_path = Path(args.output)
+    if input_path.exists() and input_path.is_dir():
+        parser.error(f"--input must be a file path, not a directory: {args.input}")
+    if output_path.exists() and output_path.is_dir():
+        parser.error(f"--output must be a file path, not a directory: {args.output}")
+    if input_path.exists() and input_path.resolve() == output_path.resolve():
+        parser.error(f"--output must not point to the same file as --input: {args.output}")
+
     if args.skip_invalid_moves:
         print(
             "[import] WARNING: --skip-invalid-moves can yield non-canonical histories. "
@@ -312,15 +332,15 @@ def main():
             file=sys.stderr,
         )
 
-    if not os.path.exists(args.input):
+    if not input_path.exists():
         print(f"Error: Input file not found: {args.input}", file=sys.stderr)
         sys.exit(1)
-    if os.path.getsize(args.input) == 0:
+    if input_path.stat().st_size == 0:
         print(f"Error: Input file is empty: {args.input}", file=sys.stderr)
         sys.exit(1)
 
     # Create output database
-    source_file = Path(args.input).stem
+    source_file = input_path.stem
 
     print(f"Importing games from {args.input} to {args.output}")
 
@@ -329,7 +349,7 @@ def main():
 
     non_empty_lines = 0
     with contextlib.closing(GameReplayDB(args.output)) as db:
-        with open(args.input) as f:
+        with open(input_path, encoding="utf-8") as f:
             for line_num, line in enumerate(f, 1):
                 if args.limit > 0 and games_imported >= args.limit:
                     break
@@ -343,6 +363,11 @@ def main():
                     record = json.loads(line)
                 except json.JSONDecodeError as e:
                     print(f"  Warning: Invalid JSON at line {line_num}: {e}")
+                    games_failed += 1
+                    continue
+
+                if not isinstance(record, dict):
+                    print(f"  Warning: Expected JSON object at line {line_num}, got {type(record).__name__}")
                     games_failed += 1
                     continue
 
