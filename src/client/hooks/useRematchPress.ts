@@ -28,8 +28,9 @@ export function useRematchPress(start: () => void, playing: boolean) {
     }
   }
 
-  // A board cell or turn button can expose an opponent prompt outside React.
-  // Remember the press only for that prompt so board double taps still work.
+  // During play, a button can expose an opponent prompt. After the game ends,
+  // tapping anywhere on the table can skip the last position and reveal Play again.
+  // Only guard the newly exposed choices, so board double taps still work.
   useEffect(() => {
     let tablePress: ReturnType<typeof remember> = null;
     let blocked: Element | null = null;
@@ -57,11 +58,12 @@ export function useRematchPress(start: () => void, playing: boolean) {
     const click = (event: globalThis.MouseEvent) => {
       const action = button(event);
       if (!action) {
-        if (
-          playing &&
-          event.target instanceof Element &&
-          event.target.closest('[data-local-game] button')
-        ) {
+        // The tap may have replaced the guide it landed on. The path still leads to the table.
+        const onTable = event
+          .composedPath()
+          .some((node) => node instanceof Element && node.matches('[data-local-game]'));
+        const { target } = event;
+        if (onTable && (!playing || (target instanceof Element && target.closest('button')))) {
           tablePress = remember(event, CONTROL_REPEAT_RADIUS);
         }
         return;

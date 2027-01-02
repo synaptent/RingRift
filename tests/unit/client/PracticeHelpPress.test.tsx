@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
@@ -47,6 +48,68 @@ function tap(target: Element, time: number, x = 325) {
     fireEvent(target, event);
   }
 }
+
+it.each(['Last cell', 'Final position'])(
+  'does not turn a double tap skipping the final position on %s into a rematch',
+  (target) => {
+    const start = jest.fn();
+    function Ending({ done }: { done: boolean }) {
+      const { playAgain } = useRematchPress(start, false);
+      return done ? (
+        <button data-rematch-choice="" onClick={playAgain}>
+          Play again
+        </button>
+      ) : (
+        <main data-local-game="">
+          <button>Last cell</button>
+          <p>Final position</p>
+        </main>
+      );
+    }
+
+    const { rerender } = render(<Ending done={false} />);
+    tap(screen.getByText(target), 1000);
+    rerender(<Ending done />);
+    const next = screen.getByText('Play again');
+    tap(next, 1110, 332);
+    tap(next, 1230);
+    expect(start).not.toHaveBeenCalled();
+    tap(next, 1299, 345);
+    expect(start).toHaveBeenCalledTimes(1);
+  }
+);
+
+it('remembers a tap on guide text that the same tap replaces', () => {
+  const start = jest.fn();
+  function Ending() {
+    const [done, setDone] = useState(false);
+    const { playAgain } = useRematchPress(start, false);
+    useEffect(() => {
+      // As useBoardPlayback does: the result is on screen before the click reaches the document.
+      const skip = () => flushSync(() => setDone(true));
+      window.addEventListener('click', skip, { capture: true, once: true });
+      return () => window.removeEventListener('click', skip, true);
+    }, []);
+    return (
+      <main data-local-game="">
+        {done ? (
+          <button data-rematch-choice="" onClick={playAgain}>
+            Play again
+          </button>
+        ) : (
+          <p>The result follows</p>
+        )}
+      </main>
+    );
+  }
+
+  render(<Ending />);
+  tap(screen.getByText('The result follows'), 1000);
+  tap(screen.getByText('Play again'), 1110);
+  expect(start).not.toHaveBeenCalled();
+  tap(screen.getByText('Play again'), 1400);
+  expect(start).toHaveBeenCalledTimes(1);
+});
 
 it.each(['Continue the game', 'Play again'])(
   'keeps a second tap on %s from placing a ring on the newly exposed board',
