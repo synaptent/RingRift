@@ -2,12 +2,16 @@ import { useEffect, useRef, type MouseEvent, type PointerEvent, type TouchEvent 
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { remember, repeats } from '../utils/repeatPress';
 
+// Opening or dismissing a panel can put a legal move under the same finger.
+// Allow for 6–7 CSS pixels of touch drift without changing board gestures.
+const CONTROL_REPEAT_RADIUS = 8;
+
 /** A repeated press can land on a choice or on a newly exposed board. */
 export function useRematchPress(start: () => void, playing: boolean) {
   const { last, guard, guardDismiss, rememberDismiss } = usePressGuard(playing);
 
   function playAgain(event: MouseEvent<HTMLButtonElement>) {
-    last.current = remember(event);
+    last.current = remember(event, CONTROL_REPEAT_RADIUS);
     start();
   }
 
@@ -58,7 +62,7 @@ export function useRematchPress(start: () => void, playing: boolean) {
           event.target instanceof Element &&
           event.target.closest('[data-local-game] button')
         ) {
-          tablePress = remember(event, 8);
+          tablePress = remember(event, CONTROL_REPEAT_RADIUS);
         }
         return;
       }
@@ -66,7 +70,7 @@ export function useRematchPress(start: () => void, playing: boolean) {
         event.preventDefault();
         event.stopPropagation();
       } else {
-        last.current = remember(event);
+        last.current = remember(event, CONTROL_REPEAT_RADIUS);
       }
       blocked = null;
     };
@@ -87,26 +91,53 @@ function pressTarget(target: EventTarget) {
   return target instanceof Element ? target.closest('button, a') : null;
 }
 
+/**
+ * The buttons a finger can mean when it lands just beside them, and where they are.
+ * A browser can report the touch on the text it hit, but send the click to the button.
+ */
+function pressesNearby({ target, changedTouches }: TouchEvent) {
+  const nearby = new Map<Element, DOMRect>();
+  const finger = changedTouches?.[0];
+  if (!finger || !(target instanceof Element)) return nearby;
+  const { clientX: x, clientY: y } = finger;
+  for (const button of target.ownerDocument.querySelectorAll('button, a')) {
+    const box = button.getBoundingClientRect();
+    const dx = Math.max(box.left - x, 0, x - box.right);
+    const dy = Math.max(box.top - y, 0, y - box.bottom);
+    if (Math.hypot(dx, dy) <= 24) nearby.set(button, box);
+  }
+  return nearby;
+}
+
 /** Protect the board exposed by dismissing a panel, without delaying deliberate moves. */
 export function usePressGuard(playing = true) {
   const last = useRef<ReturnType<typeof remember>>(null);
   const repeated = useRef(false);
-  const touched = useRef<Element | null>(null);
+  const dropped = useRef(false);
+  const controls = '.game-top-bar, .game-table-guide';
+  const touched = useRef<{
+    target: Element | null;
+    control: boolean;
+    nearby?: Map<Element, DOMRect> | undefined;
+  } | null>(null);
 
-  // A scroll between touchend and click can exchange a landing with Undo
-  // or a ring count. The top bar and table share this guard.
+  // Scrolling between touchend and click can turn a free choice into a paid one.
+  // Guard the whole guide, in both directions, without blocking board gestures.
   function shifted(event: MouseEvent) {
     const from = touched.current;
     if (!from) return false;
     const to = pressTarget(event.target);
-    if (!to || from === to) return false;
-    const controls = '.game-top-bar, [data-ring-count]';
-    return !!(from.closest(controls) || to.closest(controls));
+    if (!to || from.target === to) return false;
+    const before = from.nearby?.get(to);
+    if (before) {
+      const now = to.getBoundingClientRect();
+      if (Math.hypot(now.left - before.left, now.top - before.top) < 2) return false;
+    }
+    return from.control || !!to.closest(controls);
   }
 
   function rememberDismiss(event?: MouseEvent) {
-    // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
-    last.current = event ? remember(event, 8) : null;
+    last.current = event ? remember(event, CONTROL_REPEAT_RADIUS) : null;
   }
 
   function guardDismiss<E extends MouseEvent>(close: (event?: E) => void) {
@@ -125,13 +156,27 @@ export function usePressGuard(playing = true) {
     else last.current = null;
   }
   function onTouchStartCapture(event: TouchEvent) {
-    touched.current = pressTarget(event.target);
+    // A finger can start on the instruction itself. Remember the region even
+    // when there is no button or the original button leaves before the click.
+    const target = pressTarget(event.target);
+    touched.current = {
+      target,
+      nearby: target ? undefined : pressesNearby(event),
+      control: event.target instanceof Element && !!event.target.closest(controls),
+    };
     // Don't start a long press or prime the board's next double tap.
     if (repeated.current) event.stopPropagation();
   }
 
-  function ignoreRepeat(event: MouseEvent) {
-    if (!event.detail || (!repeated.current && !shifted(event))) return;
+  function onClickCapture(event: MouseEvent) {
+    if (!event.detail) return;
+    dropped.current = repeated.current || shifted(event);
+    // The next click can come without a touch of its own, from a screen reader.
+    touched.current = null;
+    ignoreDropped(event);
+  }
+  function ignoreDropped(event: MouseEvent) {
+    if (!event.detail || !dropped.current) return;
     event.preventDefault();
     event.stopPropagation();
   }
@@ -147,8 +192,8 @@ export function usePressGuard(playing = true) {
         if (event.button === 0 && (repeated.current || shifted(event))) event.preventDefault();
       },
       onTouchStartCapture,
-      onClickCapture: ignoreRepeat,
-      onDoubleClickCapture: ignoreRepeat,
+      onClickCapture,
+      onDoubleClickCapture: ignoreDropped,
     },
   };
 }
@@ -169,7 +214,8 @@ export function useMorePress() {
     onClick(event: MouseEvent) {
       // The native summary click toggles the details after bubbling.
       const summary = toggle(event.target);
-      if (summary && summary.parentElement?.hasAttribute('open')) last.current = remember(event, 8);
+      if (summary && summary.parentElement?.hasAttribute('open'))
+        last.current = remember(event, CONTROL_REPEAT_RADIUS);
     },
   };
 }

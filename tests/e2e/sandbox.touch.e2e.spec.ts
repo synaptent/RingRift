@@ -1037,6 +1037,45 @@ test.describe('First turn on a landscape phone', () => {
 test.describe('Keeping the opening cell under a finger', () => {
   test.use({ hasTouch: true });
 
+  test('a finger just beside a ring count still chooses it, unless the page moved', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await goToSandbox(page, '/sandbox?preset=sq8-2h');
+    await page.getByTestId('board-view').locator('button[data-x="4"][data-y="3"]').tap();
+    const two = page.locator('[data-ring-count="2"]');
+    const three = page.locator('[data-ring-count="3"]');
+    await expect(three).toBeVisible();
+    // Safari can report the text under the finger, then click the button beside it.
+    const miss = (count: number, shift: number) =>
+      page.evaluate(
+        ([count, shift]) => {
+          const button = document.querySelector<HTMLElement>(`[data-ring-count="${count}"]`)!;
+          const text = document.querySelector('[data-testid="turn-guide"] h2')!;
+          const { left, top } = button.getBoundingClientRect();
+          const touch = new Touch({
+            identifier: 1,
+            target: text,
+            clientX: left + 10,
+            clientY: top - 6,
+          });
+          const at = { bubbles: true, cancelable: true };
+          text.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerType: 'touch' }));
+          text.dispatchEvent(
+            new TouchEvent('touchstart', { ...at, touches: [touch], changedTouches: [touch] })
+          );
+          text.dispatchEvent(new TouchEvent('touchend', at));
+          window.scrollBy({ top: shift, behavior: 'instant' });
+          button.dispatchEvent(new MouseEvent('click', { ...at, detail: 1 }));
+        },
+        [count, shift] as const
+      );
+    await miss(2, 0);
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+    await miss(3, 40);
+    await expect(two).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('keeps the board in sight when clearing a stack pick on a short phone', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -1179,6 +1218,45 @@ test.describe('Keeping the opening cell under a finger', () => {
     expect(await board.boundingBox()).toEqual(start);
   });
 
+  test('can undo immediately after saving and scrolling back with More open', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await goToSandbox(page, '/sandbox?preset=learn-basics');
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const guide = page.getByTestId('turn-guide');
+    await expect(guide).toContainText('Your turn: place a ring');
+    await page.getByTestId('board-view').locator('button[data-x="4"][data-y="3"]').tap();
+    await expect(guide).toContainText('Now move');
+
+    await openGameTools(page);
+    await button('Save this position').tap();
+    const name = 'A position I want to play again';
+    await page.getByPlaceholder('My saved game').fill(name);
+    await button('Save').tap();
+    const confirmation = page.getByText(`Saved state: ${name}`, { exact: true });
+    await expect(confirmation).toBeVisible();
+    // A phone's keyboard closes now, which resizes the window and scrolls the page.
+    await page.setViewportSize({ width: 375, height: 380 });
+    await page.evaluate(() => window.scrollBy({ top: -60, behavior: 'instant' }));
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.waitForTimeout(300);
+    await expect(confirmation).toBeVisible();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect(confirmation).toHaveCount(0);
+    await expect(page.getByTestId('sandbox-advanced-sidebar-panels')).toHaveAttribute('open', '');
+
+    // Locator.tap would wait for a covering notification to expire.
+    const undo = button('Undo');
+    await expect(undo).toBeInViewport({ ratio: 1 });
+    const { x, y } = await undo.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    await page.touchscreen.tap(x, y);
+    await expect(guide).toContainText('Your turn: place a ring');
+  });
+
   test('keeps a restored opening in view when Reset wraps the board title', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 480 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -1189,11 +1267,15 @@ test.describe('Keeping the opening cell under a finger', () => {
     await button('Save this position').click();
     await page.getByPlaceholder('My saved game').fill('First choice');
     await button('Save').click();
+    const confirmation = page.getByText('Saved state: First choice', { exact: true });
+    await expect(confirmation).toBeVisible();
     await openGameTools(page);
     await button('Load a position').click();
     await page.getByRole('button', { name: /My Scenarios/ }).click();
     await button('Load').click();
     await expect(button('Reset')).toBeVisible();
+    // Waiting for the old notification to time out would mask a blocked Undo tap.
+    expect(await confirmation.count()).toBe(0);
 
     await page.evaluate(async () => {
       document.documentElement.style.fontSize = '200%';
