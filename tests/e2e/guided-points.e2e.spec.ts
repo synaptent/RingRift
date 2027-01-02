@@ -191,43 +191,57 @@ async function computerWins(page: Page) {
   });
 }
 
-test('tapping through the last move does not start another game', async ({ page }) => {
-  await computerWins(page);
-  await page.setViewportSize({ width: 667, height: 375 });
-  const result = page.getByTestId('victory-modal');
-  const again = result.getByRole('button', { name: 'Play again' });
-  await expect(again).toBeInViewport({ ratio: 1 });
-  const box = await again.boundingBox();
-  const spot = box && { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  if (!spot) throw new Error('Play again has no place on the screen');
-
-  // The same ending again, this time with a finger on the spot where the button appears.
-  // Only taps that follow each other within 300 ms count as one, so a slow run tries again.
-  let pause = Infinity;
-  for (let round = 0; round < 4 && pause >= 300; round++) {
+// Play again appears over the board on a sideways phone, and over the guide on an upright one.
+// The skipping tap replaces the guide text it lands on, but not a board cell.
+for (const [place, width, height] of [
+  ['board', 667, 375],
+  ['guide text', 375, 667],
+] as const) {
+  test(`tapping through the last move on the ${place} does not start another game`, async ({
+    page,
+  }) => {
     await computerWins(page);
-    await page.setViewportSize({ width: 667, height: 375 });
-    await page.evaluate(() => {
-      const taps: number[] = [];
-      Object.assign(window, { taps });
-      document.addEventListener('pointerdown', (event) => taps.push(event.timeStamp), true);
-    });
-    await expect(async () => {
+    await page.setViewportSize({ width, height });
+    const result = page.getByTestId('victory-modal');
+    const again = result.getByRole('button', { name: 'Play again' });
+    const text = page.getByText('The result follows.');
+    const words = place === 'guide text' ? await text.boundingBox() : null;
+    await expect(again).toBeInViewport({ ratio: 1 });
+    const box = await again.boundingBox();
+    if (!box) throw new Error('Play again has no place on the screen');
+    const top = Math.max(box.y, words?.y ?? 0);
+    const bottom = Math.min(box.y + box.height, words ? words.y + words.height : Infinity);
+    expect(bottom - top).toBeGreaterThan(4);
+    const spot = { x: box.x + box.width / 2, y: (top + bottom) / 2 };
+
+    // The same ending again, this time with a finger on the spot where the button appears.
+    // Only taps that follow each other within 300 ms count as one, so a slow run tries again.
+    let pause = Infinity;
+    for (let round = 0; round < 4 && pause >= 300; round++) {
+      await computerWins(page);
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => {
+        const taps: number[] = [];
+        Object.assign(window, { taps });
+        document.addEventListener('pointerdown', (event) => taps.push(event.timeStamp), true);
+      });
+      await expect(async () => {
+        await page.touchscreen.tap(spot.x, spot.y);
+        await expect(result).toBeVisible({ timeout: 100 });
+      }).toPass({ intervals: [0] });
       await page.touchscreen.tap(spot.x, spot.y);
-      await expect(result).toBeVisible({ timeout: 100 });
-    }).toPass({ intervals: [0] });
-    await page.touchscreen.tap(spot.x, spot.y);
-    pause = await page.evaluate(() => {
-      const [before, last] = (window as unknown as { taps: number[] }).taps.slice(-2);
-      return last - before;
-    });
-  }
-  expect(pause).toBeLessThan(300);
-  await page.waitForTimeout(400);
-  await expect(result.getByRole('heading', { name: 'You lost' })).toBeVisible();
-  await again.tap();
-  await expect(result).toBeHidden();
-});
+      pause = await page.evaluate(() => {
+        const [before, last] = (window as unknown as { taps: number[] }).taps.slice(-2);
+        return last - before;
+      });
+    }
+    expect(pause).toBeLessThan(300);
+    await page.waitForTimeout(400);
+    await expect(result.getByRole('heading', { name: 'You lost' })).toBeVisible();
+    await again.tap();
+    await expect(result).toBeHidden();
+  });
+}
 
 test('a guest can see how the computer passed 48 points and start over', async ({ page }, info) => {
   const errors: string[] = [];

@@ -32,7 +32,6 @@ export function useRematchPress(start: () => void, playing: boolean) {
   // tapping anywhere on the table can skip the last position and reveal Play again.
   // Only guard the newly exposed choices, so board double taps still work.
   useEffect(() => {
-    const source = playing ? '[data-local-game] button' : '[data-local-game]';
     let tablePress: ReturnType<typeof remember> = null;
     let blocked: Element | null = null;
     // Load and Reset can start a position while a game is already on screen.
@@ -59,7 +58,12 @@ export function useRematchPress(start: () => void, playing: boolean) {
     const click = (event: globalThis.MouseEvent) => {
       const action = button(event);
       if (!action) {
-        if (event.target instanceof Element && event.target.closest(source)) {
+        // The tap may have replaced the guide it landed on. The path still leads to the table.
+        const onTable = event
+          .composedPath()
+          .some((node) => node instanceof Element && node.matches('[data-local-game]'));
+        const { target } = event;
+        if (onTable && (!playing || (target instanceof Element && target.closest('button')))) {
           tablePress = remember(event, CONTROL_REPEAT_RADIUS);
         }
         return;

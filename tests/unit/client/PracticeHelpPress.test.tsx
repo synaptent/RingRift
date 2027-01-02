@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BoardControlsOverlay } from '../../../src/client/components/BoardControlsOverlay';
@@ -77,6 +78,38 @@ it.each(['Last cell', 'Final position'])(
     expect(start).toHaveBeenCalledTimes(1);
   }
 );
+
+it('remembers a tap on guide text that the same tap replaces', () => {
+  const start = jest.fn();
+  function Ending() {
+    const [done, setDone] = useState(false);
+    const { playAgain } = useRematchPress(start, false);
+    useEffect(() => {
+      // As useBoardPlayback does: the result is on screen before the click reaches the document.
+      const skip = () => flushSync(() => setDone(true));
+      window.addEventListener('click', skip, { capture: true, once: true });
+      return () => window.removeEventListener('click', skip, true);
+    }, []);
+    return (
+      <main data-local-game="">
+        {done ? (
+          <button data-rematch-choice="" onClick={playAgain}>
+            Play again
+          </button>
+        ) : (
+          <p>The result follows</p>
+        )}
+      </main>
+    );
+  }
+
+  render(<Ending />);
+  tap(screen.getByText('The result follows'), 1000);
+  tap(screen.getByText('Play again'), 1110);
+  expect(start).not.toHaveBeenCalled();
+  tap(screen.getByText('Play again'), 1400);
+  expect(start).toHaveBeenCalledTimes(1);
+});
 
 it.each(['Continue the game', 'Play again'])(
   'keeps a second tap on %s from placing a ring on the newly exposed board',
