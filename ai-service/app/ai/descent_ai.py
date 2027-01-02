@@ -785,6 +785,8 @@ class DescentAI(BaseAI):
         self._network_warm = True
         try:
             self.neural_net.evaluate_batch([game_state])
+        except TimeoutError:
+            raise
         except (FileNotFoundError, OSError):
             if self.require_neural_net:
                 raise
@@ -1973,6 +1975,8 @@ class DescentAI(BaseAI):
                     v = self._root_value(v, st)
                 adjusted.append(max(-0.99, min(0.99, v)))
             return adjusted
+        except TimeoutError:
+            raise
         except (
             RuntimeError,
             ValueError,
@@ -2165,6 +2169,8 @@ class DescentAI(BaseAI):
                 val = checked_values(values, 1)[0]
                 if not use_vector_head:
                     val = self._root_value(val, game_state)
+            except TimeoutError:
+                raise
             except (
                 RuntimeError,
                 ValueError,

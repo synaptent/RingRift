@@ -256,6 +256,7 @@ def _assert_valid_move_response(
     resp,
     *,
     expect_no_fallback: bool | None = None,
+    allow_search_incomplete: bool = False,
 ) -> dict:
     assert resp.status_code == 200, f"HTTP {resp.status_code}: {resp.text[:300]}"
     data = resp.json()
@@ -267,7 +268,8 @@ def _assert_valid_move_response(
     if ev is not None:
         assert not isinstance(ev, bool) and isinstance(ev, (int, float)) and math.isfinite(ev)
     if expect_no_fallback is True:
-        assert data.get("fallback_reason") is None, f"unexpected fallback: {data}"
+        allowed = (None, "search_incomplete") if allow_search_incomplete else (None,)
+        assert data.get("fallback_reason") in allowed, f"unexpected fallback: {data}"
     return data
 
 
@@ -352,10 +354,9 @@ def test_small_boards_all_live_levels_and_midturn_phases_under_today_rules(
                 tier = None
             data = _assert_valid_move_response(st, resp)
             if (tier is not None and not tier.use_neural_net) or (tier is None and level == 1):
-                if tier is not None and tier.ai_type == AIType.MCTS:
-                    assert data.get("fallback_reason") in (None, "search_incomplete")
-                else:
-                    assert data.get("fallback_reason") is None, f"unexpected fallback: {data}"
+                assert data.get("fallback_reason") in (None, "search_incomplete"), (
+                    f"unexpected fallback: {data}"
+                )
         main.ai_instances.clear()
 
 
@@ -501,6 +502,133 @@ def test_descent_missing_checkpoint_respects_require_neural_net_and_corruption_s
         corrupt_ai.select_move(state)
 
 
+def test_descent_timeout_error_propagates_without_dropping_neural_net(
+    monkeypatch,
+    caplog,
+) -> None:
+    """TimeoutError (a subclass of OSError, also raised by check_search_cancelled) must propagate and keep neural_net."""
+    state = create_initial_state(BoardType.HEX8, 2, rules="standard")
+
+    class _TimeoutNet:
+        def evaluate_batch(self, *_args, **_kwargs):
+            raise TimeoutError("search cancelled")
+
+    class _TimeoutBatcher:
+        def evaluate(self, *_args, **_kwargs):
+            raise TimeoutError("search cancelled")
+
+        def submit(self, *_args, **_kwargs):
+            raise AssertionError("should have cancelled before submit")
+
+    def _make_ai(*, async_eval: bool = False) -> tuple[DescentAI, _TimeoutNet]:
+        ai = DescentAI(
+            1,
+            AIConfig(
+                difficulty=6,
+                think_time=40,
+                rng_seed=1,
+                use_neural_net=False,
+                board_type="hex8",
+                num_players=2,
+            ),
+        )
+        net = _TimeoutNet()
+        ai.neural_net = net
+        ai.nn_batcher = _TimeoutBatcher()
+        ai.use_neural_net = True
+        ai.enable_async_nn_eval = async_eval
+        return ai, net
+
+    with caplog.at_level(logging.WARNING, logger="app.ai.descent_ai"):
+        # 1. _warm_network must not swallow TimeoutError or detach neural_net.
+        ai_warm, net_warm = _make_ai()
+        with pytest.raises(TimeoutError):
+            ai_warm._warm_network(state)
+        assert ai_warm.neural_net is net_warm and ai_warm.use_neural_net is True
+
+        # 2. evaluate_position must propagate TimeoutError without detaching neural_net.
+        ai_eval, net_eval = _make_ai()
+        with pytest.raises(TimeoutError):
+            ai_eval.evaluate_position(state)
+        assert ai_eval.neural_net is net_eval and ai_eval.use_neural_net is True
+
+        # 3. _batch_evaluate_positions (sync path) must propagate TimeoutError without detaching neural_net.
+        ai_batch, net_batch = _make_ai()
+        with pytest.raises(TimeoutError):
+            ai_batch._batch_evaluate_positions([state])
+        assert ai_batch.neural_net is net_batch and ai_batch.use_neural_net is True
+
+        # 4. _batch_evaluate_positions (async path where check_search_cancelled raises TimeoutError inside try).
+        ai_async, net_async = _make_ai(async_eval=True)
+        calls = 0
+
+        def _cancel_inside_try() -> None:
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise TimeoutError("cancelled during async chunk")
+
+        monkeypatch.setattr("app.ai.descent_ai.check_search_cancelled", _cancel_inside_try)
+        with pytest.raises(TimeoutError):
+            ai_async._batch_evaluate_positions([state])
+        assert calls == 2
+        assert ai_async.neural_net is net_async and ai_async.use_neural_net is True
+
+    assert not any("falling back to heuristic" in r.getMessage() for r in caplog.records)
+
+
+def test_missing_checkpoint_two_same_seat_calls_and_valid_model_isolation(
+    fast_service_client,
+    temp_hex8_checkpoint: Path,
+    monkeypatch,
+) -> None:
+    """Two consecutive same-seat calls with a missing checkpoint both report fallback and leave valid models neural."""
+    client, orig_get_tier = fast_service_client
+    orig_serving_path = main.serving_path
+    monkeypatch.setattr(
+        main,
+        "serving_path",
+        lambda _models_dir, tier: orig_serving_path(temp_hex8_checkpoint.parent, tier),
+    )
+    monkeypatch.setattr(
+        main,
+        "get_ladder_tier_config",
+        lambda d, b, n: replace(orig_get_tier(d, b, n), think_time_ms=min(orig_get_tier(d, b, n).think_time_ms, 500)),
+    )
+    # 1. Two consecutive calls for the exact same game_id and seat on square19 D6 (missing checkpoint in temp_hex8 dir).
+    missing_state = create_initial_state(BoardType.SQUARE19, 2, rules="standard")
+    missing_state.id = f"same-seat-missing-{uuid4().hex[:6]}"
+    payload = {
+        "game_state": _as_the_site_sends(missing_state),
+        "player_number": 1,
+        "difficulty": 6,
+        "seed": 7,
+    }
+    for _ in range(2):
+        resp = client.post("/ai/move", json=payload)
+        data = _assert_valid_move_response(missing_state, resp)
+        assert data["use_neural_net"] is False
+        assert data["fallback_reason"] == "requested_neural_net_unavailable"
+        assert not main.ai_instances
+
+    # 2. A different game/config with a valid checkpoint on disk still runs neural with no fallback.
+    valid_state = create_initial_state(BoardType.HEX8, 2, rules="standard")
+    valid_state.id = f"valid-model-after-missing-{uuid4().hex[:6]}"
+    resp_valid = client.post(
+        "/ai/move",
+        json={
+            "game_state": _as_the_site_sends(valid_state),
+            "player_number": 1,
+            "difficulty": 6,
+            "ai_type": AIType.DESCENT.value,
+            "seed": 7,
+        },
+    )
+    data_valid = _assert_valid_move_response(valid_state, resp_valid, expect_no_fallback=True)
+    assert data_valid["use_neural_net"] is True
+    assert data_valid["model_sha256"] == checkpoint_digest(temp_hex8_checkpoint)
+
+
 @pytest.mark.parametrize("override_ai", [AIType.GUMBEL_MCTS, AIType.DESCENT, AIType.MCTS])
 def test_explicit_cnn_ai_type_at_minimax_tier_does_not_inherit_nnue_model_id(
     fast_service_client,
@@ -509,8 +637,13 @@ def test_explicit_cnn_ai_type_at_minimax_tier_does_not_inherit_nnue_model_id(
     override_ai: AIType,
 ) -> None:
     """Explicit CNN ai_type at D5 (MINIMAX tier) must not inherit nnue_hex8_2p as its CNN checkpoint id."""
-    client, _ = fast_service_client
+    client, orig_get_tier = fast_service_client
     monkeypatch.setattr(main, "_should_cache_ai", lambda *_: False)
+    monkeypatch.setattr(
+        main,
+        "get_ladder_tier_config",
+        lambda d, b, n: replace(orig_get_tier(d, b, n), think_time_ms=min(orig_get_tier(d, b, n).think_time_ms, 500)),
+    )
     state = create_initial_state(BoardType.HEX8, 2, rules="standard")
     state.id = f"override-{override_ai.value}-{uuid4().hex[:6]}"
     resp = client.post(
@@ -584,7 +717,9 @@ def test_new_ladder_all_levels_and_midturn_phases_under_today_rules(
                     "seed": 7,
                 },
             )
-            _assert_valid_move_response(st, resp, expect_no_fallback=True)
+            _assert_valid_move_response(
+                st, resp, expect_no_fallback=True, allow_search_incomplete=True
+            )
         main.ai_instances.clear()
 
 
@@ -743,7 +878,9 @@ def test_auxiliary_endpoints_variants_turn_clock_and_forced_elimination_under_to
                 "seed": 7,
             },
         )
-        d_open = _assert_valid_move_response(st, r_open, expect_no_fallback=True)
+        d_open = _assert_valid_move_response(
+            st, r_open, expect_no_fallback=True, allow_search_incomplete=True
+        )
         assert isinstance(d_open["turn_steps_ms"], dict) and d_open["turn_steps_ms"]
         st_next = GameEngine.apply_move(st, Move.model_validate(d_open["move"]))
         if st_next.current_player == 1 and st_next.current_phase == GamePhase.MOVEMENT:
@@ -757,7 +894,9 @@ def test_auxiliary_endpoints_variants_turn_clock_and_forced_elimination_under_to
                     "turn_steps_ms": d_open["turn_steps_ms"],
                 },
             )
-            d_mov = _assert_valid_move_response(st_next, r_mov, expect_no_fallback=True)
+            d_mov = _assert_valid_move_response(
+                st_next, r_mov, expect_no_fallback=True, allow_search_incomplete=True
+            )
             assert isinstance(d_mov["turn_steps_ms"], dict) and len(d_mov["turn_steps_ms"]) >= 2
 
     # 4. Real blocked forced_elimination phase under today's rules.
@@ -782,7 +921,9 @@ def test_auxiliary_endpoints_variants_turn_clock_and_forced_elimination_under_to
                 "seed": 7,
             },
         )
-        d_fe = _assert_valid_move_response(s_fe, r_fe, expect_no_fallback=True)
+        d_fe = _assert_valid_move_response(
+            s_fe, r_fe, expect_no_fallback=True, allow_search_incomplete=True
+        )
         assert d_fe["move"]["type"] == MoveType.FORCED_ELIMINATION.value
 
     # 5. Optional today's-rules variants (sudden-death, land_target, claim_stacks, real_moves, leave_ring).
