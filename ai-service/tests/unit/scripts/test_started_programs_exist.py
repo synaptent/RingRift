@@ -4,12 +4,16 @@ Starting a missing program often fails without anyone noticing, because the call
 ignores the error. This looks for ``scripts/….py``, ``scripts/….sh`` and ``-m app.…``
 or ``-m scripts.…`` in Python strings, shell scripts, services, schedules, workflows,
 Dockerfiles and package.json. It can't see a path that is put together from parts, or
-a module name that is stored without ``-m``.
+a module name that is stored without ``-m``. Outside Python it also misses a module if
+``-m`` and the name are on separate lines, as in a ``.plist``. A second call to a known
+missing program in the same file isn't noticed.
 """
 
 from __future__ import annotations
 
 import ast
+import os
+import posixpath
 import re
 import subprocess
 from collections.abc import Iterator
@@ -59,14 +63,17 @@ FALSE_ALARMS = {
 }
 
 PATH = re.compile(r"(?<![\w*{}$-])((?:\.?[\w-]+/)*(?:\./)?scripts/[\w./-]+\.(?:py|sh))\b")
-MODULE = re.compile(r"(?:^|\s)(-m\s+(?:app|scripts)(?:\.\w+)+)")
-LINE_BASED = {".sh", ".service", ".timer", ".yml", ".yaml", ".conf", ".plist"}
+# Also as a list: "-m", "app.…"
+MODULE = re.compile(r"""(?<![\w-])-m[\s"',\\]+((?:app|scripts)(?:\.\w+)+)""")
+LINE_BASED = {".sh", ".service", ".timer", ".yml", ".yaml", ".conf", ".plist", ".template"}
 
 
 def git(root: Path, *args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
     # A developer's own ignore file must not change the result.
     command = ["git", "-c", "core.excludesFile=/dev/null", *args]
-    result = subprocess.run(command, cwd=root, capture_output=True, text=True)
+    # In a Git hook, GIT_DIR and GIT_INDEX_FILE lead to the repository of the hook.
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    result = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True)
     assert result.returncode in ok, f"This check needs Git: {result.stderr}"
     return result
 
@@ -105,7 +112,9 @@ def places(name: str, text: str) -> set[str]:
         return {f"{base}{module}{end}" for base in ("", "ai-service/") for end in (".py", "/__main__.py")}
     found = {name, name[name.find("scripts/") :]}
     found |= {f"ai-service/{place}" for place in found}
-    return found | {f"{folder}/{name}" for folder in re.findall(r"\bcd ([\w./-]+) &&", text)}
+    found |= {f"{folder}/{name}" for folder in re.findall(r"\bcd ([\w./-]+) &&", text)}
+    # Git refuses a path outside the repository, such as a folder on another computer.
+    return {place for place in map(posixpath.normpath, found) if not place.startswith(("/", "../"))}
 
 
 def find_missing(root: Path) -> dict[str, list[int]]:
@@ -121,13 +130,13 @@ def find_missing(root: Path) -> dict[str, list[int]]:
         if path.is_symlink() or not path.is_file():
             continue
         for line, text in texts(file, path):
-            for name in PATH.findall(text) + MODULE.findall(text):
-                name = " ".join(name.removeprefix("./").split())
+            for name in PATH.findall(text) + [f"-m {module}" for module in MODULE.findall(text)]:
+                name = name.removeprefix("./")
                 options = places(name, text)
                 if options & tracked:
                     continue
                 # Some programs stay out of Git on purpose, because they belong to one computer.
-                if git(root, "check-ignore", "--no-index", *sorted(options), ok=(0, 1)).returncode == 0:
+                if options and git(root, "check-ignore", "--no-index", *sorted(options), ok=(0, 1)).returncode == 0:
                     continue
                 missing.setdefault(f"{file} {name}", []).append(line)
     return missing
@@ -139,7 +148,10 @@ def test_every_started_program_is_in_git() -> None:
     new = [f"{key} (line {lines[0]})" for key, lines in missing.items() if key not in known | set(FALSE_ALARMS)]
     gone = sorted((known | set(FALSE_ALARMS)) - set(missing))
 
-    assert not new, "These programs are not in Git. Correct the name, or add the program:\n" + "\n".join(new)
+    assert not new, (
+        "These programs are not in Git. Correct the name, or add the program. If a name starts nothing, "
+        "for example because it is only printed, add it to FALSE_ALARMS with the reason:\n" + "\n".join(new)
+    )
     assert not gone, "These are no longer missing. Delete their lines from this file:\n" + "\n".join(gone)
 
 
@@ -171,6 +183,12 @@ def repo(tmp_path: Path):
         ("ai-service/config/crontab_a.txt", "5 * * * * python3 scripts/gone.py\n", "scripts/gone.py"),
         (".github/workflows/a.yml", "        run: bash scripts/gone.sh\n", "scripts/gone.sh"),
         ("ai-service/Dockerfile", 'CMD ["python", "scripts/gone.py"]\n', "scripts/gone.py"),
+        ("ai-service/Dockerfile.b", 'CMD ["python", "-m", "app.gone.runner"]\n', "-m app.gone.runner"),
+        ("config/a.yaml", "command: ['python','-m','app.gone.runner']\n", "-m app.gone.runner"),
+        ("ai-service/deploy/a.service.template", "ExecStart={{PYTHON}} scripts/gone.py\n", "scripts/gone.py"),
+        ("ai-service/config/crontab_a.txt", "5 * * * * cd /opt/a && python3 scripts/gone.py\n", "scripts/gone.py"),
+        ("scripts/a.sh", "cd ../a && python3 scripts/gone.py\n", "scripts/gone.py"),
+        ("scripts/a.sh", "bash scripts/../../../gone.sh\n", "scripts/../../../gone.sh"),
         ("package.json", '{"scripts": {"a": "bash scripts/gone.sh"}}\n', "scripts/gone.sh"),
     ],
 )
@@ -186,6 +204,8 @@ def test_programs_that_exist_or_start_nothing_are_not_reported(repo) -> None:
             "ai-service/app/tool/__main__.py": "",
             "ai-service/app/a.py": 'run(["python", "-m", "app.tool"])\nrun("python scripts/here.py")\n',
             "scripts/top.sh": "# scripts/gone.py\n(cd tools && bash scripts/inner.sh)\nbash scripts/own_computer.sh\n",
+            "scripts/cd.sh": "cd /opt/a && scripts/own_computer.sh\ncd ../a && scripts/own_computer.sh\n",
+            "scripts/dot.sh": "cd ./tools && bash scripts/inner.sh\n",
             "tools/scripts/inner.sh": "",
             "docs/old.sh": "python scripts/gone.py\n",
         }
@@ -202,7 +222,23 @@ def test_a_program_that_is_only_on_this_disk_counts_as_missing(repo, tmp_path: P
     assert not find_missing(tmp_path)
 
 
-def test_without_git_the_check_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+def test_a_git_hook_does_not_lead_to_its_own_repository(repo, tmp_path_factory, monkeypatch) -> None:
+    other = tmp_path_factory.mktemp("other")
+    git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git/index"))
+    assert repo({"a.sh": "python scripts/gone.py\n"}) == {"a.sh scripts/gone.py"}
+    assert not (other / ".git/index").exists()
+
+
+def test_the_message_says_what_to_do(repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo({"a.sh": "echo 'Try scripts/gone.py'\n"})
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    with pytest.raises(AssertionError, match=r"(?s)only printed.*FALSE_ALARMS.*a\.sh scripts/gone\.py \(line 1\)"):
+        test_every_started_program_is_in_git()
+
+
+def test_without_git_the_check_fails(tmp_path: Path) -> None:
+    (tmp_path / ".git").write_text("gitdir: gone\n", encoding="utf-8")
     with pytest.raises(AssertionError, match="needs Git"):
         find_missing(tmp_path)
