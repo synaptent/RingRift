@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-TODAY = date(2027, 6, 15)
+SNAPSHOT = json.loads((ROOT / "docs/data/results_snapshot.json").read_text(encoding="utf-8"))
+# The published charts show the real training date, so it stays and "today" follows it.
+TODAY = date.fromisoformat(SNAPSHOT["training_as_of"]) + timedelta(days=500)
 LIMITS = {"check_results_evidence": 30, "check_reviewer_surface": 45, "check_ai_surface": 45}
 MISSING = object()
 
