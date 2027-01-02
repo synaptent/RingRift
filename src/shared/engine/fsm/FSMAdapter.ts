@@ -631,9 +631,9 @@ function deriveMovementState(state: GameState, player: number, moveHint?: Move):
             m.type === 'recovery_slide')
       );
       canMove = movementLike.length > 0;
-      recoveryMovesAvailable = validMoves.some(
-        (m) => m.player === player && m.type === 'recovery_slide'
-      );
+      // Some games let a player slide but not pass (RulesOptions.recovery).
+      const wanted = moveHint?.type === 'skip_recovery' ? 'skip_recovery' : 'recovery_slide';
+      recoveryMovesAvailable = validMoves.some((m) => m.player === player && m.type === wanted);
     }
   } else {
     // Off-phase / off-player derivations (replay/shadow tooling) continue to
@@ -976,11 +976,8 @@ function deriveGameOverState(state: GameState): GameOverState {
 
   // Map reason from gameStatus or other indicators
   const reason:
-    | 'ring_elimination'
-    | 'territory_control'
-    | 'last_player_standing'
-    | 'resignation'
-    | 'timeout' = 'ring_elimination';
+    'ring_elimination' | 'territory_control' | 'last_player_standing' | 'resignation' | 'timeout' =
+    'ring_elimination';
 
   // Would need to check actual victory reason from game state
   // For now, default to ring_elimination
@@ -1293,11 +1290,7 @@ export interface FSMValidationResult {
   currentPhase: TurnState['phase'];
   /** Error code if invalid */
   errorCode?:
-    | 'INVALID_EVENT'
-    | 'GUARD_FAILED'
-    | 'INVALID_STATE'
-    | 'CONVERSION_FAILED'
-    | 'WRONG_PLAYER';
+    'INVALID_EVENT' | 'GUARD_FAILED' | 'INVALID_STATE' | 'CONVERSION_FAILED' | 'WRONG_PLAYER';
   /** Human-readable reason for rejection */
   reason?: string;
   /** Expected event types for this phase */

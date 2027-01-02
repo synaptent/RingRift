@@ -32,6 +32,7 @@ import {
 import { applyPlacementOnBoard } from '../mutators/PlacementMutator';
 import { positionKeys, storedKey } from '../positionKeys';
 import { isEligibleForRecovery } from '../playerStateHelpers';
+import { hasAnyRecoveryMove } from './RecoveryAggregate';
 
 import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
@@ -685,7 +686,9 @@ export function evaluateSkipPlacementEligibility(
   }
 
   if (!hasControlledStack) {
-    if (isEligibleForRecovery(state, player)) {
+    // A game that allows no pass must not let a player skip to a recovery without a slide.
+    const mayRecover = state.rulesOptions?.recovery ? hasAnyRecoveryMove : isEligibleForRecovery;
+    if (mayRecover(state, player)) {
       return { eligible: true };
     }
     return {

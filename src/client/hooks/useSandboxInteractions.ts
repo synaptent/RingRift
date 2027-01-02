@@ -28,7 +28,7 @@ import type {
 } from '../../shared/types/game';
 import { positionsEqual, positionToString } from '../../shared/types/game';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
-import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
+import { deriveTerritoryEliminationContext } from '../../shared/engine/turnHistory';
 import { useSandbox } from '../contexts/SandboxContext';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { missedDropReason, useInvalidMoveFeedback } from './useInvalidMoveFeedback';
@@ -549,7 +549,7 @@ export function useSandboxInteractions({
       // Recovery can require a buried ring rather than the highlighted cap.
       // Only a live request above identifies the exact extraction to answer.
       (state.currentPhase === 'territory_processing' &&
-        didCurrentTurnIncludeRecoverySlide(state, state.currentPlayer))
+        deriveTerritoryEliminationContext(state, state.currentPlayer) === 'recovery')
     ) {
       return;
     }

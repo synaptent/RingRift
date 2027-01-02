@@ -50,11 +50,12 @@ export interface NotationHeaders {
   /** Points for rings times stacks win at `pointsTarget`. */
   multiplierScoring?: boolean;
   pointsTarget?: number;
-  /** A claim must leave a stack. */
-  claimKeepsStack?: boolean;
-  /** More than 2 / (players + 2) of the board wins alone (RR-CANON-R064). */
+  /** When territory may be claimed, and when a marker may slide to recover. */
+  territoryClaim?: NonNullable<RulesOptions['territoryClaim']>;
+  recovery?: NonNullable<RulesOptions['recovery']>;
+  /** The land target wins alone (RR-CANON-R064). */
   landTarget?: boolean;
-  /** With the land target: the spaces that win, where the game stores another number. */
+  /** The spaces that win by territory, where the game stores another number than the board gives. */
   landSpaces?: number;
   /** Only a region with at most one player's stacks can be claimed (RR-CANON-R147). */
   claimStacks?: boolean;
@@ -469,11 +470,10 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
       `[PointsTarget "${pointsTarget({ rulesOptions: rules })}"]`
     );
   }
-  if (rules?.territoryClaim === 'keep-a-stack') lines.push('[TerritoryClaim "keep-a-stack"]');
-  if (rules?.landTarget === 'alone') {
-    lines.push('[LandTarget "alone"]');
-    if (rules.landSpaces !== undefined) lines.push(`[LandSpaces "${rules.landSpaces}"]`);
-  }
+  if (rules?.territoryClaim) lines.push(`[TerritoryClaim "${rules.territoryClaim}"]`);
+  if (rules?.recovery) lines.push(`[Recovery "${rules.recovery}"]`);
+  if (rules?.landTarget === 'alone') lines.push('[LandTarget "alone"]');
+  if (rules?.landSpaces !== undefined) lines.push(`[LandSpaces "${rules.landSpaces}"]`);
   if (rules?.claimStacks === 'one-player') lines.push('[ClaimStacks "one-player"]');
   if (rules?.territoryRules === 'land-target') lines.push('[TerritoryRules "land-target"]');
   if (countsRealMoves({ rulesOptions: rules })) lines.push('[RealMoves "played"]');
@@ -791,6 +791,7 @@ const KNOWN_HEADERS = new Set([
   'Scoring',
   'PointsTarget',
   'TerritoryClaim',
+  'Recovery',
   'LandTarget',
   'LandSpaces',
   'ClaimStacks',
@@ -991,15 +992,18 @@ export function parseGameNotation(text: string): ParsedGameNotation {
       headerMap.get(scoring ? 'Scoring' : 'PointsTarget')?.line ?? 1
     );
   }
-  const claim = strict('TerritoryClaim', /^keep-a-stack$/, 'keep-a-stack');
+  const claim = strict(
+    'TerritoryClaim',
+    /^(?:keep-a-stack|stack-at-start|any-when-ahead)$/,
+    'keep-a-stack, stack-at-start or any-when-ahead'
+  );
+  const recovery = strict(
+    'Recovery',
+    /^(?:no-placement|empty-hand|empty-hand-or-no-stack)$/,
+    'no-placement, empty-hand or empty-hand-or-no-stack'
+  );
   const landTarget = strict('LandTarget', /^alone$/, 'alone');
   const landSpaces = strict('LandSpaces', /^(?:[1-9]\d{0,2}|1000)$/, '1 to 1000');
-  if (landSpaces && !landTarget) {
-    throw new NotationParseError(
-      'LandSpaces needs LandTarget',
-      headerMap.get('LandSpaces')?.line ?? 1
-    );
-  }
   const claimStacks = strict('ClaimStacks', /^one-player$/, 'one-player');
   const territoryRules = strict('TerritoryRules', /^land-target$/, 'land-target');
   const realMoves = strict('RealMoves', /^played$/, 'played');
@@ -1019,7 +1023,8 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     ...(departures ? { playOnAfterDeparture: true } : {}),
     ...(rings ? { ringsPerPlayer: Number(rings) } : {}),
     ...(scoring ? { multiplierScoring: true, pointsTarget: Number(target) } : {}),
-    ...(claim ? { claimKeepsStack: true } : {}),
+    ...(claim ? { territoryClaim: claim as NonNullable<RulesOptions['territoryClaim']> } : {}),
+    ...(recovery ? { recovery: recovery as NonNullable<RulesOptions['recovery']> } : {}),
     ...(landTarget ? { landTarget: true } : {}),
     ...(landSpaces ? { landSpaces: Number(landSpaces) } : {}),
     ...(claimStacks ? { claimStacks: true } : {}),
@@ -1170,7 +1175,8 @@ function rulesFromHeaders(headers: NotationHeaders): RulesOptions | undefined {
       scoring: 'multiplier' as const,
       ...(headers.pointsTarget !== undefined && { pointsTarget: headers.pointsTarget }),
     }),
-    ...(headers.claimKeepsStack && { territoryClaim: 'keep-a-stack' as const }),
+    ...(headers.territoryClaim && { territoryClaim: headers.territoryClaim }),
+    ...(headers.recovery && { recovery: headers.recovery }),
     ...(headers.landTarget && { landTarget: 'alone' as const }),
     ...(headers.landSpaces !== undefined && { landSpaces: headers.landSpaces }),
     ...(headers.claimStacks && { claimStacks: 'one-player' as const }),

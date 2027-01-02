@@ -1,4 +1,4 @@
-import type { Move, MoveType, Territory } from '../types/game';
+import type { GameState, Move, MoveType, Territory } from '../types/game';
 
 type RecordedTurn = { readonly moveHistory: readonly Move[] };
 
@@ -24,8 +24,7 @@ export function* currentTurnMoves(state: RecordedTurn, player: number): Generato
   }
 }
 
-/** Territory self-elimination after a recovery slide costs a buried ring (RR-CANON-R114). */
-export function didCurrentTurnIncludeRecoverySlide(state: RecordedTurn, player: number): boolean {
+function didCurrentTurnIncludeRecoverySlide(state: RecordedTurn, player: number): boolean {
   for (const move of currentTurnMoves(state, player)) {
     if (move.type === 'recovery_slide') return true;
   }
@@ -47,9 +46,15 @@ export function getPendingTerritorySelfEliminationRegion(
   return last.disconnectedRegions?.[0] ?? null;
 }
 
+/**
+ * What a claim costs in this turn. After a recovery slide it is a buried ring (RR-CANON-R114), except
+ * for a player who had a stack when the turn began: that claim has the usual rule and price.
+ */
 export function deriveTerritoryEliminationContext(
-  state: RecordedTurn,
+  state: RecordedTurn & Pick<GameState, 'turnPoints'>,
   player: number
 ): 'territory' | 'recovery' {
-  return didCurrentTurnIncludeRecoverySlide(state, player) ? 'recovery' : 'territory';
+  return didCurrentTurnIncludeRecoverySlide(state, player) && !state.turnPoints?.stackAtTurnStart
+    ? 'recovery'
+    : 'territory';
 }

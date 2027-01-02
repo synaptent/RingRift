@@ -141,6 +141,7 @@ export function canProcessTerritoryRegion(
   }
   if (ctx.oneOwner && hasSeveralOwners(board, regionKeySet)) return false;
   const eliminationContext = ctx.eliminationContext ?? 'territory';
+  if (ctx.noStackAtStart && eliminationContext === 'territory') return false;
   let eligible = 0;
 
   for (const [key, stack] of board.stacks.entries()) {

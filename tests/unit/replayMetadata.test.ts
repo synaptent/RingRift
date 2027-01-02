@@ -111,7 +111,13 @@ describe('replayMetadata: rules options', () => {
     expect(meta({ landTarget: 'alone', landSpaces: '21' }).rulesOptions).toEqual({
       landTarget: 'alone',
     });
-    expect(meta({ landSpaces: 21 }).rulesOptions).toBeUndefined();
+    expect(meta({ landSpaces: 21 }).rulesOptions).toEqual({ landSpaces: 21 });
+    for (const territoryClaim of ['keep-a-stack', 'stack-at-start', 'any-when-ahead'])
+      expect(meta({ territoryClaim }).rulesOptions).toEqual({ territoryClaim });
+    expect(meta({ territoryClaim: 'other' }).rulesOptions).toBeUndefined();
+    for (const recovery of ['no-placement', 'empty-hand', 'empty-hand-or-no-stack'])
+      expect(meta({ recovery }).rulesOptions).toEqual({ recovery });
+    expect(meta({ recovery: 'other' }).rulesOptions).toBeUndefined();
     expect(meta({ claimStacks: 'one-player' }).rulesOptions).toEqual({ claimStacks: 'one-player' });
     expect(meta({ claimStacks: 'other' }).rulesOptions).toBeUndefined();
     expect(meta({ territoryRules: 'other' }).rulesOptions).toBeUndefined();

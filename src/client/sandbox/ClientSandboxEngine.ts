@@ -24,7 +24,7 @@
 
 import { clampAILevel } from '../../shared/utils/aiLevels';
 import { startsNextTurn } from '../../shared/engine/turnStartLps';
-import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
+import { deriveTerritoryEliminationContext } from '../../shared/engine/turnHistory';
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
@@ -3325,9 +3325,7 @@ export class ClientSandboxEngine {
       if (outcome.pendingSelfElimination && actualTerritoryGain > 0) {
         pendingSelfElimination = true;
 
-        const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(state, movingPlayer)
-          ? 'recovery'
-          : 'territory';
+        const territoryEliminationContext = deriveTerritoryEliminationContext(state, movingPlayer);
 
         const shouldPromptElimination =
           !!this.interactionHandler && isHumanPlayer && !this.traceMode;
@@ -3566,9 +3564,7 @@ export class ClientSandboxEngine {
     // - Territory: any controlled stack (including height-1), eliminate entire cap
     const eliminationContext = pendingLineReward
       ? 'line'
-      : didCurrentTurnIncludeRecoverySlide(this.gameState, movingPlayer)
-        ? 'recovery'
-        : 'territory';
+      : deriveTerritoryEliminationContext(this.gameState, movingPlayer);
     return enumerateTerritoryEliminationMoves(this.gameState, movingPlayer, { eliminationContext });
   }
 

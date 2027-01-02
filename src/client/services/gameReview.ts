@@ -556,6 +556,7 @@ async function readHostedRecording(id: string, parent?: AbortSignal, viewerId?: 
 function sameTerritoryRules(a: GameState, b: GameState): boolean {
   const keys = [
     'territoryClaim',
+    'recovery',
     'landTarget',
     'landSpaces',
     'claimStacks',

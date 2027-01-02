@@ -95,7 +95,7 @@ describe('the land target', () => {
     const own = (rules: RulesOptions) => computeTerritoryVictoryMinimum(61, 3, rules);
     expect(own({ ...LAND, landSpaces: 21 })).toBe(21);
     expect(own({ ...OLD, landSpaces: 21 })).toBe(21);
-    expect(own({ landSpaces: 5 })).toBe(21); // the classic number: not without the land target
+    expect(own({ landSpaces: 5 })).toBe(5);
     for (const board of BOARDS) {
       expect(start(board, 3, LAND).territoryVictoryMinimum).toBe(
         computeTerritoryVictoryMinimum(BOARD_CONFIGS[board].totalSpaces, 3, LAND)
@@ -322,18 +322,5 @@ describe('a new game', () => {
       const other = { ...saved, rulesOptions: { ...saved.rulesOptions, [name]: 'other' } };
       expect(ZodSerializedGameStateSchema.safeParse(other).success).toBe(false);
     }
-  });
-
-  it('refuses a number of spaces without the land target in its notation', () => {
-    const text = serializeGameNotation({
-      boardType: 'hex8',
-      numPlayers: 3,
-      moves: [],
-      rulesOptions: rulesForNewGame('hex8', 3),
-    });
-    expect(text).toContain('[LandSpaces "23"]');
-    expect(() => replayGameNotation(text.replace('[LandTarget "alone"]\n', ''))).toThrow(
-      'LandSpaces needs LandTarget'
-    );
   });
 });

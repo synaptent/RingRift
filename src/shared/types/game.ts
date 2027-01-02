@@ -261,13 +261,26 @@ export interface RulesOptions {
   /** Points that win with multiplier scoring (default 36). */
   pointsTarget?: number;
   /**
-   * 'keep-a-stack': you may claim territory only while you control two stacks outside
-   * it, so one is left after paying. A claim in a recovery turn is not limited.
+   * When you may claim territory (RR-CANON-R145). Without it: whenever you control a stack outside it.
+   * - 'keep-a-stack': only while you control two stacks outside it, so one is left after paying.
+   * - 'stack-at-start': one stack outside is enough, if you controlled a stack when the turn began.
+   * - 'any-when-ahead': the same, but while one player is far ahead on points the limit is off for
+   *   all players. See `farAheadPlayer`.
+   * A claim paid with a buried ring, in a recovery turn that began without a stack, is not limited.
    */
-  territoryClaim?: 'keep-a-stack';
+  territoryClaim?: 'keep-a-stack' | 'stack-at-start' | 'any-when-ahead';
+  /**
+   * When you may slide a marker to recover (RR-CANON-R110). Without it: whenever you control no stack.
+   * - 'no-placement': without a stack, and only if you cannot place a ring.
+   * - 'empty-hand': the same, and also with stacks once your hand is empty.
+   * - 'empty-hand-or-no-stack': with stacks once your hand is empty; without a stack always, also
+   *   instead of placing a ring.
+   * With any of them nobody may pass while they can place or move.
+   */
+  recovery?: 'no-placement' | 'empty-hand' | 'empty-hand-or-no-stack';
   /** 'alone' (RR-CANON-R064, new games of three and four): more than 2 / (players + 2) of the board wins alone. */
   landTarget?: 'alone';
-  /** With the land target: the spaces that win, on a board where test games chose another number. */
+  /** The spaces that win by territory, where that is not the number that follows from the board. */
   landSpaces?: number;
   /**
    * 'one-player' (RR-CANON-R147, new games of three and four except on hexagonal): only a region with at
@@ -902,15 +915,18 @@ export interface RealMoveCount {
   /** The only player who made real moves lately, 0 for none, and on how many own turns in a row. */
   solo: number;
   soloTurns: number;
-  /** What the open turn is so far. A ring is lost by choice if there was a real move. */
-  turn?: 'real' | 'recovery' | 'forced' | 'lost' | 'lost-by-choice';
+  /** What the open turn is so far. 'By choice' means that there was a real move. */
+  turn?: 'real' | 'recovery' | 'recovery-by-choice' | 'forced' | 'lost' | 'lost-by-choice';
 }
 
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
-  /** Points, under multiplier scoring only. Seat one first. */
-  turnPoints?: { points: number[]; ringsAtTurnStart: number };
+  /**
+   * Points, under multiplier scoring only. Seat one first. `stackAtTurnStart` is there once the turn
+   * is under way, in games whose claims or recovery depend on it: see `hadStackAtTurnStart`.
+   */
+  turnPoints?: { points: number[]; ringsAtTurnStart: number; stackAtTurnStart?: boolean };
   /** Under `rulesOptions.realMoves` only. */
   realMoves?: RealMoveCount;
   id: string;

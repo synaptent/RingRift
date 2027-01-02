@@ -579,6 +579,7 @@ export {
   // Enumeration
   enumerateRecoverySlideTargets,
   hasAnyRecoveryMove,
+  mayDeclineRecovery,
   // Validation
   validateRecoverySlide,
   // Application

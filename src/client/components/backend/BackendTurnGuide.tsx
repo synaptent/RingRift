@@ -1,7 +1,7 @@
 import { SwapOffer } from '../SwapOffer';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { isMoveValidInPhase } from '../../../shared/engine/phaseValidation';
-import { didCurrentTurnIncludeRecoverySlide } from '../../../shared/engine/turnHistory';
+import { deriveTerritoryEliminationContext } from '../../../shared/engine/turnHistory';
 import {
   positionToString,
   type GameState,
@@ -337,7 +337,7 @@ export function BackendTurnGuide({
       optionalStep,
       claimReason: whyClaimable(board, areasOnOffer(choice), nameOf),
       lastStackClaims: describeClaimCost(gameState, areasOnOffer(choice)),
-      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(gameState, currentPlayer),
+      claimAfterSlide: deriveTerritoryEliminationContext(gameState, currentPlayer) === 'recovery',
     });
   })();
 

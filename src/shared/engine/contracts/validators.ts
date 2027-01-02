@@ -356,7 +356,8 @@ export const ZodSerializedGameStateSchema = z
         turnProtocol: z.enum(['explicit-v2']).optional(),
         scoring: z.enum(['multiplier']).optional(),
         pointsTarget: z.number().int().min(1).max(1000).optional(),
-        territoryClaim: z.enum(['keep-a-stack']).optional(),
+        territoryClaim: z.enum(['keep-a-stack', 'stack-at-start', 'any-when-ahead']).optional(),
+        recovery: z.enum(['no-placement', 'empty-hand', 'empty-hand-or-no-stack']).optional(),
         landTarget: z.enum(['alone']).optional(),
         landSpaces: z.number().int().min(1).max(1000).optional(),
         claimStacks: z.enum(['one-player']).optional(),
@@ -387,6 +388,7 @@ export const ZodSerializedGameStateSchema = z
       .object({
         points: z.array(z.number().int().nonnegative()),
         ringsAtTurnStart: z.number().int().nonnegative(),
+        stackAtTurnStart: z.boolean().optional(),
       })
       .optional(),
     realMoves: z
@@ -394,7 +396,9 @@ export const ZodSerializedGameStateSchema = z
         idle: z.array(z.number().int().min(1).max(4)),
         solo: z.number().int().min(0).max(4),
         soloTurns: z.number().int().nonnegative(),
-        turn: z.enum(['real', 'recovery', 'forced', 'lost', 'lost-by-choice']).optional(),
+        turn: z
+          .enum(['real', 'recovery', 'recovery-by-choice', 'forced', 'lost', 'lost-by-choice'])
+          .optional(),
       })
       .optional(),
     victoryThreshold: z.number().int().min(1).optional(),

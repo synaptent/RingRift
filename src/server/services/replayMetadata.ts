@@ -101,13 +101,15 @@ export function replayMetadata(game: {
     if (source.pointsTarget !== undefined && Number.isInteger(source.pointsTarget))
       rulesOptions.pointsTarget = source.pointsTarget;
   }
-  if (source?.territoryClaim === 'keep-a-stack')
-    rulesOptions.territoryClaim = source.territoryClaim;
-  if (source?.landTarget === 'alone') {
-    rulesOptions.landTarget = source.landTarget;
-    if (source.landSpaces !== undefined && Number.isInteger(source.landSpaces))
-      rulesOptions.landSpaces = source.landSpaces;
-  }
+  const claims = ['keep-a-stack', 'stack-at-start', 'any-when-ahead'] as const;
+  const claim = claims.find((rule) => rule === source?.territoryClaim);
+  if (claim) rulesOptions.territoryClaim = claim;
+  const recoveries = ['no-placement', 'empty-hand', 'empty-hand-or-no-stack'] as const;
+  const recovery = recoveries.find((rule) => rule === source?.recovery);
+  if (recovery) rulesOptions.recovery = recovery;
+  if (source?.landTarget === 'alone') rulesOptions.landTarget = source.landTarget;
+  if (source?.landSpaces !== undefined && Number.isInteger(source.landSpaces))
+    rulesOptions.landSpaces = source.landSpaces;
   if (source?.claimStacks === 'one-player') rulesOptions.claimStacks = source.claimStacks;
   if (source?.territoryRules === 'land-target') rulesOptions.territoryRules = source.territoryRules;
   if (source?.realMoves === 'played') rulesOptions.realMoves = source.realMoves;
