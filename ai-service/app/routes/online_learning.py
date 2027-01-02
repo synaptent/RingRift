@@ -7,6 +7,7 @@ endpoints cannot create, copy or change any weights, or play games.
 from __future__ import annotations
 
 import asyncio
+import stat as stat_mod
 from pathlib import Path
 from typing import Any
 
@@ -28,17 +29,23 @@ def _scan_shadow_models(shadow_dir: Path) -> list[dict[str, Any]]:
     models: list[dict[str, Any]] = []
     if shadow_dir.exists():
         # Unlike glob, iterdir fails when the folder cannot be read
-        for model_file in (path for path in shadow_dir.iterdir() if path.match("*_online.pth")):
+        matched = sorted(
+            (path for path in shadow_dir.iterdir() if path.match("*_online.pth")),
+            key=lambda p: p.name,
+        )
+        for model_file in matched:
             try:
-                stat = model_file.stat()
+                file_stat = model_file.stat()
             except FileNotFoundError:
+                continue
+            if not stat_mod.S_ISREG(file_stat.st_mode):
                 continue
             models.append(
                 {
                     "name": model_file.name,
                     "path": str(model_file),
-                    "size_mb": round(stat.st_size / (1024 * 1024), 2),
-                    "modified": stat.st_mtime,
+                    "size_mb": round(file_stat.st_size / (1024 * 1024), 2),
+                    "modified": file_stat.st_mtime,
                 }
             )
     return models
