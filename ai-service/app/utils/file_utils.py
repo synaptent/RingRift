@@ -30,6 +30,18 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+def _validate_suffix(suffix: str, *, name: str) -> None:
+    """Validate a non-empty filename suffix without path separators."""
+    if (
+        not isinstance(suffix, str)
+        or not suffix
+        or "/" in suffix
+        or os.sep in suffix
+        or (os.altsep is not None and os.altsep in suffix)
+    ):
+        raise ValueError(f"Invalid {name}: {suffix!r}")
+
+
 def prepare_staged_file(
     staged: str | Path,
     target: str | Path,
@@ -41,8 +53,11 @@ def prepare_staged_file(
     if sync:
         with contextlib.suppress(OSError), staged_path.open("rb") as f:
             os.fsync(f.fileno())
+    target_path = Path(target)
+    if target_path.is_symlink():
+        return
     try:
-        target_mode = stat.S_IMODE(Path(target).stat().st_mode)
+        target_mode = stat.S_IMODE(target_path.stat().st_mode)
     except OSError:
         return
     with contextlib.suppress(OSError):
@@ -52,7 +67,12 @@ def prepare_staged_file(
 def atomic_copy_file(src: str | Path, dst: str | Path, *, sync: bool = True) -> None:
     """Copy a file via sibling staging, fsync, mode preservation, and atomic replace."""
     src_path, dst_path = Path(src), Path(dst)
-    if dst_path.exists() and os.path.samefile(src_path, dst_path):
+    if (
+        not dst_path.is_symlink()
+        and dst_path.exists()
+        and src_path.exists()
+        and os.path.samefile(src_path, dst_path)
+    ):
         return
     with atomic_output_path(dst_path) as staged:
         shutil.copy2(src_path, staged)
@@ -84,7 +104,11 @@ def atomic_output_path(
     the staging directory prefix. Close the output before leaving the context.
     """
     path = Path(path).absolute()
-    name = "payload" if temp_suffix is None else path.with_suffix(path.suffix + temp_suffix).name
+    if temp_suffix is None:
+        name = "payload"
+    else:
+        _validate_suffix(temp_suffix, name="temp_suffix")
+        name = f"{path.name}{temp_suffix}"
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=staging_prefix) as staging:
         staged = Path(staging) / name
@@ -125,12 +149,13 @@ def atomic_write(
     with atomic_output_path(path) as tmp_path, tmp_path.open(mode, encoding=None if "b" in mode else encoding) as f:
         yield f
         f.flush()
-        try:
-            target_mode = stat.S_IMODE(path.stat().st_mode)
-        except FileNotFoundError:
-            pass  # Keep the mode assigned at creation.
-        else:
-            os.fchmod(f.fileno(), target_mode)
+        if not path.is_symlink():
+            try:
+                target_mode = stat.S_IMODE(path.stat().st_mode)
+            except OSError:
+                pass  # Keep the mode assigned at creation.
+            else:
+                os.fchmod(f.fileno(), target_mode)
         if sync:
             os.fsync(f.fileno())
 
@@ -179,9 +204,6 @@ def read_safe(
         content = read_safe("config.txt", default="")
     """
     path = Path(path)
-    if not path.exists():
-        return default
-
     try:
         return path.read_text(encoding=encoding)
     except (OSError, UnicodeDecodeError):
@@ -202,9 +224,6 @@ def read_bytes_safe(
         File contents or default value
     """
     path = Path(path)
-    if not path.exists():
-        return default
-
     try:
         return path.read_bytes()
     except OSError:
@@ -221,7 +240,10 @@ def file_exists(path: str | Path) -> bool:
         True if path exists and is a file
     """
     path = Path(path)
-    return path.exists() and path.is_file()
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def ensure_file_dir(path: str | Path) -> Path:
@@ -243,27 +265,30 @@ def backup_file(
     suffix: str = ".bak",
     overwrite: bool = True,
 ) -> Path | None:
-    """Create a backup copy of a file.
+    """Create a backup copy of a file atomically.
 
     Args:
         path: File to backup
-        suffix: Suffix for backup file
+        suffix: Non-empty filename suffix for backup file (without path separators)
         overwrite: Whether to overwrite existing backup
 
     Returns:
         Path to backup file, or None if source doesn't exist
     """
-    import shutil
-
+    _validate_suffix(suffix, name="suffix")
     path = Path(path)
     if not path.exists():
         return None
+    if path.is_dir():
+        raise IsADirectoryError(f"Cannot back up directory: {path}")
 
-    backup_path = path.with_suffix(path.suffix + suffix)
-    if backup_path.exists() and not overwrite:
+    backup_path = path.with_name(f"{path.name}{suffix}")
+    if not overwrite and (backup_path.exists() or backup_path.is_symlink()):
         return backup_path
+    if not backup_path.is_symlink() and backup_path.is_dir():
+        raise IsADirectoryError(f"Backup path is a directory: {backup_path}")
 
-    shutil.copy2(path, backup_path)
+    atomic_copy_file(path, backup_path, sync=False)
     return backup_path
 
 
