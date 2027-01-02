@@ -90,6 +90,36 @@ function createGameResult(winner: number | undefined, reason: GameResult['reason
   };
 }
 
+it('offers a failed guest recording again without leaving the result', async () => {
+  const players = createPlayers();
+  const props = {
+    isOpen: true,
+    players,
+    gameState: createGameState(players),
+    gameResult: createGameResult(2, 'timeout'),
+    onClose: jest.fn(),
+    onReturnToLobby: jest.fn(),
+    onRematch: jest.fn(),
+  };
+  const retry = jest.fn();
+  const label = 'Try saving this game again';
+  const { rerender } = render(<VictoryModal {...props} isSandbox />);
+  expect(screen.queryByText(label)).toBeNull();
+  rerender(<VictoryModal {...props} isSandbox onRetryGuestSave={retry} />);
+  const button = screen.getByRole('button', { name: label });
+  await userEvent.click(button);
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(props.onClose).not.toHaveBeenCalled();
+  expect(props.onRematch).not.toHaveBeenCalled();
+  expect(props.onReturnToLobby).not.toHaveBeenCalled();
+  rerender(<VictoryModal {...props} isSandbox />);
+  await act(async () => {});
+  expect(button).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+  rerender(<VictoryModal {...props} onRetryGuestSave={retry} />);
+  expect(screen.queryByText(label)).toBeNull();
+});
+
 describe('VictoryModal result lesson lifetime', () => {
   it.each(['ending', 'winner', 'game', 'hidden', 'withdrawn', 'closed'])(
     'requires a new click after the result changes (%s)',

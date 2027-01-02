@@ -117,6 +117,8 @@ interface VictoryModalProps {
   canKeepReviewing?: boolean;
   onReturnToLobby: () => void;
   onReview?: GameReviewLoader | undefined;
+  /** Only supplied for a failed guest recording of this game. */
+  onRetryGuestSave?: (() => void) | undefined;
   /** Final position used to verify the recording, independent of the result summary. */
   reviewPosition?: GameState | undefined;
   /** Called when user requests a rematch (for local/sandbox games) */
@@ -707,6 +709,7 @@ export function VictoryModal({
   canKeepReviewing,
   onReturnToLobby,
   onReview,
+  onRetryGuestSave,
   reviewPosition,
   availableRematch,
   onRematch,
@@ -1045,6 +1048,21 @@ export function VictoryModal({
                 )}
               </div>
             </div>
+
+            {isSandbox && onRetryGuestSave && (
+              <div className="space-y-2">
+                <p role="alert">This game was not saved on this device.</p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  ref={trackRematch}
+                  data-rematch-choice=""
+                  onClick={onRetryGuestSave}
+                >
+                  Try saving this game again
+                </Button>
+              </div>
+            )}
 
             <FinalScores
               stats={finalStats}

@@ -2615,7 +2615,6 @@ export const SandboxGameHost: React.FC = () => {
       </GameTopBar>
       <div className="grid grid-cols-1 gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
         {!resultOpen && launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
-        {/* Screen reader live region for game announcements (accessibility parity with BackendGameHost) */}
         <ScreenReaderAnnouncer
           queue={announcementQueue}
           onAnnouncementSpoken={removeAnnouncement}
@@ -2660,6 +2659,7 @@ export const SandboxGameHost: React.FC = () => {
           }}
           onCancelRematchCheck={launchStage === 'checking' ? launch.cancel : undefined}
           onReturnToLobby={changeSetup}
+          onRetryGuestSave={retryGuestSave}
           onRematch={rematch.playAgain}
           onSubmitForTraining={handleSubmitForTraining}
           trainingSubmission={trainingSubmissionState}
