@@ -188,9 +188,9 @@ Without a stack you score nothing. The first to the target wins:
 
 | Board       | 2-Player | 3-Player | 4-Player |
 | ----------- | -------: | -------: | -------: |
-| `square8`   |     `48` |     `24` |     `24` |
-| `hex8`      |     `60` |     `36` |     `30` |
-| `square19`  |    `120` |     `60` |     `48` |
+| `square8`   |     `48` |     `30` |     `27` |
+| `hex8`      |     `60` |     `36` |     `36` |
+| `square19`  |    `120` |    `120` |    `108` |
 | `hexagonal` |    `336` |    `240` |    `168` |
 
 Some targets are provisional. [STANDARD_RULES.md](rules/STANDARD_RULES.md)
@@ -213,17 +213,14 @@ or 30 on the small boards, 72, 96 or 120 on `square19`, 96, 128 or 160 on
 
 ### Territory victory
 
-To win on territory, you must satisfy both:
+You win when you own more than 1/2 of the board with two players, 2/5 with three
+or 1/3 with four. It does not matter what the others hold. With three or
+four players, on every board except `hexagonal`, a region can be claimed only if at most one
+player has stacks in it.
+[Details](rules/STANDARD_RULES.md#three-and-four-players).
 
-- your territory is at least `floor(total spaces / players) + 1`
-- your territory is greater than all opponents' territory combined
-
-So you need both a big footprint and true board dominance.
-
-**Decided on 29 December 2026, not yet in the game:** with three or four players you will need
-only more than 2/5 or 1/3 of the board, and no longer more than all others together. In return, a
-region can be claimed only if at most one player has stacks in it. With two players nothing
-changes. [Details](rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
+In a classic game you need at least `floor(total spaces / players) + 1` spaces and more
+than all opponents together. With two players that is the same.
 
 ### Last player standing
 
@@ -244,19 +241,19 @@ as eliminated for their owner, which rewards holding some back), then markers,
 then whichever tied player most recently completed a turn action (no-action
 bookkeeping moves and skips do not count).
 
-### Decided, not yet in the game: a lost single ring
+### Three and four players: a lost single ring
 
-This was decided on 29 December 2026. Placing one ring on an empty space and losing it on a
-marker stays legal and still scores, but it will not be a real move, unless the turn also forms a line
+Placing one ring on an empty space and losing it on a
+marker is legal and scores, but with three or four players it is not a real move, unless the turn also forms a line
 or claims a region.
 
-- The game will also end after a full round in which nobody makes a real move. The
+- The game also ends after a full round in which nobody makes a real move. The
   tie-break above names the winner. **A lost ring counts toward that ending only if you
   had no real move.** If you had one, the count starts again.
-- Last Player Standing will count the real moves that are played, not those that are
+- Last Player Standing counts the real moves that are played, not those that are
   possible.
 
-[STANDARD_RULES.md](rules/STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring) has the details.
+Classic games do not have this rule. [STANDARD_RULES.md](rules/STANDARD_RULES.md#a-lost-single-ring) has the details.
 
 ## 7. Why The Game Feels Different
 

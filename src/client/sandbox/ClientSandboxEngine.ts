@@ -87,6 +87,7 @@ import {
   type PlaceRingAction,
   // LPS tracking helpers
   createLpsTrackingState,
+  lpsProgress,
   updateLpsTracking,
   evaluateLpsVictory,
   buildLpsVictoryResult,
@@ -120,12 +121,7 @@ import {
   restoreOpening,
   matchesSavedPosition,
 } from './sandboxHistoryManager';
-import {
-  getLpsTrackingStateForUI,
-  getSerializedState,
-  reopenFinishedGame,
-  startReopenedTurn,
-} from './sandboxStateManager';
+import { getSerializedState, reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -1009,7 +1005,7 @@ export class ClientSandboxEngine {
     consecutiveExclusivePlayer: number | null;
     exclusivePlayerForCompletedRound: number | null;
   } {
-    return getLpsTrackingStateForUI(this._lpsState, this.gameState.realMoves);
+    return lpsProgress(this._lpsState, this.gameState.realMoves);
   }
 
   /**

@@ -82,6 +82,7 @@ export class RematchService {
         select: {
           id: true,
           status: true,
+          boardType: true,
           maxPlayers: true,
           gameState: true,
           isRated: true,

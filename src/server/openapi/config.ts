@@ -595,7 +595,7 @@ Rate limit headers are included in responses:
             rulesChoice: {
               type: 'object',
               description:
-                "Which of the offered rules, when not the board's standard rules. Calibration games are always classic.",
+                'Which of the offered rules, when not the standard rules for the board and the number of players. Calibration games are always classic.',
               properties: {
                 classic: {
                   type: 'boolean',

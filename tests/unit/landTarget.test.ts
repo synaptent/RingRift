@@ -17,11 +17,7 @@ import {
 import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
-import {
-  hasTrialRules,
-  rulesForNewGame,
-  type RulesChoice,
-} from '../../src/shared/engine/standardRules';
+import { hasTrialRules, rulesForNewGame } from '../../src/shared/engine/standardRules';
 import {
   BOARD_CONFIGS,
   type BoardType,
@@ -222,29 +218,29 @@ describe('claims with three or four players', () => {
 });
 
 describe('a new game', () => {
-  it('has these rules only when they are asked for, with their own targets on the 8x8 board', () => {
+  it('has these rules with three or four players, except in classic games', () => {
     for (const board of BOARDS) {
       for (const count of [2, 3, 4]) {
-        const usual = rulesForNewGame(board, count);
-        expect(hasTrialRules(usual)).toBe(false);
-        const target = board !== 'square8' ? usual.pointsTarget : { 2: 48, 3: 30, 4: 27 }[count];
-        for (const [choice, written] of [
-          [{ landTarget: true }, LAND],
-          [{ claimStacks: true }, CLAIMS],
-          [
-            { landTarget: true, claimStacks: true },
-            { ...LAND, ...CLAIMS },
-          ],
-        ]) {
-          const rules = rulesForNewGame(board, count, choice as RulesChoice);
-          expect(hasTrialRules(rules)).toBe(count > 2);
-          expect(rules).toEqual({ ...usual, ...(count > 2 && written), pointsTarget: target });
+        for (const claim of ['keep-a-stack', 'last-stack'] as const) {
+          const rules = rulesForNewGame(board, count, { claim });
+          expect(rules.landTarget).toBe(count > 2 ? 'alone' : undefined);
+          const usual = count > 2 && board !== 'hexagonal';
+          expect(rules.claimStacks).toBe(usual ? 'one-player' : undefined);
+          const strict = rulesForNewGame(board, count, { claim, claimStacks: true });
+          expect(strict).toEqual({ ...rules, ...(count > 2 && CLAIMS) });
+          expect(hasTrialRules(board, strict)).toBe(count > 2 && !usual);
+          const loose = rulesForNewGame(board, count, { claim, claimStacks: false });
+          expect({ ...loose, ...(usual && CLAIMS) }).toEqual(rules);
+          expect(loose).not.toHaveProperty('claimStacks');
+          expect(hasTrialRules(board, loose)).toBe(usual);
+          expect(rules.realMoves).toBe(count > 2 ? 'played' : undefined);
+          expect(hasTrialRules(board, rules)).toBe(false);
         }
+        const classic = rulesForNewGame(board, count, { classic: true });
+        expect(classic).not.toHaveProperty('landTarget');
+        expect(classic).not.toHaveProperty('realMoves');
       }
     }
-    expect(rulesForNewGame('square8', 3, { classic: true, landTarget: true })).toEqual(
-      rulesForNewGame('square8', 3, { classic: true })
-    );
   });
 
   it.each([
@@ -253,7 +249,12 @@ describe('a new game', () => {
     [{ ...LAND, ...CLAIMS }, ['[LandTarget "alone"]', '[ClaimStacks "one-player"]'], 22],
     [OLD, ['[TerritoryRules "land-target"]'], 22],
   ])('keeps %j in its notation and when it is saved', (land, lines, spaces) => {
-    const rulesOptions = { ...rulesForNewGame('square8', 4), ...land };
+    const rulesOptions = {
+      ...rulesForNewGame('square8', 4),
+      landTarget: undefined,
+      claimStacks: undefined,
+      ...land,
+    };
     const text = serializeGameNotation({
       boardType: 'square8',
       numPlayers: 4,

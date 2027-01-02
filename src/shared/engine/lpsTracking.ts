@@ -510,3 +510,36 @@ export function buildLpsVictoryResult(gameState: GameState, winner: number): Gam
     },
   };
 }
+
+/**
+ * How far a player is on the way to winning as the last one standing, for display.
+ *
+ * @param lpsState - The internal LPS tracking state
+ * @param played - The count of a game that goes by the real moves played (RR-CANON-R174)
+ */
+export function lpsProgress(
+  lpsState: LpsTrackingState,
+  played?: GameState['realMoves']
+): {
+  roundIndex: number;
+  consecutiveExclusiveRounds: number;
+  consecutiveExclusivePlayer: number | null;
+  exclusivePlayerForCompletedRound: number | null;
+} {
+  if (played) {
+    // Every real move starts the count of its player, so one turn says nothing yet.
+    const alone = played.soloTurns > 1 ? played.solo : null;
+    return {
+      roundIndex: lpsState.roundIndex,
+      consecutiveExclusiveRounds: alone ? played.soloTurns : 0,
+      consecutiveExclusivePlayer: alone,
+      exclusivePlayerForCompletedRound: alone,
+    };
+  }
+  return {
+    roundIndex: lpsState.roundIndex,
+    consecutiveExclusiveRounds: lpsState.consecutiveExclusiveRounds,
+    consecutiveExclusivePlayer: lpsState.consecutiveExclusivePlayer,
+    exclusivePlayerForCompletedRound: lpsState.exclusivePlayerForCompletedRound,
+  };
+}

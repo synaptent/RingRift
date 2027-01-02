@@ -364,13 +364,13 @@ describe('the count', () => {
 });
 
 describe('a new game', () => {
-  it('has the rule only when it is asked for', () => {
+  it('has the rule with two players only when it is asked for', () => {
     for (const players of [2, 3, 4]) {
       const usual = rulesForNewGame('hex8', players);
-      expect(usual).not.toHaveProperty('realMoves');
+      expect(usual.realMoves).toBe(players > 2 ? 'played' : undefined);
       const rules = rulesForNewGame('hex8', players, { realMoves: true });
       expect(rules).toEqual({ ...usual, realMoves: 'played' });
-      expect(hasTrialRules(rules)).toBe(true);
+      expect(hasTrialRules('hex8', rules)).toBe(players === 2);
     }
     expect(rulesForNewGame('square8', 2, { classic: true, realMoves: true })).toEqual(
       rulesForNewGame('square8', 2, { classic: true })
