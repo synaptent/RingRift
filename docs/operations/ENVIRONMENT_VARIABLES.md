@@ -937,9 +937,9 @@ Path to the SQLite **GameReplayDB** file used by the AI service replay API (`/ap
 When set, this overrides the default `data/games/selfplay.db` used by `ai-service/app/routes/replay.py`.  
 For `/sandbox`:
 
-- The **ReplayPanel** can auto-load games whose `gameId` exists in this DB.
-- If a self-play game is loaded from a different DB and the `gameId` is not present here, the ReplayPanel shows a banner:
-  `Requested game not found in replay DB (check GAME_REPLAY_DB_PATH). Using local sandbox replay instead.`
+- Finished games can be saved to this DB through `POST /api/replay/games`.
+- The **Game Replay** panel doesn't read this DB. It lists the signed-in player's completed games from the game server.
+- The self-play list (**Browse self-play games**) can open games from it if the file is in the game server's `ai-service/data/games` folder, as in a default local setup.
 
 ---
 

@@ -145,7 +145,6 @@ describe('useSandboxEvaluation', () => {
 4. Verify: Initial state loads
 5. Verify: Move replay starts automatically
 6. Verify: History slider shows correct move count
-7. Verify: requestedReplayGameId is set (check ReplayPanel)
 
 #### 2.3 Replay Mode Display
 
