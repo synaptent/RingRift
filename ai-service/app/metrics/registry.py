@@ -52,6 +52,28 @@ _registry_lock = threading.RLock()
 _registered_metrics: dict[str, str] = {}  # name -> type
 
 
+def _resolve_metric_name(
+    metric_class: type[Any],
+    name: str,
+    *,
+    namespace: str = "",
+    subsystem: str = "",
+    unit: str = "",
+) -> str:
+    """Compute the full collector name prometheus_client registers in a registry."""
+    full_name = ""
+    if namespace:
+        full_name += f"{namespace}_"
+    if subsystem:
+        full_name += f"{subsystem}_"
+    full_name += name
+    if getattr(metric_class, "_type", "") == "counter" and full_name.endswith("_total"):
+        full_name = full_name[:-6]
+    if unit and not full_name.endswith(f"_{unit}"):
+        full_name = f"{full_name}_{unit}"
+    return full_name
+
+
 def safe_metric(
     metric_class: type[M],
     name: str,
@@ -78,42 +100,62 @@ def safe_metric(
         >>> counter = safe_metric(Counter, 'my_counter_total', 'My counter')
         >>> counter.inc()
     """
+    target_registry = kwargs.get("registry", REGISTRY)
+    if target_registry is None:
+        return metric_class(name, doc, **kwargs)
+
+    namespace = kwargs.get("namespace") or ""
+    subsystem = kwargs.get("subsystem") or ""
+    unit = kwargs.get("unit") or ""
+    full_name = _resolve_metric_name(
+        metric_class,
+        name,
+        namespace=namespace,
+        subsystem=subsystem,
+        unit=unit,
+    )
+
     with _registry_lock:
-        # Check if metric already exists in registry
-        if name in REGISTRY._names_to_collectors:
-            existing = REGISTRY._names_to_collectors[name]
-            return existing
+        collectors = target_registry._names_to_collectors
+        if full_name in collectors:
+            return collectors[full_name]
+        if not (namespace or subsystem or unit) and name in collectors:
+            return collectors[name]
 
         # Create new metric
         metric = metric_class(name, doc, **kwargs)
-        _registered_metrics[name] = metric_class.__name__
+        if target_registry is REGISTRY:
+            tracked_name = full_name if (namespace or subsystem or unit) else name
+            _registered_metrics[tracked_name] = metric_class.__name__
         return metric
 
 
-def get_metric(name: str) -> Any | None:
+def get_metric(name: str, *, registry: Any = REGISTRY) -> Any | None:
     """Get an existing metric by name.
 
     Args:
         name: The metric name
+        registry: Prometheus CollectorRegistry to inspect (default: global REGISTRY)
 
     Returns:
         The metric instance or None if not found
     """
     with _registry_lock:
-        return REGISTRY._names_to_collectors.get(name)
+        return registry._names_to_collectors.get(name)
 
 
-def is_metric_registered(name: str) -> bool:
+def is_metric_registered(name: str, *, registry: Any = REGISTRY) -> bool:
     """Check if a metric is already registered.
 
     Args:
         name: The metric name
+        registry: Prometheus CollectorRegistry to inspect (default: global REGISTRY)
 
     Returns:
         True if the metric exists, False otherwise
     """
     with _registry_lock:
-        return name in REGISTRY._names_to_collectors
+        return name in registry._names_to_collectors
 
 
 def list_registered_metrics() -> dict[str, str]:
@@ -126,14 +168,14 @@ def list_registered_metrics() -> dict[str, str]:
         return dict(_registered_metrics)
 
 
-def get_all_prometheus_metrics() -> dict[str, Any]:
+def get_all_prometheus_metrics(*, registry: Any = REGISTRY) -> dict[str, Any]:
     """Get all metrics from the Prometheus registry.
 
     Returns:
         Dict mapping metric names to metric instances
     """
     with _registry_lock:
-        return dict(REGISTRY._names_to_collectors)
+        return dict(registry._names_to_collectors)
 
 
 # Convenience aliases for common metric types
