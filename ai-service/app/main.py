@@ -12,6 +12,7 @@ import json
 import os
 import random
 import secrets
+import sys
 import zlib
 import threading
 import time
@@ -53,14 +54,6 @@ from .metrics import (
     AI_MOVES_BY_MODEL_VERSION,
     observe_ai_move_start,
 )
-
-# Resource cleanup imports
-try:
-    from .distributed.db_utils import close_all_connections as _close_db_connections
-    HAS_DB_UTILS = True
-except ImportError:  # pragma: no cover
-    HAS_DB_UTILS = False
-    _close_db_connections = None  # type: ignore[assignment]
 
 try:
     from .ai.model_cache import clear_model_cache as _clear_model_cache
@@ -114,6 +107,7 @@ from .models import (
 from .models.core import AI_BOARDS, MOST_LEVELS, AIGameState, UncheckedAIGameState, WireGameState
 from .routes import include_all_routes
 from .routes.replay import reset_replay_db as _close_replay_db
+from .routes.running_parts import running_daemon_manager
 from .rules.default_engine import DefaultRulesEngine
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
@@ -149,39 +143,34 @@ try:
 except (ImportError, FileNotFoundError, ValueError, KeyError):  # pragma: no cover - defensive startup path
     logger.warning("Failed to load trained heuristic profiles", exc_info=True)
 
-# Import CoordinatorRegistry for graceful shutdown
-try:
-    from app.coordination.coordinator_base import shutdown_all_coordinators
-    HAS_COORDINATOR_REGISTRY = True
-except ImportError:  # pragma: no cover
-    HAS_COORDINATOR_REGISTRY = False
-    shutdown_all_coordinators = None  # type: ignore[assignment]
+# Cluster code is imported only when it is used, so that a fault in it can't stop the
+# service from starting. These switches turn its parts off.
+HAS_COORDINATOR_REGISTRY = HAS_DAEMON_MANAGER = HAS_DB_UTILS = HAS_EVENT_HELPERS = True
 
-# Import DaemonManager for unified background service management
-try:
-    from app.coordination.daemon_manager import (
-        DaemonManager,
-        DaemonType,
-        get_daemon_manager,
-    )
-    HAS_DAEMON_MANAGER = True
-except ImportError:  # pragma: no cover
-    HAS_DAEMON_MANAGER = False
-    DaemonManager = None  # type: ignore[assignment]
-    get_daemon_manager = None  # type: ignore[assignment]
-    DaemonType = None  # type: ignore[assignment]
 
-# Import event helpers for unified router configuration (December 2025)
-try:
-    from app.distributed.event_helpers import (
-        has_event_router,
-        set_use_router_by_default,
-    )
-    HAS_EVENT_HELPERS = True
-except ImportError:  # pragma: no cover
-    HAS_EVENT_HELPERS = False
-    set_use_router_by_default = None  # type: ignore[assignment]
-    has_event_router = None  # type: ignore[assignment]
+def __getattr__(name: str) -> Any:
+    if name in ("DaemonManager", "DaemonType"):
+        import app.coordination.daemon_manager as daemon_manager
+        return getattr(daemon_manager, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def get_daemon_manager(config: Any = None) -> Any:
+    import app.coordination.daemon_manager as daemon_manager
+    return daemon_manager.get_daemon_manager(config)
+
+
+async def shutdown_all_coordinators(timeout: float = 30.0) -> dict[str, bool]:
+    """Shut the coordinators down. There are none if their module was never loaded."""
+    module = sys.modules.get("app.coordination.coordinator_base")
+    return {} if module is None else await module.shutdown_all_coordinators(timeout=timeout)
+
+
+def _close_db_connections() -> None:
+    """Close the pooled connections. There are none if their module was never loaded."""
+    module = sys.modules.get("app.distributed.db_utils")
+    if module is not None:
+        module.close_all_connections()
 
 
 _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -243,12 +232,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"[Config] Validation failed: {e}")
 
-    # Enable unified event router for all event emissions (December 2025)
-    # This routes events through EventBus + StageEventBus + CrossProcessEventQueue
-    if HAS_EVENT_HELPERS and has_event_router():
-        set_use_router_by_default(True)
-        logger.info("Enabled unified event router for all event emissions")
-
     # Phase 18: Auto-start critical daemons for full automation (December 2025)
     # EVENT_ROUTER is required for all event-driven daemons
     # FeedbackLoopController orchestrates the entire SELFPLAY→TRAINING→EVALUATION→PROMOTION chain
@@ -262,13 +245,24 @@ async def lifespan(app: FastAPI):
     if not run_daemons:
         logger.info("[Startup] Inference-only mode - skipping coordination daemons (set RINGRIFT_ORCHESTRATION=true to enable)")
 
+    # Enable unified event router for all event emissions (December 2025)
+    # This routes events through EventBus + StageEventBus + CrossProcessEventQueue
+    if HAS_EVENT_HELPERS and run_daemons:
+        try:
+            from app.distributed.event_helpers import has_event_router, set_use_router_by_default
+            if has_event_router():
+                set_use_router_by_default(True)
+                logger.info("Enabled unified event router for all event emissions")
+        except Exception as e:
+            logger.error(f"[Startup] Could not load the event helpers: {e}", exc_info=True)
+
     started_daemon_manager = None
     if HAS_DAEMON_MANAGER and run_daemons:
         try:
             daemon_manager = started_daemon_manager = get_daemon_manager()
+            from app.coordination.daemon_manager import DAEMON_PROFILES, DaemonType
 
             # With a daemon profile (18.3), hand out waiting events only once all receivers are ready
-            from app.coordination.daemon_manager import DAEMON_PROFILES
             if os.environ.get("RINGRIFT_NODE_ROLE", "") in DAEMON_PROFILES:
                 from app.coordination.event_queue_reading import hold_waiting_events
                 hold_waiting_events("Startup")
@@ -323,7 +317,7 @@ async def lifespan(app: FastAPI):
                 logger.info("Daemon manager started core daemons")
 
         except Exception as e:
-            logger.warning(f"Could not initialize daemon manager: {e}")
+            logger.error(f"Could not initialize daemon manager: {e}", exc_info=True)
 
     search = fast_turn_search.status()
     if not search["in_use"]:
@@ -346,7 +340,7 @@ async def lifespan(app: FastAPI):
     await asyncio.sleep(0.2)
 
     active_manager = started_daemon_manager
-    if active_manager is None and HAS_DAEMON_MANAGER and DaemonManager is not None and DaemonManager.has_instance():
+    if active_manager is None and HAS_DAEMON_MANAGER and running_daemon_manager() is not None:
         active_manager = get_daemon_manager()
     if active_manager is not None:
         try:
