@@ -593,6 +593,30 @@ test.describe('First turn on a landscape phone', () => {
       await expect(board).toBeInViewport({ ratio: 1 });
     });
 
+    for (const [width, height] of [
+      [480, 320],
+      [568, 280],
+    ]) {
+      test(`${preset} can decline the first jump without scrolling at ${width} by ${height}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+        const { board, guide, before } = await offerJump(page);
+        const decline = guide.getByRole('button', { name: "Don't jump" });
+        const target = board.getByRole('button', { name: /Capture landing/ }).first();
+        await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
+        await expect(decline).toBeInViewport({ ratio: 1 });
+        await expect(target).toBeInViewport({ ratio: 1 });
+        await expect(board).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+        expect(await board.boundingBox()).toEqual(before);
+        await decline.tap();
+        await expect(guide.getByRole('heading')).toContainText('Player 1');
+        expect(await board.boundingBox()).toEqual(before);
+      });
+    }
+
     test(`${preset} offers both ways to finish a jump decision on a short phone`, async ({
       page,
     }) => {

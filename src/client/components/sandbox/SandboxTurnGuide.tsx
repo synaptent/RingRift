@@ -68,7 +68,7 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
   return stack?.controllingPlayer === you ? move : null;
 }
 
-const SIDE_BY_SIDE = '(35rem <= width < 64rem) and (orientation: landscape)';
+const SIDE_BY_SIDE = '(30rem <= width < 64rem) and (orientation: landscape)';
 const READER_INPUT = ['wheel', 'touchmove', 'keydown', 'mousedown'] as const;
 
 // A player can keep tapping the pinned board after scrolling past
