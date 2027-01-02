@@ -20,14 +20,19 @@ def check_summary_path(
     def protected_paths() -> Iterable[Path]:
         yield from other_inputs
         for db in databases:
-            path = db.resolve()
-            yield path
-            # SQLite can create these after the initial check.
-            for suffix in ("-wal", "-shm", "-journal"):
-                yield path.with_name(path.name + suffix)
+            bases = [db.resolve()]
+            if db.is_symlink():
+                bases.append(db)
+            for path in bases:
+                yield path
+                # SQLite can create these after the initial check.
+                for suffix in ("-wal", "-shm", "-journal"):
+                    yield path.with_name(path.name + suffix)
 
     try:
         output = Path(summary).resolve()
+        if output.is_dir():
+            parser.error(f"{option} must be a file path, not a directory: {summary}")
         for source in protected_paths():
             resolved = source.resolve()
             # samefile cannot check future SQLite files. Reserve their spelling
