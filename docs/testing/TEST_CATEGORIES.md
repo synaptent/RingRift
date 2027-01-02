@@ -140,7 +140,7 @@ RINGRIFT_ENABLE_SEED17_PARITY=1 npm test -- Seed17
 
 **Purpose:** Deep parity investigation for specific game seeds.
 
-**On GitHub:** `Seed14Move35LineParity` runs once a night (`orchestrator-soak-nightly.yml`). `Seed17Move16And33Parity` and `TraceParity.seed17.firstDivergence` don't run there. Both currently fail while they replay the game, before they compare the move they are about.
+**On GitHub:** `Seed14Move35LineParity`, `Seed17Move16And33Parity` and `TraceParity.seed17.firstDivergence` run once a night (`orchestrator-soak-nightly.yml`).
 
 ---
 
