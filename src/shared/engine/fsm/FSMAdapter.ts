@@ -21,7 +21,7 @@ import type {
   GamePhase,
   BoardType,
 } from '../../types/game';
-import { positionToString, BOARD_CONFIGS } from '../../types/game';
+import { BOARD_CONFIGS } from '../../types/game';
 import {
   transition,
   type TurnEvent,
@@ -35,7 +35,6 @@ import {
   type LineProcessingState,
   type TerritoryProcessingState,
   type ForcedEliminationState,
-  type TurnEndState,
   type GameOverState,
   type DetectedLine,
   type DisconnectedRegion,
@@ -976,11 +975,8 @@ function deriveGameOverState(state: GameState): GameOverState {
 
   // Map reason from gameStatus or other indicators
   const reason:
-    | 'ring_elimination'
-    | 'territory_control'
-    | 'last_player_standing'
-    | 'resignation'
-    | 'timeout' = 'ring_elimination';
+    'ring_elimination' | 'territory_control' | 'last_player_standing' | 'resignation' | 'timeout' =
+    'ring_elimination';
 
   // Would need to check actual victory reason from game state
   // For now, default to ring_elimination
@@ -1293,11 +1289,7 @@ export interface FSMValidationResult {
   currentPhase: TurnState['phase'];
   /** Error code if invalid */
   errorCode?:
-    | 'INVALID_EVENT'
-    | 'GUARD_FAILED'
-    | 'INVALID_STATE'
-    | 'CONVERSION_FAILED'
-    | 'WRONG_PLAYER';
+    'INVALID_EVENT' | 'GUARD_FAILED' | 'INVALID_STATE' | 'CONVERSION_FAILED' | 'WRONG_PLAYER';
   /** Human-readable reason for rejection */
   reason?: string;
   /** Expected event types for this phase */
@@ -2067,299 +2059,167 @@ export function computeFSMOrchestration(
     };
   }
 
-  let nextState = transitionResult.state;
-  const actions = transitionResult.actions;
+  const board = options?.postMoveStateForChainCheck ?? gameState;
+  const nextState = withNextPlayer(
+    withCapturesFromLanding(transitionResult.state, board, move),
+    gameState,
+    move,
+    context.numPlayers
+  );
 
-  // Post-transition adjustment: Check for chain capture availability after captures.
-  // The pure FSM doesn't have access to board state, so we need to verify chain
-  // capture availability against actual board state and adjust accordingly.
-  //
-  // Two cases to handle:
-  // 1. FSM says line_processing after capture → check if chain captures exist
-  // 2. FSM says chain_capture (optimistically) → verify continuations actually exist
-  const isCaptureMove =
-    move.type === 'overtaking_capture' || move.type === 'continue_capture_segment';
+  return {
+    success: true,
+    ...nextPhaseAndPlayer(nextState, gameState),
+    actions: transitionResult.actions,
+    debug,
+    ...pendingDecisionFor(nextState, move.type),
+  };
+}
 
-  // Post-transition adjustment: after a pure movement, check whether the landing
-  // stack has any overtaking captures available. The FSM does not know about
-  // board-local capture availability, so without this check it would advance
-  // directly to line_processing even when Python's phase machine enters CAPTURE
-  // after MOVE_STACK.
-  if (move.type === 'move_stack' && move.to) {
-    const stateForCaptureCheck = options?.postMoveStateForChainCheck ?? gameState;
-    const isHex =
-      stateForCaptureCheck.board.type === 'hexagonal' || stateForCaptureCheck.board.type === 'hex8';
-    const normalizedLanding: Position =
-      isHex && move.to.z === undefined
-        ? { x: move.to.x, y: move.to.y, z: -move.to.x - move.to.y || 0 }
-        : move.to;
+/**
+ * The pure FSM doesn't see the board, so look up which captures the stack that
+ * just moved can make from its landing space, and correct the phase with them.
+ *
+ * Mirrors Python's GameEngine._get_capture_moves and
+ * get_chain_capture_continuation_info_py: only the landing stack counts, and
+ * targets that this chain has already visited are never left out at rules level.
+ */
+function withCapturesFromLanding(next: TurnState, state: GameState, move: Move): TurnState {
+  const isCapture = move.type === 'overtaking_capture' || move.type === 'continue_capture_segment';
+  if (!move.to || (!isCapture && move.type !== 'move_stack')) return next;
 
-    // Enumerate initial (overtaking) captures from the landing position only.
-    // This mirrors Python GameEngine._get_capture_moves, which considers
-    // captures from the stack that just moved, not from all stacks.
-    const initialCaptures = enumerateChainCaptureSegments(
-      stateForCaptureCheck,
-      {
-        player: move.player,
-        currentPosition: normalizedLanding,
-        capturedThisChain: [],
-      },
-      {
-        kind: 'initial',
-      }
-    );
+  const { player, to } = move;
+  const captures = enumerateChainCaptureSegments(state, {
+    player,
+    currentPosition: to,
+    capturedThisChain: [],
+  }).map((segment) => ({
+    target: segment.captureTarget ?? segment.to,
+    capturingPlayer: player,
+    isChainCapture: isCapture,
+  }));
 
-    if (initialCaptures.length > 0) {
-      const landingCanon = isHex
-        ? `${normalizedLanding.x},${normalizedLanding.y},${normalizedLanding.z ?? (-normalizedLanding.x - normalizedLanding.y || 0)}`
-        : positionToString(normalizedLanding);
-      const pendingCaptures = initialCaptures
-        .filter((m): m is typeof m & { captureTarget: Position } => {
-          if (m.from == null || m.captureTarget == null) return false;
-          const fromCanon = isHex
-            ? `${m.from.x},${m.from.y},${m.from.z ?? (-m.from.x - m.from.y || 0)}`
-            : positionToString(m.from);
-          return fromCanon === landingCanon;
-        })
-        .map((m) => ({
-          target: m.captureTarget,
-          capturingPlayer: move.player,
-          isChainCapture: false,
-        }));
-
-      if (pendingCaptures.length > 0) {
-        nextState = {
-          phase: 'capture',
-          player: move.player,
-          pendingCaptures,
-          chainInProgress: false,
-          capturesMade: 0,
-        } as CaptureState;
-      }
-    }
-  }
-
-  if (isCaptureMove && move.to) {
-    // Use post-move state for chain capture check if available, otherwise fall back to pre-move state.
-    // For RR‑CANON capture-chain semantics we must mirror Python's
-    // get_chain_capture_continuation_info_py, which:
-    //   - Always treats disallow_revisited_targets = False at rules level
-    //   - Uses an empty captured_this_chain snapshot when deciding whether
-    //     the chain must continue from the current landing position.
-    //
-    // The previous implementation incorrectly threaded move.captureChain and
-    // used disallowRevisitedTargets: true, which is intended only for search /
-    // analysis tooling. That could cause the FSM orchestrator to believe no
-    // continuations existed even when the shared capture aggregate reported a
-    // mandatory chain continuation, leading to premature transition to
-    // line_processing after an overtaking_capture.
-    const stateForChainCheck = options?.postMoveStateForChainCheck ?? gameState;
-    const isHexChain =
-      stateForChainCheck.board.type === 'hexagonal' || stateForChainCheck.board.type === 'hex8';
-    const normalizedChainLanding: Position =
-      isHexChain && move.to.z === undefined
-        ? { x: move.to.x, y: move.to.y, z: -move.to.x - move.to.y || 0 }
-        : move.to;
-
-    const continuations = enumerateChainCaptureSegments(
-      stateForChainCheck,
-      {
-        player: move.player,
-        currentPosition: normalizedChainLanding,
-        // Rules-level continuation check never filters revisited targets; the
-        // shared aggregate handles pathological cycles separately.
-        capturedThisChain: [],
-      },
-      {
-        kind: 'continuation',
-      }
-    );
-
-    if (continuations.length > 0) {
-      // Chain captures are available - ensure we're in chain_capture phase.
-      // Snapshot of capturedTargets is reconstructed from continuation moves
-      // only for diagnostics; rules semantics depend solely on the existence
-      // of at least one continuation.
-      nextState = {
-        phase: 'chain_capture',
-        player: move.player,
-        attackerPosition: move.to,
-        capturedTargets: [],
-        availableContinuations: continuations.map((m) => ({
-          target: m.captureTarget ?? m.to,
-          capturingPlayer: move.player,
-          isChainCapture: true,
-        })),
-        segmentCount: 1,
-        isFirstSegment: false,
-      } as ChainCaptureState;
-    } else if (nextState.phase === 'chain_capture') {
-      // FSM optimistically said chain_capture, but no continuations exist
-      // according to the shared aggregate. Transition to line_processing
-      // instead so TS mirrors Python's phase_machine semantics.
-      nextState = {
-        phase: 'line_processing',
-        player: move.player,
-        detectedLines: [],
-        currentLineIndex: 0,
-        awaitingReward: false,
-      } as LineProcessingState;
-    }
-  }
-
-  // NOTE: We no longer force turn_end after choose_territory_option.
-  // Per RR-CANON-R145, the orchestrator now properly handles pending self-elimination
-  // decisions by returning a pendingDecision when the player must eliminate from a
-  // stack OUTSIDE the processed region. The FSM should remain in territory_processing
-  // until all eliminations are complete. Removed the automatic turn_end transition
-  // that was incorrectly assuming internal eliminations were the only eliminations.
-
-  // Handle no_territory_action: ensure it always transitions into turn_end.
-  if (move.type === 'no_territory_action' && nextState.phase !== 'turn_end') {
-    const computedNextPlayer = computeNextNonEliminatedPlayer(
-      gameState,
-      move.player,
-      context.numPlayers
-    );
-    nextState = {
-      phase: 'turn_end',
-      completedPlayer: move.player,
-      nextPlayer: computedNextPlayer,
-    } as TurnEndState;
-  }
-
-  // Whenever the FSM transitions to turn_end (via no_territory_action,
-  // skip_territory_processing, forced_elimination, or completing the last
-  // territory region/elimination), recompute nextPlayer using
-  // computeNextNonEliminatedPlayer so permanently eliminated players in
-  // 3p/4p games are always skipped (RR-CANON-R201).
-  if (nextState.phase === 'turn_end') {
-    const completedPlayer = (nextState as TurnEndState).completedPlayer;
-    const computedNextPlayer = computeNextNonEliminatedPlayer(
-      gameState,
-      completedPlayer,
-      context.numPlayers
-    );
-    nextState = {
-      phase: 'turn_end',
-      completedPlayer,
-      nextPlayer: computedNextPlayer,
-    } as TurnEndState;
-  }
-
-  // Extract next phase and player from FSM state
-  let nextPhase = nextState.phase;
-  let nextPlayer: number;
-
-  if (nextState.phase === 'turn_end') {
-    // Turn ended - next player is in the state
-    nextPlayer = (nextState as { nextPlayer: number }).nextPlayer;
-    // Per RR-CANON-R073: ALL players start in ring_placement without exception.
-    // NO PHASE SKIPPING - players with ringsInHand == 0 will emit no_placement_action.
-    nextPhase = 'ring_placement';
-  } else if (nextState.phase === 'game_over') {
-    // Game over - player doesn't matter
-    nextPlayer = gameState.currentPlayer;
-  } else {
-    // In-progress phase - player is in the state
-    nextPlayer = (nextState as { player: number }).player;
-  }
-
-  // Determine pending decision type and build decision surface from FSM state
-  let pendingDecisionType: FSMOrchestrationResult['pendingDecisionType'];
-  let decisionSurface: FSMDecisionSurface | undefined;
-
-  if (nextPhase === 'chain_capture') {
-    pendingDecisionType = 'chain_capture';
-    const chainState = nextState as ChainCaptureState;
-    decisionSurface = {
-      pendingLines: [],
-      pendingRegions: [],
-      chainContinuations: chainState.availableContinuations.map((c) => ({ target: c.target })),
-      forcedEliminationCount: 0,
+  if (!isCapture) {
+    if (captures.length === 0) return next;
+    return {
+      phase: 'capture',
+      player,
+      pendingCaptures: captures,
+      chainInProgress: false,
+      capturesMade: 0,
     };
-  } else if (nextPhase === 'line_processing') {
-    const lineState = nextState as LineProcessingState;
-    const linesCount = lineState.detectedLines.length;
-    if (lineState.pendingLineRewardElimination) {
-      // RR-CANON-R123: After choose_line_option with 'eliminate' choice,
-      // the player must execute a separate eliminate_rings_from_stack move.
-      // Check this BEFORE linesCount > 0 because detectedLines remains populated
-      // while the line elimination is pending.
-      pendingDecisionType = 'line_elimination_required';
-      decisionSurface = {
-        pendingLines: [],
-        pendingRegions: [],
-        chainContinuations: [],
-        forcedEliminationCount: 0,
-        // Include flag for orchestrator to surface the elimination decision
-        pendingLineElimination: true,
-      };
-    } else if (linesCount > 0) {
-      pendingDecisionType = 'line_order_required';
-      decisionSurface = {
-        pendingLines: lineState.detectedLines,
-        pendingRegions: [],
-        chainContinuations: [],
-        forcedEliminationCount: 0,
-      };
-    } else if (!isLinePhaseMove(move.type)) {
-      pendingDecisionType = 'no_line_action_required';
-      decisionSurface = {
-        pendingLines: [],
-        pendingRegions: [],
-        chainContinuations: [],
-        forcedEliminationCount: 0,
-      };
-    }
-  } else if (nextPhase === 'territory_processing') {
-    const territoryState = nextState as TerritoryProcessingState;
-    const regionsCount = territoryState.disconnectedRegions.length;
-    if (regionsCount > 0) {
-      pendingDecisionType = 'region_order_required';
-      decisionSurface = {
-        pendingLines: [],
-        pendingRegions: territoryState.disconnectedRegions,
-        chainContinuations: [],
-        forcedEliminationCount: 0,
-      };
-    } else if (!isTerritoryPhaseMove(move.type)) {
-      pendingDecisionType = 'no_territory_action_required';
-      decisionSurface = {
-        pendingLines: [],
-        pendingRegions: [],
-        chainContinuations: [],
-        forcedEliminationCount: 0,
-      };
-    }
-  } else if (nextPhase === 'forced_elimination') {
-    pendingDecisionType = 'forced_elimination';
-    const feState = nextState as ForcedEliminationState;
-    decisionSurface = {
+  }
+
+  if (captures.length > 0) {
+    // The rules depend only on whether a continuation exists. The targets
+    // captured so far are not reconstructed here.
+    return {
+      phase: 'chain_capture',
+      player,
+      attackerPosition: to,
+      capturedTargets: [],
+      availableContinuations: captures,
+      segmentCount: 1,
+      isFirstSegment: false,
+    };
+  }
+
+  // The FSM assumes that a chain goes on. Without a continuation it is over.
+  if (next.phase !== 'chain_capture') return next;
+  return {
+    phase: 'line_processing',
+    player,
+    detectedLines: [],
+    currentLineIndex: 0,
+    awaitingReward: false,
+  };
+}
+
+/**
+ * When the turn is over, skip permanently eliminated players (RR-CANON-R201).
+ * no_territory_action always ends the turn. choose_territory_option doesn't:
+ * an elimination outside the region can still be pending (RR-CANON-R145).
+ */
+function withNextPlayer(
+  next: TurnState,
+  gameState: GameState,
+  move: Move,
+  numPlayers: number
+): TurnState {
+  if (next.phase !== 'turn_end' && move.type !== 'no_territory_action') return next;
+  const completedPlayer = next.phase === 'turn_end' ? next.completedPlayer : move.player;
+  return {
+    phase: 'turn_end',
+    completedPlayer,
+    nextPlayer: computeNextNonEliminatedPlayer(gameState, completedPlayer, numPlayers),
+  };
+}
+
+function nextPhaseAndPlayer(
+  next: TurnState,
+  gameState: GameState
+): Pick<FSMOrchestrationResult, 'nextPhase' | 'nextPlayer'> {
+  // RR-CANON-R073: every turn starts in ring_placement, also without rings in
+  // hand. Such a player records no_placement_action.
+  if (next.phase === 'turn_end') {
+    return { nextPhase: 'ring_placement', nextPlayer: next.nextPlayer };
+  }
+  if (next.phase === 'game_over') {
+    return { nextPhase: next.phase, nextPlayer: gameState.currentPlayer };
+  }
+  return { nextPhase: next.phase, nextPlayer: next.player };
+}
+
+/** The decision that the next phase asks for, with the data to offer it. */
+function pendingDecisionFor(
+  next: TurnState,
+  moveType: Move['type']
+): Pick<FSMOrchestrationResult, 'pendingDecisionType' | 'decisionSurface'> {
+  const decision = (
+    pendingDecisionType: NonNullable<FSMOrchestrationResult['pendingDecisionType']>,
+    surface: Partial<FSMDecisionSurface> = {}
+  ) => ({
+    pendingDecisionType,
+    decisionSurface: {
       pendingLines: [],
       pendingRegions: [],
       chainContinuations: [],
-      forcedEliminationCount: feState.ringsOverLimit - feState.eliminationsDone,
-    };
-  }
+      forcedEliminationCount: 0,
+      ...surface,
+    },
+  });
 
-  const result: FSMOrchestrationResult = {
-    success: true,
-    nextPhase,
-    nextPlayer,
-    actions,
-    debug,
-  };
+  switch (next.phase) {
+    case 'chain_capture':
+      return decision('chain_capture', {
+        chainContinuations: next.availableContinuations.map(({ target }) => ({ target })),
+      });
 
-  // Only set optional properties if defined (exactOptionalPropertyTypes compliance)
-  if (pendingDecisionType) {
-    result.pendingDecisionType = pendingDecisionType;
-  }
-  if (decisionSurface) {
-    result.decisionSurface = decisionSurface;
-  }
+    case 'line_processing':
+      // RR-CANON-R123: the payment comes before further lines, and the lines
+      // stay listed while it is pending.
+      if (next.pendingLineRewardElimination) {
+        return decision('line_elimination_required', { pendingLineElimination: true });
+      }
+      if (next.detectedLines.length > 0) {
+        return decision('line_order_required', { pendingLines: next.detectedLines });
+      }
+      return isLinePhaseMove(moveType) ? {} : decision('no_line_action_required');
 
-  return result;
+    case 'territory_processing':
+      if (next.disconnectedRegions.length > 0) {
+        return decision('region_order_required', { pendingRegions: next.disconnectedRegions });
+      }
+      return isTerritoryPhaseMove(moveType) ? {} : decision('no_territory_action_required');
+
+    case 'forced_elimination':
+      return decision('forced_elimination', {
+        forcedEliminationCount: next.ringsOverLimit - next.eliminationsDone,
+      });
+
+    default:
+      return {};
+  }
 }
 
 /**
