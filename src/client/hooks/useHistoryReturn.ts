@@ -104,6 +104,15 @@ export function useHistoryReturn(
     table: { ref: table, onKeyDown },
     timeline: (remember: (press: MouseEvent<HTMLButtonElement>) => void) => ({
       onExitHistoryView: exitHistory,
+      onPointerPlay(press: MouseEvent<HTMLButtonElement>) {
+        const board = getBoard();
+        if (!board || !isInTopDialog(board)) return;
+        const { top, bottom } = board.getBoundingClientRect();
+        if (top >= 0 && bottom <= window.innerHeight) return;
+        // At high speed the last frame can return to live play before a second tap.
+        remember(press);
+        board.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+      },
       onPointerReturn(press: MouseEvent<HTMLButtonElement>) {
         // On phones the live board can be several screens above Game tools.
         // A second tap in the same place must not play on the revealed board.

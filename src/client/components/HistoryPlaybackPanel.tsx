@@ -57,6 +57,8 @@ export interface HistoryPlaybackPanelProps {
   reviewOnly?: boolean;
   /** Show the board for a pointer jump to an endpoint or a tap on Play. */
   onPointerJump?: () => void;
+  /** A local game can show the board for Play without moving the controls on a single step. */
+  onPointerPlay?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
   /** A finished sidebar replay must still yield keyboard shortcuts to dialogs. */
   shortcutScope?: 'sidebar' | 'review';
   /** The adjacent move list can pause even when selecting the already highlighted row. */
@@ -86,6 +88,7 @@ export function HistoryPlaybackPanel({
   hasSnapshots = true,
   reviewOnly = false,
   onPointerJump,
+  onPointerPlay = onPointerJump,
   shortcutScope = reviewOnly ? 'review' : 'sidebar',
   pauseRef,
   historyRegionRef,
@@ -394,7 +397,7 @@ export function HistoryPlaybackPanel({
           onClick={(event) => {
             // The player may have scrolled past the board to reach Play.
             // Reveal it once, leaving scrolling during playback to the player.
-            if (event.detail && !isPlaying) onPointerJump?.();
+            if (event.detail && !isPlaying) onPointerPlay?.(event);
             handlePlayPause();
           }}
           disabled={!hasSnapshots || (!reviewOnly && atEnd && isViewingHistory)}

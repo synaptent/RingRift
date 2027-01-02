@@ -122,6 +122,7 @@ export interface SandboxGameToolsProps {
   onHistoryIndexChange: (index: number) => void;
   onExitHistoryView: () => void;
   onPointerReturn?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onPointerPlay?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onEnterHistoryView: () => void;
 
   // Handlers - Overlay toggles
@@ -201,6 +202,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onHistoryIndexChange,
   onExitHistoryView,
   onPointerReturn,
+  onPointerPlay,
   onEnterHistoryView,
   onToggleMovementGrid,
   onToggleValidTargets,
@@ -411,6 +413,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
               onManualNavigation={onReviewRequest}
               onExitHistoryView={onExitHistoryView}
               onPointerReturn={onPointerReturn}
+              onPointerPlay={onPointerPlay}
               onEnterHistoryView={onEnterHistoryView}
               hasSnapshots={hasHistorySnapshots}
               pauseRef={pausePlayback}

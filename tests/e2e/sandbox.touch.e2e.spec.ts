@@ -456,6 +456,35 @@ test.describe('First turn on a landscape phone', () => {
       return { board, guide, before };
     };
 
+    test(`${preset} shows the board when tapping Play in Look back on a phone`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const { board, guide } = await offerJump(page);
+      await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
+      await openGameTools(page);
+      const tools = page.getByTestId('sandbox-advanced-sidebar-panels');
+      const play = tools.getByRole('button', { name: 'Play', exact: true });
+      const pause = tools.getByRole('button', { name: 'Pause', exact: true });
+      await play.scrollIntoViewIfNeeded();
+      await expect(board).not.toBeInViewport();
+      await play.tap();
+      await expect(guide.getByRole('heading')).toHaveText('Looking back');
+      await expect(board).toBeInViewport({ ratio: 1 });
+
+      // Reading the timeline or continuing with the keyboard keeps the controls in view.
+      await pause.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      await pause.tap();
+      await expect(play).toBeVisible();
+      await expect(guide.getByRole('heading')).toHaveText('Looking back');
+      await play.press('Enter');
+      await expect(pause).toBeFocused();
+      await expect(pause).toBeInViewport();
+      await pause.press('Enter');
+      await play.tap();
+      await expect(board).toBeInViewport({ ratio: 1 });
+    });
+
     test(`${preset} offers both ways to finish a jump decision on a short phone`, async ({
       page,
     }) => {
