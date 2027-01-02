@@ -708,6 +708,61 @@ class TestTournamentDaemonCrossNNTournament:
         assert "games_played" in results
         assert "duration_seconds" in results
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("fault", "completed", "draws"),
+        [
+            ("load", 0, 0),
+            ("game", 0, 0),
+            ("missing_winner", 0, 0),
+            ("partial", 2, 2),
+            ("rating", 3, 2),
+            ("none", 3, 3),
+        ],
+    )
+    async def test_cross_nn_reports_only_finished_games(
+        self, monkeypatch, tmp_path, daemon, caplog, fault, completed, draws
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(daemon.config, "enable_game_recording", False)
+        monkeypatch.setattr(daemon.config, "cross_nn_games_per_pairing", 3)
+        names = [Path("models/canonical_square8_2p.pth"), Path("models/canonical_square8_2p_v3.pth")]
+        draw = {"winner": None}
+        error = RuntimeError("synthetic game failure")
+        with (
+            patch("app.training.elo_service.get_elo_service") as elo,
+            patch("app.ai.neural_net.UnifiedNeuralNetFactory.create") as create,
+            patch("app.training.game_gauntlet.play_single_game") as play,
+            patch.object(Path, "glob", lambda path, pattern: iter(names if pattern == "canonical_*.pth" else [])),
+        ):
+            if fault == "load":
+                create.side_effect = RuntimeError("synthetic load failure")
+            if fault == "rating":
+                play.side_effect = [{"winner": 0}, draw, draw]
+                elo.return_value.record_match.side_effect = RuntimeError("synthetic rating failure")
+            elif fault == "missing_winner":
+                play.return_value = {}
+            else:
+                play.side_effect = [draw] * completed + [error] * (3 - completed)
+            result = await daemon._run_cross_nn_tournament()
+
+        assert elo.return_value.record_match.call_count == (1 if fault == "rating" else 0)
+        assert play.call_count == (0 if fault == "load" else 3)
+        assert result["games_played"] == completed
+        assert result["configs_tested"] == int(completed > 0)
+        (pair,) = result["pairings"].values()
+        assert pair["games"] == completed
+        assert pair["draws"] == draws
+        assert result["success"] is (fault == "none")
+        if fault != "none":
+            assert result["error"]
+        if completed == 3:
+            assert pair["improvement_validated"] is False
+            assert pair["newer_win_rate"] == (3 - draws) / 3
+        else:
+            assert pair.get("improvement_validated") is None
+            assert "Potential regression" not in caplog.text
+
     def test_cross_nn_validates_improvement(self, daemon):
         """Test improvement validation logic (newer should win >50%)."""
         newer_wins = 7
