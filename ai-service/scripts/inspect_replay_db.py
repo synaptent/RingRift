@@ -29,7 +29,13 @@ import argparse
 import json
 import os
 import sqlite3
+import sys
+from pathlib import Path
 from typing import Any
+
+_AI_SERVICE_ROOT = str(Path(__file__).resolve().parents[1])
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
 
 from app.db.game_replay import GameReplayDB
 from app.models import BoardType
@@ -116,7 +122,7 @@ def _print_games_table(games: list[dict[str, Any]]) -> None:
 def main() -> None:
     try:
         _inspect()
-    except (sqlite3.Error, ValueError) as exc:
+    except (sqlite3.Error, ValueError, OSError) as exc:
         raise SystemExit(f"Cannot inspect replay database. {exc}") from exc
 
 
@@ -201,9 +207,24 @@ def _inspect() -> None:
 
     args = parser.parse_args()
 
+    if args.limit < 0:
+        parser.error("--limit must be non-negative")
+    if args.offset < 0:
+        parser.error("--offset must be non-negative")
+    if args.min_moves is not None and args.min_moves < 0:
+        parser.error("--min-moves must be non-negative")
+    if args.max_moves is not None and args.max_moves < 0:
+        parser.error("--max-moves must be non-negative")
+    if args.min_moves is not None and args.max_moves is not None and args.min_moves > args.max_moves:
+        parser.error("--min-moves cannot exceed --max-moves")
+    if args.winner is not None and args.winner < 1:
+        parser.error("--winner must be >= 1")
+
     db_path = args.db
     if not os.path.exists(db_path):
         raise SystemExit(f"Database not found: {db_path}")
+    if os.path.isdir(db_path):
+        parser.error(f"Database path is a directory: {db_path}")
 
     filters: dict[str, Any] = {
         "board_type": BoardType(args.board_type) if args.board_type else None,

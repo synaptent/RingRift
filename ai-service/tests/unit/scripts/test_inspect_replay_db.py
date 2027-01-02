@@ -144,3 +144,49 @@ def test_unsupported_stats_keys_fail_before_output(tmp_path, inspect, capsys, ou
         inspect(path, "--stats", *output)
     assert capsys.readouterr().out == ""
     assert json.loads(inspect(path, "--json"))["total_listed"] == 2
+
+
+def test_direct_cli_invocation_without_pythonpath():
+    """Running python scripts/inspect_replay_db.py directly without PYTHONPATH must succeed."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    ai_service_root = Path(inspector.__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, "scripts/inspect_replay_db.py", "--help"],
+        cwd=ai_service_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        ("--limit", "-1"),
+        ("--offset", "-1"),
+        ("--min-moves", "-1"),
+        ("--max-moves", "-1"),
+        ("--min-moves", "10", "--max-moves", "5"),
+        ("--winner", "0"),
+        ("--winner", "-1"),
+    ],
+)
+def test_invalid_cli_ranges_exit_code_2(replay, inspect, bad_args):
+    with pytest.raises(SystemExit) as exc_info:
+        inspect(replay, *bad_args)
+    assert exc_info.value.code == 2
+
+
+def test_directory_db_path_rejected_cleanly(tmp_path, inspect, capsys):
+    db_dir = tmp_path / "not_a_db"
+    db_dir.mkdir()
+    with pytest.raises(SystemExit) as exc_info:
+        inspect(db_dir)
+    assert exc_info.value.code == 2
+    assert "directory" in capsys.readouterr().err.lower()
