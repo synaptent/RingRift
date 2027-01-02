@@ -328,6 +328,14 @@ test.describe('First turn on a landscape phone', () => {
     await expect(heading).toContainText('Player 2:');
     await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
     await expect(board).toBeInViewport({ ratio: 1 });
+
+    // Reading the calculation on the new turn can leave the next clock
+    // above the screen when the board pins itself alongside the guide.
+    await readTurnHelp(page);
+    await page.setViewportSize({ width: 667, height: 375 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
   });
 
   test('closing help after rotation restores partially hidden landings', async ({ page }) => {

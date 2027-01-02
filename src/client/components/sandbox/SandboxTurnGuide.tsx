@@ -213,9 +213,11 @@ function useLocalGuide(
       if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
       const table = guide.closest<HTMLElement>('.game-table');
       if (layout.matches) {
-        // After reading a claim or payment upright the board may stay pinned
-        // while the clock and question scroll out of view beside it.
-        if (table?.querySelector('[data-board-choice]')) revealInstruction(panel.current, false);
+        // A pinned board can stay visible while the clock scrolls off screen.
+        // Keep a separate scoring menu in place while reading its choices.
+        if (!scoring || table?.querySelector('[data-board-choice]')) {
+          revealInstruction(panel.current, false);
+        }
         return;
       }
       if (!window.matchMedia('(width < 35rem) and (orientation: portrait)').matches) return;
@@ -276,7 +278,6 @@ function useLocalGuide(
     };
     const rotate = () => {
       cancelRestore();
-      if (layout.matches && !scoring) return;
       frame = requestAnimationFrame(() => {
         frame = requestAnimationFrame(() => {
           // At large text the menu can already fit while its heading is
