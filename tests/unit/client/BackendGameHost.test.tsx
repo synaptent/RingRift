@@ -17,6 +17,7 @@ import {
   buildLineRewardChoice,
   groupLineDecisionOptions,
 } from '../../../src/shared/engine/lineDecisionChoices';
+import { logRulesUxEvent } from '../../../src/client/utils/rulesUxTelemetry';
 import { BackendGameHost } from '../../../src/client/pages/BackendGameHost';
 import { getValidMoves } from '../../../src/shared/engine/orchestration/turnOrchestrator';
 import { addStack, inferTotalRingsInPlay } from '../../utils/fixtures';
@@ -114,12 +115,9 @@ const { getWeirdStateBanner } = require('../../../src/client/utils/gameStateWeir
   getWeirdStateBanner: jest.Mock;
 };
 
-// Weird-state helper is exercised indirectly via BackendGameHost diagnostics;
-// here we mock it so we can drive specific ANM / FE / plateau transitions
-// without importing heavy engine state into this test.
-jest.mock('../../../src/client/utils/gameStateWeirdness', () => ({
-  __esModule: true,
-  getWeirdStateBanner: jest.fn(),
+jest.mock('../../../src/client/utils/rulesUxTelemetry', () => ({
+  ...jest.requireActual('../../../src/client/utils/rulesUxTelemetry'),
+  logRulesUxEvent: jest.fn().mockResolvedValue(undefined),
 }));
 
 // Dynamic state backing the hook mocks so tests can control host behaviour.
@@ -1376,6 +1374,14 @@ describe('BackendGameHost (React host behaviour)', () => {
       view.rerender(<BackendGameHost gameId="game-123" />);
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(screen.getByText('Opponent invited you to a rematch.')).toBeVisible();
+      // An invitation over the board must not replay the result explanation.
+      const impressions = jest
+        .mocked(logRulesUxEvent)
+        .mock.calls.filter(
+          ([event]) =>
+            event.type === 'weird_state_banner_impression' && event.source === 'victory_modal'
+        );
+      expect(impressions).toHaveLength(1);
       fireEvent.click(screen.getByRole('button', { name: 'Review rematch' }));
       expect(screen.queryByText('Opponent invited you to a rematch.')).not.toBeInTheDocument();
       expect(mockAcceptRematch).not.toHaveBeenCalled();
