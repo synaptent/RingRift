@@ -290,6 +290,7 @@ export function TurnGuidePanel({
               className="first:-ml-4"
               onKeyDown={preventHeldEnter}
               onClick={onHelp}
+              data-turn-help=""
               data-testid="turn-guide-help"
             >
               {guide.topic === 'chain_capture' || guide.topic === 'forced_elimination'
