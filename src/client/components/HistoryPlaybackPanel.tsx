@@ -41,6 +41,8 @@ export interface HistoryPlaybackPanelProps {
   onManualNavigation?: (() => void) | undefined;
   /** Callback to exit history view and return to live game */
   onExitHistoryView: () => void;
+  /** A tap can return to the board while a keyboard user stays at the scrubber. */
+  onPointerReturn?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
   /** Callback to enter history view mode */
   onEnterHistoryView: () => void;
   /** Whether the panel should be visible (show when there's history) */
@@ -78,6 +80,7 @@ export function HistoryPlaybackPanel({
   onMoveIndexChange: seek,
   onManualNavigation,
   onExitHistoryView: exitHistory,
+  onPointerReturn,
   onEnterHistoryView,
   visible = true,
   hasSnapshots = true,
@@ -357,7 +360,14 @@ export function HistoryPlaybackPanel({
         <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl">Look back</h2>
           {!reviewOnly && isViewingHistory && hasSnapshots && (
-            <Button size="sm" variant="secondary" onClick={onExitHistoryView}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={(event) => {
+                if (event.detail && onPointerReturn) onPointerReturn(event);
+                else onExitHistoryView();
+              }}
+            >
               Back to the game
             </Button>
           )}
