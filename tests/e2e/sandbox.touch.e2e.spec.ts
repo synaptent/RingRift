@@ -1079,14 +1079,29 @@ test.describe('Keeping the opening cell under a finger', () => {
     await expect(clear).toBeInViewport({ ratio: 1 });
     await expect(board).toBeInViewport({ ratio: 1 });
 
-    // Scroll as far as possible without losing any of the board.
-    await board.evaluate((el) => {
-      window.scrollBy({ top: Math.floor(el.getBoundingClientRect().top), behavior: 'instant' });
-    });
-    await expect(clear).toBeInViewport({ ratio: 1 });
-    await expect(board).toBeInViewport({ ratio: 1 });
-    await expect(title).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    // Even on a shorter portrait screen we can scroll Clear into view
+    // without losing any of the board or pressing the stack again.
+    for (const viewport of [
+      { width: 320, height: 480 },
+      { width: 355, height: 431 },
+      { width: 360, height: 455 },
+      { width: 375, height: 430 },
+      { width: 401, height: 455 },
+      { width: 417, height: 462 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await board.evaluate(async (el) => {
+        // Measure the wrapped heading after the resized board has settled.
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+        window.scrollBy({ top: Math.floor(el.getBoundingClientRect().top), behavior: 'instant' });
+      });
+      await expect(clear).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(title).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    }
     await clear.tap();
     await expect(clear).toHaveCount(0);
     await expect(title).toHaveText('Player 2: place a ring');
