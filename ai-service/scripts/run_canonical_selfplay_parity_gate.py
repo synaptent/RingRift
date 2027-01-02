@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -62,6 +63,40 @@ THEORETICAL_MAX_MOVES: dict[BoardType, dict[int, int]] = {
     BoardType.HEX8: {2: 600, 3: 900, 4: 1400},
     BoardType.HEXAGONAL: {2: 3600, 3: 4200, 4: 4800},
 }
+
+
+SOAK_ENGINE_MODES: tuple[str, ...] = (
+    "descent-only",
+    "mixed",
+    "random-only",
+    "heuristic-only",
+    "minimax-only",
+    "mcts-only",
+    "nn-only",
+    "best-vs-pool",
+    "diverse",
+    "diverse-cpu",
+    "gpu-minimax-only",
+    "maxn-only",
+    "brs-only",
+    "policy-only",
+    "gumbel-mcts-only",
+    "neural-demo-only",
+)
+
+
+def _normalize_board_type(board_type: str) -> str:
+    """Normalize board-type aliases (e.g. 'hex' -> 'hexagonal')."""
+    normalized = board_type.strip().lower()
+    return "hexagonal" if normalized == "hex" else normalized
+
+
+def _validate_engine_mode(engine_mode: str) -> str:
+    """Validate an engine mode against run_self_play_soak.py's exact spelling."""
+    if not isinstance(engine_mode, str) or engine_mode not in SOAK_ENGINE_MODES:
+        allowed = ", ".join(SOAK_ENGINE_MODES)
+        raise ValueError(f"Unsupported engine_mode {engine_mode!r}; expected one of: {allowed}")
+    return engine_mode
 
 
 def get_theoretical_max_moves(board_type: BoardType, num_players: int) -> int:
@@ -203,6 +238,13 @@ def _start_heartbeat(
     stage_label: str,
 ) -> _HeartbeatHandle:
     """Periodically update the summary JSON so long-running stages are observable."""
+    if (
+        isinstance(heartbeat_seconds, bool)
+        or not isinstance(heartbeat_seconds, (int, float))
+        or not math.isfinite(heartbeat_seconds)
+        or heartbeat_seconds <= 0
+    ):
+        raise ValueError(f"heartbeat_seconds must be a finite positive number, got {heartbeat_seconds!r}")
     stop_event = threading.Event()
     started = time.monotonic()
 
@@ -220,7 +262,15 @@ def _start_heartbeat(
                 payload["heartbeat"].update(_try_read_db_counts(db_path))
             if stop_event.is_set():
                 break
-            _write_json(summary_path, payload)
+            try:
+                _write_json(summary_path, payload)
+            except OSError as exc:
+                print(
+                    f"[parity-gate] heartbeat write failed for {summary_path}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
             print(
                 f"[parity-gate] heartbeat: stage={stage_label} "
                 f"elapsed={payload['heartbeat']['elapsed_sec']}s "
@@ -248,6 +298,8 @@ def run_selfplay_soak(
     soak_timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Run a small Python self-play soak and record games to db_path."""
+    board_type = _normalize_board_type(board_type)
+    engine_mode = _validate_engine_mode(engine_mode)
     logs_dir = AI_SERVICE_ROOT / "logs" / "selfplay"
     logs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -416,6 +468,8 @@ def run_parity_check(
         "PYTHONPATH": str(AI_SERVICE_ROOT),
         "PYTHONUNBUFFERED": "1",
     }
+    if board_type is not None:
+        board_type = _normalize_board_type(board_type)
     if board_type in {"square19", "hexagonal"}:
         env_overrides.setdefault("RINGRIFT_USE_FAST_TERRITORY", "false")
         if "RINGRIFT_USE_MAKE_UNMAKE" not in os.environ:
@@ -480,6 +534,12 @@ def main() -> None:
             include_gpu=False,
             include_ramdrive=False,
         )
+        # Keep run_self_play_soak.py's exact engine-mode choices and "mixed" default.
+        for action in parser._actions:
+            if action.dest == "engine_mode":
+                action.choices = list(SOAK_ENGINE_MODES)
+                action.default = "mixed"
+                action.help = "Selfplay engine mode supported by run_self_play_soak.py (default: mixed)"
     else:
         parser = argparse.ArgumentParser(
             description="Run canonical Python self-play for a board type and gate the resulting GameReplayDB on TS↔Python parity.",
@@ -515,8 +575,9 @@ def main() -> None:
         parser.add_argument(
             "--engine-mode",
             type=str,
+            choices=list(SOAK_ENGINE_MODES),
             default="mixed",
-            help="Selfplay engine mode (default: mixed)",
+            help="Selfplay engine mode supported by run_self_play_soak.py (default: mixed)",
         )
         parser.add_argument(
             "--hosts",
@@ -616,9 +677,16 @@ def main() -> None:
         "parity_timeout_seconds": parsed.parity_timeout_seconds,
         "heartbeat_seconds": parsed.heartbeat_seconds,
     }
+    normalized_board = _normalize_board_type(parsed.board)
+    try:
+        effective_engine_mode = _validate_engine_mode(getattr(parsed, "engine_mode", "mixed"))
+    except ValueError as exc:
+        parser.error(str(exc))
     if HAS_SELFPLAY_CONFIG and SelfplayConfig is not None:
+        # Keep run_self_play_soak.py's exact spelling out of SelfplayConfig,
+        # which renames aliases (e.g. mcts-only -> mcts) and lacks soak-only modes.
         selfplay_config = SelfplayConfig(
-            board_type=parsed.board,
+            board_type=normalized_board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             seed=parsed.seed,
@@ -629,7 +697,7 @@ def main() -> None:
         )
     else:
         selfplay_config = SimpleNamespace(
-            board_type=parsed.board,
+            board_type=normalized_board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             seed=parsed.seed,
@@ -640,9 +708,10 @@ def main() -> None:
 
     # Create backward-compatible args object (uses board_type for legacy code)
     args = type("Args", (), {
-        "board_type": selfplay_config.board_type,
+        "board_type": _normalize_board_type(selfplay_config.board_type),
         "num_games": selfplay_config.num_games,
         "difficulty_band": selfplay_config.difficulty_band,
+        "engine_mode": effective_engine_mode,
         "num_players": selfplay_config.num_players,
         "db": selfplay_config.extra_options["db"],
         "seed": selfplay_config.seed,
