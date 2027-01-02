@@ -612,10 +612,11 @@ export function TeachingOverlay({
         const selected = board.querySelector<HTMLButtonElement>(
           'button[data-x][data-y][aria-pressed="true"]'
         );
-        // Before the first placement, as with a jump, no stack may be selected.
-        const boardChoice = help.closest(
-          '[data-phase="ring_placement"], [data-phase="capture"], [data-phase="chain_capture"]'
-        );
+        // A marked area or payment can be the next action with no selected stack.
+        const boardChoice =
+          help.closest(
+            '[data-phase="ring_placement"], [data-phase="capture"], [data-phase="chain_capture"]'
+          ) || board.querySelector('[data-board-choice]');
         const target =
           selected ?? (boardChoice && board.querySelector<HTMLElement>('.board-container'));
         if (target) {

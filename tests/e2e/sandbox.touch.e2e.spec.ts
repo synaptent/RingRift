@@ -282,6 +282,54 @@ test.describe('First turn on a landscape phone', () => {
     expect(await board.boundingBox()).toEqual(pinned);
   });
 
+  test('keeps territory choices and the next turn in view after reading Help', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await goToSandbox(page);
+    await page.getByText('Small hex', { exact: true }).first().tap();
+    await page.getByRole('checkbox', { name: 'Use a clock' }).check();
+    await startSharedDeviceGame(page);
+    const board = page.getByTestId('board-view');
+    const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
+    const guide = page.getByTestId('turn-guide');
+    const heading = guide.getByRole('heading');
+    const move = async (x: number, y: number, toX: number, toY: number) => {
+      await expect(cell(x, y)).toHaveClass(/valid-move-cell/);
+      await cell(x, y).tap();
+      await expect(cell(toX, toY)).toHaveClass(/valid-move-cell/);
+      await cell(toX, toY).tap();
+    };
+    // Seal the corner at a5. Player 1 can pay from three different stacks.
+    await move(1, -4, 2, -4);
+    await move(0, 3, 1, 3);
+    await move(-1, -3, -2, -2);
+    await move(1, 2, 2, 2);
+    await guide.getByRole('button', { name: "Don't jump" }).tap();
+    await move(0, -3, 0, -2);
+    await expect(heading).toHaveText('You can claim an area');
+    const help = guide.getByTestId('turn-guide-help');
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await help.tap();
+    await expect(close).toBeVisible();
+    // The browser can keep focus on the opener after a tap.
+    await help.focus();
+    await expect(board).not.toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(board).toBeFocused();
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 667, height: 375 });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+    await cell(0, -4).tap();
+    await expect(heading).toHaveText('Pay for your territory');
+    await page.setViewportSize({ width: 375, height: 667 });
+    await readTurnHelp(page);
+    await cell(0, -2).tap();
+    await expect(heading).toContainText('Player 2:');
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+  });
+
   test('closing help after rotation restores partially hidden landings', async ({ page }) => {
     await goToSandbox(page, '/sandbox?preset=hex8-2h');
     await page.evaluate(() => {
