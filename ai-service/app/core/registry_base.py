@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from app.coordination.singleton_mixin import SingletonMixin
+from app.utils.singleton_mixin import SingletonMixin
 
 logger = logging.getLogger(__name__)
 
@@ -445,7 +445,7 @@ class TTLRegistryMixin:
 # =============================================================================
 # Singleton Mixin for In-Memory Registries
 # =============================================================================
-# NOTE: SingletonMixin is now imported from app.core.singleton_mixin
+# NOTE: SingletonMixin is now imported from app.utils.singleton_mixin
 # The canonical implementation provides:
 # - Thread-safe singleton pattern with RLock
 # - __init_subclass__ for per-class instance isolation

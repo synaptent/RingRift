@@ -89,7 +89,7 @@ from app.core.shutdown import (
     shutdown_scope,
 )
 # Import from canonical location to avoid deprecation warning
-from app.coordination.singleton_mixin import (
+from app.utils.singleton_mixin import (
     SingletonMeta,
     SingletonMixin,
     ThreadSafeSingletonMixin,

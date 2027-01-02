@@ -246,7 +246,7 @@ encoder = get_validated_encoder(loaded_model)
 | ---------------- | ------------------------------- | --------------------------------------------- |
 | `HandlerBase`    | `handler_base.py`               | Event-driven handlers (1,300+ LOC, 45+ tests) |
 | `MonitorBase`    | `monitor_base.py`               | Health monitoring daemons (800 LOC, 41 tests) |
-| `SingletonMixin` | `singleton_mixin.py`            | Singleton pattern (503 LOC)                   |
+| `SingletonMixin` | `app/utils/singleton_mixin.py`  | Singleton pattern (818 LOC)                   |
 | `P2PMixinBase`   | `scripts/p2p/p2p_mixin_base.py` | P2P mixin utilities (995 LOC)                 |
 
 ## Daemon System
@@ -348,7 +348,7 @@ python3 -c "import sqlite3; conn = sqlite3.connect('data/games/canonical_hex8_2p
 ### Singleton
 
 ```python
-from app.coordination.singleton_mixin import SingletonMixin
+from app.utils.singleton_mixin import SingletonMixin
 class MyCoordinator(SingletonMixin): pass
 instance = MyCoordinator.get_instance()
 ```
