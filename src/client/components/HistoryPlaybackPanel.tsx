@@ -24,6 +24,7 @@ import {
   isSidebarPlaybackBlocked,
   shouldHandlePlaybackKey,
 } from '../utils/playbackShortcuts';
+import { usePlaybackPress } from '../hooks/usePositionAction';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import { Button } from './ui/Button';
 import { captureFocusReturn, isInTopDialog } from './ui/Dialog';
@@ -243,6 +244,18 @@ export function HistoryPlaybackPanel({
     onMoveIndexChange,
   ]);
 
+  const playToggle = usePlaybackPress(
+    showTimeline && hasSnapshots ? isPlaying : null,
+    () => {
+      if (isPlaying) handlePlayPause();
+    },
+    (event) => {
+      // Only a deliberate Play should scroll back to the board.
+      if (event.detail && !isPlaying) onPointerPlay?.(event);
+      handlePlayPause();
+    }
+  );
+
   const atStart = currentMoveIndex === 0 && isViewingHistory;
   const handleJumpToStart = useCallback(
     (event?: MouseEvent) => {
@@ -394,12 +407,7 @@ export function HistoryPlaybackPanel({
         />
         <button
           type="button"
-          onClick={(event) => {
-            // The player may have scrolled past the board to reach Play.
-            // Reveal it once, leaving scrolling during playback to the player.
-            if (event.detail && !isPlaying) onPointerPlay?.(event);
-            handlePlayPause();
-          }}
+          {...playToggle}
           disabled={!hasSnapshots || (!reviewOnly && atEnd && isViewingHistory)}
           className="mx-1 grid h-12 w-12 place-items-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}

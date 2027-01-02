@@ -724,6 +724,53 @@ describe('HistoryPlaybackPanel', () => {
       expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[1]]);
     });
 
+    it.each(['touch', 'space'] as const)(
+      'a %s press on Pause cannot become Play across the final tick',
+      (input) => {
+        startPlayback(9);
+        const pause = screen.getByLabelText('Pause');
+        pause.focus();
+        if (input === 'touch') {
+          fireEvent(pause, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+        } else {
+          fireEvent.keyDown(pause, { key: ' ' });
+        }
+        tick(150);
+        if (input === 'space') fireEvent.keyUp(pause, { key: ' ' });
+        fireEvent.click(pause, { detail: input === 'touch' ? 1 : 0 });
+        tick(400);
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Play')).toHaveFocus();
+        play();
+        tick(200);
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+      }
+    );
+
+    it('keeps a finished review paused on a cancelled press and accepts a fresh click', () => {
+      startPlayback(9, true);
+      const pause = screen.getByLabelText('Pause');
+      fireEvent(pause, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      fireEvent.pointerCancel(pause);
+      tick(400);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByLabelText('Play'), { detail: 1 });
+      tick(200);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
+    it('does not pause playback on a secondary press', () => {
+      startPlayback(5);
+      fireEvent(
+        screen.getByLabelText('Pause'),
+        new MouseEvent('pointerdown', { bubbles: true, button: 2 })
+      );
+      tick(100);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
+    });
+
     it('pauses on grabbing the scrubber before a final tick can return to live play', () => {
       startPlayback(9);
       tick(99);
