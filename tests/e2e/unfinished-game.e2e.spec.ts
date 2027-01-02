@@ -6,6 +6,13 @@ const cell = (page: Page, x: number, y: number) =>
   board(page).locator(`button[data-x="${x}"][data-y="${y}"]`);
 const resume = (page: Page) => page.getByRole('button', { name: 'Continue the game' });
 
+/** The setup page offers nothing at first, so look at what the browser keeps. */
+async function expectNoOffer(page: Page) {
+  await expect(page.getByRole('heading', { name: 'Start a game' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('ringrift:unfinished-game'))).toBeNull();
+  await expect(resume(page)).toHaveCount(0);
+}
+
 /** What a player sees of the position, without the time. */
 const position = (page: Page) =>
   board(page)
@@ -80,8 +87,7 @@ test('the guided game goes on against the same opponent and is saved at its end'
 
   // A finished game is not offered again.
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'Start a game' })).toBeVisible();
-  await expect(resume(page)).toHaveCount(0);
+  await expectNoOffer(page);
 });
 
 test('a game left through the setup page can go on, and a new game replaces it', async ({
@@ -111,7 +117,74 @@ test('a reload during the computer’s turn lets it play on', async ({ page }) =
   await cell(page, 4, 0).click();
   await page.reload();
   await resume(page).click();
-  await expect(guide).toContainText('Your turn: place a ring or move a stack', { timeout: 20_000 });
-  await expect(cell(page, 4, 0).locator('[data-piece="stack"]')).toHaveCount(1);
-  await expect(board(page).locator('[data-piece="stack"]')).toHaveCount(2);
+  // The computer picks its move at random and may jump the only stack.
+  await expect(guide).toContainText('Your turn: place a ring', { timeout: 20_000 });
+  await expect(guide).toContainText(/Computer placed \d/);
+});
+
+test.describe('With the same browser open twice', () => {
+  const rings = (page: Page) => board(page).locator('[data-piece="stack"]');
+
+  /** One game in two tabs. The second has gone on with it by a whole turn. */
+  async function twoTabs(idle: Page) {
+    await idle.emulateMedia({ reducedMotion: 'reduce' });
+    await goToSandbox(idle, '/sandbox?preset=sq8-2h');
+    await cell(idle, 4, 3).click();
+    await cell(idle, 4, 0).click();
+    await expect(cell(idle, 2, 3)).toHaveClass(/valid-move-cell/);
+    const active = await idle.context().newPage();
+    await active.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(async () => {
+      await active.goto('/sandbox');
+      await expect(resume(active)).toBeVisible({ timeout: 1000 });
+    }).toPass();
+    await resume(active).click();
+    await cell(active, 2, 3).click();
+    await cell(active, 2, 0).click();
+    await active.getByRole('button', { name: "Don't jump" }).click();
+    await expect(active.getByTestId('turn-guide')).toContainText('Player 1');
+    await expect(rings(active)).toHaveCount(2);
+    return active;
+  }
+
+  test('closing an idle tab keeps the newer moves of the other', async ({ page: idle }) => {
+    const active = await twoTabs(idle);
+    await active.goto('about:blank');
+    await idle.goto('about:blank');
+    await active.goto('/sandbox');
+    await resume(active).click();
+    await expect(rings(active)).toHaveCount(2);
+  });
+
+  test('closing an idle tab keeps a newer game', async ({ page: idle }) => {
+    const active = await twoTabs(idle);
+    await active.getByRole('button', { name: 'Change setup' }).first().click();
+    await active.getByRole('button', { name: 'Start the guided game' }).click();
+    await cell(active, 0, 0).click();
+    await expect(active.getByTestId('turn-guide')).toContainText('Now move');
+    await active.goto('about:blank');
+    await idle.goto('about:blank');
+    await active.goto('/sandbox');
+    await expect(active.getByText('against Best of two')).toBeVisible();
+  });
+
+  test('closing an idle tab does not bring back a finished game', async ({ page: idle }) => {
+    const active = await twoTabs(idle);
+    // A faked clock would run out in both tabs, so leave the active one two seconds.
+    await active.goto('/');
+    await active.evaluate(() => {
+      const key = 'ringrift:unfinished-game';
+      const kept = JSON.parse(localStorage.getItem(key) ?? '');
+      kept.game.clock.times = { 1: 2000, 2: 2000 };
+      localStorage.setItem(key, JSON.stringify(kept));
+    });
+    await active.goto('/sandbox');
+    await resume(active).click();
+    await expect(active.getByTestId('victory-modal')).toBeVisible();
+    await expect(active.getByText('Game saved on this device')).toBeAttached();
+    await active.goto('about:blank');
+    await idle.goto('about:blank');
+    await active.goto('/sandbox');
+    await expectNoOffer(active);
+  });
 });

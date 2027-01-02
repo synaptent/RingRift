@@ -77,6 +77,7 @@ export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
     const { clock, choosing } = details.current.get(engine) ?? {};
     if (choosing) return;
     keepUnfinishedGame(state, recording.opening, {
+      board: engine,
       accountId: recording.accountId,
       clock,
       levelOf: (player) => engine.getAIDifficulty(player),
@@ -104,7 +105,12 @@ export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
 
   // Cleaning up above comes first, so this finds the last step.
   useEffect(() => {
-    setGame(engine || account === undefined ? null : readUnfinishedGame(account));
+    const read = () =>
+      setGame(engine || account === undefined ? null : readUnfinishedGame(account));
+    read();
+    // Another tab can go on with the offered game or end it.
+    window.addEventListener('storage', read);
+    return () => window.removeEventListener('storage', read);
   }, [engine, account]);
 
   const continueGame = useCallback(async () => {
@@ -138,18 +144,26 @@ export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
       aiDifficulties: levels,
       interactionHandler,
     });
+    // Another tab can still have this game. Like a finished game that is taken back,
+    // it goes on under its own id, so that both can be saved.
+    const gameId = next.getGameState().id;
     next.initFromSerializedState(
-      state,
+      { ...state, gameId },
       kinds,
       interactionHandler,
       levels,
       undefined,
-      game.opening,
+      { ...game.opening, gameId },
       true
     );
     next.configureOpponents(mode === 'local_heuristic', practice);
-    const opening = restoreOpening(game.opening, next.getGameState());
-    if (opening) restoreRecording(next, opening, game.accountId);
+    const resumed = next.getGameState();
+    const opening = restoreOpening({ ...game.opening, gameId }, resumed);
+    if (opening) {
+      restoreRecording(next, opening, game.accountId);
+      // The offer now stands for this board, even if its time runs out at once.
+      keepUnfinishedGame(resumed, opening, { board: next, accountId: game.accountId, clock });
+    }
     if (clock) {
       const { times, ...timeControl } = clock;
       restoreClock(next, timeControl, times);

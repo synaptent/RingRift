@@ -40,11 +40,16 @@ export interface UnfinishedGame {
 }
 
 interface Extras {
+  /** The board on screen in this tab, which outlives its page. */
+  board: object;
   accountId: string | null;
   clock?: UnfinishedClock | undefined;
   /** The level in a computer's seat, if the player record does not hold it. */
   levelOf?: (playerNumber: number) => number | undefined;
 }
+
+// What this tab wrote last for each board: the game without its clock, and the whole entry.
+const written = new WeakMap<object, { game: string; entry: string }>();
 
 /** A game worth keeping: under way, with a move by a person, on a board that saves know. */
 function isWorthKeeping(state: GameState): boolean {
@@ -58,7 +63,11 @@ function isWorthKeeping(state: GameState): boolean {
   );
 }
 
-/** Replace the kept game with this position. Returns whether it is now on the device. */
+/**
+ * Replace the kept game with this position. Returns whether it was written. Without a
+ * step since the last time, this tab only brings its own entry up to date: another tab
+ * may have gone on with this game, ended it or started a newer one.
+ */
 export function keepUnfinishedGame(state: GameState, opening: GameState, extras: Extras): boolean {
   if (!isWorthKeeping(state)) {
     // Undo can go back to the start of the game that was kept.
@@ -84,8 +93,13 @@ export function keepUnfinishedGame(state: GameState, opening: GameState, extras:
     ...(practice && { practice: 'best_of_2' as const }),
     ...(extras.clock && { clock: extras.clock }),
   };
+  const last = written.get(extras.board);
+  const steps = JSON.stringify([game.accountId, game.state]);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: VERSION, game }));
+    if (last?.game === steps && localStorage.getItem(STORAGE_KEY) !== last.entry) return false;
+    const entry = JSON.stringify({ version: VERSION, game });
+    localStorage.setItem(STORAGE_KEY, entry);
+    written.set(extras.board, { game: steps, entry });
     return true;
   } catch {
     // Storage can be full or switched off. An older position of the same game

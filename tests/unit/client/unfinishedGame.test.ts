@@ -39,6 +39,7 @@ describe('the unfinished local game', () => {
     };
     expect(
       keepUnfinishedGame(state, opening, {
+        board: engine,
         accountId: null,
         clock,
         levelOf: (n) => engine.getAIDifficulty(n),
@@ -77,7 +78,7 @@ describe('the unfinished local game', () => {
 
   it('is only offered to the person who played it', async () => {
     const { opening, state } = await startedGame();
-    keepUnfinishedGame(state, opening, { accountId: 'a' });
+    keepUnfinishedGame(state, opening, { board: {}, accountId: 'a' });
     expect(readUnfinishedGame(null)).toBeNull();
     expect(readUnfinishedGame('b')).toBeNull();
     expect(readUnfinishedGame('a')?.gameId).toBe(state.id);
@@ -85,16 +86,19 @@ describe('the unfinished local game', () => {
 
   it('is not kept before a person has moved or after the end', async () => {
     const { opening, state } = await startedGame();
-    expect(keepUnfinishedGame(opening, opening, { accountId: null })).toBe(false);
+    expect(keepUnfinishedGame(opening, opening, { board: {}, accountId: null })).toBe(false);
     expect(
-      keepUnfinishedGame({ ...state, gameStatus: 'completed' }, opening, { accountId: null })
+      keepUnfinishedGame({ ...state, gameStatus: 'completed' }, opening, {
+        board: {},
+        accountId: null,
+      })
     ).toBe(false);
     expect(localStorage.getItem(KEY)).toBeNull();
   });
 
   it('forgets only the named game', async () => {
     const { opening, state } = await startedGame();
-    keepUnfinishedGame(state, opening, { accountId: null });
+    keepUnfinishedGame(state, opening, { board: {}, accountId: null });
     dropUnfinishedGame('another game');
     expect(readUnfinishedGame(null)).not.toBeNull();
     dropUnfinishedGame(state.id);
@@ -103,7 +107,7 @@ describe('the unfinished local game', () => {
 
   it('ignores damaged data and drops the old position when storage is full', async () => {
     const { opening, state } = await startedGame();
-    keepUnfinishedGame(state, opening, { accountId: null });
+    keepUnfinishedGame(state, opening, { board: {}, accountId: null });
     const good = localStorage.getItem(KEY)!;
     for (const bad of ['{', 'null', '{"version":9}', good.replace('"active"', '"completed"')]) {
       localStorage.setItem(KEY, bad);
@@ -113,8 +117,36 @@ describe('the unfinished local game', () => {
     const full = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError');
     });
-    expect(keepUnfinishedGame(state, opening, { accountId: null })).toBe(false);
+    expect(keepUnfinishedGame(state, opening, { board: {}, accountId: null })).toBe(false);
     full.mockRestore();
     expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  describe('with a second tab', () => {
+    const entry = () => localStorage.getItem(KEY);
+
+    it('an idle tab updates its own clock but never an entry of another tab', async () => {
+      const { opening, state } = await startedGame();
+      const clock = (ms: number) => ({ initialTimeMs: 9, incrementMs: 1, times: { 1: ms, 2: 9 } });
+      const idle = { board: {}, accountId: null };
+      keepUnfinishedGame(state, opening, { ...idle, clock: clock(8) });
+      expect(keepUnfinishedGame(state, opening, { ...idle, clock: clock(5) })).toBe(true);
+      expect(readUnfinishedGame(null)?.clock?.times[1]).toBe(5);
+
+      // The other tab goes on with the same game.
+      const other = { board: {}, accountId: null };
+      keepUnfinishedGame({ ...state, currentPlayer: 2 }, opening, other);
+      const newer = entry();
+      expect(keepUnfinishedGame(state, opening, { ...idle, clock: clock(4) })).toBe(false);
+      expect(entry()).toBe(newer);
+
+      // It ends the game.
+      dropUnfinishedGame(state.id);
+      expect(keepUnfinishedGame(state, opening, idle)).toBe(false);
+      expect(entry()).toBeNull();
+
+      // A step in the first tab is worth keeping again.
+      expect(keepUnfinishedGame({ ...state, currentPlayer: 2 }, opening, idle)).toBe(true);
+    });
   });
 });
