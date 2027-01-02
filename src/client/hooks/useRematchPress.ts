@@ -97,7 +97,7 @@ function pressTarget(target: EventTarget) {
  */
 function pressesNearby({ target, touches }: TouchEvent) {
   const nearby = new Map<Element, DOMRect>();
-  const finger = touches[0];
+  const finger = touches?.[0];
   if (!finger || !(target instanceof Element)) return nearby;
   const { clientX: x, clientY: y } = finger;
   for (const button of target.ownerDocument.querySelectorAll('button, a')) {
