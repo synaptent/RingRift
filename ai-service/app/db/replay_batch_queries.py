@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import zlib
 from gzip import BadGzipFile
@@ -29,12 +30,16 @@ logger = logging.getLogger("app.db.game_replay")
 _SQL_IN_CHUNK_SIZE = 500
 
 
-def _reject_nonfinite_json(token: str) -> Any:
-    raise ValueError(f"Non-finite JSON constant: {token}")
+def _finite_json_float(token: str) -> float:
+    # Ordinary JSON exponents can also overflow the float used in replay responses.
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite JSON number")
+    return value
 
 
 def _loads_strict_json(raw: str | bytes) -> Any:
-    return json.loads(raw, parse_constant=_reject_nonfinite_json)
+    return json.loads(raw, parse_float=_finite_json_float, parse_constant=_finite_json_float)
 
 
 def validate_replay_limit(value: int, name: str) -> None:
@@ -292,12 +297,17 @@ class ReplayBatchQueriesMixin:
 
         unique_ids = list(dict.fromkeys(game_ids))
         results: dict[str, dict[int, dict[str, float]]] = {}
+        probs_field = (
+            "CAST(move_probs AS BLOB) AS move_probs"
+            if "BLOB" in getattr(self, "_move_json_field", "")
+            else "move_probs"
+        )
         with self._get_conn() as conn:
             # get_moves_batch returns a compact list. A numbering gap would
             # shift every later probability onto a different move.
             bad_numbers = set()
             next_number: dict[str, int] = {}
-            for row in _requested_rows(conn, "game_moves", "move_number, move_probs", unique_ids):
+            for row in _requested_rows(conn, "game_moves", f"move_number, {probs_field}", unique_ids):
                 game_id = row["game_id"]
                 number = row["move_number"]
                 expected = next_number.get(game_id, 0)
@@ -307,8 +317,8 @@ class ReplayBatchQueriesMixin:
                 if row["move_probs"] is None:
                     continue
                 try:
-                    policy = json.loads(row["move_probs"])
-                except (json.JSONDecodeError, TypeError) as exc:
+                    policy = _loads_strict_json(row["move_probs"])
+                except (ValueError, TypeError) as exc:
                     raise ValueError(f"{self._db_path}: game {game_id}: Malformed move_probs JSON at move {number}") from exc
                 if not isinstance(policy, dict) or not policy:
                     raise ValueError(f"{self._db_path}: game {game_id}: Expected nonempty move_probs object at move {number}")

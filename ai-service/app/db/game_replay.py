@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 from app.db.game_replay_writer import GameWriter
-from app.db.replay_batch_queries import ReplayBatchQueriesMixin
+from app.db.replay_batch_queries import ReplayBatchQueriesMixin, _loads_strict_json
 from app.db.replay_schema import GAME_MOVES_TABLE_SQL, MOVE_LOOKUP_INDEX_SQL as _MOVE_LOOKUP_INDEX_SQL
 from app.db.replay_serialization import (
     UnreadableMovesError,
@@ -1766,28 +1766,25 @@ class GameReplayDB(ReplayBatchQueriesMixin, ReplayValidationMixin):
         with self._get_conn() as conn:
             return next(self._cached_heuristics(conn, game_id), None) is not None
 
-    def get_choices_at_move(
-        self,
-        game_id: str,
-        move_number: int,
-    ) -> list[dict]:
+    def get_choices_at_move(self, game_id: str, move_number: int) -> list[dict]:
         """Get player choices made at a specific move."""
+        cols = (
+            "CAST(options_json AS BLOB) AS options_json, CAST(selected_option_json AS BLOB) AS selected_option_json"
+            if "BLOB" in getattr(self, "_move_json_field", "")
+            else "options_json, selected_option_json"
+        )
         with self._get_conn() as conn:
             rows = conn.execute(
-                """
-                SELECT choice_type, player, options_json, selected_option_json, ai_reasoning
-                FROM game_choices
-                WHERE game_id = ? AND move_number = ?
-                """,
+                f"SELECT choice_type, player, {cols}, ai_reasoning FROM game_choices "
+                "WHERE game_id = ? AND move_number = ?",
                 (game_id, move_number),
             ).fetchall()
-
             return [
                 {
                     "choice_type": row["choice_type"],
                     "player": row["player"],
-                    "options": json.loads(row["options_json"]),
-                    "selected": json.loads(row["selected_option_json"]),
+                    "options": _loads_strict_json(row["options_json"]),
+                    "selected": _loads_strict_json(row["selected_option_json"]),
                     "reasoning": row["ai_reasoning"],
                 }
                 for row in rows
