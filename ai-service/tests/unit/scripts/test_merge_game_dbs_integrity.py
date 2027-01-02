@@ -370,3 +370,98 @@ def test_merge_refuses_game_when_extra_update_hits_zero_rows(
 
     assert stats["merged"] == 0
     assert stats["errors"] == 1
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+def test_main_refuses_symlinked_empty_output_beside_target_sidecar(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    suffix: str,
+) -> None:
+    """A symlinked 0-byte --output beside a target -wal/-journal must fail without deleting it."""
+    src = _make_rich_db(tmp_path / "src.db", "symlink-out-guard-1")
+    target_dir = tmp_path / "target"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_output = target_dir / "real_out.db"
+    real_output.write_bytes(b"")
+    sidecar = Path(f"{real_output}{suffix}")
+    payload = b"UNCHECKPOINTED-TARGET-DATA"
+    sidecar.write_bytes(payload)
+
+    alias_output = link_dir / "alias_out.db"
+    alias_output.symlink_to(real_output)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["merge_game_dbs.py", "--db", str(src), "--output", str(alias_output)],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        merge_game_dbs.main()
+
+    assert exc_info.value.code == 2
+    assert suffix in capsys.readouterr().err.lower()
+    assert sidecar.exists()
+    assert sidecar.read_bytes() == payload
+
+
+def test_main_refuses_symlinked_empty_source_beside_target_wal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A symlinked 0-byte --db source beside a target -wal must fail before creating --output."""
+    target_dir = tmp_path / "target"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_src = target_dir / "real_src.db"
+    real_src.write_bytes(b"")
+    wal = Path(f"{real_src}-wal")
+    payload = b"UNCHECKPOINTED-SRC-WAL"
+    wal.write_bytes(payload)
+
+    alias_src = link_dir / "alias_src.db"
+    alias_src.symlink_to(real_src)
+    output = tmp_path / "out.db"
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["merge_game_dbs.py", "--db", str(alias_src), "--output", str(output)],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        merge_game_dbs.main()
+
+    assert exc_info.value.code == 2
+    assert "-wal" in capsys.readouterr().err.lower()
+    assert wal.exists()
+    assert wal.read_bytes() == payload
+    assert not output.exists()
+
+
+def test_main_refuses_directory_output_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Passing an existing directory as --output must exit cleanly with code 2."""
+    src = _make_rich_db(tmp_path / "src.db", "dir-out-guard-1")
+    out_dir = tmp_path / "out_dir"
+    out_dir.mkdir()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["merge_game_dbs.py", "--db", str(src), "--output", str(out_dir)],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        merge_game_dbs.main()
+
+    assert exc_info.value.code == 2
+    assert "directory" in capsys.readouterr().err.lower()

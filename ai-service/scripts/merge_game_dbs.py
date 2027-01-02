@@ -71,6 +71,7 @@ import contextlib
 import json
 import os
 import sqlite3
+import stat
 import sys
 import tempfile
 import uuid
@@ -212,11 +213,39 @@ def _copy_move_extras(
 
 
 def _reject_empty_db_with_wal(db_path: Path) -> None:
-    """Refuse to open a 0-byte database beside a non-empty -wal, which SQLite would delete."""
-    if db_path.exists() and db_path.stat().st_size == 0:
-        wal = Path(f"{db_path}-wal")
-        if wal.exists() and wal.stat().st_size > 0:
-            raise sqlite_cantopen_error(f"{db_path} is empty beside a non-empty -wal file")
+    """Refuse to open a directory or 0-byte DB beside a -wal/-journal, which SQLite would delete."""
+    try:
+        db_stat = db_path.stat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise sqlite_cantopen_error(f"{db_path} cannot be inspected: {exc}") from exc
+    if stat.S_ISDIR(db_stat.st_mode):
+        raise sqlite_cantopen_error(f"{db_path} is a directory, not a database file")
+    if db_stat.st_size != 0:
+        return
+
+    bases = [db_path]
+    if os.path.islink(db_path):
+        resolved = Path(os.path.realpath(db_path))
+        if resolved != db_path:
+            bases.append(resolved)
+
+    for base in bases:
+        for suffix in ("-wal", "-journal"):
+            sidecar = Path(f"{base}{suffix}")
+            if not os.path.lexists(sidecar):
+                continue
+            try:
+                sidecar_stat = sidecar.stat()
+            except OSError as exc:
+                raise sqlite_cantopen_error(
+                    f"{db_path} is empty beside an unreadable {suffix} sidecar"
+                ) from exc
+            if not stat.S_ISREG(sidecar_stat.st_mode) or sidecar_stat.st_size > 0:
+                raise sqlite_cantopen_error(
+                    f"{db_path} is empty beside a non-empty {suffix} file"
+                )
 
 
 def _merge_state_path(output_path: str) -> Path:
