@@ -271,6 +271,12 @@ class TestVerifyFileChecksum:
         assert verify_file_checksum(filepath, expected[:16]) is True
         assert verify_file_checksum(filepath, "F" * 64) is False
 
+    def test_non_ascii_expected_returns_false(self, tmp_path):
+        filepath = tmp_path / "test.txt"
+        filepath.write_text("hello world")
+
+        assert verify_file_checksum(filepath, "caf\u00e9") is False
+
 
 class TestComputeContentId:
     """Tests for compute_content_id()."""

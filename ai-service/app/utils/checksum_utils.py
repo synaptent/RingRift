@@ -28,7 +28,6 @@ Usage:
 from __future__ import annotations
 
 import hashlib
-import hmac
 from pathlib import Path
 
 __all__ = [
@@ -224,7 +223,7 @@ def verify_file_checksum(
         return_empty_for_missing=True,
     )
 
-    return bool(actual) and hmac.compare_digest(actual, expected)
+    return bool(actual) and actual == expected
 
 
 def compute_content_id(
