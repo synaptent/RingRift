@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from types import SimpleNamespace
 
@@ -202,20 +203,24 @@ def test_run_pair_uses_multiplayer_elo_baseline(monkeypatch) -> None:
     class FakeEnv:
         num_players = 4
 
-    outcomes = iter([(1, 1), (1, 2), (1, 3), (1, 4)])  # a wins 1 of 4 games (equal strength)
+    outcomes = itertools.cycle([(1, 1), (1, 2), (1, 3), (1, 4)])  # a wins 1 of 4 games (equal strength)
     monkeypatch.setattr(gauntlet.loop, "_make_env", lambda: FakeEnv())
     monkeypatch.setattr(gauntlet, "_play_pair_game", lambda *args, **kwargs: next(outcomes))
 
     result = gauntlet.run_pair(
         gauntlet.Participant("a", "heuristic"),
         gauntlet.Participant("b", "heuristic"),
-        games=4,
+        games=400,
         budget=1,
         seed_base=100,
     )
 
     assert result["score"] == pytest.approx(0.25)
     assert result["elo_diff_a_minus_b"] == pytest.approx(0.0, abs=1e-6)
+    low, high = result["elo_diff_a_minus_b_ci_95"]
+    assert low < 0 < high
+    # Three opponents of equal strength: the expected score gives the score range back.
+    assert [1 / (1 + 3 * 10 ** (-elo / 400)) for elo in (low, high)] == pytest.approx(result["score_rotation_95"])
 
 
 def test_make_ai_forwards_seed_and_num_players(monkeypatch) -> None:
