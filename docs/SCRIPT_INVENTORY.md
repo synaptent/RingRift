@@ -49,8 +49,6 @@ These scripts had explicit deprecation, supersession, or legacy-compatibility la
 
 | File                                                      | Reason                                                                               |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `ai-service/scripts/audit_deprecated_imports.py`          | explicit deprecation marker; points to replacement script                            |
-| `ai-service/scripts/check_deprecated_imports.py`          | explicit deprecation marker; points to replacement script                            |
 | `ai-service/scripts/composite_elo_dashboard.py`           | explicit deprecation marker; points to replacement script                            |
 | `ai-service/scripts/data_prep.py`                         | points to replacement script                                                         |
 | `ai-service/scripts/db_to_training_npz.py`                | explicit deprecation marker; legacy compatibility shim; points to replacement script |
@@ -358,8 +356,6 @@ Operational note:
 | `ai-service/scripts/verify_elo_pipeline.py`                   | deployment | n   | 2025-12-29    |  208 |
 | `ai-service/scripts/verify_nfs_sync.py`                       | deployment | y   | 2025-12-23    |  498 |
 | `ai-service/scripts/weekly_gauntlet.py`                       | deployment | y   | 2026-01-10    |  247 |
-| `ai-service/scripts/audit_deprecated_imports.py`              | deprecated | y   | 2025-12-30    |  474 |
-| `ai-service/scripts/check_deprecated_imports.py`              | deprecated | y   | 2025-12-30    |  461 |
 | `ai-service/scripts/composite_elo_dashboard.py`               | deprecated | y   | 2025-12-20    |  256 |
 | `ai-service/scripts/db_to_training_npz.py`                    | deprecated | y   | 2025-12-23    |  502 |
 | `ai-service/scripts/elo_dashboard.py`                         | deprecated | y   | 2025-12-21    |  212 |
