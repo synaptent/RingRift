@@ -1,99 +1,106 @@
 #!/usr/bin/env npx ts-node
+/* eslint-disable no-console */
 /**
  * Debug script to trace parity divergence for a specific game.
- * Usage: TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/debug-parity-game.ts
+ *
+ * Replays a game from a GameReplayDB with the TypeScript rules and prints each
+ * position next to the one Python recorded after the same move.
+ *
+ * Usage: TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/debug-parity-game.ts --help
  */
 
 import Database from 'better-sqlite3';
+import * as fs from 'fs';
 import * as path from 'path';
-import {
-  ClientSandboxEngine,
-  type SandboxInteractionHandler,
-  type SandboxPlayerKind,
-} from '../src/client/sandbox/ClientSandboxEngine';
-import { hashGameState } from '../src/shared/engine';
+import { parseArgs } from 'node:util';
+import { gunzipSync } from 'zlib';
+import { SelfPlayGameService } from '../src/server/services/SelfPlayGameService';
+import { fingerprintGameState } from '../src/shared/engine/core';
+import { reverseStackOrder } from '../src/shared/engine/contracts/ringOrder';
 import { deserializeGameState } from '../src/shared/engine/contracts/serialization';
-import type { Move, GameState, Position, BoardType } from '../src/shared/engine';
 import type { SerializedGameState } from '../src/shared/engine/contracts/serialization';
+import { isLegacyMoveType } from '../src/shared/engine/legacy/legacyMoveTypes';
+import { VALID_MOVES_BY_PHASE, isMoveValidInPhase } from '../src/shared/engine/phaseValidation';
+import { CanonicalReplayEngine } from '../src/shared/replay/CanonicalReplayEngine';
+import { positionToString } from '../src/shared/types/game';
+import type { BoardType, GameState, Move, Position } from '../src/shared/types/game';
+import { buildCanonicalMoveFromSelfPlayRecord } from './selfplay-db-ts-replay';
 
-const GAME_ID = '47f34614-8a2a-420a-8ae2-9d1c51d5196f';
-const DB_PATH = path.join(__dirname, '../ai-service/data/games/coverage_selfplay.db');
+const USAGE = `Usage:
+  TS_NODE_PROJECT=tsconfig.server.json npx ts-node scripts/debug-parity-game.ts \\
+    --db <file> --game <id> [--moves <number>]
 
-interface PythonMoveRow {
-  move_number: number;
-  move_type: string;
-  player_number: number;
-  from_position: string | null;
-  to_position: string | null;
-  move_json: string;
+Replays a recorded game with the TypeScript rules and prints each position next
+to the one Python recorded after the same move. The database is only read, but
+SQLite can put its own -wal and -shm files next to it.
+
+Options:
+  --db <file>       SQLite database written by the Python recorder (GameReplayDB)
+  --game <id>       The game to replay
+  --moves <number>  How many moves to show, from the start (default 20)
+  --help            Show this text
+
+Exit codes:
+  0  no difference in the moves shown (the output names moves that have no
+     recorded position to compare with)
+  1  a position differs, or a recorded move could not be applied
+  2  the replay could not start or finish: a wrong option, or a file, game or
+     table that is missing or cannot be read`;
+
+const TABLES = [
+  'games',
+  'game_players',
+  'game_initial_state',
+  'game_moves',
+  'game_history_entries',
+];
+
+function checkTables(db: Database.Database, dbPath: string): void {
+  const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+    name: string;
+  }>;
+  const present = new Set(rows.map((row) => row.name));
+  const missing = TABLES.filter((table) => !present.has(table));
+  if (missing.length > 0) {
+    throw new Error(`Missing table in ${dbPath}: ${missing.join(', ')}`);
+  }
 }
 
-function loadPythonMoves(db: Database.Database, gameId: string): Move[] {
-  const rows = db
-    .prepare(
-      `
-    SELECT move_number, move_type, player_number, from_position, to_position, move_json
-    FROM moves
-    WHERE game_id = ?
-    ORDER BY move_number ASC
-  `
-    )
-    .all(gameId) as PythonMoveRow[];
-
-  return rows.map((row) => {
-    const moveData = JSON.parse(row.move_json);
-    return {
-      id: `py-move-${row.move_number}`,
-      type: row.move_type as Move['type'],
-      player: row.player_number,
-      from: row.from_position ? parsePosition(row.from_position) : undefined,
-      to: row.to_position ? parsePosition(row.to_position) : undefined,
-      ...moveData,
-      timestamp: new Date(),
-      thinkTime: 0,
-      moveNumber: row.move_number,
-    } as Move;
-  });
-}
-
-function loadPythonStateAtMove(
+function loadPythonStateAfterMove(
   db: Database.Database,
   gameId: string,
-  moveIndex: number
-): SerializedGameState | null {
-  // Python uses 0-indexed move_number where get_state_at_move(k) returns state AFTER move k
+  moveNumber: number
+): GameState | null {
   const row = db
     .prepare(
       `
-    SELECT state_after as state_json
-    FROM moves
+    SELECT state_after_json as json, compressed_states as compressed
+    FROM game_history_entries
     WHERE game_id = ? AND move_number = ?
   `
     )
-    .get(gameId, moveIndex) as { state_json: string } | undefined;
+    .get(gameId, moveNumber) as { json: string | null; compressed: number } | undefined;
 
-  if (!row) return null;
-  return JSON.parse(row.state_json) as SerializedGameState;
-}
-
-function loadInitialState(db: Database.Database, gameId: string): SerializedGameState | null {
-  const row = db
-    .prepare(
-      `
-    SELECT initial_state as state_json
-    FROM games
-    WHERE game_id = ?
-  `
-    )
-    .get(gameId) as { state_json: string } | undefined;
-
-  if (!row) return null;
-  return JSON.parse(row.state_json) as SerializedGameState;
-}
-
-function parsePosition(posStr: string): Position {
-  const [x, y] = posStr.split(',').map(Number);
-  return { x, y };
+  if (!row?.json) return null;
+  try {
+    // The recorder keeps compressed states as base64 text, not as a blob.
+    const json = row.compressed
+      ? gunzipSync(Buffer.from(row.json, 'base64')).toString('utf8')
+      : row.json;
+    const state = JSON.parse(json) as SerializedGameState & {
+      chainCaptureState?: { currentPosition: Position } | null;
+    };
+    state.board.stacks = reverseStackOrder(state.board.stacks);
+    // Python's own format names the running capture chain differently.
+    if (state.chainCaptureState) {
+      state.chainCapturePosition = state.chainCaptureState.currentPosition;
+    }
+    return deserializeGameState(state);
+  } catch (err) {
+    throw new Error(
+      `Cannot read the recorded state after move ${moveNumber}: ${(err as Error).message}`
+    );
+  }
 }
 
 function getStacksInfo(state: GameState): string {
@@ -111,169 +118,186 @@ function getPlayerInfo(state: GameState): string {
 }
 
 function getCollapsedSpaces(state: GameState): string {
-  const spaces: string[] = [];
-  for (const key of state.board.collapsedSpaces.keys()) {
-    spaces.push(key);
-  }
-  return spaces.sort().join(', ') || 'none';
+  return [...state.board.collapsedSpaces.keys()].sort().join(', ') || 'none';
 }
 
-async function main() {
-  console.log(`\n=== Debugging parity for game ${GAME_ID} ===\n`);
+function printState(title: string, state: GameState, withStacks = true): void {
+  console.log(`\n  ${title}:`);
+  console.log(
+    `    Phase: ${state.currentPhase}, Player: ${state.currentPlayer}, Status: ${state.gameStatus}`
+  );
+  console.log(`    Players: ${getPlayerInfo(state)}`);
+  console.log(`    Collapsed: ${getCollapsedSpaces(state)}`);
+  if (withStacks) console.log(`    Stacks: ${getStacksInfo(state)}`);
+}
 
-  const db = new Database(DB_PATH, { readonly: true });
-
-  // Load initial state and moves from Python DB
-  const initialStateSerialized = loadInitialState(db, GAME_ID);
-  if (!initialStateSerialized) {
-    console.error('Failed to load initial state');
-    return;
+/** Prints the comparison and returns whether the two positions match. */
+function compareStates(ts: GameState, python: GameState): boolean {
+  const tsHash = fingerprintGameState(ts);
+  const pyHash = fingerprintGameState(python);
+  if (tsHash === pyHash) {
+    console.log(`\n  ✓ States match (hash: ${tsHash})`);
+    return true;
   }
 
-  const initialState = deserializeGameState(initialStateSerialized);
+  console.log(`\n  *** DIVERGENCE DETECTED ***`);
+  console.log(`    TS hash:     ${tsHash}`);
+  console.log(`    Python hash: ${pyHash}`);
 
-  const moves = loadPythonMoves(db, GAME_ID);
-  console.log(`Loaded ${moves.length} moves from Python DB\n`);
+  if (ts.currentPhase !== python.currentPhase) {
+    console.log(`    Phase mismatch: TS=${ts.currentPhase}, Python=${python.currentPhase}`);
+  }
+  if (ts.currentPlayer !== python.currentPlayer) {
+    console.log(`    Player mismatch: TS=${ts.currentPlayer}, Python=${python.currentPlayer}`);
+  }
 
-  // Create sandbox config
-  const config = {
-    boardType: initialState.boardType as BoardType,
-    numPlayers: initialState.players.length,
-    playerKinds: initialState.players.map(() => 'human' as SandboxPlayerKind),
-  };
-
-  const interactionHandler: SandboxInteractionHandler = {
-    async requestChoice(choice: any) {
-      const options = (choice?.options as any[]) ?? [];
-      const selectedOption = options.length > 0 ? options[0] : undefined;
-      return {
-        choiceId: choice.id,
-        playerNumber: choice.playerNumber,
-        choiceType: choice.type,
-        selectedOption,
-      } as any;
-    },
-  };
-
-  // Create TS sandbox engine in traceMode
-  const engine = new ClientSandboxEngine({
-    config,
-    interactionHandler,
-    traceMode: true, // Enable trace mode for parity
-  });
-
-  // Initialize with Python's initial state
-  engine.initFromSerializedState(initialStateSerialized, config.playerKinds, interactionHandler);
-
-  console.log('Initial state:');
-  console.log(`  Phase: ${initialState.currentPhase}, Player: ${initialState.currentPlayer}`);
-  console.log(`  Stacks: ${getStacksInfo(initialState)}`);
-  console.log();
-
-  // Replay moves and compare states
-  for (let k = 0; k < Math.min(moves.length, 20); k++) {
-    const move = moves[k];
-    const pythonStateAfterSerialized = loadPythonStateAtMove(db, GAME_ID, k);
-    const pythonStateAfter = pythonStateAfterSerialized
-      ? deserializeGameState(pythonStateAfterSerialized)
-      : null;
-
-    console.log(`\n--- Move k=${k}: ${move.type} by p${move.player} ---`);
-    if (move.from) console.log(`  From: (${move.from.x},${move.from.y})`);
-    if (move.to) console.log(`  To: (${move.to.x},${move.to.y})`);
-
-    // Get TS state BEFORE applying move
-    const tsBefore = engine.getGameState();
-    console.log(`\n  TS BEFORE:`);
-    console.log(
-      `    Phase: ${tsBefore.currentPhase}, Player: ${tsBefore.currentPlayer}, Status: ${tsBefore.gameStatus}`
-    );
-    console.log(`    Players: ${getPlayerInfo(tsBefore)}`);
-    console.log(`    Collapsed: ${getCollapsedSpaces(tsBefore)}`);
-
-    // Apply move in TS
-    const nextMove = k + 1 < moves.length ? moves[k + 1] : null;
-    try {
-      await engine.applyCanonicalMoveForReplay(move, nextMove);
-    } catch (err) {
-      console.error(`  ERROR applying move: ${(err as Error).message}`);
-      break;
-    }
-
-    // Get TS state AFTER applying move
-    const tsAfter = engine.getGameState();
-    console.log(`\n  TS AFTER:`);
-    console.log(
-      `    Phase: ${tsAfter.currentPhase}, Player: ${tsAfter.currentPlayer}, Status: ${tsAfter.gameStatus}`
-    );
-    console.log(`    Players: ${getPlayerInfo(tsAfter)}`);
-    console.log(`    Collapsed: ${getCollapsedSpaces(tsAfter)}`);
-    console.log(`    Stacks: ${getStacksInfo(tsAfter)}`);
-
-    // Compare with Python
-    if (pythonStateAfter) {
-      console.log(`\n  PYTHON state_after:`);
+  for (const [key, py] of python.board.stacks.entries()) {
+    const own = ts.board.stacks.get(key);
+    if (!own) {
       console.log(
-        `    Phase: ${pythonStateAfter.currentPhase}, Player: ${pythonStateAfter.currentPlayer}, Status: ${pythonStateAfter.gameStatus}`
+        `    Missing in TS: stack at ${key} (p${py.controllingPlayer} h${py.stackHeight})`
       );
-      console.log(`    Players: ${getPlayerInfo(pythonStateAfter)}`);
-      console.log(`    Collapsed: ${getCollapsedSpaces(pythonStateAfter)}`);
-      console.log(`    Stacks: ${getStacksInfo(pythonStateAfter)}`);
+    } else if (
+      own.controllingPlayer !== py.controllingPlayer ||
+      own.stackHeight !== py.stackHeight
+    ) {
+      console.log(
+        `    Differs at ${key}: TS=(p${own.controllingPlayer} h${own.stackHeight}), Py=(p${py.controllingPlayer} h${py.stackHeight})`
+      );
+    }
+  }
+  for (const [key, own] of ts.board.stacks.entries()) {
+    if (!python.board.stacks.has(key)) {
+      console.log(
+        `    Extra in TS: stack at ${key} (p${own.controllingPlayer} h${own.stackHeight})`
+      );
+    }
+  }
+  return false;
+}
 
-      // Hash comparison
-      const tsHash = hashGameState(tsAfter);
-      const pyHash = hashGameState(pythonStateAfter);
-      if (tsHash !== pyHash) {
-        console.log(`\n  *** DIVERGENCE DETECTED ***`);
-        console.log(`    TS hash:     ${tsHash}`);
-        console.log(`    Python hash: ${pyHash}`);
+async function debugGame(dbPath: string, gameId: string, limit: number): Promise<number> {
+  if (!fs.existsSync(dbPath)) throw new Error(`Database not found: ${dbPath}`);
 
-        // Find specific differences
-        if (tsAfter.currentPhase !== pythonStateAfter.currentPhase) {
-          console.log(
-            `    Phase mismatch: TS=${tsAfter.currentPhase}, Python=${pythonStateAfter.currentPhase}`
+  const service = new SelfPlayGameService();
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  try {
+    checkTables(db, dbPath);
+    const game = service.getGame(dbPath, gameId);
+    if (!game) throw new Error(`Game ${gameId} not found in ${dbPath}`);
+    if (!game.initialState) throw new Error(`Game ${gameId} has no initial state in ${dbPath}`);
+
+    console.log(`\n=== Debugging parity for game ${gameId} ===\n`);
+    console.log(`Loaded ${game.moves.length} moves from Python DB\n`);
+
+    const engine = new CanonicalReplayEngine({
+      gameId,
+      boardType: game.boardType as BoardType,
+      numPlayers: game.numPlayers,
+      initialState: game.initialState,
+      // Without this the engine skips over a phase whose step was not recorded.
+      strictReplay: true,
+    });
+
+    const initialState = engine.getState();
+    console.log('Initial state:');
+    console.log(`  Phase: ${initialState.currentPhase}, Player: ${initialState.currentPlayer}`);
+    console.log(`  Stacks: ${getStacksInfo(initialState)}`);
+    console.log();
+
+    const shown = game.moves.slice(0, limit);
+    let failed = false;
+    let notRecorded = 0;
+    for (const [k, record] of shown.entries()) {
+      const move = buildCanonicalMoveFromSelfPlayRecord(record, k + 1);
+
+      console.log(`\n--- Move k=${k}: ${move.type} by p${move.player} ---`);
+      // The built move has a placeholder target where none was recorded.
+      const recorded = (record.move ?? {}) as Partial<Move>;
+      if (recorded.from) console.log(`  From: (${positionToString(recorded.from)})`);
+      if (recorded.to) console.log(`  To: (${positionToString(recorded.to)})`);
+
+      const before = engine.getState();
+      printState('TS BEFORE', before, false);
+
+      const result = await engine.applyMove(move);
+      if (!result.success) {
+        console.error(
+          `  ERROR applying move k=${k} (${move.type} by p${move.player}): ${result.error}`
+        );
+        if (
+          before.gameStatus === 'active' &&
+          !isLegacyMoveType(move.type) &&
+          !isMoveValidInPhase(move.type, before.currentPhase)
+        ) {
+          console.error(
+            `  At move k=${k}, p${before.currentPlayer} is still in ${before.currentPhase}. The recording needs one of these moves here: ` +
+              `${VALID_MOVES_BY_PHASE[before.currentPhase].join(', ')}.`
           );
+          console.error('  No step was filled in. The replay stops here.');
         }
-        if (tsAfter.currentPlayer !== pythonStateAfter.currentPlayer) {
-          console.log(
-            `    Player mismatch: TS=${tsAfter.currentPlayer}, Python=${pythonStateAfter.currentPlayer}`
-          );
-        }
+        failed = true;
+        break;
+      }
+      printState('TS AFTER', result.state);
 
-        // Compare stacks
-        const tsStacks = new Map<string, { cp: number; h: number }>();
-        for (const [key, stack] of tsAfter.board.stacks.entries()) {
-          tsStacks.set(key, { cp: stack.controllingPlayer, h: stack.stackHeight });
-        }
-        const pyStacks = new Map<string, { cp: number; h: number }>();
-        for (const [key, stack] of pythonStateAfter.board.stacks.entries()) {
-          pyStacks.set(key, { cp: stack.controllingPlayer, h: stack.stackHeight });
-        }
-
-        // Find missing/extra stacks
-        for (const [key, stack] of pyStacks.entries()) {
-          const tsStack = tsStacks.get(key);
-          if (!tsStack) {
-            console.log(`    Missing in TS: stack at ${key} (p${stack.cp} h${stack.h})`);
-          } else if (tsStack.cp !== stack.cp || tsStack.h !== stack.h) {
-            console.log(
-              `    Differs at ${key}: TS=(p${tsStack.cp} h${tsStack.h}), Py=(p${stack.cp} h${stack.h})`
-            );
-          }
-        }
-        for (const [key, stack] of tsStacks.entries()) {
-          if (!pyStacks.has(key)) {
-            console.log(`    Extra in TS: stack at ${key} (p${stack.cp} h${stack.h})`);
-          }
-        }
+      const python = loadPythonStateAfterMove(db, gameId, record.moveNumber);
+      if (python) {
+        printState('PYTHON state_after', python);
+        if (!compareStates(result.state, python)) failed = true;
       } else {
-        console.log(`\n  ✓ States match (hash: ${tsHash})`);
+        notRecorded += 1;
+        console.log('\n  PYTHON state_after: not recorded, so nothing to compare');
       }
     }
-  }
 
-  db.close();
-  console.log('\n=== Done ===\n');
+    console.log();
+    if (notRecorded > 0) {
+      console.log(`Not compared: ${notRecorded} moves without a recorded state after the move.`);
+    }
+    if (shown.length < game.moves.length) {
+      console.log(
+        `Only the first ${shown.length} of ${game.moves.length} moves were requested. Use --moves to see more.`
+      );
+    }
+    console.log('\n=== Done ===\n');
+    return failed ? 1 : 0;
+  } finally {
+    db.close();
+    service.closeAll();
+  }
 }
 
-main().catch(console.error);
+/** Runs the script and returns its exit code. */
+export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
+  try {
+    const { values } = parseArgs({
+      args: argv,
+      options: {
+        db: { type: 'string' },
+        game: { type: 'string' },
+        moves: { type: 'string', default: '20' },
+        help: { type: 'boolean', default: false },
+      },
+    });
+    if (values.help) {
+      console.log(USAGE);
+      return 0;
+    }
+    if (!values.db || !values.game) throw new Error('Both --db and --game are needed (see --help)');
+    const limit = Number(values.moves);
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new Error('--moves needs a whole number above 0');
+    }
+    return await debugGame(path.resolve(values.db), values.game, limit);
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 2;
+  }
+}
+
+if (require.main === module) {
+  void main().then((code) => {
+    process.exitCode = code;
+  });
+}
