@@ -4,38 +4,58 @@
 gets, what can be chosen, and how test games end. [RULE_VARIANTS.md](RULE_VARIANTS.md) lists every variant that was
 considered, which of them fit together, and which combinations were tested.
 
-**Decided by the project owner.** The scoring and the limit on claims are from 28 December 2026, the rules for three and four
-players from 29 December. On 1 January 2027 the best tested numbers became the defaults on every board, and with two
-players [leaving a ring behind](#leaving-a-ring-behind) became the standard on the small boards. The game before that stays
-as the **starter rules**.
+**Decided by the project owner.** The scoring is from 28 December 2026, the rules for three and four players from 29 December,
+the numbers of the large boards from 1 January 2027, and [the three rulesets](#the-three-rulesets) of the small boards from 2 January 2027.
 
 - **Points** decide on every board: the rings you take out in a turn times the stacks you control when it ends.
-- **A claim must leave you a stack**, on every board. The earlier claim rule is the option **"Sudden death"**.
+- **`square8` and `hex8`** have three rulesets: **Simple**, **Skilled** and **Expert**. Each is the same on both boards and for
+  two, three and four players; only the numbers differ.
+- **The other boards** have one set of rules, called standard here, until the three rulesets are measured there.
 - **[A lost single ring](#a-lost-single-ring)** is not a real move.
-- **Two players on `square8` and `hex8`** may leave a ring behind instead of a marker.
 - **Three and four players** have [a land target of their own](#three-and-four-players), and on every board except
   `hexagonal` [the claim rule](#three-and-four-players).
 
-| Choice           | What it is                                                                                                                             | Where                               |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| **Standard**     | The rules on this page                                                                                                                 | Every board                         |
-| **Starter**      | Every step leaves a marker, and rounds count the moves you could make. The standard of 28 December 2026. The guided first game uses it | Two players on `square8` and `hex8` |
-| **Sudden death** | Your last stack may pay for a claim. On `square8` and `hex8` with two players otherwise like Starter                                   | Every board                         |
-| **Classic**      | The whole set of earlier rules, with 18 rings on the small boards and without points                                                   | Every board                         |
-| **Joined sides** | Left joins right and top joins bottom                                                                                                  | `square8`, two, practice board only |
+## The three rulesets
 
-| Board, players                      | Rings | Spaces that win | Points that win, standard | Starter | Leaving a ring  | How sure                                  |
-| ----------------------------------- | ----: | --------------: | ------------------------: | ------: | --------------- | ----------------------------------------- |
-| `square8`, 2                        |    24 |              33 |                    **72** |      48 | moves and jumps | optimal                                   |
-| `square8`, 2, joined sides          |    24 |              33 |                    **54** |      40 | moves and jumps | acceptable, just short of optimal         |
-| `square8`, 2, joined sides, corners |    24 |              33 |                        60 |         | no              | no ring target passed                     |
-| `square8`, 3 / 4                    |    24 |         26 / 22 |                   30 / 27 |         | no              | optimal or acceptable / acceptable        |
-| `hex8`, 2                           |    24 |              31 |                    **96** |      60 | jumps only      | acceptable                                |
-| `hex8`, 3 / 4                       |    15 |         23 / 19 |                   30 / 30 |         | no              | optimal / acceptable                      |
-| `square19`, 2                       |    72 |             181 |                       192 |         | no              | optimal                                   |
-| `square19`, 3 / 4                   |    72 |       136 / 109 |                 144 / 108 |         | no              | optimal or acceptable                     |
-| `hexagonal`, 2                      |   120 |             235 |                       720 |         | no              | optimal                                   |
-| `hexagonal`, 3 / 4                  |    96 |       149 / 141 |                 360 / 240 |         | no              | optimal or acceptable, still being tested |
+| On `square8` and `hex8`        | Simple                                            | Skilled                                                                                        | Expert                                                                                                 |
+| ------------------------------ | ------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| What a step leaves behind      | A marker                                          | A marker. A stack that **jumps** may [leave a ring](#leaving-a-ring-behind) instead            | A marker. A stack that **moves or jumps** may [leave a ring](#leaving-a-ring-behind) instead           |
+| [Claims](#the-limit-on-claims) | You must still control a stack after paying       | Your last stack may pay, but you may claim only if you controlled a stack when your turn began | As Skilled. While one player is **far ahead**, everybody may claim, also without a stack at the start  |
+| [Recovery](#recovery)          | When you control no stack and cannot place a ring | The same, and also with stacks once you have no rings left to place                            | When you control no stack, also instead of placing a ring, and with stacks once you have no rings left |
+| A ring just left               |                                                   | Cannot be jumped again in the same turn                                                        | Cannot be jumped again in the same turn                                                                |
+
+**Far ahead** means more than half of the points that win and more than twice the points of every other player, when the turn begins.
+
+| Points that win, with 2 / 3 / 4 players | Simple       | Skilled      | Expert        | Rings        | Spaces that win |
+| --------------------------------------- | ------------ | ------------ | ------------- | ------------ | --------------- |
+| `square8`                               | 36 / 30 / 24 | 60 / 42 / 36 | 72 / 54 / 48  | 24 / 24 / 24 | 32 / 24 / 20    |
+| `hex8`                                  | 60 / 27 / 30 | 96 / 48 / 48 | 120 / 60 / 60 | 24 / 15 / 15 | 31 / 23 / 19    |
+
+The points may still go up if more test games ask for it; the rules stay. Rings you pay for a claim count as points.
+A new game is **Skilled** unless the players choose, and the guided first game is **Simple**.
+
+`src/shared/engine/standardRules.ts` is the only place for these numbers in TypeScript (`LEVEL_POINTS`), and
+`ai-service/app/rules/standard_rules.py` mirrors it for Python. A test compares every new game of the two.
+
+## What can be chosen
+
+| Choice                        | What it is                                                                           | Where                               |
+| ----------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------- |
+| **Simple, Skilled, Expert**   | [The three rulesets](#the-three-rulesets)                                            | `square8` and `hex8`                |
+| **Standard**                  | Points, and a claim must leave you a stack                                           | The other boards, and joined edges  |
+| **Sudden death**              | As standard, but your last stack may pay for a claim. Every step leaves a marker     | The other boards, and joined edges  |
+| **Starter**                   | Every step leaves a marker, to 40 points                                             | Joined sides                        |
+| **Classic**                   | The whole set of earlier rules, with 18 rings on the small boards and without points | Every board                         |
+| **Joined sides, and corners** | Left joins right and top joins bottom                                                | `square8`, two, practice board only |
+
+| Board, players                      | Rings | Spaces that win | Points that win | Leaving a ring  | How sure                                  |
+| ----------------------------------- | ----: | --------------: | --------------: | --------------- | ----------------------------------------- |
+| `square8`, 2, joined sides          |    24 |              32 |              54 | moves and jumps | acceptable, just short of optimal         |
+| `square8`, 2, joined sides, corners |    24 |              32 |              60 | no              | no ring target passed                     |
+| `square19`, 2                       |    72 |             181 |             192 | no              | optimal                                   |
+| `square19`, 3 / 4                   |    72 |       136 / 109 |       144 / 108 | no              | optimal or acceptable                     |
+| `hexagonal`, 2                      |   120 |             235 |             720 | no              | optimal                                   |
+| `hexagonal`, 3 / 4                  |    96 |       149 / 141 |       360 / 240 | no              | optimal or acceptable, still being tested |
 
 **Optimal** means that strong players end 30 to 60% of games by territory, 30 to 60% by points and fewer than 15% otherwise, and
 that the average over all kinds of player does the same. **Acceptable** means more than 2/7 by territory, more than 2/7 by points
@@ -43,12 +63,12 @@ and fewer than 2/7 otherwise. Casual players may have more other endings. Learni
 only want territory count equally.
 
 "No" under leaving a ring means not tested well enough there, not that it is known to fail. Only joined sides and corners were
-tested and failed. `src/shared/engine/standardRules.ts` is the source of the table.
+tested and failed.
 
 ## A game keeps its rules
 
 A game stores its rules in `rulesOptions`. Without `scoring` it is a classic game, so every game, replay, fixture and
-training record from before this change is read as before. Clients name a choice (`rulesChoice: { classic, claim, leaveRing: false }`, where `leaveRing: false` means the starter rules) and
+training record from before this change is read as before. Clients name a choice (`rulesChoice: { level, classic, claim }`) and
 the server writes the options; single options from a client are refused.
 
 | `rulesOptions`                       | Meaning                                                                                                                      | Without it                                      |
@@ -56,8 +76,8 @@ the server writes the options; single options from a client are refused.
 | `scoring: 'multiplier'`              | Points for rings × stacks win, not the number of eliminated rings                                                            | Eliminated rings win                            |
 | `pointsTarget: 72`                   | Points that win                                                                                                              | 36                                              |
 | `territoryClaim: 'keep-a-stack'`     | A claim must leave you a stack after paying                                                                                  | One stack outside is enough                     |
-| `territoryClaim: 'stack-at-start'`   | Your last stack may pay, but only if you controlled a stack when your turn began                                             | One stack outside is enough                     |
-| `territoryClaim: 'any-when-ahead'`   | The same, but while one player is far ahead on points every player's last stack may pay                                      | One stack outside is enough                     |
+| `territoryClaim: 'stack-at-start'`   | Your last stack may pay, but you may claim only if you controlled a stack when your turn began                               | One stack outside is enough                     |
+| `territoryClaim: 'any-when-ahead'`   | The same, but while one player is far ahead on points everybody may claim                                                    | One stack outside is enough                     |
 | `recovery: 'no-placement'`           | You may slide a marker when you control no stack and cannot place a ring                                                     | Whenever you control no stack                   |
 | `recovery: 'empty-hand'`             | The same, and also with stacks once you have no rings left to place                                                          | Whenever you control no stack                   |
 | `recovery: 'empty-hand-or-no-stack'` | With stacks once you have no rings left to place, and without a stack always                                                 | Whenever you control no stack                   |
@@ -72,29 +92,29 @@ the server writes the options; single options from a client are refused.
 | `leaveRing: 'either'`                | [A stack may leave a ring](#leaving-a-ring-behind) instead of a marker when it moves or jumps; `'jumps'`: only when it jumps | Every step leaves a marker                      |
 | `leftRings: 'safe'`                  | A ring just left cannot be jumped again in the same turn. Joined edges always have this                                      | It can                                          |
 
-**Far ahead** means more than half of the points that win and more than twice the points of every other player, when the turn begins.
-With any `recovery` option nobody may pass while they can place or move. No new game has `recovery`, `stack-at-start` or
-`any-when-ahead` yet: both engines know them, the compiled search, the bot programs and the GPU engine do not.
+[Far ahead](#the-three-rulesets) is explained above.
+With any `recovery` option nobody may pass while they can place or move. Games of the three rulesets have these options.
 
 ## Where the rules work
 
-| Part                                 | Standard                                        | Starter, sudden death | Classic | Joined edges |
-| ------------------------------------ | ----------------------------------------------- | --------------------- | ------- | ------------ |
-| Practice board and shared engine     | yes                                             | yes                   | yes     | yes          |
-| Online games, rematches, saved games | yes                                             | yes                   | yes     | no           |
-| Text notation                        | yes                                             | yes                   | yes     | no           |
-| Python rules and AI service          | yes, strength of the levels not measured (note) | yes                   | yes     | no           |
-| Self-play with mixed opponents       | yes, with `--rules`                             | yes, with `--rules`   | yes     | no           |
-| Other self-play, published levels    | no                                              | no                    | yes     | no           |
-| Training of networks                 | no                                              | no                    | yes     | no           |
+| Part                                 | The three rulesets        | Standard, sudden death | Classic | Joined edges |
+| ------------------------------------ | ------------------------- | ---------------------- | ------- | ------------ |
+| Practice board and shared engine     | yes                       | yes                    | yes     | yes          |
+| Online games, rematches, saved games | yes                       | yes                    | yes     | no           |
+| Text notation                        | yes                       | yes                    | yes     | no           |
+| Python rules and AI service          | yes, slower levels (note) | yes                    | yes     | no           |
+| Self-play with mixed opponents       | yes, with `--rules`       | yes, with `--rules`    | yes     | no           |
+| Other self-play, published levels    | no                        | no                     | yes     | no           |
+| Training of networks                 | no                        | no                     | yes     | no           |
 
-**Note on the computer opponents:** the compiled search and the bot programs know how a stack leaves a ring behind. The ten usual
-levels answer standard games in the time they have for starter games. Their strength was measured with the starter rules only, and the
-optional new ladder (`RINGRIFT_NEW_LADDER`) still covers starter games only.
-[RING_RULE_LEVELS.md](../ai/RING_RULE_LEVELS.md) has the answer times and the plan for measuring the strength.
+**Note on the computer opponents:** the ten usual levels play the three rulesets, but without their fast parts. The compiled search, the
+bot programs and the GPU engine do not know `recovery`, `landSpaces` and the newer claim rules, so they stand back and the
+level's own slower search answers. How strong the levels are with these rules was not measured. The optional new ladder (`RINGRIFT_NEW_LADDER`) covers
+only the two-player games it was measured with (48 points on `square8`), so none of the three rulesets.
+[RING_RULE_LEVELS.md](../ai/RING_RULE_LEVELS.md) has the answer times with the rules of 1 January 2027.
 
 The practice board of a local copy that is started with `VITE_TRIAL_RULES=1` can also switch the claim rule for three and four
-players and the rule for a lost single ring. Online games refuse other mixes of these options.
+players. Online games refuse other mixes of these options.
 
 ## What is known about the claim rule
 
@@ -149,7 +169,7 @@ On joined sides to 36 the first player won 60 to 74% of games in several groups 
 **Points for a turn = rings you eliminated during the turn × stacks you control when it ends.**
 Everything else stays: territory, last player standing, lines, recovery.
 
-With the starter rules `square8` is won at 48, twice the 24 rings. With the limit on claims, five groups of computer players ended on average
+**How 48 points worked** on `square8`, in games in which every step leaves a marker and claims are limited: five groups of computer players ended on average
 45% of their games by territory, 41% by points and 14% otherwise at 48, and 33%, 59% and 8% at 42. The groups
 differ more at 48. Deep games at 45 were the steadiest: 35% territory, 59% points and 6% otherwise, and nearly the same
 for three different groups. 45 is the tested fallback.
@@ -168,7 +188,23 @@ for three different groups. 45 is the tested fallback.
 
 `scoreOfTurn(state)` gives the rings, stacks and points of the turn so far, for a preview.
 
+## Recovery
+
+With a marker on the board and a ring buried below the top of a stack you may slide a marker to come back (RR-CANON-R110 to R115). The three
+rulesets differ in [when you may](#the-three-rulesets), and in all three nobody may pass while they can place or move: if you
+skip placing in an Expert game to recover, you must slide.
+
+- The slide costs one of your buried rings, as always, and is never a real move. If you had a real move, the count of rounds
+  without one starts again.
+- If you controlled a stack when your turn began, a claim after the slide has the usual rule and price. Otherwise it costs a
+  buried ring and has no limit.
+
+On the other boards, on joined edges and in classic games you may recover whenever you control no stack, and you may also pass.
+
 ## The targets in test games
+
+These games are from before the three rulesets. The **standard** and **starter** rules of the small boards in this section were the rules of
+new games until 2 January 2027. Games that were started with them keep them.
 
 Shares are territory / points / other in percent. All games keep a stack and count [a lost single ring](#a-lost-single-ring) as no
 real move. The targets for [three and four players](#three-and-four-players) are below.
@@ -230,16 +266,16 @@ tested.
 ## The limit on claims
 
 Without the limit you may claim a region when you control one stack outside it, and paying can remove that
-stack. With `keep-a-stack` you need two stacks outside the region, so at least one is left after paying.
+stack. With `keep-a-stack` (Simple, and the standard of the other boards) you need two stacks outside the region, so at least one is left after paying.
+With `stack-at-start` (Skilled) your last stack may pay, but a player who began the turn without a stack cannot place a ring and give it up at once.
+With `any-when-ahead` (Expert) even that is allowed while somebody is far ahead.
 The check is made for each claim, so a turn with several claims stops when only one stack is left.
-A claim in a recovery turn is not limited: it is paid with a buried ring, by a player who controls no stack.
+A claim in a recovery turn is not limited if you controlled no stack when it began: it is paid with a buried ring.
 
 ## A lost single ring
 
-The project owner decided this on 29 December 2026 (RR-CANON-R174), for every board. Every new game with three or four
-players has it (`rulesOptions.realMoves: 'played'`), and since 1 January 2027 every new game with two. Only the starter rules and
-sudden death on `square8` and `hex8` with two players, joined sides with corners, and "Classic" keep the earlier rules.
-Joined sides without corners have it with the starter rules and sudden death too.
+The project owner decided this on 29 December 2026 (RR-CANON-R174), for every board. Every new game has it
+(`rulesOptions.realMoves: 'played'`) except joined sides with corners and "Classic", which keep the earlier rules.
 
 You may place one ring on an empty space and move it onto a marker. The ring is lost, and it still scores. **But that turn is not a real move**,
 unless it also forms a line or claims a region.
@@ -277,34 +313,34 @@ The project owner decided on these two rules on 29 December 2026 (RR-CANON-R064 
 
 "Classic" keeps the earlier rules. Games saved with the older `territoryRules: 'land-target'` keep both rules.
 
-1. **Land target:** you win when you own **more than 2 / (players + 2) of the board**: 1/2 with two players, 2/5 with three,
-   1/3 with four. You no longer need more than all others together. Where test games chose another number, the game
-   stores it in `rulesOptions.landSpaces`.
+1. **Land target:** on the small boards you win when you own **3/8 of the board with three players or 3/10 with four**, rounded up. You no
+   longer need more than all others together. The other boards keep the numbers of their test games. The game stores its number in
+   `rulesOptions.landSpaces` where it differs from the older formula, more than 2 / (players + 2) of the board.
+   **Two players** need at least half of the board and more than the other player.
 2. **Claims:** a region can be claimed only if **at most one player has stacks in it**. Without it, it is enough that one
    player with rings on the board has none in it.
 
-**With two players both change nothing.** In 264 pairs of computer games (`square8` to 48 and `hex8` to 60) every game
-was the same with and without them.
+**With two players the claim rule changes nothing.** In 264 pairs of computer games (`square8` to 48 and `hex8` to 60) every game
+was the same with and without both rules.
 
 No simple formula gives the best numbers, so each board has its own. All three rules belong together in these games, except
 that `hexagonal` has no claim rule:
 
-| Board       | Rings | Spaces, 3 / 4 players | Points, 3 / 4 players | Spaces by the formula |
-| ----------- | ----: | --------------------- | --------------------- | --------------------- |
-| `square8`   |    24 | 26 / 22               | 30 / 27               | 26 / 22               |
-| `hex8`      |    15 | 23 / 19               | 30 / 30               | 25 / 21               |
-| `square10`  |    36 | 38 / 31               | 48 / 39               | 41 / 34               |
-| `square19`  |    72 | 136 / 109             | 144 / 108             | 145 / 121             |
-| `hexagonal` |    96 | 149 / 141             | 360 / 240             | 188 / 157             |
+| Board       | Rings | Spaces, 3 / 4 players | Points, 3 / 4 players                 | Spaces by the formula |
+| ----------- | ----: | --------------------- | ------------------------------------- | --------------------- |
+| `square8`   |    24 | 24 / 20               | [three rulesets](#the-three-rulesets) | 26 / 22               |
+| `hex8`      |    15 | 23 / 19               | [three rulesets](#the-three-rulesets) | 25 / 21               |
+| `square10`  |    36 | 38 / 31               | 48 / 39                               | 41 / 34               |
+| `square19`  |    72 | 136 / 109             | 144 / 108                             | 145 / 121             |
+| `hexagonal` |    96 | 149 / 141             | 360 / 240                             | 188 / 157             |
 
-On `hex8` test games ended territory / points / other 47 / 37 / 16 with three players (strong players 46 / 43 / 11) and 56 / 31 / 13
+On `hex8` test games to 30 points, before the three rulesets, ended territory / points / other 47 / 37 / 16 with three players (strong players 46 / 43 / 11) and 56 / 31 / 13
 with four (strong 40 / 43 / 17). With four players 21 spaces and 30 points, and 17 and 29, also passed.
 
 **Least sure is `hexagonal`.** It has the fewest games, and other targets for three players, 176 spaces with 336 to 384 points, are still
 being played. The numbers before failed (four players to 168) or barely passed (three to 240).
 
-**Leaving a ring behind** is not part of these games. First looks with three players on `square8` were promising, with four players
-and on `hex8` no target fitted clearly, and the large boards were not finished.
+**Leaving a ring behind** is part of Skilled and Expert games on the small boards with any number of players, and not of games on the large boards.
 
 A game started before keeps the numbers it was started with.
 
@@ -336,7 +372,7 @@ The project owner agreed on 29 December 2026 to offer it as an option, and on 1 
 
 | Players | Rings | Spaces | Points |
 | ------- | ----: | -----: | -----: |
-| 2       |    36 |     51 |     66 |
+| 2       |    36 |     50 |     66 |
 | 3       |    36 |     38 |     48 |
 | 4       |    36 |     31 |     39 |
 
@@ -351,17 +387,14 @@ board only the simple computer in the browser plays it, and games are not saved.
 
 ## Leaving a ring behind
 
-With two players this is the standard on `square8`, on [joined sides](#joined-sides-to-54) and on `hex8`:
-
-| Board        | `leaveRing` | When a stack may leave a ring | Points that win |
-| ------------ | ----------- | ----------------------------- | --------------: |
-| `square8`    | `'either'`  | it moves or jumps             |              72 |
-| Joined sides | `'either'`  | it moves or jumps             |              54 |
-| `hex8`       | `'jumps'`   | it jumps                      |              96 |
+| Game                        | `leaveRing` | When a stack may leave a ring |
+| --------------------------- | ----------- | ----------------------------- |
+| Skilled                     | `'jumps'`   | it jumps                      |
+| Expert                      | `'either'`  | it moves or jumps             |
+| Joined sides, standard      | `'either'`  | it moves or jumps             |
+| Simple, and all other games |             | never                         |
 
 It makes more stacks, so points come faster, and the targets are higher. A player may do it any number of times in a turn.
-`rulesForNewGame` writes it for no other board, and not with the starter rules, sudden death or "Classic". With sudden death and 72
-points on `square8`, 69% of test games ended by territory and 38% in fewer than 15 turns.
 
 When a stack of **two or more rings** moves or jumps, it leaves one of these on the space it goes from:
 

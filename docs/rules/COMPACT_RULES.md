@@ -188,7 +188,7 @@ However, as long as any stacks remain on the board, it is never legal for the ga
 
 ### 2.4 Recovery action
 
-A player who controls **zero stacks**, has **at least one marker**, and has **at least one buried ring** (their ring at a non-top position in some stack) may perform a recovery action during the movement phase. Recovery eligibility is independent of rings in hand; even if you have rings in hand, you may skip placement and take recovery instead:
+A player who controls **zero stacks**, has **at least one marker**, and has **at least one buried ring** (their ring at a non-top position in some stack) may perform a recovery action during the movement phase. Recovery eligibility is independent of rings in hand, unless the game has `rulesOptions.recovery` (RR-CANON-R110), as every new game on square8 and hex8 does: Simple and Skilled players must also be unable to place a ring, Skilled and Expert players may recover with stacks once their hand is empty, and nobody may pass while they can place or move. Otherwise, even if you have rings in hand, you may skip placement and take recovery instead:
 
 1. **Marker slide:** Select one of your markers and slide it to an adjacent destination:
    - **Empty cell** (no stack, no marker, not collapsed): normal recovery slide.
@@ -424,7 +424,9 @@ For each candidate region `R` and moving player `P`:
 - Consider a hypothetical state in which all rings in `R` have been eliminated.
 - If in that hypothetical state `P` would still control at least one stack **outside R**, then `P` is allowed to process `R` and pay the mandatory self-elimination (eliminating the entire cap of that stack).
 - Otherwise, `R` **cannot** be processed by `P` at this time.
-- **Keep a stack** (`rulesOptions.territoryClaim = 'keep-a-stack'`, standard): `P` needs **two** such stacks, so that one is left after paying. Without it the last stack may pay; that is the option "sudden death". Claims in a recovery are not limited.
+- **Keep a stack** (`rulesOptions.territoryClaim = 'keep-a-stack'`; Simple, and the standard of the other boards): `P` needs **two** such stacks, so that one is left after paying. Without any limit the last stack may pay; that is the option "sudden death".
+- **A stack at the start** (`'stack-at-start'`, Skilled): one is enough if `P` controlled a stack when the turn began. `'any-when-ahead'` (Expert): the same, but no limit while one player has more than half of `pointsTarget` and more than twice every other player's points.
+- Claims in a recovery are not limited if `P` controlled no stack when the turn began.
 
 Each stack cap outside the region can pay for **one** processed region only; after actually eliminating it, re-evaluate for remaining regions.
 
@@ -477,7 +479,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 **Standard games (RR-CANON-R063, R170).** When `P`'s turn is over, `P` scores the rings credited to `P` in that turn × the stacks `P` controls then. No stack and forced elimination score 0. If `P`'s points ≥ `pointsTarget`, `P` wins.
 
-- Targets for 2 / 3 / 4 players: square8 48 / 30 / 27, square19 120 / 120 / 108, hex8 60 / 30 / 29, hexagonal 336 / 240 / 168. Rings: 24, 72, 24 (15 with 3 or 4 players) and 96. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
+- Targets for 2 / 3 / 4 players: square8 36 / 30 / 24 (Simple), 60 / 42 / 36 (Skilled), 72 / 54 / 48 (Expert); hex8 60 / 27 / 30, 96 / 48 / 48, 120 / 60 / 60; square19 192 / 144 / 108; hexagonal 720 / 360 / 240. Rings: square8 24, hex8 24 (15 with 3 or 4 players), square19 72, hexagonal 120 (96). Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
 
 **Classic games** (without `rulesOptions.scoring`). For player `P`:
 
@@ -497,7 +499,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 **Standard games with 3 or 4 players (RR-CANON-R064):** `P` wins with `territorySpaces[P] >= floor(2 * totalSpaces / (numPlayers + 2)) + 1`, or with the board's own number for 3 / 4 players, which such a game stores in `rulesOptions.landSpaces`: hex8 23 / 19, square19 136 / 109, hexagonal 149 / 141. Nothing else is needed.
 
-**Classic games, and every game of two** (with two players both rules are the same):
+**Classic games, and every game of two** (a new game of two stores half of the board, rounded up, as the minimum where that is less):
 
 - Let `territorySpaces[P]` = number of cells where `collapsedSpaces[pos] == P`.
 - Let `opponentTerritory` = sum of `territorySpaces[Q]` for all opponents Q ≠ P.
@@ -544,7 +546,7 @@ A player is **permanently eliminated** (removed from turn rotation) when:
 - They have no stacks or rings anywhere on the board AND
 - They have `ringsInHand == 0`
 
-**Standard games (RR-CANON-R174; not starter rules):** last-player-standing counts real moves that are **played**: `P` wins at the start of a turn if `P` made a real move on each of the last three turns, nobody else has made one since the first of them, and `P` has one available. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region.
+**Standard games (RR-CANON-R174):** last-player-standing counts real moves that are **played**: `P` wins at the start of a turn if `P` made a real move on each of the last three turns, nobody else has made one since the first of them, and `P` has one available. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region.
 
 ### 7.4 Stalemate resolution
 
@@ -560,7 +562,7 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
    4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.
 
-**Standard games (RR-CANON-R174; not starter rules):** a full round without a real move also ends the game by this ranking. A single ring placed and lost on a marker counts toward that ending only if the player had no real move available; otherwise the count starts again. A forced elimination starts it again too.
+**Standard games (RR-CANON-R174):** a full round without a real move also ends the game by this ranking. A single ring placed and lost on a marker counts toward that ending only if the player had no real move available; otherwise the count starts again. A forced elimination starts it again too.
 
 ### 7.5 Players who leave
 

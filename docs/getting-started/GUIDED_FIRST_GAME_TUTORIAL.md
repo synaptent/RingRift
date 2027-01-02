@@ -5,12 +5,12 @@ This tutorial walks you through five basic steps in RingRift, teaching core mech
 ## Prerequisites
 
 [Open the sandbox](https://ringrift.ai/sandbox) and choose an empty **8×8 square
-board** with **2 players**. Choose the **Starter** rules with ordinary edges. You
+board** with **2 players**. Choose the **Simple** rules with ordinary edges. You
 can play both sides to set up the examples below.
 
-Each player starts with **24 rings**. Reach **48 points** to win. You can
-also win by territory or by being the last player able to play. The standard game goes to
-72 points, and a stack may leave a ring behind instead of a marker. See the
+Each player starts with **24 rings**. Reach **36 points** to win. You can
+also win by territory or by being the last player able to play. The Skilled game goes to
+60 points, and a stack that jumps may leave a ring behind instead of a marker. See the
 [targets for other boards and rules](../rules/STANDARD_RULES.md).
 
 ---
@@ -213,7 +213,7 @@ in the turn guide. It explains what has to happen and what you still get to choo
 - **Territory claims:** Unlike a line, a normal region claim costs the entire cap of one stack outside the region. You need a second stack outside to keep after paying.
 - **Forced elimination:** If you're stuck with stacks and have to give up a cap, those rings score no points.
 - **Recovery:** With no stacks, a marker and a buried ring, you may be able to slide a marker to return.
-- **Other ways to win:** Own **33 spaces** on this board, or be the only player who can place, move or capture for **3 consecutive rounds**.
+- **Other ways to win:** Own **32 spaces** on this board, with fewer for your opponent, or be the only player who can place, move or capture for **3 consecutive rounds**.
 
 ---
 

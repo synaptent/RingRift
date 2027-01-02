@@ -1,5 +1,10 @@
 # Computer opponents in games where stacks leave rings behind
 
+> **Since 2 January 2027** new games on `square8` and `hex8` are [Simple, Skilled or Expert](../rules/STANDARD_RULES.md#the-three-rulesets). All three have a
+> recovery rule, and two of them a claim rule, that the compiled search and the bot programs do not know yet. So **today every level answers with its own slower
+> method in new games**, and the new ladder covers none of them. This page is about the games of 1 January 2027, which the fast parts still play. Before the
+> three rulesets go live, the fast parts need the new rules and the levels have to be measured again.
+
 State: 1 January 2027. For two players with the standard rules: `square8` to 72 points (rings stay at moves and jumps) and
 `hex8` to 96 (jumps only). The rules are in [STANDARD_RULES.md](../rules/STANDARD_RULES.md#leaving-a-ring-behind).
 

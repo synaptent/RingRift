@@ -1,5 +1,10 @@
 # All rule variants: what fits together and what was tested
 
+> **Since 2 January 2027** `square8` and `hex8` have three rulesets, made of choices on this page:
+> [Simple, Skilled and Expert](STANDARD_RULES.md#the-three-rulesets). Skilled has **Advanced** claims. Expert has **selective sudden death A** on top of Advanced
+> claims, so without any limit while one player is far ahead. Both have the **stronger recovery**. Land is half of the board with two players,
+> 3/8 with three and 3/10 with four, rounded up. The states and numbers below are those of 1 January 2027.
+
 Written on 1 January 2027. [STANDARD_RULES.md](STANDARD_RULES.md) says what a new game gets. This page lists every rule choice that
 was considered, whether it is still worth pursuing, which choices fit together, and which combinations were really played.
 

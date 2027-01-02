@@ -247,17 +247,18 @@ The canonical rules here are binding whenever the two source documents diverge. 
     1. `territorySpaces[P] >= territoryVictoryMinimum`
     2. `territorySpaces[P] > sum(territorySpaces[Q])` for all opponents Q ≠ P
   - This dual-condition rule makes territory victory achievable in multiplayer games (where >50% is impossible) while requiring clear dominance.
-  - **This is the rule of classic games.** In standard games with three or four players RR-CANON-R064 replaces both conditions by one land target. With two players the two rules are the same.
+  - **This is the rule of classic games.** In standard games with three or four players RR-CANON-R064 replaces both conditions by one land target. With two players both conditions stay, and a new game stores half of the board, rounded up, as the minimum where that is less (RR-CANON-R064).
   - Legacy: The old `territoryVictoryThreshold = floor(totalSpaces / 2) + 1` is maintained for backward compatibility with 2-player serialized states but is not used for victory checks.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §1.4, §7.2; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.2, 16.2.
 
 - **[RR-CANON-R064] Land target (standard games).**
   - **Status:** decided by the project owner on 29 December 2026 as an official rule for every board, to stay unless test games speak against it. Every new standard game with three or four players has it: `rulesOptions.landTarget = 'alone'`. The older `rulesOptions.territoryRules = 'land-target'` means this rule and RR-CANON-R147. Every game without either option, so also every classic game, follows RR-CANON-R062.
-  - A player wins by Territory by owning **more than 2 / (players + 2) of all spaces**: more than 1/2 with two players, 2/5 with three, 1/3 with four. In numbers: `floor(2 × totalSpaces / (numPlayers + 2)) + 1`.
+  - **New games on the small boards** (`square8`, `hex8`), decided on 2 January 2027: a player wins by Territory by owning **1/2 of all spaces with two players, 3/8 with three and 3/10 with four, rounded up**.
+  - **The formula without a stored number** is older: more than 2 / (players + 2) of all spaces, in numbers `floor(2 × totalSpaces / (numPlayers + 2)) + 1`. A game whose number differs stores it in `rulesOptions.landSpaces`, so games started before keep theirs.
   - **Most boards have their own numbers** since 1 January 2027, chosen with their rings and points in test games: with three / four players `hex8` **23 / 19** spaces, `square19` **136 / 109** and `hexagonal` **149 / 141**. A game that differs from the formula stores its number in `rulesOptions.landSpaces`. A game without it follows the formula.
   - **Nothing else is needed.** Condition 2 of RR-CANON-R062 (more than all opponents together) is dropped.
-  - **Two players:** nothing changes. The number is the same, and more than half of the board is always more than the opponent has.
-  - Spaces needed with 2 / 3 / 4 players: `square8` 33 / 26 / 22, `hex8` 31 / 23 / 19, `square19` 181 / 136 / 109, `hexagonal` 235 / 149 / 141. The formula alone gives 31 / 25 / 21, 181 / 145 / 121 and 235 / 188 / 157 on the last three.
+  - **Two players:** half of the board rounded up is enough, on every board, if it is **more than the opponent owns** (condition 2 of RR-CANON-R062). With exactly half each nobody has won.
+  - Spaces needed with 2 / 3 / 4 players: `square8` 32 / 24 / 20, `hex8` 31 / 23 / 19, `square19` 181 / 136 / 109, `hexagonal` 235 / 149 / 141. The older formula gives 33 / 26 / 22, 31 / 25 / 21, 181 / 145 / 121 and 235 / 188 / 157.
   - It has its own points targets for three and four players (RR-CANON-R063). How games end with and without RR-CANON-R147: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#three-and-four-players).
 
 - **[RR-CANON-R063] Points: rings times stacks (standard games).**
@@ -265,20 +266,27 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Points for a turn = rings credited to P during the turn (RR-CANON-R060) × stacks P controls when the turn ends.** The turn ends after movement, captures, lines, claims and every ring paid for them. Stacks are counted once, at that moment.
   - A turn that ends without a stack scores 0. A forced elimination (RR-CANON-R100) scores 0. A payment in a recovery counts like any other ring.
   - Points and eliminated rings are kept apart: `turnPoints` holds the points, `eliminatedRings` stays the true number of rings.
-  - The default games on the small boards have two players and ordinary edges: `square8` to 72 points and `hex8` to 96, both with 24 rings, keep a stack and leaving a ring behind (RR-CANON-R092, R102). With the **starter rules**, where every step leaves a marker, they go to 48 and 60.
-  - Points that win, with two players:
+  - **Three rulesets** on `square8` and `hex8`, decided by the project owner on 2 January 2027, each for two, three and four players:
 
-    | Board                                                                    | Rings | Points | Claims (RR-CANON-R143) | State        |
-    | ------------------------------------------------------------------------ | ----: | -----: | ---------------------- | ------------ |
-    | `square8`                                                                |    24 |     72 | keep a stack           | default      |
-    | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) |    24 |     54 | keep a stack           | decided      |
-    | `square8`, joined sides and corners                                      |    24 |     60 | keep a stack           | being tested |
-    | `square19`                                                               |    72 |    192 | keep a stack           | decided      |
-    | `hex8`                                                                   |    24 |     96 | keep a stack           | default      |
-    | `hexagonal`                                                              |   120 |    720 | keep a stack           | decided      |
+    | Ruleset     | Leaving a ring (R092, R102) | Claims (RR-CANON-R143)         | Recovery (RR-CANON-R110)   | `square8`, 2 / 3 / 4 players | `hex8`        |
+    | ----------- | --------------------------- | ------------------------------ | -------------------------- | ---------------------------- | ------------- |
+    | **Simple**  | never                       | keep a stack                   | `'no-placement'`           | 36 / 30 / 24                 | 60 / 27 / 30  |
+    | **Skilled** | at jumps                    | a stack at the start           | `'empty-hand'`             | 60 / 42 / 36                 | 96 / 48 / 48  |
+    | **Expert**  | at moves and jumps          | any when somebody is far ahead | `'empty-hand-or-no-stack'` | 72 / 54 / 48                 | 120 / 60 / 60 |
 
-  - With three / four players the target is 30 / 27 on `square8`, 144 / 108 on `square19`, 30 / 30 on `hex8` and 360 / 240 on `hexagonal`, with the rings of RR-CANON-R020. These games also have RR-CANON-R064 and R174, and R147 on every board except `hexagonal`. The numbers on `hexagonal` are provisional.
-  - The table's source is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
+    Rings are those of RR-CANON-R020. The points may still be raised after more test games.
+
+  - Points that win on the other boards, with a claim that must keep a stack:
+
+    | Board                                                                    | Rings, 2 / 3 / 4 players | Points          | State                    |
+    | ------------------------------------------------------------------------ | ------------------------ | --------------- | ------------------------ |
+    | `square19`                                                               | 72                       | 192 / 144 / 108 | decided                  |
+    | `hexagonal`                                                              | 120 / 96 / 96            | 720 / 360 / 240 | provisional with 3 and 4 |
+    | `square8`, joined sides ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) | 24, two players          | 54              | decided                  |
+    | `square8`, joined sides and corners                                      | 24, two players          | 60              | being tested             |
+
+  - Games of three and four also have RR-CANON-R064 and R174, and R147 on every board except `hexagonal`.
+  - The source of both tables is `src/shared/engine/standardRules.ts`. A game keeps the numbers it was started with.
   - References: [`docs/rules/STANDARD_RULES.md`](docs/rules/STANDARD_RULES.md); [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.1; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.1.
 
 ---
@@ -985,10 +993,10 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Consider the hypothetical state where all rings in R are eliminated.
     - If P would still control at least one stack **outside R** in that hypothetical state, then P may process R (subject to paying a self-elimination cost by eliminating an entire stack cap).
     - Otherwise, P is **not allowed** to process R at this time; R remains unchanged.
-  - **Keep a stack (standard on every board).** With `rulesOptions.territoryClaim = 'keep-a-stack'`, P must control at least **two** stacks outside R in that hypothetical state, so that one is left after paying. The test is made for each region, so a turn with several claims stops when one stack is left.
+  - **Keep a stack (Simple, and the standard on the other boards).** With `rulesOptions.territoryClaim = 'keep-a-stack'`, P must control at least **two** stacks outside R in that hypothetical state, so that one is left after paying. The test is made for each region, so a turn with several claims stops when one stack is left.
   - Without that option P's last stack may pay for a claim. This is the optional **sudden death** rule.
-  - **A stack at the start.** With `rulesOptions.territoryClaim = 'stack-at-start'` one stack outside R is enough, so the last one may pay, but only if P controlled a stack when the turn began.
-  - **Any claim when somebody is far ahead.** With `rulesOptions.territoryClaim = 'any-when-ahead'` the rule is the same, but while one player is **far ahead** that limit is off for every player. A player is far ahead with more than half of `pointsTarget` and more than twice the points of every other player, counted when the turn begins.
+  - **A stack at the start (Skilled).** With `rulesOptions.territoryClaim = 'stack-at-start'` one stack outside R is enough, so the last one may pay, but only if P controlled a stack when the turn began.
+  - **Any claim when somebody is far ahead (Expert).** With `rulesOptions.territoryClaim = 'any-when-ahead'` the rule is the same, but while one player is **far ahead** that limit is off for every player. A player is far ahead with more than half of `pointsTarget` and more than twice the points of every other player, counted when the turn begins.
   - A claim in a recovery action is not limited by these options if P controlled no stack when the turn began: it is paid with a buried ring.
   - Each stack cap outside R can be used to pay for **one** region only. After processing a region, recompute the prerequisite for remaining regions.
   - **Exception for recovery actions:** When territory processing is triggered by a recovery action (RR-CANON-R114), the self-elimination cost is one buried ring extraction per region, not an entire stack cap.
@@ -1070,7 +1078,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - **Empty/temporarily inactive seats still take turns:** All non-permanently-eliminated seats, including those with no stacks and no rings in hand, must still traverse every phase of their turn and record the canonical no-action/FE moves required by RR-CANON-R075. Permanently eliminated players are removed from turn rotation (RR‑CANON‑R201) and do not participate in the full-round count.
   - Temporarily inactive players prevent an LPS victory until they have been continuously in this "no real actions" state on each of their turns throughout all three qualifying rounds above. A temporarily inactive player can return to full activity if they regain a real action, most commonly by gaining control of a multicolour stack whose top ring becomes their colour or by reduction of the height of a stack they control so that it can move again. If any such player regains a real action before all three rounds have been completed, the last-player-standing condition is not met and must be re-established from that point.
   - **Optional explicit-v2 rule set (not the default):** recordings and studies that set `turnProtocol: "explicit-v2"` follow the earlier wording of this rule. The win is declared at the end of the third round, before the next round's first seat acts, and real actions must actually be **taken** (the winner places, moves or captures in every round; a blocked seat must not act). The default rule above differs on both counts: it checks at the start of P's next turn, and counts real actions that are available. explicit-v2 also skips one forced-elimination shortcut at the end of line processing. No game mode, server default, AI or training configuration enables it by default; it is opted into per recording or study (for example `qualify_search.py --explicit-turns`).
-  - In standard games (not with the starter rules) RR-CANON-R174 counts real moves that are played, and a single ring placed and lost on a marker is not one.
+  - In standard games RR-CANON-R174 counts real moves that are played, and a single ring placed and lost on a marker is not one.
   - References: [`docs/rules/HUMAN_RULES.md`](docs/rules/HUMAN_RULES.md) §5.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.3.
 
 - **[RR-CANON-R173] Global stalemate and tiebreaks.**
@@ -1083,11 +1091,11 @@ The canonical rules here are binding whenever the two source documents diverge. 
       3. If still tied, most markers on the board.
       4. If still tied, the tied player who most recently completed a turn action (RR-CANON-R074, including `recovery_slide`; bookkeeping no-action moves and skips do not count).
     - Highest rank wins.
-  - In standard games (not with the starter rules), under RR-CANON-R174, a full round without a real move also ends the game, by this same ladder.
+  - In standard games, under RR-CANON-R174, a full round without a real move also ends the game, by this same ladder.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §7.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§13.4, 15.4 Q11.
 
 - **[RR-CANON-R174] Round without a real move (standard games).**
-  - **Status:** decided by the project owner on 29 December 2026. Since 1 January 2027 every new standard game has it: `rulesOptions.realMoves: 'played'`. The exceptions, all with two players: the starter rules and sudden death on `square8` and `hex8`, and joined sides with corners. Every game without that option follows RR-CANON-R172 and R173 as written above.
+  - **Status:** decided by the project owner on 29 December 2026. Since 1 January 2027 every new standard game has it: `rulesOptions.realMoves: 'played'`. The exception is joined sides with corners. Every game without that option follows RR-CANON-R172 and R173 as written above.
   - It is meant for every board and 2, 3 or 4 players. Classic games keep RR-CANON-R172 and R173 as they are.
   - **Real move.** A turn is a **real move** if the player places, moves or captures in it, or if a blocked player claims a region in it (RR-CANON-R072), with one exception, the **lost single ring**: the player places exactly **one** ring on an empty space, moves it onto a marker, and it is eliminated there (RR-CANON-R091, R092), and the turn forms no line and claims no region. Such a turn stays legal and its ring still scores, but it is not a real move. Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker. Recovery, forced elimination and turns without an action are not real moves.
   - **A round without a real move ends the game.** Count the turns in a row that were not real moves. When every player still in turn rotation has had such a turn in a row, the game ends and the ladder of RR-CANON-R173 names the winner, with rings in hand counted as eliminated. The count starts again after:
@@ -1240,7 +1248,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
   - Two actions can leave S unchanged. A **placement** does, but it uses up rings in hand, which are never refilled, and it is always followed by a movement or capture in the same turn. A **free recovery line** (Option 2) turns markers into the same number of collapsed spaces without eliminating a ring; it still raises C, which never falls.
   - A **departure** (RR-CANON-R185) takes rings off without eliminating them, so it leaves S unchanged. It can happen at most once per player.
   - So `S + C` strictly increases on every board-changing action except a placement or a departure. It is bounded above by `2 * totalSpaces + totalRingsInPlay`, so only finitely many such actions are possible. Turns on which nobody can change the board lead to the global stalemate (RR-CANON-R173) or a last-player-standing win (RR-CANON-R172), so every legal game terminates in finite time.
-  - **Not covered: the option to leave a ring behind** (`rulesOptions.leaveRing`, in new games of two players on `square8` and `hex8`). A step that leaves a ring leaves no marker, so S stays the same. If it lands on a marker, E still rises. If it lands on an empty space, nothing in this proof rises. A ring left in a turn cannot be jumped again in that turn, so every turn ends. Whether every game with that option ends is not proven: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#leaving-a-ring-behind).
+  - **Not covered: the option to leave a ring behind** (`rulesOptions.leaveRing`, in new Skilled and Expert games). A step that leaves a ring leaves no marker, so S stays the same. If it lands on a marker, E still rises. If it lands on an empty space, nothing in this proof rises. A ring left in a turn cannot be jumped again in that turn, so every turn ends. Whether every game with that option ends is not proven: [STANDARD_RULES](docs/rules/STANDARD_RULES.md#leaving-a-ring-behind).
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §9; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §13.5.
 
 ---
@@ -1249,7 +1257,7 @@ The canonical rules here are binding whenever the two source documents diverge. 
 
 > Private replay qualification uses the explicit-v2 protocol to test RR-CANON-R075, R172 and R204. A cycle can begin at any seat. Evaluate the completed cycle after its last required action, counting a real action actually taken in each qualifying round. Record an empty territory step before a forced elimination. An optional r185-v1 recording applies a departure when it takes effect. It ends the game as soon as only one player has rings, which RR-CANON-R185 does not. A departure or a swap restarts the three-round observation. Public play and older recordings keep their existing behavior.
 
-The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. Players may also choose **sudden death** claims (RR-CANON-R143), joined edges on `square8` ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) or a **classic** game (RR-CANON-R063). With two players on `square8` and `hex8` a stack may leave its top or bottom ring instead of a marker when it moves or jumps, on `hex8` only when it jumps (`rulesOptions.leaveRing`, in standard games but not with the starter rules; [STANDARD_RULES](docs/rules/STANDARD_RULES.md#leaving-a-ring-behind)); without it RR-CANON-R092 and R102 apply as written. The one optional rule that is not part of a preset is the pie rule:
+The canonical ruleset is **parameterized** by board type: the board-type configuration (RR-CANON-R001) encodes all standard variants. Players may also choose **sudden death** claims (RR-CANON-R143) on the other boards, joined edges on `square8` ([STANDARD_RULES](docs/rules/STANDARD_RULES.md)) or a **classic** game (RR-CANON-R063). On `square8` and `hex8` they choose between the three rulesets **Simple**, **Skilled** and **Expert** (RR-CANON-R063), which differ in leaving a ring behind (`rulesOptions.leaveRing`; without it RR-CANON-R092 and R102 apply as written), claims (RR-CANON-R143) and recovery (RR-CANON-R110). The one optional rule that is not part of a preset is the pie rule:
 
 - **[RR-CANON-R180] Pie rule (swap sides).**
   - Optional, 2-player games only, **off by default** (`rulesOptions.swapRuleEnabled`).

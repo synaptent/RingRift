@@ -163,7 +163,7 @@ The implementation at the time adopted a conservative approximation: it treats t
 
 - **ID:** CLAR-004
 - **Type:** Design decision
-- **Status:** Decided by the project owner on 29 December 2026; in the engines as an option, `rulesOptions.realMoves: 'played'`, in every new standard game since 1 January 2027 except with the starter rules
+- **Status:** Decided by the project owner on 29 December 2026; in the engines as an option, `rulesOptions.realMoves: 'played'`, in every new standard game since 1 January 2027
 - **Resolution:** A turn that only places one ring and loses it on a marker is legal and scores, but is not a real move. A full round without a real move ends the game by the ladder of RR-CANON-R173. The lost ring counts toward that ending only if the player had no real move; if there was one, the count starts again. Last-player-standing counts real moves that are played.
 - **Without the option:** RR-CANON-R172 and R173 apply unchanged.
 

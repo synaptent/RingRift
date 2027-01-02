@@ -37,7 +37,8 @@ Semantics must always match:
 
 - Points for a turn = rings eliminated in the turn × stacks controlled when it ends. Say "rings you took out" and "points", never "multiplier".
 - Targets and the claim rule of each board: [STANDARD_RULES.md](../rules/STANDARD_RULES.md). Take the number from the game, never from the copy.
-- The option where the last stack may pay for a claim is called **"Sudden death"**, the one where a stack must be left **"Keep a stack"**, and the earlier rules **"Classic"**.
+- The three rulesets of `square8` and `hex8` are called **"Simple"**, **"Skilled"** and **"Expert"**, and the earlier rules **"Classic"**. On the other boards the option where the last stack may pay for a claim is called **"Sudden death"**.
+- Territory with two players: "at least half the board, and more than the other player", never "more than half".
 - `"Rings out"` is the label of classic games only.
 
 **Elimination threshold of classic games (R060–R061)**
@@ -60,7 +61,7 @@ Semantics must always match:
 
 - _Real moves_ are placements, movements, and captures.
 - Forced elimination, recovery and automatic line/territory processing are **not** real moves for LPS.
-- With the starter rules, and in classic games, Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
+- In classic games, Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
 - **In standard games (RR-CANON-R174)** it counts the real moves that are played. A single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. The copy is in 3.3.
 
 - **With three or four players (RR-CANON-R064)** more than 2/5 or 1/3 of the board wins by territory. On every board except `hexagonal` a region can also be claimed only if at most one player has stacks in it (RR-CANON-R147). Classic games keep both conditions above.
@@ -244,7 +245,7 @@ For scenarios about lines in [`curated.json`](../../src/client/public/scenarios/
 **Core semantics (R140–R145)**
 
 - Territory processing examines **disconnected regions**: regions walled off by collapsed spaces, board edges and markers of one colour, in which at least one player with rings on the board has no stack.
-- On your turn you may process any such region if you control two stacks outside it, one to pay with and one that stays (RR-CANON-R143). In a sudden death or classic game one is enough:
+- On your turn you may process any such region if you control a stack outside it to pay with, and in Simple games and on the large boards a second one that stays (RR-CANON-R143). In a sudden death or classic game one is enough:
   - All spaces in that region become your Territory spaces (collapsed).
   - All rings in the region are eliminated and credited to you.
   - You must pay the **territory elimination cost** from a stack you control **outside** the region.

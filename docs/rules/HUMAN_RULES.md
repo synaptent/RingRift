@@ -172,9 +172,9 @@ After (or instead of) placing, you **move** a stack you control:
   - When you do, the marker is removed and the top ring of your stack
     is immediately eliminated (credited to you).
 - As you leave a space, you leave a **marker** of your colour behind.
-- **Leaving a ring instead** (two players on 8×8 and Hex8, not with the starter
-  rules): a stack of two or more rings may leave its **top** or **bottom** ring
-  there in place of the marker. On Hex8 only a jump may do this. The ring is a
+- **Leaving a ring instead** (Skilled and Expert games on 8×8 and Hex8): a
+  stack of two or more rings may leave its **top** or **bottom** ring there in
+  place of the marker. In Skilled games only a jump may do this. The ring is a
   stack of its own for the player of its colour, and nobody can jump it again
   in the same turn ([details](STANDARD_RULES.md#leaving-a-ring-behind)).
 
@@ -240,8 +240,10 @@ forced elimination.
 
 If you control **no stacks** but have **markers on the board** and **buried rings**
 (your rings anywhere below the top of a stack), you may perform a **recovery action**.
-Recovery eligibility is independent of rings in hand; even if you have rings in hand,
-you may skip placement and take recovery instead:
+The three rulesets of 8×8 and Hex8 differ here ([details](STANDARD_RULES.md#the-three-rulesets)). In **Simple** and
+**Skilled** games you must also be unable to place a ring. **Skilled** and **Expert** games let you recover with
+stacks too, once you have no rings left to place. Everywhere else, and in **Expert** games, rings in hand do not
+matter: you may skip placement and take recovery instead:
 
 1. **Slide** one of your markers to an adjacent destination:
    - **Empty cell** (normal recovery slide), or
@@ -252,7 +254,8 @@ you may skip placement and take recovery instead:
      - **(b1) Fallback repositioning:** Slide to an adjacent empty cell (including slides that cause territory disconnection).
      - **(b2) Stack-strike:** Slide onto an adjacent stack; your marker is removed and the stack's top ring is eliminated and credited to you.
 3. **Skip option:** You may skip recovery entirely to save your buried rings,
-   but only when at least one legal recovery slide exists. With no legal slide
+   but only when at least one legal recovery slide exists, and on 8×8 and Hex8 only
+   if you can neither place nor move. With no legal slide
    there is nothing to skip: you record "no movement" instead.
 4. **Line recovery (a):** Overlength lines follow standard Option 1 / Option 2 semantics:
    - **Option 1:** Collapse all markers; pay one buried ring extraction.
@@ -342,7 +345,7 @@ When you process a disconnected region:
    - The border markers that touch the region side-on (orthogonally on square boards, any of the 6 neighbours on hex boards) also become your territory. Markers that touch the region only diagonally (such as the corners of a square ring of markers), markers further along a marker chain, and markers of other colours stay as they are.
 
 3. **Mandatory self‑elimination**:
-   - You must still have at least one stack cap **outside** the processed region under your control. You need **two**, so that one stack is left after paying (**keep a stack**). The option **sudden death** lets your last stack pay. Then you must eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled stacks outside the processed region.
+   - You must still have at least one stack cap **outside** the processed region under your control. In Simple games and on the large boards you need **two**, so that one stack is left after paying (**keep a stack**). In Skilled games your last stack may pay, but you may claim only if you controlled a stack when your turn began. In Expert games that condition falls away while one player is far ahead, and the option **sudden death** of the large boards always allows it. Then you must eliminate the **entire cap** (all consecutive top rings of your colour) from one of your controlled stacks outside the processed region.
    - **All controlled stacks outside the region are eligible** for cap elimination, including:
      - **(a) Mixed-colour stacks** with rings of other colours buried beneath your cap,
      - **(b) Single-colour stacks of height > 1** consisting entirely of your rings, AND
@@ -371,12 +374,11 @@ When your turn ends you score **the rings you eliminated in it times the stacks
 you control**. Three rings and four stacks score 12. Without a stack you score
 nothing. You win when your points reach the target:
 
-- 8×8: **72** (2p), **30** (3p), **27** (4p).
-- Hex8: **96** (2p), **30** (3p and 4p).
+- 8×8: **36 / 60 / 72** (2p, Simple / Skilled / Expert), **30 / 42 / 54** (3p), **24 / 36 / 48** (4p).
+- Hex8: **60 / 96 / 120** (2p), **27 / 48 / 60** (3p), **30 / 48 / 60** (4p).
 - 19×19: **192** (2p), **144** (3p), **108** (4p).
 - Hexagonal: **720** (2p), **360** (3p), **240** (4p).
 
-With the **starter rules** (two players, every step leaves a marker) 8×8 goes to **48** and Hex8 to **60**.
 [STANDARD_RULES.md](STANDARD_RULES.md) says how sure each target is.
 
 **Classic games** have no points. You win by eliminating a number of rings equal to
@@ -410,14 +412,14 @@ ends at the end of the turn on which the target is reached,
 
 ### 5.2 Territory Victory
 
-You win when you own **more than 2 / (players + 2) of the board**: more than
-1/2 with two players, 2/5 with three, 1/3 with four. It does not matter what
-the others hold (RR-CANON-R064). In spaces:
+With two players you win when you own **at least half of the board** and more than
+your opponent. With three or four it does not matter what the others hold
+(RR-CANON-R064); on 8×8 and Hex8 you need 3/8 and 3/10 of the board. In spaces:
 
-- 8×8 (64 spaces): 33 (2p), 26 (3p), 22 (4p)
-- Hex8 (61 spaces): 31 (2p), 21 (3p), 17 (4p). With three or four players it has its own numbers, below the formula.
-- 19×19 (361 spaces): 181 (2p), 145 (3p), 121 (4p)
-- Hexagonal (469 spaces): 235 (2p), 188 (3p), 157 (4p)
+- 8×8 (64 spaces): 32 (2p), 24 (3p), 20 (4p)
+- Hex8 (61 spaces): 31 (2p), 23 (3p), 19 (4p)
+- 19×19 (361 spaces): 181 (2p), 136 (3p), 109 (4p)
+- Hexagonal (469 spaces): 235 (2p), 149 (3p), 141 (4p)
 
 Only the player on turn gains spaces and the game ends at once, so only one
 player can reach this at a time.
@@ -549,8 +551,8 @@ nobody makes a real move, with the same tiebreakers (RR-CANON-R174). If you
 place one ring on an empty space and lose it on a marker, without forming a
 line or claiming a region, that turn counts toward this ending **only if you
 had no real move**. If you had one, the count starts again. It also starts
-again after a forced elimination. Classic games and the starter rules do
-not have this ending.
+again after a forced elimination. Classic games do not have
+this ending.
 
 This ensures that even in a stalemate, there is a **single, well‑defined
 winner**.
