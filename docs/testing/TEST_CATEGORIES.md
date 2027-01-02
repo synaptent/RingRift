@@ -79,7 +79,6 @@ npm run orchestrator:gating
   - `tests/scenarios/nearVictoryTerritory.test.ts`
   - `tests/scenarios/chainCaptureExtended.test.ts`
 - Orchestrator-backed multi-phase suites:
-  - `tests/scenarios/Orchestrator.Backend.multiPhase.test.ts`
   - `tests/scenarios/Orchestrator.Sandbox.multiPhase.test.ts`
 - Decision/timeout invariants:
   - `tests/unit/GameSession.decisionPhaseTimeout.test.ts`
