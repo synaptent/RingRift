@@ -656,3 +656,51 @@ class TestConfigValidatorHardening:
         assert result.valid is True
         assert result.errors == []
         assert result.warnings == []
+
+    def test_validate_distributed_hosts_handles_null_and_non_numeric_fields_without_skipping_later_hosts(
+        self, tmp_path: Path
+    ) -> None:
+        """Null/non-numeric host fields must not raise TypeError/AttributeError and skip later hosts."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "distributed_hosts.yaml").write_text(
+            "hosts:\n"
+            "  node-1:\n"
+            "    ssh_host: 100.64.0.1\n"
+            "    ssh_user: ubuntu\n"
+            "    provider: null\n"
+            "    memory_gb: '32GB'\n"
+            "    gpu:\n"
+            "      vram_gb: .nan\n"
+            "  node-2:\n"
+            "    ssh_user: ubuntu\n",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_distributed_hosts()
+        assert result.valid is False
+        assert any("node-1" in e and "memory_gb" in e for e in result.errors)
+        assert any("node-1" in e and "vram_gb" in e for e in result.errors)
+        assert any("node-2" in e and "ssh_host" in e for e in result.errors)
+
+    def test_validate_resource_limits_handles_null_and_non_numeric_yaml_fields(
+        self, tmp_path: Path
+    ) -> None:
+        """Null or non-numeric safety/safeguards fields must report explicit errors, not crash."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "unified_loop.yaml").write_text(
+            "safety:\n"
+            "  min_memory_gb: null\n"
+            "  overfit_threshold: '0.2'\n"
+            "safeguards:\n"
+            "  max_python_processes_per_host: null\n"
+            "  max_selfplay_processes: .nan\n",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_resource_limits()
+        assert result.valid is False
+        assert any("overfit_threshold" in e for e in result.errors)
+        assert any("max_selfplay_processes" in e for e in result.errors)
+        assert all("Error reading unified_loop.yaml" not in e for e in result.errors)

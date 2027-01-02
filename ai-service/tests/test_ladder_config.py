@@ -508,3 +508,92 @@ def test_get_all_runtime_overrides_returns_defensive_copies(monkeypatch) -> None
     snapshot = ladder_config_mod.get_all_runtime_overrides()
     snapshot["D6_square8_2p"]["model_id"] = "mutated_by_caller"
     assert get_effective_ladder_config(6, BoardType.SQUARE8, 2).model_id == "original_model"
+
+
+def test_update_tier_model_preserves_existing_heuristic_profile_override(
+    tmp_path, monkeypatch
+) -> None:
+    """Promoting a model without heuristic_profile_id must not erase a prior heuristic override."""
+    overrides_path = tmp_path / "ladder_runtime_overrides.json"
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES_PATH", overrides_path)
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+
+    assert ladder_config_mod.update_tier_heuristic_profile(
+        6, BoardType.HEX8, 2, "heuristic_v2_hex8"
+    )
+    assert ladder_config_mod.update_tier_model(
+        6, BoardType.HEX8, 2, "promoted_hex8_v2"
+    )
+
+    cfg = get_effective_ladder_config(6, BoardType.HEX8, 2)
+    assert cfg.model_id == "promoted_hex8_v2"
+    assert cfg.heuristic_profile_id == "heuristic_v2_hex8"
+
+    # Reload from disk to confirm persistence kept both fields.
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+    ladder_config_mod.load_runtime_overrides()
+    reloaded = get_effective_ladder_config(6, BoardType.HEX8, 2)
+    assert reloaded.model_id == "promoted_hex8_v2"
+    assert reloaded.heuristic_profile_id == "heuristic_v2_hex8"
+
+
+def test_concurrent_runtime_override_updates_are_serialized(
+    tmp_path, monkeypatch
+) -> None:
+    """Concurrent model + heuristic updates on the same tier must serialize so neither is lost."""
+    import threading
+
+    overrides_path = tmp_path / "ladder_runtime_overrides.json"
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES_PATH", overrides_path)
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+
+    first_save_entered = threading.Event()
+    allow_first_save_finish = threading.Event()
+    second_thread_done = threading.Event()
+    orig_save = ladder_config_mod.save_runtime_overrides
+    save_calls = 0
+
+    def slow_first_save() -> None:
+        nonlocal save_calls
+        save_calls += 1
+        if save_calls == 1:
+            first_save_entered.set()
+            assert allow_first_save_finish.wait(timeout=5.0)
+        orig_save()
+
+    monkeypatch.setattr(ladder_config_mod, "save_runtime_overrides", slow_first_save)
+
+    errors: list[BaseException] = []
+
+    def promote_model() -> None:
+        try:
+            ladder_config_mod.update_tier_model(6, BoardType.SQUARE8, 2, "concurrent_model")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def promote_heuristic() -> None:
+        try:
+            assert first_save_entered.wait(timeout=5.0)
+            ladder_config_mod.update_tier_heuristic_profile(
+                6, BoardType.SQUARE8, 2, "concurrent_heuristic"
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            second_thread_done.set()
+
+    t1 = threading.Thread(target=promote_model)
+    t2 = threading.Thread(target=promote_heuristic)
+    t1.start()
+    t2.start()
+    assert first_save_entered.wait(timeout=5.0)
+    finished_while_locked = second_thread_done.wait(timeout=0.15)
+    allow_first_save_finish.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert not errors, f"Concurrent runtime override updates raised: {errors!r}"
+    assert finished_while_locked is False
+    cfg = get_effective_ladder_config(6, BoardType.SQUARE8, 2)
+    assert cfg.model_id == "concurrent_model"
+    assert cfg.heuristic_profile_id == "concurrent_heuristic"
