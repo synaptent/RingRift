@@ -9,7 +9,7 @@ This document describes the test infrastructure components used in the RingRift 
 RingRift uses separate Jest profiles to keep core coverage runs fast and reliable:
 
 - Core coverage: `npm run test:coverage` runs Jest with `--coverage` and uses the centralized HEAVY_DIAGNOSTIC_SUITES list and coverage-aware testPathIgnorePatterns configuration in jest.config.js to exclude heavy diagnostic suites from coverage. This prevents known OOM/hang behaviour when instrumentation is enabled.
-- Heavy diagnostics: `npm run test:diagnostics` runs only the heavy diagnostic suites (for example, `ClientSandboxEngine.territoryDecisionPhases.MoveDriven` and `MovementCaptureParity.RuleEngine_vs_Sandbox`) without `--coverage`. These are intended for manual or scheduled runs, not for every PR.
+- Heavy diagnostics: `npm run test:diagnostics` runs only the heavy diagnostic suites (for example, `ClientSandboxEngine.territoryDecisionPhases.MoveDriven` and `MovementCaptureParity.RuleEngine_vs_Sandbox`) without `--coverage`. These are intended for manual or scheduled runs, not for every PR. GitHub runs them once a night (`orchestrator-soak-nightly.yml`).
 
 In practice:
 

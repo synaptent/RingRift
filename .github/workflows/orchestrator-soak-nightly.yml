@@ -35,3 +35,55 @@ jobs:
           name: orchestrator_soak_nightly_summary
           path: results/orchestrator_soak_nightly.json
           retention-days: 14
+
+  long-typescript-tests-nightly:
+    name: Long TypeScript Tests (nightly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RINGRIFT_RULES_MODE: ts
+      ORCHESTRATOR_ADAPTER_ENABLED: 'true'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node toolchain
+        uses: ./.github/actions/setup-node
+        with:
+          run-prisma-generate: 'true'
+
+      - name: Run the diagnostic suites
+        run: npm run test:diagnostics
+
+      # These files leave out their tests unless their setting is on.
+      - name: Play whole computer games on the server and in the sandbox
+        if: ${{ !cancelled() }}
+        env:
+          RINGRIFT_ENABLE_BACKEND_AI_SIM: '1'
+          RINGRIFT_ENABLE_SANDBOX_AI_SIM: '1'
+        run: |
+          npx jest --runInBand \
+            tests/unit/GameEngine.aiSimulation.test.ts \
+            tests/unit/ClientSandboxEngine.aiSimulation.test.ts
+
+      # A failed game names these files in its message.
+      - name: Keep the details of failed games
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: long_typescript_tests_nightly_logs
+          path: logs/ai/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Compare the server and the sandbox on two recorded games
+        if: ${{ !cancelled() }}
+        env:
+          RINGRIFT_ENABLE_SEED14_PARITY: '1'
+          RINGRIFT_ENABLE_SEED17_PARITY: '1'
+        run: |
+          npx jest --runInBand \
+            tests/unit/Seed14Move35LineParity.test.ts \
+            tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts \
+            tests/unit/TraceParity.seed17.firstDivergence.test.ts
