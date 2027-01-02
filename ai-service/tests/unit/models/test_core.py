@@ -166,6 +166,42 @@ class TestPosition:
         key2 = pos.to_key()
         assert key1 == key2 == "5,6"
 
+    def test_to_key_does_not_leak_out_of_bounds_positions(self):
+        """Arbitrary out-of-bounds coordinates must not grow _position_key_cache unboundedly."""
+        from app.models.core import _position_key_cache
+
+        clear_position_key_cache()
+        # Real board positions are cached
+        assert Position(x=3, y=4).to_key() == "3,4"
+        assert Position(x=-12, y=12, z=0).to_key() == "-12,12,0"
+        assert len(_position_key_cache) == 2
+
+        # Arbitrary / adversarial coordinates still format accurately without caching
+        for i in range(500):
+            key_2d = Position(x=1000 + i, y=2000 + i).to_key()
+            assert key_2d == f"{1000 + i},{2000 + i}"
+            key_3d = Position(x=0, y=0, z=1000 + i).to_key()
+            assert key_3d == f"0,0,{1000 + i}"
+
+        assert len(_position_key_cache) == 2
+
+    def test_to_key_cache_respects_hard_max_size(self):
+        """Even in-envelope coordinates must not grow _position_key_cache past its cap."""
+        from app.models import core as models_core
+
+        clear_position_key_cache()
+        cap = models_core._POSITION_KEY_CACHE_MAX_SIZE
+        assert cap > 0
+        for x in range(-32, 33):
+            for y in range(-32, 33):
+                if len(models_core._position_key_cache) >= cap and x > 0:
+                    # Probe several more entries after reaching the cap
+                    assert Position(x=x, y=y).to_key() == f"{x},{y}"
+                    break
+                assert Position(x=x, y=y).to_key() == f"{x},{y}"
+        assert len(models_core._position_key_cache) <= cap
+        clear_position_key_cache()
+
     def test_position_equality(self):
         """Test position equality comparison."""
         pos1 = Position(x=1, y=2)

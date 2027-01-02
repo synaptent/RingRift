@@ -137,7 +137,7 @@ class MoveRecord(BaseModel):
             "eliminationContext": move.elimination_context,
             "collapsePositions": move.collapse_positions,
             "extractionStacks": move.extraction_stacks,
-            "thinkTimeMs": move.think_time,
+            "thinkTimeMs": move.think_time if move.think_time is not None else 0,
         })
 
 
@@ -286,12 +286,18 @@ class RRNCoordinate(BaseModel):
                     return Position(x=int(parts[0]), y=int(parts[1]), z=int(parts[2]))
             raise ValueError(f"Invalid hex coordinate: {notation}")
         else:
-            # Square notation: letter + number (e.g., a1, h8, s19)
+            # Square notation: ASCII letter + positive 1-indexed row (e.g., a1, h8, s19)
             if len(notation) < 2:
                 raise ValueError(f"Invalid square coordinate: {notation}")
-            col = ord(notation[0].lower()) - ord('a')
-            row = int(notation[1:]) - 1
-            return Position(x=col, y=row)
+            col_char = notation[0].lower()
+            row_part = notation[1:]
+            if not ("a" <= col_char <= "z") or not row_part.isascii() or not row_part.isdigit():
+                raise ValueError(f"Invalid square coordinate: {notation}")
+            row_num = int(row_part)
+            if row_num < 1:
+                raise ValueError(f"Invalid square coordinate: {notation}")
+            col = ord(col_char) - ord('a')
+            return Position(x=col, y=row_num - 1)
 
 
 class RRNMove(BaseModel):
