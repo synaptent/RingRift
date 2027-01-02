@@ -614,3 +614,57 @@ class TestMoveDataValidatorHardeningRegressions:
                 sidecar.unlink()
 
         MoveDataValidator.require_normalized_moves(db_path)
+
+    def test_validate_database_handles_corrupt_non_sqlite_file(self, tmp_path: Path):
+        corrupt = tmp_path / "corrupt.db"
+        corrupt.write_bytes(b"not a valid sqlite database header at all")
+
+        result = MoveDataValidator.validate_database(corrupt)
+        assert result.is_valid is False
+        assert result.total_games == 0
+        assert result.errors
+        assert "not a database" in result.errors[0].lower() or "cannot read database" in result.errors[0].lower()
+
+        with pytest.raises(ValueError, match=r"(?i)cannot read database|not a database"):
+            validate_database_for_training(corrupt, strict=True)
+
+    def test_validate_database_handles_corrupt_game_moves_schema(self, tmp_path: Path):
+        db_path = tmp_path / "broken_schema.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY)")
+        conn.execute("CREATE TABLE game_moves (wrong_col INTEGER)")
+        conn.commit()
+        conn.close()
+
+        result = MoveDataValidator.validate_database(db_path)
+        assert result.is_valid is False
+        assert result.errors
+        assert "cannot read database" in result.errors[0].lower()
+
+        with pytest.raises(ValueError, match="Cannot read database"):
+            validate_database_for_training(db_path, strict=True)
+
+    def test_validate_database_for_training_preserves_open_and_schema_errors(self, tmp_path: Path):
+        # Missing games table must not be misreported as metadata-only
+        no_games = tmp_path / "no_games.db"
+        conn = sqlite3.connect(str(no_games))
+        conn.execute("CREATE TABLE other_table (id INTEGER)")
+        conn.commit()
+        conn.close()
+        with pytest.raises(ValueError, match="missing required games table"):
+            validate_database_for_training(no_games, strict=True)
+
+        # Directory path must report not a file, not metadata-only
+        dir_result = MoveDataValidator.validate_database(tmp_path)
+        assert dir_result.is_valid is False
+        assert dir_result.errors and "not a file" in dir_result.errors[0].lower()
+        with pytest.raises(ValueError, match="not a file"):
+            validate_database_for_training(tmp_path, strict=True)
+
+        # Empty DB beside WAL sidecar must preserve the open error, not misreport metadata-only
+        empty_wal = tmp_path / "empty_train.db"
+        wal = tmp_path / "empty_train.db-wal"
+        empty_wal.write_bytes(b"")
+        wal.write_bytes(b"pending-frames")
+        with pytest.raises(ValueError, match="Cannot open database"):
+            validate_database_for_training(empty_wal, strict=True)
