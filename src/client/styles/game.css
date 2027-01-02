@@ -560,6 +560,12 @@
       line-height: 1;
     }
 
+    /* As in portrait, use Lattice's body font when the extra line in
+       the fixed-width heading would cut off the ring choices. */
+    html[data-look='lattice'] h2:has(+ fieldset[aria-live='off']) {
+      font-family: var(--font-sans);
+    }
+
     .game-table-guide fieldset[aria-live='off'] {
       gap: 8px;
     }

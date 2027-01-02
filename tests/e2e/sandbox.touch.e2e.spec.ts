@@ -428,6 +428,24 @@ test.describe('First turn on a landscape phone', () => {
       await expect(heading).toHaveText('Looking back');
     });
 
+    test(`${preset} shows all three ring counts before a tap in Lattice`, async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+      const board = await startWithLargeText(page);
+      await expect(page.locator('html')).toHaveAttribute('data-look', 'lattice');
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      // A locator tap can scroll a partially hidden count into view.
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      const three = counts.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
     test(`${preset} restores the first instruction and ring choices after closing help`, async ({
       page,
     }) => {
