@@ -309,6 +309,9 @@ async def test_orphan_check_and_completion_events_handle_none_heartbeat_and_cloc
 ) -> None:
     """None last_heartbeat must not crash check_for_orphans, and emitted durations must be >= 0."""
     coord = isolated_coordinator
+    # Stop the coordinator's background heartbeat thread so its initial pass cannot
+    # mark our test orphan before the explicit monitor.check_for_orphans() call below.
+    coord._heartbeat_monitor.stop()
     now = time.time()
 
     # Register an orphaned task with explicit last_heartbeat: None in metadata
@@ -326,10 +329,16 @@ async def test_orphan_check_and_completion_events_handle_none_heartbeat_and_cloc
     async def _capture_emit(event_type: str, payload: dict, **kwargs):
         emitted.append((event_type, payload))
 
+    async def _drain_tasks() -> None:
+        current = asyncio.current_task()
+        pending = [t for t in asyncio.all_tasks() if t is not current]
+        if pending:
+            await asyncio.gather(*pending)
+
     with patch("app.coordination.task_coordinator.safe_emit_event_async", side_effect=_capture_emit):
         monitor = TaskHeartbeatMonitor(registry=coord.registry, timeout_seconds=300.0)
         orphans = monitor.check_for_orphans()
-        await asyncio.sleep(0)
+        await _drain_tasks()
 
     assert len(orphans) == 1
     assert any(ev == "TASK_ORPHANED" and p["last_heartbeat_seconds_ago"] >= 0 for ev, p in emitted)
@@ -344,7 +353,7 @@ async def test_orphan_check_and_completion_events_handle_none_heartbeat_and_cloc
     emitted.clear()
     with patch("app.coordination.task_coordinator.safe_emit_event_async", side_effect=_capture_emit):
         coord._emit_task_event(future_task, True, {})
-        await asyncio.sleep(0)
+        await _drain_tasks()
 
     assert len(emitted) == 1
     assert emitted[0][1]["duration_seconds"] == 0.0
