@@ -507,6 +507,18 @@ test.describe('First turn on a landscape phone', () => {
       await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
     });
 
+    test(`${preset} returns to the first placement on Escape with no stack selected`, async ({
+      page,
+    }) => {
+      const board = await startWithLargeText(page);
+      await escapeHelpUpright(page);
+      await expect(board).toBeFocused();
+      const start = board.locator('button[data-x="0"][data-y="0"]');
+      await expect(start).toBeInViewport({ ratio: 1 });
+      await start.tap();
+      await expect(start).toHaveAttribute('aria-pressed', 'true');
+    });
+
     test(`${preset} returns to the selected stack on Escape after turning upright in Help`, async ({
       page,
     }) => {
@@ -521,6 +533,36 @@ test.describe('First turn on a landscape phone', () => {
       await expect(three).toHaveAttribute('aria-pressed', 'true');
       await board.locator('.valid-move-cell').first().tap();
       await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
+    test(`${preset} returns to a missed landing on Escape without rotating the phone`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const board = await startWithLargeText(page);
+      const stack = board.locator('button[data-x="0"][data-y="0"]');
+      await stack.tap();
+      const guide = page.getByTestId('turn-guide');
+      const three = guide.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await board.locator('button[data-x="1"][data-y="0"]').tap();
+      await expect(guide.getByTestId('invalid-move-reason')).toContainText('Too close');
+      const help = guide.getByTestId('turn-guide-help');
+      await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await help.tap();
+      const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+      await expect(close).toBeVisible();
+      await help.focus();
+      await expect(board).not.toBeInViewport();
+      await page.keyboard.press('Escape');
+      await expect(close).toBeHidden();
+      await expect(stack).toBeFocused();
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      const landing = board.locator('button[data-x="3"][data-y="0"]');
+      await landing.tap();
+      await expect(landing).toHaveAccessibleName(/Stack height 3, cap 3/);
     });
 
     test(`${preset} restores the landing cells after reading help upright`, async ({ page }) => {
@@ -592,6 +634,30 @@ test.describe('First turn on a landscape phone', () => {
       await play.tap();
       await expect(board).toBeInViewport({ ratio: 1 });
     });
+
+    for (const [width, height] of [
+      [480, 320],
+      [568, 280],
+    ]) {
+      test(`${preset} can decline the first jump without scrolling at ${width} by ${height}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+        const { board, guide, before } = await offerJump(page);
+        const decline = guide.getByRole('button', { name: "Don't jump" });
+        const target = board.getByRole('button', { name: /Capture landing/ }).first();
+        await expect(guide.getByRole('heading')).toHaveText('You can jump a stack');
+        await expect(decline).toBeInViewport({ ratio: 1 });
+        await expect(target).toBeInViewport({ ratio: 1 });
+        await expect(board).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+        expect(await board.boundingBox()).toEqual(before);
+        await decline.tap();
+        await expect(guide.getByRole('heading')).toContainText('Player 1');
+        expect(await board.boundingBox()).toEqual(before);
+      });
+    }
 
     test(`${preset} offers both ways to finish a jump decision on a short phone`, async ({
       page,
@@ -999,10 +1065,20 @@ test.describe('Keeping the opening cell under a finger', () => {
       bottom
     );
 
-    await page.setViewportSize({ width: 320, height: 480 });
+    // Rotating the phone must leave a way to cancel before another tap adds a ring.
+    await page.setViewportSize({ width: 568, height: 320 });
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '200%';
     });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(title).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 320, height: 480 });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+
     // Scroll as far as possible without losing any of the board.
     await board.evaluate((el) => {
       window.scrollBy({ top: Math.floor(el.getBoundingClientRect().top), behavior: 'instant' });

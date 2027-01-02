@@ -332,7 +332,7 @@
 
   /* Let a jump, area offer or the next instruction wrap under
      the clock. Scrolling can put another cell under the same finger. */
-  @media (height < 32rem) {
+  @media (height < 32rem) and ((width < 30rem) or (orientation: portrait)) {
     /* A shared phone adds the seat to the movement heading. Leave space
      for the ring buttons without moving the cells under the finger. */
     @container local-table (width <= 20rem) {
@@ -376,6 +376,15 @@
 
       .game-table-guide [data-phase='capture'] [role='status'] {
         row-gap: 2px;
+      }
+
+      /* Keep Clear in reach before a second tap commits the ring.
+         Lattice's body face fits the same instruction on two lines. */
+      html[data-look='lattice']
+        .game-table:has([data-turn-clock])
+        [data-phase='ring_placement']:has([data-clear-selection])
+        h2 {
+        font-family: var(--font-sans);
       }
 
       [data-local-game]
@@ -424,10 +433,13 @@
 }
 
 @media (35rem <= width < 64rem) and (orientation: landscape) {
-  /* The board is pinned here. A long hint can still separate the marked
-     area from the option to leave it, or hide an optional marker slide. */
+  /* The board is pinned here. Keep Clear and optional actions above
+     a long hint so players can cancel without scrolling past the board. */
   [data-local-game]
-    .game-table-guide:has([data-optional-step]:not([data-optional-step='capture'])) {
+    .game-table-guide:has(
+      [data-clear-selection],
+      [data-optional-step]:not([data-optional-step='capture'])
+    ) {
     container-name: local-guide local-actions;
   }
 }
@@ -519,6 +531,65 @@
           font-size: clamp(0.75rem, 9.5cqi, 1rem);
         }
       }
+    }
+  }
+}
+
+/* On a 480px phone the stacked layout can show every landing while
+   leaving the entire jump instruction and skip button below the screen.
+   Keep the board beside the guide across turns, including before the jump. */
+@media (30rem <= width < 35rem) and (orientation: landscape) {
+  [data-local-game] .game-table {
+    --board-max-height: min(70svh, 100svh - 3rem);
+
+    padding-inline: 4px;
+    column-gap: 8px;
+    overflow-anchor: none;
+    grid-template:
+      'board guide' auto
+      'board others' auto
+      'board near' 1fr
+      'tools tools' auto / min(70svh, 47%) minmax(0, 1fr);
+  }
+
+  [data-local-game] .game-table-board-area {
+    grid-area: board;
+  }
+
+  [data-local-game] .game-table-board {
+    position: sticky;
+    top: 0.75rem;
+  }
+
+  [data-local-game] .game-table-tools {
+    grid-area: tools;
+  }
+
+  html[data-look] [data-local-game] .game-table-guide {
+    padding-inline: 4px;
+  }
+
+  html[data-look] [data-local-game] [data-turn-clock] {
+    right: 4px;
+  }
+}
+
+/* Keep the jump choice visible when the browser bar takes a row.
+   The player still gets the full-size text and a 44px tap target. */
+@media (35rem <= width < 64rem) and (orientation: landscape) and (height < 20rem) {
+  [data-local-game] [data-phase='capture'] [role='status'] {
+    row-gap: 4px;
+  }
+
+  [data-local-game] [data-optional-step='capture'] {
+    padding-inline: 4px;
+    min-height: 44px;
+    line-height: 1;
+  }
+
+  @container local-guide (width < 10rem) {
+    .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2 {
+      padding-top: 1.25rem;
     }
   }
 }

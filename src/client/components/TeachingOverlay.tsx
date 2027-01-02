@@ -593,21 +593,31 @@ export function TeachingOverlay({
         return;
       }
       e.preventDefault();
-      // A tap can leave focus on Help. After turning upright, Escape
-      // should return to play even if no cell is selected for a jump.
-      const board = sideBoard.current;
+      // A tap can leave focus on Help even if the phone never rotated.
+      // Find this guide's board now. Only a sideways board was saved at open.
+      const help =
+        e.target instanceof HTMLElement && e.target.hasAttribute('data-turn-help')
+          ? e.target
+          : null;
+      const board = help
+        ?.closest('[data-local-game] .game-table')
+        ?.querySelector<HTMLElement>('.game-table-board');
       if (
+        !focusRequest &&
+        help &&
         board?.isConnected &&
-        e.target instanceof HTMLElement &&
-        e.target.hasAttribute('data-turn-help') &&
         window.matchMedia('(width < 35rem)').matches &&
         board.getBoundingClientRect().top < 0
       ) {
         const selected = board.querySelector<HTMLButtonElement>(
           'button[data-x][data-y][aria-pressed="true"]'
         );
-        const jump = e.target.closest('[data-phase="capture"], [data-phase="chain_capture"]');
-        const target = selected ?? (jump && board.querySelector<HTMLElement>('.board-container'));
+        // Before the first placement, as with a jump, no stack may be selected.
+        const boardChoice = help.closest(
+          '[data-phase="ring_placement"], [data-phase="capture"], [data-phase="chain_capture"]'
+        );
+        const target =
+          selected ?? (boardChoice && board.querySelector<HTMLElement>('.board-container'));
         if (target) {
           target.focus({ preventScroll: true });
           restoreLocalBoard(board);
@@ -618,7 +628,7 @@ export function TeachingOverlay({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, dismiss, position]);
+  }, [isOpen, dismiss, position, focusRequest]);
 
   if (!isOpen || !content) return null;
 
