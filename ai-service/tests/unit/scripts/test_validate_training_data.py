@@ -208,3 +208,50 @@ def test_read_only_structural_scan_of_short_game(db, monkeypatch, capsys):
     assert "STRUCTURAL CHECK ONLY" in output
     assert "NO CANDIDATES" in output and "Too short" in output
     assert db.read_bytes() == before
+
+
+def test_find_data_files_non_recursive_skips_directories_and_sorts(tmp_path):
+    (tmp_path / "subdir.db").mkdir()
+    (tmp_path / "subdir.jsonl").mkdir()
+    (tmp_path / "b.db").write_bytes(b"")
+    (tmp_path / "a.db").write_bytes(b"")
+    (tmp_path / "z.jsonl").write_text("")
+    (tmp_path / "a.jsonl.gz").write_bytes(b"")
+
+    dbs, jsonls = validator.find_data_files(str(tmp_path), recursive=False)
+    assert [Path(p).name for p in dbs] == ["a.db", "b.db"]
+    assert [Path(p).name for p in jsonls] == ["a.jsonl.gz", "z.jsonl"]
+
+
+def test_explicit_unsupported_file_reports_error_instead_of_silent_skip(tmp_path, monkeypatch, capsys):
+    valid_jsonl = tmp_path / "good.jsonl"
+    row = {
+        "game_status": "completed",
+        "board_type": "hex8",
+        "num_players": 2,
+        "winner": 1,
+        "moves": [{"n": n} for n in range(10)],
+        "initial_state": {"n": 0},
+    }
+    valid_jsonl.write_text(json.dumps(row) + "\n")
+    unsupported = tmp_path / "notes.txt"
+    unsupported.write_text("not training data\n")
+
+    monkeypatch.setattr(sys, "argv", ["validator", str(valid_jsonl), str(unsupported), "--json"])
+    assert validator.main() == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["total_files"] == 2
+    assert report["files_with_issues"] == 1
+    bad_entry = next(d for d in report["details"] if d["path"] == str(unsupported))
+    assert any("unsupported" in err.lower() for err in bad_entry["errors"])
+
+
+def test_symlink_sidecar_next_to_alias_is_rejected(db, tmp_path):
+    link_dir = tmp_path / "links"
+    link_dir.mkdir()
+    alias = link_dir / "alias.db"
+    alias.symlink_to(db)
+    Path(f"{alias}-wal").write_bytes(b"pending")
+
+    stats = validator.validate_sqlite_db(str(alias))
+    assert stats.errors and "sidecar" in stats.errors[0].lower()
