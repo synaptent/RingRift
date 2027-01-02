@@ -41,8 +41,8 @@ from app.models import (
     RingStack,
     TurnPoints,
 )
-from app.rules.standard_rules import rules_for_new_game
 from app.training.initial_state import create_initial_state
+from tests.unit.ai.turn_search_compare import ring_game
 
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
 
@@ -228,8 +228,8 @@ def test_a_level_can_be_a_bot_program(service, core, monkeypatch, programs, bot,
     service.changes |= {"whole_turn_bot": bot, "whole_turn_ms": 30000}
     state = with_points(start(board), target)
     if target in (72, 96):
-        state.rules_options = rules_for_new_game(board, 2)
-        assert state.rules_options["pointsTarget"] == target and state.rules_options["leaveRing"]
+        state.rules_options = ring_game(board).rules_options
+        assert state.rules_options["pointsTarget"] == target
     while state.current_player == 1:
         reply = service(state)
         assert (reply["ai_type"], reply["use_neural_net"], reply["model_id"]) == ("whole_turn", False, None)
@@ -260,14 +260,14 @@ def test_a_bot_program_ends_a_game_counted_by_real_moves_as_the_rules_do(program
 
 @pytest.mark.parametrize("bot", bot_program.BOTS)
 @pytest.mark.parametrize("board", BOARDS)
-def test_a_bot_programs_turns_in_a_standard_game_are_turns_of_the_rules(core, monkeypatch, programs, bot, board):
+def test_a_bot_programs_turns_with_rings_left_behind_are_turns_of_the_rules(core, monkeypatch, programs, bot, board):
     """Stacks leave rings behind here, which the programs must do exactly as the rules."""
     monkeypatch.setattr(bot_program, "_BOTS", programs)
     settings = bot_program._TREE_SETTINGS
     if bot == "tree":
         monkeypatch.setitem(settings, bot, settings["tree_8"])  # the same program with fewer trial games
-    state, left, turns = create_initial_state(board, 2, rules="standard"), set(), 0
-    state.id = "standard"
+    state, left, turns = ring_game(board), set(), 0
+    state.id = "rings"
     config = AIConfig(difficulty=5, think_time=60_000, rng_seed=7)
     ais = {p: bot_program.bot_player(bot, p, config, state) for p in (1, 2)}
     if bot == "styles":  # without the look two turns ahead, which takes seconds a turn
@@ -291,7 +291,7 @@ def test_the_bot_programs_find_every_win_with_rings_left_behind(core, programs, 
     wins, others = 0, 0
     for seed in range(60):
         rng = random.Random(seed)
-        state = create_initial_state(board, 2, rules="standard")
+        state = ring_game(board)
         for _ in range(rng.randrange(8, 40)):
             if state.game_status == GameStatus.ACTIVE:
                 state = GameEngine.apply_move(state, rng.choice(_moves_for(state)))
@@ -431,11 +431,11 @@ def test_a_bot_program_plays_the_rules_of_the_game(core, monkeypatch, programs, 
 @pytest.mark.parametrize("bot", bot_program.BOTS)
 @pytest.mark.parametrize("options", [
     {"territoryClaim": None}, {"landTarget": "alone"}, {"landSpaces": 23}, {"claimStacks": "one-player"}, {"leftRings": None},
-    {"leaveRing": "a later choice"}, {"aLaterSwitch": True}, {"ringsPerPlayer": 30}, {"pointsTarget": None},
-], ids=lambda options: next(iter(options)))
+    {"recovery": "no-placement"}, {"territoryClaim": "stack-at-start"}, {"leaveRing": "a later choice"}, {"aLaterSwitch": True}, {"ringsPerPlayer": 30}, {"pointsTarget": None},
+], ids=lambda options: "-".join(map(str, *options.items())))
 def test_a_rule_the_bot_programs_do_not_know_is_left_to_the_level(core, monkeypatch, bot, options):
     monkeypatch.setattr(bot_program.subprocess, "Popen", lambda *_, **__: pytest.fail("started"))
-    state = create_initial_state(BoardType.SQUARE8, 2, rules="standard")
+    state = ring_game(BoardType.SQUARE8)
     state.rules_options |= options
     assert bot_program.bot_player(bot, 1, AIConfig(difficulty=5), state).covered_move(state) is None
 

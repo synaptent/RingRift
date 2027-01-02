@@ -11,6 +11,7 @@ Needs node_modules in the repository. Ends with 1 if anything differs.
 Usage (from ai-service/):
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8 --standard
+  PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8 --standard expert --only 'hex8 '
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8 --option recovery=empty-hand
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8 --drop scoring    # must differ
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 1 --save games.json
@@ -32,6 +33,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType, GameState, GameStatus, Move, Position
 from app.rules.core import get_territory_victory_minimum, get_victory_threshold, hash_game_state
 from app.rules.multiplier_scoring import points_of
+from app.rules.standard_rules import RULES_CHOICES
 from app.training.initial_state import create_initial_state
 
 REPO = Path(__file__).resolve().parents[2]
@@ -168,7 +170,7 @@ def replay(game: dict[str, Any], drop: str | None = None, trace_mode: bool = Fal
 
 
 def plans(
-    games: int, first_seed: int, departures: bool, only: str, standard: bool, extra: dict[str, Any]
+    games: int, first_seed: int, departures: bool, only: str, standard: str | None, extra: dict[str, Any]
 ) -> Iterator[dict[str, Any]]:
     """Games per board and player count that cover the options in turn, or all have the rules of new games."""
     for board, players, rings, moves, share in BOARDS:
@@ -194,7 +196,7 @@ def plans(
             leave = 0.02 if leaving and players > 2 else 0
             if departures and not leave:
                 break
-            yield {"board": board, "players": players, "seed": first_seed + i, "rules": "standard" if standard else rules,
+            yield {"board": board, "players": players, "seed": first_seed + i, "rules": standard or rules,
                    "extra": extra, "maxMoves": moves, "leave": leave,
                    "loseRing": 0.6 if real_moves and i % 3 else 0}
 
@@ -214,7 +216,8 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--only", default="", help="for example 'hex8 3p'")
     parser.add_argument("--departures", action="store_true", help="games of 3 or 4 in which players leave")
-    parser.add_argument("--standard", action="store_true", help="the rules of new games (standardRules.ts)")
+    parser.add_argument("--standard", choices=RULES_CHOICES, nargs="?", const="standard",
+                        help="the rules of new games (standardRules.ts)")
     parser.add_argument("--land-target", action="store_true", help="landTarget in every game")
     parser.add_argument("--claim-stacks", action="store_true", help="claimStacks in every game")
     parser.add_argument("--old-land-rules", action="store_true", help="territoryRules, the older name for both")

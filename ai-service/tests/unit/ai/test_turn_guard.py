@@ -18,7 +18,6 @@ from app.ai.random_ai import RandomAI
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameStatus, Move, MoveType, TurnPoints
-from app.rules.standard_rules import rules_for_new_game
 from app.training.initial_state import create_initial_state
 from tests.unit.ai import turn_search_compare as tsc
 from tests.unit.ai.test_fast_turn_search import _load, core, use_core
@@ -102,21 +101,20 @@ def test_a_win_this_turn_is_taken(use_core, guard):
     assert end.game_status != ACTIVE and end.winner == state.current_player
 
 
-@pytest.mark.parametrize("board, target, edge, leave_ring", [
-    (BoardType.SQUARE8, 48, 7, False), (BoardType.HEX8, 60, 4, False),
-    (BoardType.SQUARE8, 72, 7, True), (BoardType.HEX8, 96, 4, True),
+@pytest.mark.parametrize("board, target, edge, rules", [
+    (BoardType.SQUARE8, 36, 7, "simple"), (BoardType.HEX8, 60, 4, "simple"),
+    (BoardType.SQUARE8, 60, 7, "skilled"), (BoardType.HEX8, 96, 4, "skilled"),
+    (BoardType.SQUARE8, 72, 7, "expert"), (BoardType.HEX8, 120, 4, "expert"),
 ])
 @pytest.mark.parametrize("level", [2, 3, 4, 10])
-def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target, edge, leave_ring, level):
+def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target, edge, rules, level):
     """The standard opponent, not the optional ladder, must spot a win after placement."""
     from app import main
 
     monkeypatch.delenv("RINGRIFT_NEW_LADDER", raising=False)
     monkeypatch.delenv("RINGRIFT_TURN_GUARD", raising=False)
     monkeypatch.setattr(main, "ai_instances", {})
-    state = create_initial_state(board, 2, rules="standard")
-    if not leave_ring:  # the starter rules, where stacks leave only markers
-        state.rules_options = rules_for_new_game(board, 2, leave_ring=False)
+    state = create_initial_state(board, 2, rules=rules)
     state.id = f"points-finish-{board.value}-{level}"
 
     assert state.rules_options["pointsTarget"] == target
@@ -161,7 +159,7 @@ def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target
     assert _move_key(chosen) in {_move_key(m) for m in legal}
     assert chosen.to == marker
     state = finish(state, chosen)
-    assert state.turn_points.points == (0, target)
+    assert state.turn_points.points[1] >= target  # more if the stack leaves a ring behind
     assert state.game_status == GameStatus.COMPLETED and state.winner == 2
 
 

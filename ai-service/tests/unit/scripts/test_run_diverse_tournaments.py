@@ -31,7 +31,7 @@ def _config(**changes) -> starter.TournamentConfig:
     )
 
 
-@pytest.mark.parametrize("rules", ["classic", "standard", "sudden-death"])
+@pytest.mark.parametrize("rules", ["classic", "standard", "skilled"])
 def test_a_local_round_mixes_the_players_and_has_the_rules_asked_for(rules):
     """It asked with --engine-mode, which the program accepts and ignores, so nothing was mixed."""
     done = SimpleNamespace(returncode=0, stdout="Games completed: 7\nSamples generated: 9\n", stderr="")

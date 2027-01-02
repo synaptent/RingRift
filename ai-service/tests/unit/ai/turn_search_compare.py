@@ -30,9 +30,24 @@ from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, Re
 from app.rules.lps_counts import LpsCount
 from app.rules.multiplier_scoring import points_of, won_by_rings
 from app.rules.real_moves import ended_without_real_move
+from app.training.initial_state import create_initial_state
 
 _HISTORY_FIELDS = ("last_type", "last_player", "streak_player", "streak_recovery", "streak_change",
                    "last_actor", "pending_region", "must_move", "chain_at")
+
+
+def ring_game(board: BoardType):
+    """Two players, 24 rings, and stacks that leave rings behind: the most the compiled search and the bot programs know.
+
+    The levels of a new game (app/rules/standard_rules.py) have rules that they do not know.
+    """
+    state = create_initial_state(board, 2, rings_per_player_override=24)
+    ring, points = {BoardType.SQUARE8: ("either", 72), BoardType.HEX8: ("jumps", 96)}[board]
+    state.rules_options = {
+        "swapRuleEnabled": False, "ringsPerPlayer": 24, "scoring": "multiplier", "pointsTarget": points,
+        "territoryClaim": "keep-a-stack", "realMoves": "played", "leaveRing": ring, "leftRings": "safe",
+    }
+    return state
 
 
 def engine_view(state: GameState) -> dict:

@@ -24,6 +24,7 @@ from app.ai import (
 from app.ai.native import build
 from app.game_engine import GameEngine
 from app.models import BoardType, GamePhase, GameState, GameStatus, MarkerInfo, Position, RingStack
+from app.rules.standard_rules import RULES_LEVELS
 from app.training.initial_state import create_initial_state
 from tests.unit.ai import turn_search_compare as tsc
 
@@ -147,14 +148,21 @@ def test_rings_left_behind_match_the_engine(core, board, ring):
 
 
 @pytest.mark.parametrize("board", BOARDS)
-def test_standard_games_match_the_engine(core, board):
-    """The rules of a new game, as the site starts it."""
+def test_games_with_rings_left_behind_match_the_engine(core, board):
     compare = tsc.Comparison(core)
     for seed in range(4):
         rng = random.Random(seed)
-        tsc.play(compare, create_initial_state(board, 2, rules="standard"), rng, limit=8, steps=500)
+        tsc.play(compare, tsc.ring_game(board), rng, limit=8, steps=500)
     _same(compare)
     assert not any("unsupported" in name for name in compare.count), compare.count
+
+
+@pytest.mark.parametrize("level", RULES_LEVELS)
+@pytest.mark.parametrize("board", BOARDS)
+def test_the_levels_of_a_new_game_are_left_to_the_engine(core, board, level):
+    compare = tsc.Comparison(core)
+    tsc.play(compare, create_initial_state(board, 2, rules=level), random.Random(1), limit=2, steps=5)
+    assert any("unsupported" in name for name in compare.count), compare.count
 
 
 @pytest.mark.parametrize("board", BOARDS)

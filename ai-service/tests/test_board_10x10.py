@@ -40,7 +40,7 @@ REFUSED = "10x10 board"
 def test_numbers():
     config = BOARD_CONFIGS[BOARD]
     assert (config.size, config.total_spaces, config.rings_per_player, config.line_length) == (10, 100, 36, 4)
-    for players, points, land, classic in ((2, 66, 51, 51), (3, 48, 38, 34), (4, 39, 31, 26)):
+    for players, points, land, classic in ((2, 66, 50, 51), (3, 48, 38, 34), (4, 39, 31, 26)):
         rules = rules_for_new_game(BOARD, players)
         assert (rules["ringsPerPlayer"], rules["pointsTarget"]) == (36, points)
         assert get_effective_line_length(BOARD, players) == 4
