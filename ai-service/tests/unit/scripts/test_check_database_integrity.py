@@ -147,3 +147,108 @@ def test_stat_failure_is_reported(tmp_path, monkeypatch):
         patch.setattr(checker.Path, "stat", inaccessible)
         report = checker.check_database_integrity(str(tmp_path / "blocked.db"))
     assert report.issues[0].issue_type == "check_failed"
+
+
+def test_python310_cantopen_fallback_without_sqlite_errorcode(tmp_path, monkeypatch):
+    """Closed WAL fallback must work on Python 3.10 where sqlite3.SQLITE_CANTOPEN and sqlite_errorcode are absent."""
+    db_path = replay(tmp_path / "wal_py310.db")
+    real_connect = sqlite3.connect
+    calls = []
+
+    def fake_connect(database, *args, **kwargs):
+        calls.append(database)
+        if isinstance(database, str) and database.endswith("?mode=ro"):
+            conn = real_connect(database, *args, **kwargs)
+
+            class _FakeRoConn:
+                def execute(self, _sql):
+                    raise sqlite3.OperationalError("unable to open database file")
+
+                def close(self):
+                    conn.close()
+
+            return _FakeRoConn()
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(checker.sqlite3, "connect", fake_connect)
+    monkeypatch.delattr(checker.sqlite3, "SQLITE_CANTOPEN", raising=False)
+
+    report = checker.check_database_integrity(str(db_path))
+    assert report.is_clean is True, report.issues
+    assert report.total_games == 1
+    assert any(u.endswith("?mode=rw") for u in calls)
+
+
+def test_symlink_target_wal_prevents_rw_fallback(tmp_path, monkeypatch):
+    """A -wal sidecar beside a symlink's resolved target must block the mode=rw fallback."""
+    target_dir = tmp_path / "target"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_db = replay(target_dir / "real.db")
+    (target_dir / "real.db-wal").write_bytes(b"pending-target-wal")
+    alias = link_dir / "alias.db"
+    alias.symlink_to(real_db)
+
+    opened_rw = False
+    real_connect = sqlite3.connect
+
+    def fake_connect(database, *args, **kwargs):
+        nonlocal opened_rw
+        if isinstance(database, str) and database.endswith("?mode=rw"):
+            opened_rw = True
+        if isinstance(database, str) and database.endswith("?mode=ro"):
+            conn = real_connect(database, *args, **kwargs)
+
+            class _FakeRoConn:
+                def execute(self, _sql):
+                    err = sqlite3.OperationalError("unable to open database file")
+                    if hasattr(sqlite3, "SQLITE_CANTOPEN"):
+                        err.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN
+                    raise err
+
+                def close(self):
+                    conn.close()
+
+            return _FakeRoConn()
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(checker.sqlite3, "connect", fake_connect)
+    report = checker.check_database_integrity(str(alias))
+    assert not report.is_clean
+    assert report.issues[0].issue_type == "check_failed"
+    assert opened_rw is False
+
+
+def test_find_all_databases_and_globs_skip_db_directories_but_keep_broken_symlinks(tmp_path):
+    """Discovery and globs skip *.db directories while preserving broken symlinks for loud failure."""
+    games_dir = tmp_path / "data" / "games"
+    games_dir.mkdir(parents=True)
+    good = replay(games_dir / "good.db")
+    (games_dir / "folder.db").mkdir()
+    broken = games_dir / "broken.db"
+    broken.symlink_to(games_dir / "missing_target.db")
+
+    found = checker.find_all_databases(str(games_dir))
+    assert found == sorted([str(good), str(broken)])
+
+    # Glob in CLI skips directory and reports only good.db as clean
+    (tmp_path / "dir.db").mkdir()
+    replay(tmp_path / "ok.db")
+    report = run(tmp_path, "*.db", expected=0)
+    assert [row["path"] for row in report["databases"]] == ["ok.db"]
+
+
+def test_all_json_emits_valid_json_when_no_databases_found(tmp_path):
+    """--all --json must emit valid JSON on stdout even when no databases exist."""
+    report = run(tmp_path, "--all", expected=1)
+    assert report == {
+        "databases": [],
+        "summary": {
+            "total_databases": 0,
+            "clean": 0,
+            "with_issues": 0,
+            "total_issues": 0,
+        },
+    }
