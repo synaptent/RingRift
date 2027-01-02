@@ -213,10 +213,19 @@ RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 npm run test:ai-sandbox:quiet
 
 **Purpose:** Run seeded AI-vs-AI games to stress test termination and invariants
 
-**On GitHub:** only the `square8` tests of both files run, once a night (`orchestrator-soak-nightly.yml`). Without a name filter, the commands above play all three boards, and some tests on `square19` and `hexagonal` fail. In the one run on GitHub that tried them:
+**On GitHub:** all tests of both files run once a night (`orchestrator-soak-nightly.yml`). A test fails if one of its games is still open at the end, and prints the seed and the position of that game.
 
-- **Server:** 35 of all 90 games were still open after the limit of 500 steps. 14 of them were played on without a limit, and all 14 finished after 517 to 946 steps. Whether the other 21 finish is not known yet.
-- **Sandbox:** all six tests reached Jest's limit of 10 seconds. Whether their games finish is not known yet.
+Each board has its own limit for the steps of one game (`LIMITS` in each file):
+
+| Board       | Server: limit | Server: longest game | Sandbox: limit | Sandbox: longest game |
+| ----------- | ------------- | -------------------- | -------------- | --------------------- |
+| `square8`   | 500           | 143                  | 400            | 113                   |
+| `square19`  | 2,000         | 587                  | 800            | 381                   |
+| `hexagonal` | 2,000         | 946                  | 1,400          | 678                   |
+
+The longest games are those of the fixed seeds, measured in January 2027. A change to the rules or to the computer player can change them.
+
+Each game also has a time limit. On the two larger boards it is about three times the slowest game on GitHub, or more. The time of the slowest game is an estimate: GitHub shows only the time of a whole test, so single games were measured locally and scaled to it. If every game reached its time limit, both files together would take 57.5 minutes; the job stops after 60.
 
 #### AI Stall Diagnostics
 
