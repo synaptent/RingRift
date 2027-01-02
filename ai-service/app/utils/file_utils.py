@@ -30,11 +30,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def _validate_suffix(suffix: str, *, name: str) -> None:
-    """Validate a non-empty filename suffix without path separators."""
+def _validate_suffix(suffix: str, *, name: str, allow_empty: bool = False) -> None:
+    """Validate a filename suffix without path separators."""
     if (
         not isinstance(suffix, str)
-        or not suffix
+        or (not allow_empty and not suffix)
         or "/" in suffix
         or os.sep in suffix
         or (os.altsep is not None and os.altsep in suffix)
@@ -53,11 +53,8 @@ def prepare_staged_file(
     if sync:
         with contextlib.suppress(OSError), staged_path.open("rb") as f:
             os.fsync(f.fileno())
-    target_path = Path(target)
-    if target_path.is_symlink():
-        return
     try:
-        target_mode = stat.S_IMODE(target_path.stat().st_mode)
+        target_mode = stat.S_IMODE(Path(target).stat().st_mode)
     except OSError:
         return
     with contextlib.suppress(OSError):
@@ -67,12 +64,7 @@ def prepare_staged_file(
 def atomic_copy_file(src: str | Path, dst: str | Path, *, sync: bool = True) -> None:
     """Copy a file via sibling staging, fsync, mode preservation, and atomic replace."""
     src_path, dst_path = Path(src), Path(dst)
-    if (
-        not dst_path.is_symlink()
-        and dst_path.exists()
-        and src_path.exists()
-        and os.path.samefile(src_path, dst_path)
-    ):
+    if dst_path.exists() and os.path.samefile(src_path, dst_path):
         return
     with atomic_output_path(dst_path) as staged:
         shutil.copy2(src_path, staged)
@@ -107,7 +99,7 @@ def atomic_output_path(
     if temp_suffix is None:
         name = "payload"
     else:
-        _validate_suffix(temp_suffix, name="temp_suffix")
+        _validate_suffix(temp_suffix, name="temp_suffix", allow_empty=True)
         name = f"{path.name}{temp_suffix}"
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=staging_prefix) as staging:
@@ -149,13 +141,12 @@ def atomic_write(
     with atomic_output_path(path) as tmp_path, tmp_path.open(mode, encoding=None if "b" in mode else encoding) as f:
         yield f
         f.flush()
-        if not path.is_symlink():
-            try:
-                target_mode = stat.S_IMODE(path.stat().st_mode)
-            except OSError:
-                pass  # Keep the mode assigned at creation.
-            else:
-                os.fchmod(f.fileno(), target_mode)
+        try:
+            target_mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            pass  # Keep the mode assigned at creation.
+        else:
+            os.fchmod(f.fileno(), target_mode)
         if sync:
             os.fsync(f.fileno())
 

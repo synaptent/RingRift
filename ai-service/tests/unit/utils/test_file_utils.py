@@ -322,7 +322,7 @@ class TestGetFileMtime:
 class TestFileUtilsSafetyRegressions:
     """Regressions for symlinks, unreadable parents, temp suffixes, and atomic backups."""
 
-    def test_atomic_write_replaces_cyclic_symlink_and_ignores_symlink_target_mode(
+    def test_atomic_write_replaces_cyclic_symlink_and_preserves_linked_target_mode(
         self, tmp_path: Path
     ) -> None:
         loop_a = tmp_path / "loop_a.txt"
@@ -334,25 +334,22 @@ class TestFileUtilsSafetyRegressions:
         assert not loop_a.is_symlink()
         assert loop_a.read_text() == "fresh"
 
-        victim = tmp_path / "readonly_victim.txt"
-        victim.write_text("keep")
-        os.chmod(victim, 0o444)
+        secret = tmp_path / "secret_target.txt"
+        secret.write_text("keep")
+        os.chmod(secret, 0o600)
         link = tmp_path / "target_link.txt"
-        link.symlink_to(victim)
+        link.symlink_to(secret)
+        old_umask = os.umask(0o022)
         try:
-            old_umask = os.umask(0o022)
-            try:
-                write_atomic(link, "replaced")
-            finally:
-                os.umask(old_umask)
-            assert not link.is_symlink()
-            assert link.read_text() == "replaced"
-            assert stat.S_IMODE(link.stat().st_mode) == 0o644
-            assert victim.read_text() == "keep"
+            write_atomic(link, "replaced")
         finally:
-            os.chmod(victim, 0o644)
+            os.umask(old_umask)
+        assert not link.is_symlink()
+        assert link.read_text() == "replaced"
+        assert stat.S_IMODE(link.stat().st_mode) == 0o600
+        assert secret.read_text() == "keep"
 
-    def test_atomic_copy_file_replaces_symlink_pointing_to_source(
+    def test_atomic_copy_file_keeps_symlink_pointing_to_source_as_noop(
         self, tmp_path: Path
     ) -> None:
         src = tmp_path / "src.txt"
@@ -361,20 +358,25 @@ class TestFileUtilsSafetyRegressions:
         dst_link.symlink_to(src)
 
         atomic_copy_file(src, dst_link, sync=False)
-        assert not dst_link.is_symlink()
-        src.write_text("v2")
-        assert dst_link.read_text() == "v1"
+        assert dst_link.is_symlink()
+        assert dst_link.resolve() == src.resolve()
 
-    def test_atomic_output_path_supports_non_dot_suffix_and_rejects_separators(
+    def test_atomic_output_path_supports_empty_and_non_dot_suffix_and_rejects_separators(
         self, tmp_path: Path
     ) -> None:
+        empty_suffix_target = tmp_path / "model.pth"
+        with atomic_output_path(empty_suffix_target, temp_suffix="") as staged:
+            assert staged.name == "model.pth"
+            staged.write_text("weights")
+        assert empty_suffix_target.read_text() == "weights"
+
         target = tmp_path / "README"
         with atomic_output_path(target, temp_suffix="_tmp") as staged:
             assert staged.name == "README_tmp"
             staged.write_text("ok")
         assert target.read_text() == "ok"
 
-        for bad_suffix in ("", "a/b", "../escape"):
+        for bad_suffix in ("a/b", "../escape"):
             with (
                 pytest.raises(ValueError, match="temp_suffix"),
                 atomic_output_path(target, temp_suffix=bad_suffix),
