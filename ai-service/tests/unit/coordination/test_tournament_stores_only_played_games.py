@@ -174,6 +174,7 @@ async def test_failed_games_never_raise_a_configuration_win_rate(daemon, ratings
     ((_, payload),) = events
     (family,) = payload["family_results"].values()
     (matchup,) = family["matchups"].values()
+    assert matchup["games"] == 1
     assert matchup["win_rate_a"] == 0.25
 
 
