@@ -193,25 +193,6 @@
   }
 }
 
-/* Keep “Rings to place” as the accessible name. Use one line for
-   “Rings” and all three counts when the browser bar takes a row. */
-@media (width < 35rem), (width < 64rem) and (orientation: landscape) and (height < 20rem) {
-  @container local-guide (width < 16rem) {
-    .game-table-guide fieldset[aria-live='off'] legend span {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-
-    .game-table-guide fieldset[aria-live='off'] button {
-      min-height: 44px;
-      line-height: 1.15;
-    }
-  }
-}
-
 /* Keep the scores below the local board at every phone height. Showing
    or hiding the browser bar must not move a different cell under a tap. */
 @media (width < 35rem) {
@@ -293,6 +274,19 @@
       float: left;
       margin-right: 0;
       font-size: 0.875rem;
+      line-height: 1.15;
+    }
+
+    .game-table-guide fieldset[aria-live='off'] legend span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .game-table-guide fieldset[aria-live='off'] button {
+      min-height: 44px;
       line-height: 1.15;
     }
   }
@@ -566,12 +560,6 @@
       line-height: 1;
     }
 
-    /* As in portrait, use Lattice's body font when the extra line in
-       the fixed-width heading would cut off the ring choices. */
-    html[data-look='lattice'] h2:has(+ fieldset[aria-live='off']) {
-      font-family: var(--font-sans);
-    }
-
     .game-table-guide fieldset[aria-live='off'] {
       gap: 8px;
     }
@@ -586,10 +574,34 @@
     .game-table-guide fieldset[aria-live='off'] button {
       min-height: 44px;
     }
+  }
 
-    /* At double text size leave room for three lines beside the clock
-       or two below it, without moving the board or reducing tap targets. */
+  /* Only enlarged text makes the guide this narrow in rem. Leave the
+     heading, label and spacing alone at the normal size. */
+  @container local-guide (calc(3.5rem + 156px) <= width < 13rem) {
+    /* As in portrait, use Lattice's body font when the extra line in
+       the fixed-width heading would cut off the ring choices. */
+    html[data-look='lattice'] h2:has(+ fieldset[aria-live='off']) {
+      font-family: var(--font-sans);
+    }
+
+    /* A browser bar can take a row. Use one line for “Rings” and all three
+       counts, and leave room for three lines beside the clock or two below
+       it, without moving the board or reducing tap targets. The accessible
+       name remains "Rings to place". */
     @media (height < 20rem) {
+      .game-table-guide fieldset[aria-live='off'] legend span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+
+      .game-table-guide fieldset[aria-live='off'] button {
+        line-height: 1.15;
+      }
+
       .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
         row-gap: 4px;
       }
