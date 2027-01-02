@@ -251,6 +251,8 @@ it('does not divert Enter to Play again after a repeated tap on See the board', 
 });
 
 it.each([
+  ['Jump here', 'Decline jump'],
+  ['Decline jump', 'Jump here'],
   ['How this works', 'Land here'],
   ['Land here', 'How this works'],
   ['Land here', 'Undo'],
@@ -270,6 +272,10 @@ it.each([
         </header>
         <main {...guard}>
           <button onClick={act}>Land here</button>
+          <button onClick={act}>Jump here</button>
+          <button data-optional-step="capture" onClick={act}>
+            Decline jump
+          </button>
           <button data-turn-help="" onClick={act}>
             How this works
           </button>

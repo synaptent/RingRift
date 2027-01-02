@@ -93,14 +93,14 @@ export function usePressGuard(playing = true) {
   const repeated = useRef(false);
   const touched = useRef<Element | null>(null);
 
-  // After a scroll between touchend and click, a request for help can
-  // land on a legal move. The top bar and table share this guard.
+  // Scrolling between touchend and click can turn a jump into Don't jump,
+  // or send a request for help to a landing. Guard both directions.
   function shifted(event: MouseEvent) {
     const from = touched.current;
     if (!from) return false;
     const to = pressTarget(event.target);
     if (!to || from === to) return false;
-    const controls = '.game-top-bar, [data-ring-count], [data-turn-help]';
+    const controls = '.game-top-bar, [data-ring-count], [data-turn-help], [data-optional-step]';
     return !!(from.closest(controls) || to.closest(controls));
   }
 
