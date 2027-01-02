@@ -111,4 +111,5 @@ scripts/run_model_elo_tournament.py app.coordination.event_router:emit_error
 scripts/run_self_play_soak.py app.coordination.event_router:emit_new_games
 scripts/unified_loop/data_collection.py scripts.p2p.resource
 scripts/unified_loop/training.py app.integration.feedback_accelerator
+scripts/unified_promotion_daemon.py scripts.elo_promotion_gate
 scripts/unified_promotion_daemon.py scripts.model_promotion_manager:sync_models_to_cluster

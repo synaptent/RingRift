@@ -95,7 +95,7 @@ def _leftover_staging_entries(directory: Path) -> list[str]:
     return [p.name for p in directory.iterdir() if p.name.startswith(".atomic-")]
 
 
-def test_unified_promotion_daemon_state_is_atomic(
+def test_unified_promotion_daemon_state_and_elo_gate_output_are_atomic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state_dir = tmp_path / "promo_state"
@@ -122,6 +122,34 @@ def test_unified_promotion_daemon_state_is_atomic(
     saved = json.loads(state_path.read_text(encoding="utf-8"))
     assert saved["known_models"] == {"new": "h1"}
     assert _leftover_staging_entries(state_dir) == []
+
+    # No command reaches play_elo_gate today, and the module that played its games is gone.
+    result = {
+        "promote": True, "win_rate": 0.7, "wins": 70, "decisive_games": 100, "ci_lower": 0.6, "ci_upper": 0.78,
+        "threshold": 0.55, "margin": 0.05, "estimated_elo_diff": 147.2, "total_games": 100,
+        "stop_reason": "promote_confident",
+    }
+    gate = SimpleNamespace(run_promotion_tournament=lambda **_kwargs: result)
+    monkeypatch.setitem(sys.modules, "scripts.elo_promotion_gate", gate)
+    output_dir = tmp_path / "elo_gate"
+    output_dir.mkdir()
+    output = output_dir / "result.json"
+    output.write_text('{"old": true}', encoding="utf-8")
+    args = SimpleNamespace(
+        candidate="new", baseline="old", threshold=0.55, confidence=0.95, min_games=30, max_games=200,
+        board="square8", players=2, output=str(output),
+    )
+
+    with monkeypatch.context() as patch:
+        _patch_mid_write_failure(patch, output_dir)
+        with pytest.raises(OSError, match="simulated disk full"):
+            unified_promotion_daemon.play_elo_gate(args)
+    assert json.loads(output.read_text(encoding="utf-8")) == {"old": True}
+    assert _leftover_staging_entries(output_dir) == []
+
+    assert unified_promotion_daemon.play_elo_gate(args) == 0
+    assert json.loads(output.read_text(encoding="utf-8")) == result
+    assert _leftover_staging_entries(output_dir) == []
 
 
 def test_universal_keepalive_escalation_save_state_is_atomic(

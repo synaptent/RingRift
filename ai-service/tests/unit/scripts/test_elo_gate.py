@@ -1,7 +1,12 @@
-"""elo-gate lost the module that played its games. It says so, and still estimates."""
+"""elo-gate lost the module that played its games. It says so, and still estimates.
+
+The old code is kept on purpose for a repair, so nothing may reach it until then.
+"""
 
 from __future__ import annotations
 
+import argparse
+import itertools
 import sys
 
 import pytest
@@ -19,7 +24,9 @@ def elo_gate(monkeypatch: pytest.MonkeyPatch, *options: str) -> int:
     return unified_promotion_daemon.main()
 
 
-@pytest.mark.parametrize("options", [[], OLD_GATE_CALL], ids=["bare", "old-call"])
+@pytest.mark.parametrize(
+    "options", [[], OLD_GATE_CALL, OLD_GATE_CALL[2:]], ids=["bare", "old-call", "without-candidate"]
+)
 def test_elo_gate_does_not_look_like_a_rejection(monkeypatch, tmp_path, capsys, options) -> None:
     """1 meant that the candidate lost. Nothing was played, so the code must differ."""
     monkeypatch.chdir(tmp_path)
@@ -48,3 +55,41 @@ def test_elo_gate_still_estimates_games(monkeypatch, capsys, target, threshold, 
 
     assert elo_gate(monkeypatch, "--estimate-games", *options) == 0
     assert f"Games needed: ~{games}\n" in capsys.readouterr().out
+
+
+def elo_gate_options(monkeypatch: pytest.MonkeyPatch) -> list[argparse.Action]:
+    parsers: list[argparse.ArgumentParser] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(argparse.ArgumentParser, "parse_args", lambda self: sys.exit(parsers.append(self)))
+        with pytest.raises(SystemExit):
+            unified_promotion_daemon.main()
+    [commands] = [action for action in parsers[0]._actions if isinstance(action, argparse._SubParsersAction)]
+    return [action for action in commands.choices["elo-gate"]._actions if action.dest != "help"]
+
+
+def test_the_options_of_the_kept_code_have_their_old_defaults(monkeypatch) -> None:
+    defaults = {action.dest: action.default for action in elo_gate_options(monkeypatch)}
+
+    assert defaults == {
+        "candidate": None, "baseline": None, "threshold": 0.55, "confidence": 0.95, "min_games": 30,
+        "max_games": 200, "board": "square8", "players": 2, "estimate_games": False, "target_rate": 0.60,
+        "output": None,
+    }
+
+
+def test_no_option_reaches_the_kept_code(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    started: list[argparse.Namespace] = []
+    monkeypatch.setattr(unified_promotion_daemon, "play_elo_gate", started.append)
+
+    values = {int: "3", float: "0.7", None: "name"}
+    options = [
+        action.option_strings[:1] + ([] if action.nargs == 0 else [values[action.type]])
+        for action in elo_gate_options(monkeypatch)
+    ]
+    assert ["--estimate-games"] in options and len(options) == 11
+    for chosen in itertools.product((False, True), repeat=len(options)):
+        call = [word for option, use in zip(options, chosen, strict=True) if use for word in option]
+        assert elo_gate(monkeypatch, *call) == (0 if "--estimate-games" in call else 2), call
+        assert not started, call
+    assert list(tmp_path.iterdir()) == []
