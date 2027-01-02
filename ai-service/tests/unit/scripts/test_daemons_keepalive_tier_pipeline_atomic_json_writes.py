@@ -95,7 +95,7 @@ def _leftover_staging_entries(directory: Path) -> list[str]:
     return [p.name for p in directory.iterdir() if p.name.startswith(".atomic-")]
 
 
-def test_unified_promotion_daemon_state_and_elo_gate_output_are_atomic(
+def test_unified_promotion_daemon_state_is_atomic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state_dir = tmp_path / "promo_state"
