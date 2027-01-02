@@ -336,6 +336,25 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell).toHaveAttribute('aria-pressed', 'true');
   });
 
+  async function escapeHelpUpright(page: Page) {
+    const board = page.getByTestId('board-view');
+    const guide = page.getByTestId('turn-guide');
+    const help = guide.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await help.tap();
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+    await expect(close).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 568 });
+    // Simulate a browser keeping focus on the tapped button as the guide moves down.
+    await help.focus();
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).not.toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(close).toBeHidden();
+    await expect(board).toBeInViewport({ ratio: 1 });
+  }
+
   async function readTurnHelp(page: Page) {
     const help = page.getByTestId('turn-guide-help');
     await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
@@ -458,20 +477,7 @@ test.describe('First turn on a landscape phone', () => {
       const guide = page.getByTestId('turn-guide');
       const three = guide.getByRole('button', { name: '3', exact: true });
       await three.tap();
-      const help = guide.getByTestId('turn-guide-help');
-      await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-      await expect(board).toBeInViewport({ ratio: 1 });
-      await help.tap();
-      const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
-      await expect(close).toBeVisible();
-      await page.setViewportSize({ width: 320, height: 568 });
-      // Simulate a browser keeping focus on the tapped button as the guide moves down.
-      await help.focus();
-      await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-      await expect(board).not.toBeInViewport();
-      await page.keyboard.press('Escape');
-      await expect(close).toBeHidden();
-      await expect(board).toBeInViewport({ ratio: 1 });
+      await escapeHelpUpright(page);
       await expect(cell).toBeFocused();
       await expect(three).toHaveAttribute('aria-pressed', 'true');
       await board.locator('.valid-move-cell').first().tap();
@@ -584,6 +590,21 @@ test.describe('First turn on a landscape phone', () => {
       await expect(title).toBeInViewport({ ratio: 1 });
       await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
       expect(await board.boundingBox()).toEqual(before);
+    });
+
+    test(`${preset} returns to both jump options on Escape after rotating in Help`, async ({
+      page,
+    }) => {
+      const { board, guide } = await offerJump(page);
+      const decline = guide.getByRole('button', { name: "Don't jump" });
+      await expect(decline).toBeVisible();
+      await escapeHelpUpright(page);
+      await expect(board).toBeFocused();
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      const target = board.getByRole('button', { name: /Capture landing/ }).first();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await target.tap();
+      await expect(guide.getByRole('heading')).toContainText('Player 1');
     });
 
     test(`${preset} brings both jump choices back after closing help`, async ({ page }) => {

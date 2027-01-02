@@ -594,7 +594,7 @@ export function TeachingOverlay({
       }
       e.preventDefault();
       // A tap can leave focus on Help. After turning upright, Escape
-      // should put the player back at the stack, not a screen below it.
+      // should return to play even if no cell is selected for a jump.
       const board = sideBoard.current;
       if (
         board?.isConnected &&
@@ -606,8 +606,10 @@ export function TeachingOverlay({
         const selected = board.querySelector<HTMLButtonElement>(
           'button[data-x][data-y][aria-pressed="true"]'
         );
-        if (selected) {
-          selected.focus({ preventScroll: true });
+        const jump = e.target.closest('[data-phase="capture"], [data-phase="chain_capture"]');
+        const target = selected ?? (jump && board.querySelector<HTMLElement>('.board-container'));
+        if (target) {
+          target.focus({ preventScroll: true });
           restoreLocalBoard(board);
         }
       }
