@@ -83,13 +83,16 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Compare the server and the sandbox on a recorded game
+      - name: Compare the server and the sandbox on two recorded games
         if: ${{ !cancelled() }}
         env:
           RINGRIFT_ENABLE_SEED14_PARITY: '1'
+          RINGRIFT_ENABLE_SEED17_PARITY: '1'
         run: |
-          results="$RUNNER_TEMP/recorded-game.json"
+          results="$RUNNER_TEMP/recorded-games.json"
           npx jest --runInBand --json --outputFile="$results" \
-            tests/unit/Seed14Move35LineParity.test.ts
-          jq -e '.numPassedTests == 1' "$results" ||
-            { echo '::error::Expected one passed test.'; exit 1; }
+            tests/unit/Seed14Move35LineParity.test.ts \
+            tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts \
+            tests/unit/TraceParity.seed17.firstDivergence.test.ts
+          jq -e '.numPassedTests == 4' "$results" ||
+            { echo '::error::Expected four passed tests.'; exit 1; }

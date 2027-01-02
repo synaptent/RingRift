@@ -14,9 +14,9 @@
 >   - [`COMPLETE_RULES.md`]COMPLETE_RULES.md) and the scenario index in [`RULES_SCENARIO_MATRIX.md`](RULES_SCENARIO_MATRIX.md).
 >   - [`docs/architecture/CANONICAL_ENGINE_API.md` §3.9–3.10](../architecture/CANONICAL_ENGINE_API.md) for Move / PendingDecision / PlayerChoice / WebSocket.
 > - For broader test taxonomy and CI profiles, see `tests/README.md`, `tests/TEST_LAYERS.md`, and `tests/TEST_SUITE_PARITY_PLAN.md`.
-> - Last triage update: 2025-11-27; status and seed set should be periodically revalidated as parity work and contract-vector coverage progress.
+> - Last triage update: 2025-11-27 (only seed 17 was looked at again, on 2027-01-02); status and seed set should be periodically revalidated as parity work and contract-vector coverage progress.
 >
-> **Last Updated:** November 27, 2025 \
+> **Last Updated:** November 27, 2025 (seed 17: January 2, 2027) \
 > **Severity:** P0 – Critical for engine correctness \
 > **Related:** [KNOWN_ISSUES.md](../../KNOWN_ISSUES.md) (P0.2), [TRACE_PARITY_CONTINUATION_TASK.md](../../archive/TRACE_PARITY_CONTINUATION_TASK.md)
 
@@ -30,11 +30,13 @@ This document tracks all known **Backend↔Sandbox semantic trace parity diverge
 
 ### 1.2 Total Seeds with Known Divergences
 
-| Priority | Seed | Board Type | Status | First Divergence | Severity |
-| -------- | ---- | ---------- | ------ | ---------------- | -------- |
-| **1**    | 5    | square8    | Open   | Move ~12         | Critical |
-| **2**    | 17   | square8    | Open   | Move 16          | Critical |
-| **3**    | 14   | square8    | Open   | Move ~31         | High     |
+| Priority | Seed | Board Type | Status       | First Divergence | Severity |
+| -------- | ---- | ---------- | ------------ | ---------------- | -------- |
+| **1**    | 5    | square8    | Open         | Move ~12         | Critical |
+| **2**    | 17   | square8    | Not seen now | Move 16          | Critical |
+| **3**    | 14   | square8    | Open         | Move ~31         | High     |
+
+"Not seen now" is explained in [3.3](#33-seed-17).
 
 > **Note on plateau snapshots (seed‑1 / seed‑18)**
 >
@@ -103,9 +105,11 @@ Use this document when deciding **which seeds/traces are worth preserving** as h
 | 5    | square8    | Move 64              | phase           | Late-game move match failure at end of game            | [`Backend_vs_Sandbox.seed5.bisectParity.test.ts`](../../tests/parity/Backend_vs_Sandbox.seed5.bisectParity.test.ts)               | Open         |
 | 14   | square8    | Move ~31             | placement       | Multi-ring placement validation (`placementCount > 1`) | [`TraceParity.seed14.firstDivergence.test.ts`](../../archive/tests/unit/TraceParity.seed14.firstDivergence.test.ts)               | Open         |
 | 14   | square8    | Move 33              | line            | Line detection/processing differences                  | [`ParityDebug.seed14.trace.test.ts`](../../tests/unit/ParityDebug.seed14.trace.test.ts)                                           | Open         |
-| 17   | square8    | Move 16              | capture         | Missing `overtaking_capture` (c1×d2→f4)                | [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) | Open         |
-| 17   | square8    | Move 33              | chain_capture   | Chain capture phase out-of-sync (h4×f4→c4)             | [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) | Open         |
-| 17   | square8    | Move 52              | phase           | Phase/player tracking divergence                       | [`TraceParity.seed17.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed17.firstDivergence.test.ts)                       | Open         |
+| 17   | square8    | Move 16              | capture         | Missing `overtaking_capture` (c1×d2→f4)                | [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) | Not seen now |
+| 17   | square8    | Move 33              | chain_capture   | Chain capture phase out-of-sync (h4×f4→c4)             | [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) | Not seen now |
+| 17   | square8    | Move 52              | phase           | Phase/player tracking divergence                       | [`TraceParity.seed17.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed17.firstDivergence.test.ts)                       | Not seen now |
+
+"Not seen now" is explained in [3.3](#33-seed-17).
 
 ---
 
@@ -202,6 +206,8 @@ The first actual divergence for Seed 5 now occurs at move 64 (end of game), whic
 **Players:** 2 AI  
 **Game length at divergence:** 16 moves (earliest)
 
+**Not seen now:** the whole seed 17 game was replayed on 2 January 2027, and backend and sandbox agreed on phase and state hash after each of its 130 moves. The sandbox AI plays another game today (move 16 is a `move_stack`, move 33 a `no_territory_action`), so the two captures described below no longer occur, and this doesn't prove that those exact cases were repaired. The rest of this section describes the game of November 2025.
+
 #### Observed Divergence Points
 
 | Move # | Type                       | Description                                                                              |
@@ -235,10 +241,10 @@ The first actual divergence for Seed 5 now occurs at move 64 (end of game), whic
 - Sandbox emits `continue_capture_segment` h4×f4→c4
 - Sandbox believes chain capture is still active
 
-#### Related Skipped Tests
+#### Related Tests
 
-- [`TraceParity.seed17.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed17.firstDivergence.test.ts) – `.skip`, `TODO-SEED17-STRICT-DIVERGENCE`
-- [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) – `.skip`, `TODO-SEED17-CAPTURE-PARITY`
+- [`TraceParity.seed17.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed17.firstDivergence.test.ts) – runs nightly; compares phase and state hash after every move
+- [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) – runs nightly; compares both engines at every capture and chain step
 - [`Seed17Move52Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move52Parity.GameEngine_vs_Sandbox.test.ts)
 - [`Sandbox_vs_Backend.seed17.traceDebug.test.ts`](../../archive/tests/unit/Sandbox_vs_Backend.seed17.traceDebug.test.ts)
 - [`SInvariant.seed17FinalBoard.test.ts`](../../tests/unit/SInvariant.seed17FinalBoard.test.ts)
@@ -353,15 +359,15 @@ The first actual divergence for Seed 5 now occurs at move 64 (end of game), whic
 
 ## 5. Skipped Test Files Summary
 
-| File                                                                                                                              | Seed(s) | TODO Marker                     | Description                  |
-| --------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------- | ---------------------------- |
-| [`Backend_vs_Sandbox.seed5.prefixDiagnostics.test.ts`](../../tests/parity/Backend_vs_Sandbox.seed5.prefixDiagnostics.test.ts)     | All     | `TODO-TRACE-PARITY`             | Full trace replay parity     |
-| [`TraceParity.seed5.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed5.firstDivergence.test.ts)                         | 5       | None (active)                   | First divergence helper      |
-| [`TraceParity.seed14.firstDivergence.test.ts`](../../archive/tests/unit/TraceParity.seed14.firstDivergence.test.ts)               | 14      | `TODO-SEED14-DIVERGENCE`        | First divergence helper      |
-| [`TraceParity.seed17.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed17.firstDivergence.test.ts)                       | 17      | `TODO-SEED17-STRICT-DIVERGENCE` | First divergence (strict)    |
-| [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) | 17      | `TODO-SEED17-CAPTURE-PARITY`    | Focused capture parity       |
-| [`TerritoryDecision.seed5Move45.parity.test.ts`](../../tests/unit/TerritoryDecision.seed5Move45.parity.test.ts)                   | 5       | `.skip`                         | Territory decision parity    |
-| [`TraceFixtures.sharedEngineParity.test.ts`](../../tests/unit/TraceFixtures.sharedEngineParity.test.ts)                           | N/A     | `TODO-TRACE-FIXTURES-PARITY`    | Shared engine fixture replay |
+| File                                                                                                                              | Seed(s) | TODO Marker                  | Description                  |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------- | ---------------------------- | ---------------------------- |
+| [`Backend_vs_Sandbox.seed5.prefixDiagnostics.test.ts`](../../tests/parity/Backend_vs_Sandbox.seed5.prefixDiagnostics.test.ts)     | All     | `TODO-TRACE-PARITY`          | Full trace replay parity     |
+| [`TraceParity.seed5.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed5.firstDivergence.test.ts)                         | 5       | None (active)                | First divergence helper      |
+| [`TraceParity.seed14.firstDivergence.test.ts`](../../archive/tests/unit/TraceParity.seed14.firstDivergence.test.ts)               | 14      | `TODO-SEED14-DIVERGENCE`     | First divergence helper      |
+| [`TraceParity.seed17.firstDivergence.test.ts`](../../tests/unit/TraceParity.seed17.firstDivergence.test.ts)                       | 17      | None (nightly)               | First divergence helper      |
+| [`Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts`](../../tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts) | 17      | None (nightly)               | Focused capture parity       |
+| [`TerritoryDecision.seed5Move45.parity.test.ts`](../../tests/unit/TerritoryDecision.seed5Move45.parity.test.ts)                   | 5       | `.skip`                      | Territory decision parity    |
+| [`TraceFixtures.sharedEngineParity.test.ts`](../../tests/unit/TraceFixtures.sharedEngineParity.test.ts)                           | N/A     | `TODO-TRACE-FIXTURES-PARITY` | Shared engine fixture replay |
 
 ---
 
@@ -373,10 +379,12 @@ The first actual divergence for Seed 5 now occurs at move 64 (end of game), whic
 | DIV-002 | 5    | Territory at move 43/45        | Align BoardManager.findDisconnectedRegions with sandbox | -     | **RESOLVED**                    | -           |
 | DIV-003 | 14   | Placement at move 31           | Review hasAnyLegalMoveOrCaptureFrom for multi-ring      | -     | Open                            | Medium      |
 | DIV-004 | 14   | Line processing at move 33     | Compare line detection implementations                  | -     | Open                            | Medium      |
-| DIV-005 | 17   | Capture at move 16             | Same root cause as DIV-001                              | -     | Open                            | Medium      |
-| DIV-006 | 17   | Chain capture at move 33       | Audit chain capture phase exit conditions               | -     | Open                            | High        |
-| DIV-007 | 17   | Phase tracking at move 52      | Align advanceGame with sandbox turn logic               | -     | Open                            | Medium      |
+| DIV-005 | 17   | Capture at move 16             | Same root cause as DIV-001                              | -     | Not seen now                    | Medium      |
+| DIV-006 | 17   | Chain capture at move 33       | Audit chain capture phase exit conditions               | -     | Not seen now                    | High        |
+| DIV-007 | 17   | Phase tracking at move 52      | Align advanceGame with sandbox turn logic               | -     | Not seen now                    | Medium      |
 | DIV-008 | All  | Phase/player late-game         | Unify turn advancement semantics                        | -     | **DEFERRED** (within tolerance) | High        |
+
+"Not seen now" is explained in [3.3](#33-seed-17).
 
 ---
 
@@ -467,8 +475,8 @@ npx ts-node tests/scripts/dump_seed5_trace.ts
 
 ### 9.3 Seed 17 Resolved When:
 
-- [ ] `Seed17Move16And33Parity` unskipped and passing
-- [ ] `TraceParity.seed17.firstDivergence` unskipped and passing
+- [x] `Seed17Move16And33Parity` unskipped and passing
+- [x] `TraceParity.seed17.firstDivergence` unskipped and passing
 - [ ] Chain capture phase transitions aligned
 
 ### 9.4 Full Parity Achieved When:
