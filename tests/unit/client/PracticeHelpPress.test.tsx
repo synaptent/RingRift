@@ -379,10 +379,32 @@ it.each([
   };
   place(200);
   fireEvent.pointerDown(text, { pointerType: 'touch' });
-  fireEvent.touchStart(text, { touches: [{ clientX: 120, clientY: 190 - distance }] });
+  fireEvent.touchStart(text, { changedTouches: [{ clientX: 120, clientY: 190 - distance }] });
   fireEvent.touchEnd(text);
   place(200 - shift);
   fireEvent.mouseDown(button, { button: 0 });
   fireEvent.click(button, { detail: 1 });
   expect(act).toHaveBeenCalledTimes(presses);
+});
+
+it('a click without a touch is not compared with the touch before it', () => {
+  const act = jest.fn();
+  function Game() {
+    const { guard } = usePressGuard();
+    return (
+      <main {...guard}>
+        <button onClick={act}>Land here</button>
+        <div className="game-table-guide">
+          <button onClick={act}>How this works</button>
+        </div>
+      </main>
+    );
+  }
+  render(<Game />);
+  tap(screen.getByText('Land here'), 1000);
+  expect(act).toHaveBeenCalledTimes(1);
+  const help = screen.getByText('How this works');
+  fireEvent.mouseDown(help, { button: 0 });
+  fireEvent.click(help, { detail: 1 });
+  expect(act).toHaveBeenCalledTimes(2);
 });

@@ -1061,7 +1061,9 @@ test.describe('Keeping the opening cell under a finger', () => {
           });
           const at = { bubbles: true, cancelable: true };
           text.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerType: 'touch' }));
-          text.dispatchEvent(new TouchEvent('touchstart', { ...at, touches: [touch] }));
+          text.dispatchEvent(
+            new TouchEvent('touchstart', { ...at, touches: [touch], changedTouches: [touch] })
+          );
           text.dispatchEvent(new TouchEvent('touchend', at));
           window.scrollBy({ top: shift, behavior: 'instant' });
           button.dispatchEvent(new MouseEvent('click', { ...at, detail: 1 }));
@@ -1231,8 +1233,17 @@ test.describe('Keeping the opening cell under a finger', () => {
     const name = 'A position I want to play again';
     await page.getByPlaceholder('My saved game').fill(name);
     await button('Save').tap();
-    await expect(page.getByText(`Saved state: ${name}`, { exact: true })).toBeVisible();
-    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    const confirmation = page.getByText(`Saved state: ${name}`, { exact: true });
+    await expect(confirmation).toBeVisible();
+    // A phone's keyboard closes now, which resizes the window and scrolls the page.
+    await page.setViewportSize({ width: 375, height: 380 });
+    await page.evaluate(() => window.scrollBy({ top: -60, behavior: 'instant' }));
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.waitForTimeout(300);
+    await expect(confirmation).toBeVisible();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect(confirmation).toHaveCount(0);
     await expect(page.getByTestId('sandbox-advanced-sidebar-panels')).toHaveAttribute('open', '');
 
     // Locator.tap would wait for a covering notification to expire.

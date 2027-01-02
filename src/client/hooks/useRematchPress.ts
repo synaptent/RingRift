@@ -95,9 +95,9 @@ function pressTarget(target: EventTarget) {
  * The buttons a finger can mean when it lands just beside them, and where they are.
  * A browser can report the touch on the text it hit, but send the click to the button.
  */
-function pressesNearby({ target, touches }: TouchEvent) {
+function pressesNearby({ target, changedTouches }: TouchEvent) {
   const nearby = new Map<Element, DOMRect>();
-  const finger = touches?.[0];
+  const finger = changedTouches?.[0];
   if (!finger || !(target instanceof Element)) return nearby;
   const { clientX: x, clientY: y } = finger;
   for (const button of target.ownerDocument.querySelectorAll('button, a')) {
@@ -113,6 +113,7 @@ function pressesNearby({ target, touches }: TouchEvent) {
 export function usePressGuard(playing = true) {
   const last = useRef<ReturnType<typeof remember>>(null);
   const repeated = useRef(false);
+  const dropped = useRef(false);
   const controls = '.game-top-bar, .game-table-guide';
   const touched = useRef<{
     target: Element | null;
@@ -167,8 +168,15 @@ export function usePressGuard(playing = true) {
     if (repeated.current) event.stopPropagation();
   }
 
-  function ignoreRepeat(event: MouseEvent) {
-    if (!event.detail || (!repeated.current && !shifted(event))) return;
+  function onClickCapture(event: MouseEvent) {
+    if (!event.detail) return;
+    dropped.current = repeated.current || shifted(event);
+    // The next click can come without a touch of its own, from a screen reader.
+    touched.current = null;
+    ignoreDropped(event);
+  }
+  function ignoreDropped(event: MouseEvent) {
+    if (!event.detail || !dropped.current) return;
     event.preventDefault();
     event.stopPropagation();
   }
@@ -184,8 +192,8 @@ export function usePressGuard(playing = true) {
         if (event.button === 0 && (repeated.current || shifted(event))) event.preventDefault();
       },
       onTouchStartCapture,
-      onClickCapture: ignoreRepeat,
-      onDoubleClickCapture: ignoreRepeat,
+      onClickCapture,
+      onDoubleClickCapture: ignoreDropped,
     },
   };
 }

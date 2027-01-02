@@ -3,6 +3,10 @@ import { toast } from 'react-hot-toast';
 import type { ClientSandboxEngine } from '../../sandbox/ClientSandboxEngine';
 import { SaveStateDialog, type SaveStateDialogProps } from '../SaveStateDialog';
 
+// A scroll by the player. Closing a phone's keyboard also scrolls the page, but must
+// leave the confirmation up.
+const SCROLLS = ['touchmove', 'wheel'] as const;
+
 type Props = Omit<SaveStateDialogProps, 'onSaved'> & {
   scope: {
     engine: ClientSandboxEngine | null;
@@ -24,7 +28,7 @@ export function SandboxSaveDialog({ scope, ...dialog }: Props) {
   // game, hiding More, opening Load or switching accounts should clear it.
   useLayoutEffect(() => {
     return () => {
-      window.removeEventListener('scroll', clear);
+      for (const scroll of SCROLLS) window.removeEventListener(scroll, clear);
       clear();
     };
   }, [engine, showAdvancedSidebarPanels, showScenarioPicker, clear]);
@@ -36,7 +40,8 @@ export function SandboxSaveDialog({ scope, ...dialog }: Props) {
         const id = saved.current;
         saved.current = toast.success(`Saved state: ${name}`, id ? { id } : undefined);
         // A player can also scroll back to Undo while More stays open.
-        window.addEventListener('scroll', clear, { once: true });
+        for (const scroll of SCROLLS)
+          window.addEventListener(scroll, clear, { once: true, passive: true });
       }}
     />
   );
