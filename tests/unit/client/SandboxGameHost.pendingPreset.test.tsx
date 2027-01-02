@@ -7,6 +7,7 @@ import { SandboxGameHost } from '../../../src/client/pages/SandboxGameHost';
 import { checkOpponents } from '../../../src/client/utils/aiOpponent';
 import { gameApi } from '../../../src/client/services/api';
 import * as local from '../../../src/client/services/LocalGameStorage';
+import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 
 jest.mock('../../../src/client/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'player' } }),
@@ -149,29 +150,71 @@ it.each(['learn-basics', 'learn-basics-hex8'])(
   }
 );
 
+function guidedSetup() {
+  let current!: ReturnType<typeof useSandbox>;
+  function Probe() {
+    current = useSandbox();
+    return null;
+  }
+  localStorage.setItem('ringrift_sandbox_mode', 'debug');
+  render(
+    <MemoryRouter initialEntries={['/sandbox']}>
+      <SandboxProvider>
+        <Probe />
+        <Routes>
+          <Route path="/sandbox" element={<SandboxGameHost />} />
+        </Routes>
+      </SandboxProvider>
+    </MemoryRouter>
+  );
+  return () => current;
+}
+
+const introChoices = [
+  { board: 'hex8', count: 2, rules: {} },
+  { board: 'hex8', count: 3, rules: {} },
+  { board: 'square8', count: 2, rules: { classic: true } },
+  { board: 'square8', count: 2, rules: { edges: 'sides' } },
+] as const;
+it.each(introChoices)('keeps $board, $count seats and $rules after the intro', async (choice) => {
+  const { board, count, rules } = choice;
+  const read = guidedSetup();
+  act(() => read().setConfig((c) => ({ ...c, boardType: board, numPlayers: count, rules })));
+  fireEvent.click(screen.getByRole('button', { name: 'See the rules first' }));
+  const intro = within(screen.getByRole('dialog', { name: 'RingRift onboarding' }));
+  const next = () => fireEvent.click(intro.getByRole('button', { name: 'Next' }));
+  next();
+  next();
+  if ('classic' in rules) {
+    expect(intro.getByText('Rings out')).toBeVisible();
+    expect(intro.queryByText('Points')).toBeNull();
+  }
+  if (count > 2) {
+    expect(intro.getByText(/more territory than all your opponents/)).toBeVisible();
+  }
+  next();
+  fireEvent.click(intro.getByRole('button', { name: 'Start the guided game' }));
+  expect(await screen.findByTestId('board-view')).toBeVisible();
+  const current = read();
+  expect(current.isBeginnerMode).toBe(true);
+  expect(current.sandboxEngine?.bestOfTwoActive).toBe(true);
+  const state = current.sandboxEngine!.getGameState();
+  expect(state.boardType).toBe(board);
+  expect(state.players.map((p) => p.type)).toEqual(['human', ...Array(count - 1).fill('ai')]);
+  expect(state.rulesOptions).toEqual(rulesForNewGame(board, count, rules));
+  expect(checkOpponents).not.toHaveBeenCalled();
+  expect(gameApi.createGame).not.toHaveBeenCalled();
+});
+
 const testBoards = ['square8', 'square10', 'square19', 'hex8', 'hexagonal'] as const;
 it.each(testBoards.flatMap((board) => [2, 3, 4].map((count) => ({ board, count }))))(
   'offers guided Best of two on $board for $count players',
   async ({ board, count }) => {
-    let current!: ReturnType<typeof useSandbox>;
-    function Probe() {
-      current = useSandbox();
-      return null;
-    }
-    localStorage.setItem('ringrift_sandbox_mode', 'debug');
-    render(
-      <MemoryRouter initialEntries={['/sandbox']}>
-        <SandboxProvider>
-          <Probe />
-          <Routes>
-            <Route path="/sandbox" element={<SandboxGameHost />} />
-          </Routes>
-        </SandboxProvider>
-      </MemoryRouter>
-    );
-    act(() => current.setConfig((c) => ({ ...c, boardType: board, numPlayers: count })));
+    const read = guidedSetup();
+    act(() => read().setConfig((c) => ({ ...c, boardType: board, numPlayers: count })));
     fireEvent.click(screen.getByRole('button', { name: 'Start the guided game' }));
     expect(await screen.findByTestId('board-view')).toBeInTheDocument();
+    const current = read();
     expect(current.isBeginnerMode).toBe(true);
     expect(current.sandboxEngine?.bestOfTwoActive).toBe(true);
     const state = current.sandboxEngine!.getGameState();

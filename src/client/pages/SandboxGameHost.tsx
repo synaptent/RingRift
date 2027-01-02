@@ -80,7 +80,11 @@ import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
 import { SandboxGameConfig } from '../components/SandboxGameConfig';
 import { SiteNav } from '../components/SiteNav';
 import { BOARD_CHOICES } from '../components/BoardPicker';
-import { guidedSeats, QUICK_START_PRESETS } from '../config/quickStartPresets';
+import {
+  guidedSeats,
+  QUICK_START_PRESETS,
+  type QuickStartPreset,
+} from '../config/quickStartPresets';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   BoardState,
@@ -1087,8 +1091,7 @@ export const SandboxGameHost: React.FC = () => {
 
   // Depend on the stable preset function since the actions object changes each render.
   const applyQuickStartPreset = lifecycleActions.applyQuickStartPreset;
-
-  const [showIntro, setShowIntro] = useState(false);
+  const [introPreset, setIntroPreset] = useState<QuickStartPreset | null>(null);
   const presetHandledRef = useRef<string | null>(null);
   const linkedPreset = presetParam && QUICK_START_PRESETS.find((p) => p.id === presetParam);
 
@@ -1134,14 +1137,6 @@ export const SandboxGameHost: React.FC = () => {
       active = false;
     };
   }, [presetParam, linkedPreset, setSearchParams, applyQuickStartPreset]);
-
-  const handleStartTutorial = useCallback(() => {
-    const learnBasicsPreset = QUICK_START_PRESETS.find((p) => p.id === 'learn-basics');
-    if (learnBasicsPreset) {
-      setShowIntro(false);
-      applyQuickStartPreset(learnBasicsPreset);
-    }
-  }, [applyQuickStartPreset]);
 
   // AI tracking: timing, diagnostics, ladder health via extracted hook
   const { state: aiTrackingState, actions: aiTrackingActions } = useSandboxAITracking(
@@ -2560,7 +2555,7 @@ export const SandboxGameHost: React.FC = () => {
               onShowScenarioPicker={() => handleReviewRequest('load')}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
               onImportScenario={handleLoadScenario}
-              onShowIntro={() => setShowIntro(true)}
+              onShowIntro={setIntroPreset}
               isBeginnerMode={isBeginnerMode}
               onModeChange={setSandboxMode}
               developerToolsEnabled={developerToolsEnabled}
@@ -2591,12 +2586,17 @@ export const SandboxGameHost: React.FC = () => {
 
         {/* The rules in four steps, opened from the setup screen */}
         <OnboardingModal
-          isOpen={showIntro}
+          isOpen={!!introPreset}
+          setup={config}
           onClose={() => {
-            setShowIntro(false);
+            setIntroPreset(null);
             markWelcomeSeen();
           }}
-          onStartTutorial={handleStartTutorial}
+          onStartTutorial={() => {
+            if (!introPreset) return;
+            setIntroPreset(null);
+            applyQuickStartPreset(introPreset);
+          }}
         />
       </div>
     );

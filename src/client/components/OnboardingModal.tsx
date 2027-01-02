@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { BoardType } from '../../shared/types/game';
+import { BOARD_CONFIGS } from '../../shared/types/game';
+import { computeTerritoryVictoryMinimum } from '../../shared/engine/core';
+import { rulesForNewGame } from '../../shared/engine/standardRules';
+import type { LocalConfig } from '../contexts/SandboxContext';
+import { ringsOutWin } from './game/WaysToWin';
 import {
   ONBOARDING_COPY,
   logHelpOpenEvent,
@@ -20,17 +24,16 @@ import {
 
 interface OnboardingModalProps {
   isOpen: boolean;
+  setup?: Pick<LocalConfig, 'boardType' | 'numPlayers' | 'rules'>;
   onClose: () => void;
   onStartTutorial: () => void;
 }
 
 interface StepProps {
   onVictoryConceptClick?: (conceptId: string) => void;
+  setup: OnboardingModalProps['setup'];
 }
 
-const ONBOARDING_BOARD_TYPE: BoardType = 'square8';
-const ONBOARDING_NUM_PLAYERS = 2;
-const ONBOARDING_RULES_CONCEPT = 'board_intro_square8';
 const ONBOARDING_TOPIC = 'onboarding';
 
 /**
@@ -127,8 +130,26 @@ const VICTORY_SHORT_DESCRIPTIONS: Record<string, string> = {
     'Be the only player who can place, move or capture for three rounds in a row.',
 };
 
-function VictoryStep({ onVictoryConceptClick }: StepProps) {
-  const concepts = ONBOARDING_COPY.victoryConcepts;
+function VictoryStep({ onVictoryConceptClick, setup }: StepProps) {
+  const boardType = setup?.boardType ?? 'square8';
+  const numPlayers = setup?.numPlayers ?? 2;
+  const rules = rulesForNewGame(boardType, numPlayers, setup?.rules);
+  const concepts = ONBOARDING_COPY.victoryConcepts.map((concept) => {
+    if (!rules.scoring && concept.id === 'onboarding.victory.elimination') {
+      const { name, text } = ringsOutWin();
+      return { ...concept, title: name, body: text };
+    }
+    if (numPlayers > 2 && concept.id === 'onboarding.victory.territory') {
+      if (!rules.landTarget) return concept;
+      const spaces = BOARD_CONFIGS[boardType].totalSpaces;
+      const goal = computeTerritoryVictoryMinimum(spaces, numPlayers, rules);
+      return { ...concept, body: `${goal} spaces win, whatever the others hold.` };
+    }
+    if (!Object.prototype.hasOwnProperty.call(VICTORY_SHORT_DESCRIPTIONS, concept.id)) {
+      return concept;
+    }
+    return { ...concept, body: VICTORY_SHORT_DESCRIPTIONS[concept.id] };
+  });
 
   const getConceptIcon = (id: string) => {
     switch (id) {
@@ -157,11 +178,7 @@ function VictoryStep({ onVictoryConceptClick }: StepProps) {
             {getConceptIcon(concept.id)}
             <div>
               <div className="font-semibold text-slate-100">{concept.title}</div>
-              <div className="text-sm text-slate-400">
-                {Object.prototype.hasOwnProperty.call(VICTORY_SHORT_DESCRIPTIONS, concept.id)
-                  ? VICTORY_SHORT_DESCRIPTIONS[concept.id]
-                  : concept.body}
-              </div>
+              <div className="text-sm text-slate-400">{concept.body}</div>
             </div>
           </button>
         ))}
@@ -204,7 +221,10 @@ const STEPS: Array<(props: StepProps) => React.ReactElement> = [
  *
  * Displays a multi-step introduction to RingRift's core concepts.
  */
-export function OnboardingModal({ isOpen, onClose, onStartTutorial }: OnboardingModalProps) {
+export function OnboardingModal({ isOpen, setup, onClose, onStartTutorial }: OnboardingModalProps) {
+  const boardType = setup?.boardType ?? 'square8';
+  const numPlayers = setup?.numPlayers ?? 2;
+  const rulesConcept = `board_intro_${boardType}`;
   const [currentStep, setCurrentStep] = useState(0);
   const primaryButtonRef = useRef<HTMLButtonElement | null>(null);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -228,14 +248,12 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
         helpSessionIdRef.current = newHelpSessionId();
       }
       const helpSessionId = helpSessionIdRef.current;
-      const boardType = ONBOARDING_BOARD_TYPE;
-      const numPlayers = ONBOARDING_NUM_PLAYERS;
 
       const baseEvent = {
         boardType,
         numPlayers,
         topic: ONBOARDING_TOPIC,
-        rulesConcept: ONBOARDING_RULES_CONCEPT,
+        rulesConcept,
         isSandbox: true,
       } as const;
 
@@ -243,7 +261,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
         boardType,
         numPlayers,
         difficulty: 'tutorial',
-        rulesConcept: ONBOARDING_RULES_CONCEPT,
+        rulesConcept,
         topic: ONBOARDING_TOPIC,
         source: 'sandbox',
         entrypoint: 'sandbox_toolbar_help',
@@ -261,8 +279,6 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
       const openedAt = openedAtRef.current;
       openedAtRef.current = null;
       const msSinceOpen = Math.max(0, Date.now() - openedAt);
-      const boardType = ONBOARDING_BOARD_TYPE;
-      const numPlayers = ONBOARDING_NUM_PLAYERS;
       const helpSessionId = helpSessionIdRef.current ?? newHelpSessionId();
       helpSessionIdRef.current = helpSessionId;
 
@@ -271,7 +287,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
         boardType,
         numPlayers,
         topic: ONBOARDING_TOPIC,
-        rulesConcept: ONBOARDING_RULES_CONCEPT,
+        rulesConcept,
         isSandbox: true,
         helpSessionId,
         payload: {
@@ -280,7 +296,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
         },
       });
     }
-  }, [isOpen]);
+  }, [isOpen, boardType, numPlayers, rulesConcept]);
 
   // Reset step when modal opens
   useEffect(() => {
@@ -345,8 +361,6 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
   }, [isOpen, isLastStep, isFirstStep, currentStep, changeStep, onStartTutorial]);
 
   const handleVictoryConceptClick = (conceptId: string) => {
-    const boardType = ONBOARDING_BOARD_TYPE;
-    const numPlayers = ONBOARDING_NUM_PLAYERS;
     const helpSessionId = helpSessionIdRef.current ?? newHelpSessionId();
     helpSessionIdRef.current = helpSessionId;
 
@@ -366,7 +380,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
       boardType,
       numPlayers,
       topic: ONBOARDING_TOPIC,
-      rulesConcept: ONBOARDING_RULES_CONCEPT,
+      rulesConcept,
       isSandbox: true,
       helpSessionId,
       payload,
@@ -409,7 +423,7 @@ export function OnboardingModal({ isOpen, onClose, onStartTutorial }: Onboarding
         tabIndex={0}
         className="min-h-0 overflow-y-auto overscroll-contain p-[4px] @max-[18rem]:[&_h2]:text-lg @max-[18rem]:[&_h2]:leading-tight @max-[15rem]:[&_svg]:hidden [@media(max-height:420px)]:[&>div>svg]:hidden"
       >
-        <CurrentStepComponent onVictoryConceptClick={handleVictoryConceptClick} />
+        <CurrentStepComponent onVictoryConceptClick={handleVictoryConceptClick} setup={setup} />
         <p className="text-center text-xs text-slate-500 mt-4">
           Use arrow keys to navigate, Enter to continue
         </p>
