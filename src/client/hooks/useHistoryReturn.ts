@@ -83,9 +83,14 @@ export function useHistoryReturn(
     // In landscape the sticky board can still be visible while the turn
     // instruction has scrolled away. Return to the top of the whole table.
     const target = request === 'table' ? table.current : getBoard();
-    if (target && isInTopDialog(target)) {
-      if (request === 'table') target.scrollIntoView?.({ block: 'start', behavior: 'instant' });
-      else target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    if (!target || !isInTopDialog(target)) return;
+    // See the board can also return from the scores. Use the top of the
+    // board's grid area, even when its sticky child is still on screen.
+    const area = target.closest('.game-table-board-area');
+    if (request === 'table' || (area && area.getBoundingClientRect().top < 0)) {
+      (area ?? target).scrollIntoView?.({ block: 'start', behavior: 'instant' });
+    } else {
+      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
   });
 

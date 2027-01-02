@@ -146,6 +146,36 @@ test.describe('Reading the result on a short phone', () => {
   test.use({ hasTouch: true });
 
   for (const preset of ['learn-basics', 'learn-basics-hex8']) {
+    test(`${preset} returns to the final board and guide from the scores`, async ({ page }) => {
+      await page.setViewportSize({ width: 568, height: 320 });
+      const start = new Date('2026-01-01T12:00:00Z');
+      await page.clock.setFixedTime(start);
+      await page.goto(`/sandbox?preset=${preset}`);
+      const board = page.getByTestId('board-view');
+      const guide = page.getByTestId('turn-guide');
+      await expect(guide).toContainText('Your turn: place a ring');
+      await page.evaluate(() => (document.documentElement.style.fontSize = '200%'));
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      await expect(guide).toContainText('Now move');
+
+      // In landscape the board stays beside the scores as the guide scrolls away.
+      await page.evaluate(() =>
+        window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' })
+      );
+      await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+      const result = page.getByTestId('victory-modal');
+      await expect(result).toContainText('You ran out of time.');
+      const notice = page.locator('.sandbox-save-success');
+      await expect(notice).toHaveText('Game saved on this device');
+      await result.getByRole('button', { name: 'See the board' }).tap();
+      await expect(result).toBeHidden();
+
+      await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
+    });
+
     test(`${preset} keeps the clock loss clear of the save notice on rotation`, async ({
       page,
     }, info) => {

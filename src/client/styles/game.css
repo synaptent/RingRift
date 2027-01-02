@@ -724,10 +724,10 @@ body:has(.choice-connection) .room-reconnected {
   pointer-events: none;
 }
 
-/* On phones and in low windows the result opens under the toast. Keep the
-   save announcement without covering the title or the reason the game ended. */
+/* Keep the save announcement clear of the result and the final board
+   when the player closes the dialog before the notice expires. */
 @media (width < 64rem) or (max-height: 48rem) {
-  body:has(#victory-title) .sandbox-save-success {
+  body:has(#victory-title, .game-table-guide [data-rematch-choice]) .sandbox-save-success {
     clip-path: inset(50%);
     pointer-events: none;
   }
@@ -773,6 +773,7 @@ body:has(.choice-connection) .room-reconnected {
     display: contents;
   }
 
+  .game-table-guide [data-rematch-choice],
   .sandbox-result-with-review .result-actions button {
     padding: 4px 8px;
     line-height: 1.2;
