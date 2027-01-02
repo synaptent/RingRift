@@ -30,6 +30,7 @@ import time
 
 from ..models import GameState, GameStatus, Move, MoveType
 from . import fast_turn_search
+from .turn_budget import check_search_cancelled
 
 # Off by default: it finishes searches that the Python version leaves undecided,
 # so it changes how the levels with turn_tactics play.
@@ -138,6 +139,7 @@ def _search_turn(
 
     def rec(s: GameState) -> list[Move] | None:
         nonlocal nodes
+        check_search_cancelled()
         # The clock is read at every node: on the large boards one node
         # (move generation plus apply) can take tens of milliseconds, and
         # checking every 32 nodes overran a 0.75 s budget by up to 1.7 s.
@@ -147,6 +149,7 @@ def _search_turn(
         if ordered:
             moves = attack_order(s, player, moves)
         for move in moves:
+            check_search_cancelled()
             nodes += 1
             if nodes > node_limit or time.time() > deadline:
                 raise _Stop
@@ -198,6 +201,7 @@ def finish_forced_steps(state: GameState, player: int, limit: int = 20) -> GameS
 
     s = state
     for _ in range(limit):
+        check_search_cancelled()
         if s.game_status != GameStatus.ACTIVE or s.current_player != player:
             return s
         moves = _moves_for(s)
@@ -258,6 +262,7 @@ def turn_end_verdict(
     complete = True
     pending = [state_after_move]
     while pending:
+        check_search_cancelled()
         if time.time() > deadline:
             return None
         s = pending.pop()
@@ -280,6 +285,7 @@ def turn_end_verdict(
         ends = ends[:judge]
         unknown = False
     for i, end in enumerate(ends):
+        check_search_cancelled()
         if end.game_status != GameStatus.ACTIVE:
             continue  # this way loses at once
         now = time.time()
