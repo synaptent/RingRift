@@ -785,6 +785,19 @@ class DescentAI(BaseAI):
         self._network_warm = True
         try:
             self.neural_net.evaluate_batch([game_state])
+        except TimeoutError:
+            raise
+        except (FileNotFoundError, OSError):
+            if self.require_neural_net:
+                raise
+            logger.warning(
+                "DescentAI neural checkpoint unavailable; falling back to heuristic evaluation",
+                exc_info=True,
+            )
+            self.neural_net = None
+            self.hex_encoder = None
+            self.nn_batcher = None
+            self.use_neural_net = False
         except Exception:  # noqa: BLE001 - the search path handles failures
             logger.debug("DescentAI network warm-up failed", exc_info=True)
 
@@ -1962,8 +1975,24 @@ class DescentAI(BaseAI):
                     v = self._root_value(v, st)
                 adjusted.append(max(-0.99, min(0.99, v)))
             return adjusted
-        except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError):
-            record_fallback()
+        except TimeoutError:
+            raise
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            KeyError,
+            IndexError,
+            OverflowError,
+            FileNotFoundError,
+            OSError,
+        ) as exc:
+            record_fallback(
+                "requested_neural_net_unavailable"
+                if isinstance(exc, FileNotFoundError)
+                else "neural_inference_failed"
+            )
             if self.require_neural_net:
                 logger.error(
                     "DescentAI neural batch evaluation failed with RINGRIFT_REQUIRE_NEURAL_NET=1; "
@@ -1978,6 +2007,7 @@ class DescentAI(BaseAI):
             self.neural_net = None
             self.hex_encoder = None
             self.nn_batcher = None
+            self.use_neural_net = False
             scores = []
             for position in game_states:
                 check_search_cancelled()
@@ -2139,8 +2169,24 @@ class DescentAI(BaseAI):
                 val = checked_values(values, 1)[0]
                 if not use_vector_head:
                     val = self._root_value(val, game_state)
-            except (RuntimeError, ValueError, TypeError, AttributeError, KeyError, IndexError, OverflowError):
-                record_fallback()
+            except TimeoutError:
+                raise
+            except (
+                RuntimeError,
+                ValueError,
+                TypeError,
+                AttributeError,
+                KeyError,
+                IndexError,
+                OverflowError,
+                FileNotFoundError,
+                OSError,
+            ) as exc:
+                record_fallback(
+                    "requested_neural_net_unavailable"
+                    if isinstance(exc, FileNotFoundError)
+                    else "neural_inference_failed"
+                )
                 if self.require_neural_net:
                     logger.error(
                         "DescentAI neural evaluation failed with RINGRIFT_REQUIRE_NEURAL_NET=1; "
@@ -2155,6 +2201,7 @@ class DescentAI(BaseAI):
                 self.neural_net = None
                 self.hex_encoder = None
                 self.nn_batcher = None
+                self.use_neural_net = False
                 # Fall through to the heuristic evaluation below.
                 val = self._heuristic_fallback_eval(game_state)
         else:
