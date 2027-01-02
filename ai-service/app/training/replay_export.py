@@ -901,6 +901,13 @@ def export_replay_dataset_multi(
                     # Warn and continue - orphan games will be filtered by require_moves
                     print(f"{orphan_msg} (continuing due to --no-strict)")
             elif not validation_result.has_any_move_data:
+                if (
+                    validation_result.errors
+                    and "metadata-only" not in validation_result.errors[0].lower()
+                ):
+                    raise ValueError(
+                        f"Cannot validate {db_path}: {validation_result.errors[0]}"
+                    )
                 raise ValueError(f"Replay source has no move data: {db_path}")
             elif validation_result.has_inline_moves and not validation_result.has_game_moves_table:
                 # Database has inline moves only - will use fallback parsing

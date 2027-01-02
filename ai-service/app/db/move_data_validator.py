@@ -204,6 +204,16 @@ class MoveDataValidator:
                 errors=[f"Database not found: {db_path}"],
             )
 
+        if not db_path.is_file():
+            return DatabaseValidationResult(
+                db_path=db_path,
+                valid_count=0,
+                invalid_count=0,
+                total_games=0,
+                has_game_moves_table=False,
+                errors=[f"Database path is not a file: {db_path}"],
+            )
+
         try:
             conn = open_readonly_sqlite(db_path)
             conn.row_factory = sqlite3.Row
@@ -310,6 +320,16 @@ class MoveDataValidator:
                 has_inline_moves=has_inline_moves,
                 inline_moves_count=inline_count,
                 errors=errors,
+            )
+
+        except sqlite3.Error as e:
+            return DatabaseValidationResult(
+                db_path=db_path,
+                valid_count=0,
+                invalid_count=0,
+                total_games=0,
+                has_game_moves_table=False,
+                errors=[f"Cannot read database: {e}"],
             )
 
         finally:
@@ -513,9 +533,9 @@ def validate_database_for_training(
     result = MoveDataValidator.validate_database(db_path)
 
     if strict and not result.is_valid:
-        if result.errors and "not found" in result.errors[0].lower():
-            raise ValueError(result.errors[0])
         if not result.has_game_moves_table:
+            if result.errors and "metadata-only" not in result.errors[0].lower():
+                raise ValueError(result.errors[0])
             raise ValueError(
                 f"Database {db_path} is metadata-only (no game_moves table). "
                 f"Cannot use for training. This database contains {result.total_games} "
