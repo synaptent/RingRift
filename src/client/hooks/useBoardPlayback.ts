@@ -205,13 +205,13 @@ export function useBoardPlayback(
     let lastSkip: ReturnType<typeof remember> = null;
     const onDown = (event: Event) => {
       if (event instanceof KeyboardEvent && (event.repeat || isModifier(event.key))) return;
-      // A double tap to finish a move can reveal an area or paying stack under the
-      // finger. Treat the repeat as part of the skip, even on a slow release.
+      // A double tap to skip can reveal a jump landing, area or paying stack under
+      // the finger. Keep the repeat with the skip, even on a slow release.
       if (
         event instanceof MouseEvent &&
         repeats(lastSkip, event) &&
         event.target instanceof Element &&
-        event.target.closest(`${BOARD} [data-scoring-choice]`)
+        event.target.closest(`${BOARD} [data-board-choice]`)
       ) {
         skipped.current = true;
         event.stopPropagation();

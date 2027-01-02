@@ -421,6 +421,10 @@ describe('useBoardPlayback', () => {
     ['a repeat on an optional area', true, 'territory_region_order', 20, 0, false],
     ['a fresh press on that area', true, 'territory_region_order', 310, 0, true],
     ['a different area', true, 'territory_region_order', 20, 30, true],
+    ['a repeat on a jump landing', true, 'capture_direction', 29, 2, false],
+    ['a fresh press on that landing', true, 'capture_direction', 310, 0, true],
+    ['a different landing', true, 'capture_direction', 29, 30, true],
+    ['a hosted jump', false, 'capture_direction', 29, 2, true],
     ['an ordinary tap', true, null, 21, 0, true],
     ['a hosted game', false, 'ring_elimination', 21, 0, true],
   ] as const)('distinguishes %s after a skip', (_, practice, choice, gap, offset, accepts) => {
@@ -444,7 +448,7 @@ describe('useBoardPlayback', () => {
     };
     press('pointerdown', 10);
     expect(result.current.playing).toBe(false);
-    if (choice) space.dataset.scoringChoice = choice;
+    if (choice) space.dataset.boardChoice = choice;
     press('click', 50);
     expect(choose).not.toHaveBeenCalled();
     press('pointerdown', 50 + gap, offset);
