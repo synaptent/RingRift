@@ -251,6 +251,14 @@ it('does not divert Enter to Play again after a repeated tap on See the board', 
 });
 
 it.each([
+  ['Place a ring', 'Land here'],
+  ['Place a ring', 'Three rings'],
+  ['Take all or part?', 'Pay a ring'],
+  ['Player 1', 'Undo'],
+  ['Clear selection', 'Picked stack'],
+  ['Picked stack', 'Clear selection'],
+  ['Take for free', 'Pay a ring'],
+  ['Pay a ring', 'Take for free'],
   ['Jump here', 'Decline jump'],
   ['Decline jump', 'Jump here'],
   ['How this works', 'Land here'],
@@ -271,14 +279,26 @@ it.each([
           <button onClick={act}>Reset</button>
         </header>
         <main {...guard}>
+          <p>Player 1</p>
           <button onClick={act}>Land here</button>
           <button onClick={act}>Jump here</button>
-          <button data-optional-step="capture" onClick={act}>
-            Decline jump
-          </button>
-          <button data-turn-help="" onClick={act}>
-            How this works
-          </button>
+          <button onClick={act}>Picked stack</button>
+          <div className="game-table-guide">
+            <h2>Place a ring</h2>
+            <button data-ring-count={3} onClick={act}>
+              Three rings
+            </button>
+            <p>Take all or part?</p>
+            <button onClick={act}>Clear selection</button>
+            <button onClick={act}>Take for free</button>
+            <button onClick={act}>Pay a ring</button>
+            <button data-optional-step="capture" onClick={act}>
+              Decline jump
+            </button>
+            <button data-turn-help="" onClick={act}>
+              How this works
+            </button>
+          </div>
         </main>
       </>
     );
@@ -289,6 +309,8 @@ it.each([
   fireEvent.pointerDown(origin, { pointerType: 'touch' });
   fireEvent.touchStart(origin);
   fireEvent.touchEnd(origin);
+  // A jump offer can disappear as the game advances.
+  if (from === 'Decline jump') origin.remove();
   const canFocus = fireEvent.mouseDown(target, { button: 0 });
   fireEvent.click(target, { detail: 1 });
   expect(act).not.toHaveBeenCalled();

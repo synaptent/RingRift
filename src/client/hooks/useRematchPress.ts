@@ -91,17 +91,17 @@ function pressTarget(target: EventTarget) {
 export function usePressGuard(playing = true) {
   const last = useRef<ReturnType<typeof remember>>(null);
   const repeated = useRef(false);
-  const touched = useRef<Element | null>(null);
+  const controls = '.game-top-bar, .game-table-guide';
+  const touched = useRef<{ target: Element | null; control: boolean } | null>(null);
 
-  // Scrolling between touchend and click can turn a jump into Don't jump,
-  // or send a request for help to a landing. Guard both directions.
+  // Scrolling between touchend and click can turn a free choice into a paid one.
+  // Guard the whole guide, in both directions, without blocking board gestures.
   function shifted(event: MouseEvent) {
     const from = touched.current;
     if (!from) return false;
     const to = pressTarget(event.target);
-    if (!to || from === to) return false;
-    const controls = '.game-top-bar, [data-ring-count], [data-turn-help], [data-optional-step]';
-    return !!(from.closest(controls) || to.closest(controls));
+    if (!to || from.target === to) return false;
+    return from.control || !!to.closest(controls);
   }
 
   function rememberDismiss(event?: MouseEvent) {
@@ -125,7 +125,12 @@ export function usePressGuard(playing = true) {
     else last.current = null;
   }
   function onTouchStartCapture(event: TouchEvent) {
-    touched.current = pressTarget(event.target);
+    // A finger can start on the instruction itself. Remember the region even
+    // when there is no button or the original button leaves before the click.
+    touched.current = {
+      target: pressTarget(event.target),
+      control: event.target instanceof Element && !!event.target.closest(controls),
+    };
     // Don't start a long press or prime the board's next double tap.
     if (repeated.current) event.stopPropagation();
   }
