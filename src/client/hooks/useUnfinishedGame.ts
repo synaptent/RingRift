@@ -2,9 +2,9 @@
  * Keeps the local game on this device after each step, and offers it again on
  * the setup page when a reload or a closed tab ended the page before the game.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { staysOnDevice } from '../../shared/engine/standardRules';
-import type { BoardType } from '../../shared/types/game';
+import type { BoardType, GameState } from '../../shared/types/game';
 import type { LocalConfig } from '../contexts/SandboxContext';
 import type {
   ClientSandboxEngine,
@@ -28,6 +28,8 @@ interface Options {
   engine: ClientSandboxEngine | null;
   /** Changes with every step of the game. */
   version: number;
+  /** The board as last drawn. Within a turn that asks a question it is halfway. */
+  position: GameState | null;
   /** The signed-in account, null for a guest, undefined until that is known. */
   account: string | null | undefined;
   clock: UnfinishedClock | undefined;
@@ -62,9 +64,23 @@ export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
   latest.current = options;
   const [game, setGame] = useState<UnfinishedGame | null>(null);
 
-  // A new board renders before the old one is written for the last time.
-  const details = useRef(new WeakMap<ClientSandboxEngine, Pick<Options, 'clock' | 'choosing'>>());
-  if (engine) details.current.set(engine, { clock: options.clock, choosing: options.choosing });
+  // A question can open before the step ahead of it is written, and a turn can ask
+  // twice. Keep the position of the last whole step, but let the clock run on.
+  const details = useRef(
+    new WeakMap<ClientSandboxEngine, Pick<Options, 'clock' | 'choosing' | 'position' | 'version'>>()
+  );
+  const { clock, choosing, position } = options;
+  useLayoutEffect(() => {
+    if (!engine) return;
+    const last = details.current.get(engine);
+    const isStep = !choosing && last?.version !== version;
+    details.current.set(engine, {
+      clock,
+      choosing,
+      version,
+      position: isStep ? position : (last?.position ?? null),
+    });
+  }, [engine, version, clock, choosing, position]);
 
   const write = useCallback(() => {
     if (!engine) return;
@@ -74,12 +90,13 @@ export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
       dropUnfinishedGame(state.id);
       return;
     }
-    const { clock, choosing } = details.current.get(engine) ?? {};
-    if (choosing) return;
-    keepUnfinishedGame(state, recording.opening, {
+    const entry = details.current.get(engine);
+    const saved = entry?.choosing ? entry.position : state;
+    if (!saved || saved.id !== state.id) return;
+    keepUnfinishedGame(saved, recording.opening, {
       board: engine,
       accountId: recording.accountId,
-      clock,
+      clock: entry?.clock,
       levelOf: (player) => engine.getAIDifficulty(player),
     });
   }, [engine]);

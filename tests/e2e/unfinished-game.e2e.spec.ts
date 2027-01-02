@@ -122,6 +122,51 @@ test('a reload during the computer’s turn lets it play on', async ({ page }) =
   await expect(guide).toContainText(/Computer placed \d/);
 });
 
+test('a reload while a line waits for its payment goes back one step, not a turn', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install();
+  await goToSandbox(page, '/sandbox?preset=sq8-2h');
+  const heading = page.getByTestId('turn-guide').getByRole('heading');
+  const skip = page.getByRole('button', { name: "Don't jump" });
+  const place = async (player: number, x: number, y: number) => {
+    await expect(heading).toContainText(`Player ${player}: place`);
+    await expect(cell(page, x, y)).toHaveClass(/valid-move-cell/);
+    await cell(page, x, y).press('Enter');
+    await expect(heading).toContainText(`Player ${player}: move`);
+  };
+  const land = async (x: number, y: number) => {
+    await expect(cell(page, x, y)).toHaveClass(/valid-move-cell/);
+    await cell(page, x, y).press('Enter');
+    await expect(heading).toHaveText(/jump a stack|: place|Pay for your line/);
+    if (await skip.isVisible()) await skip.press('Enter');
+  };
+  for (const x of [1, 2, 3]) {
+    await place(1, x, 4);
+    await land(x, 5);
+    await place(2, x, 1);
+    await land(x, 0);
+  }
+  // With the page's clock standing still, the next step is not written before the question.
+  await expect(heading).toContainText('Player 1: place');
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  await place(1, 4, 4);
+  const before = await position(page);
+  await cell(page, 4, 5).press('Enter');
+  await page.clock.resume();
+  await expect(heading).toHaveText('Pay for your line');
+  await page.clock.fastForward(9000);
+  const clock = page.getByTestId('player-clock-1');
+  const time = await clock.textContent();
+
+  await page.goto('/sandbox');
+  await resume(page).click();
+  await expect(heading).toContainText('Player 1: move');
+  expect(await position(page)).toEqual(before);
+  await expect(clock).toHaveText(time!);
+});
+
 test.describe('With the same browser open twice', () => {
   const rings = (page: Page) => board(page).locator('[data-piece="stack"]');
 

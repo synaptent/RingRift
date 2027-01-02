@@ -1,3 +1,6 @@
+import { act, renderHook } from '@testing-library/react';
+import { restoreRecording } from '../../../src/client/hooks/useSandboxPersistence';
+import { useUnfinishedGame } from '../../../src/client/hooks/useUnfinishedGame';
 import {
   dropUnfinishedGame,
   keepUnfinishedGame,
@@ -74,6 +77,80 @@ describe('the unfinished local game', () => {
     expect(back.currentPhase).toBe(state.currentPhase);
     expect(back.rulesOptions).toEqual(state.rulesOptions);
     expect(next.getUndoIndex()).toBe(engine.getUndoIndex());
+  });
+
+  it.each([0, 500])(
+    'keeps the playable step and current times during a decision (after %i ms)',
+    async (delay) => {
+      const { engine, opening, state } = await startedGame();
+      restoreRecording(engine, opening, null);
+      const clock = { initialTimeMs: 900_000, incrementMs: 0, times: { 1: 890_000, 2: 900_000 } };
+      const options = {
+        engine,
+        version: 1,
+        account: null,
+        choosing: false,
+        position: state,
+        clock,
+        check: jest.fn(),
+        setConfig: jest.fn(),
+        createHandler: jest.fn(),
+        createEngine: jest.fn(),
+        onOpen: jest.fn(),
+      };
+      jest.useFakeTimers();
+      const hook = renderHook((props) => useUnfinishedGame(props), { initialProps: options });
+      try {
+        // A prompt can arrive before the preceding placement reaches storage.
+        act(() => {
+          jest.advanceTimersByTime(delay);
+        });
+        const asking = { ...state, currentPhase: 'line_processing' as const };
+        const now = { ...clock, times: { 1: 872_000, 2: 900_000 } };
+        jest.spyOn(engine, 'getGameState').mockReturnValue(asking);
+        hook.rerender({ ...options, position: asking, choosing: true, clock: now });
+        act(() => {
+          window.dispatchEvent(new Event('pagehide'));
+        });
+        const saved = readUnfinishedGame(null);
+        expect(saved?.state.currentPhase).toBe('movement');
+        expect(saved?.state.moveHistory).toHaveLength(state.moveHistory.length);
+        expect(saved?.clock).toEqual(now);
+      } finally {
+        hook.unmount();
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it('keeps the step before a turn that asks twice', async () => {
+    const { engine, opening, state } = await startedGame();
+    restoreRecording(engine, opening, null);
+    const settled = {
+      engine,
+      version: 1,
+      account: null,
+      choosing: false,
+      position: state,
+      clock: undefined,
+      check: jest.fn(),
+      setConfig: jest.fn(),
+      createHandler: jest.fn(),
+      createEngine: jest.fn(),
+      onOpen: jest.fn(),
+    };
+    const hook = renderHook((props) => useUnfinishedGame(props), { initialProps: settled });
+    // The page also draws between the two questions, in the middle of the turn.
+    const halfway = { ...state, currentPhase: 'line_processing' as const };
+    jest.spyOn(engine, 'getGameState').mockReturnValue(halfway);
+    hook.rerender({ ...settled, position: halfway, choosing: true });
+    hook.rerender({ ...settled, position: halfway });
+    hook.rerender({ ...settled, position: { ...halfway }, choosing: true });
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(readUnfinishedGame(null)?.state.currentPhase).toBe('movement');
+    hook.unmount();
   });
 
   it('is only offered to the person who played it', async () => {

@@ -1032,6 +1032,7 @@ export const SandboxGameHost: React.FC = () => {
   const unfinished = useUnfinishedGame({
     engine: sandboxEngine,
     version: _sandboxStateVersion,
+    position: sandboxGameState,
     account,
     clock: sandboxClockEnabled ? { ...sandboxTimeControl, times: sandboxPlayerTimes } : undefined,
     choosing: !!sandboxPendingChoice,
