@@ -111,3 +111,67 @@ def test_audit_checks_hidden_fields_with_and_without_an_ordered_hash_mismatch(
     } <= set(row["issues"])
     assert row["first_issue_ply"] == 1
     assert digest(path) == before
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+def test_audit_rejects_symlink_with_pending_symlink_sidecar(tmp_path, suffix):
+    target_dir = tmp_path / "target"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_db = target_dir / "real.db"
+    with GameReplayDB(str(real_db), journal_mode="DELETE"):
+        pass
+    alias = link_dir / "alias.db"
+    alias.symlink_to(real_db)
+    (link_dir / f"{alias.name}{suffix}").write_bytes(b"pending-writes")
+
+    with pytest.raises(ValueError, match="pending writes"):
+        audit(alias)
+
+
+def test_audit_classifies_corrupt_compressed_snapshot_as_snapshot_unreadable(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "scripts.audit_closed_replays.check_game_parity",
+        lambda *_a, **_kw: SimpleNamespace(
+            structure="good", mismatch_kinds=[], diverged_at=None
+        ),
+    )
+    path = tmp_path / "experimental_corrupt_zlib.db"
+    initial = create_initial_state()
+    state = initial
+    moves = []
+    for _ in range(5):
+        moves.append(legal(state)[0])
+        state = GameEngine.apply_move(state, moves[-1], trace_mode=True)
+    # Valid gzip header followed by invalid deflate block triggers zlib.error on decompress.
+    corrupt_gzip = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x05\xff\xff\xff\xff\xff"
+    with GameReplayDB(str(path), journal_mode="DELETE") as db:
+        db.store_game("sample", initial, state, moves)
+        with db._get_conn() as conn:
+            cursor = conn.execute(
+                "UPDATE game_state_snapshots SET state_json=?, compressed=1 "
+                "WHERE game_id='sample' AND move_number=4",
+                (corrupt_gzip,),
+            )
+            assert cursor.rowcount == 1
+            conn.commit()
+
+    row = audit(path)["records"][0]
+    assert "snapshot_unreadable" in row["issues"]
+    assert "python_replay" not in row["issues"]
+
+
+def test_audit_raises_value_error_when_schema_version_missing(tmp_path):
+    path = tmp_path / "experimental_missing_version.db"
+    with GameReplayDB(str(path), journal_mode="DELETE") as db, db._get_conn() as conn:
+        conn.execute("DELETE FROM schema_metadata WHERE key='schema_version'")
+        conn.commit()
+
+    with pytest.raises(ValueError, match="schema_version"):
+        audit(path)
