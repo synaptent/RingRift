@@ -433,3 +433,81 @@ def test_scan_models_normalizes_paths_and_handles_string_training_sources(
     )
     assert result["bad_model_count"] == 2
     assert {entry["id"] for entry in result["bad_models"]} == {"m_rel", "m_str"}
+
+
+def test_delete_bad_models_keeps_non_exact_dotdot_and_string_matches(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    bad_db = tmp_path / "bad.db"
+    _create_db_with_games(bad_db, ["b1"])
+
+    dotdot_model = tmp_path / "m_dotdot.pth"
+    dotdot_model.write_bytes(b"keep-dotdot")
+    str_model = tmp_path / "m_str.pth"
+    str_model.write_bytes(b"keep-str")
+    exact_model = tmp_path / "m_exact.pth"
+    exact_model.write_bytes(b"delete-exact")
+
+    relative_with_dotdot = str(sub / ".." / "bad.db")
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "models": [
+                    {
+                        "id": "m_dotdot",
+                        "path": str(dotdot_model),
+                        "training_sources": [relative_with_dotdot],
+                    },
+                    {
+                        "id": "m_str",
+                        "path": str(str_model),
+                        "training_sources": str(bad_db),
+                    },
+                    {
+                        "id": "m_exact",
+                        "path": str(exact_model),
+                        "training_sources": [str(bad_db)],
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with patch.object(scan_canonical_phase_dbs, "check_db", return_value=1):
+        rc = scan_canonical_phase_dbs.main(
+            [
+                "--root",
+                str(tmp_path),
+                "--model-registry",
+                str(registry),
+                "--delete-bad-models",
+            ]
+        )
+
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)["models"]
+    by_id = {entry["id"]: entry for entry in report["bad_models"]}
+    assert set(by_id) == {"m_dotdot", "m_str", "m_exact"}
+
+    assert by_id["m_dotdot"]["deleted"] is False
+    assert "exact" in by_id["m_dotdot"]["delete_skipped_reason"].lower()
+    assert dotdot_model.read_bytes() == b"keep-dotdot"
+
+    assert by_id["m_str"]["deleted"] is False
+    assert "string" in by_id["m_str"]["delete_skipped_reason"].lower()
+    assert str_model.read_bytes() == b"keep-str"
+
+    assert by_id["m_exact"]["deleted"] is True
+    assert not exact_model.exists()
+
+
+def test_path_keys_ignores_python310_runtime_error_on_symlink_loop(tmp_path: Path) -> None:
+    sample = str(tmp_path / "loop.db")
+    with patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from loop.db")):
+        keys = scan_canonical_phase_dbs._path_keys(sample)
+    assert sample in keys
+    assert os.path.normpath(os.path.abspath(sample)) in keys

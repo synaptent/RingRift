@@ -68,7 +68,7 @@ _DELETE_BAD_DBS_REFUSAL_MSG = (
 def _path_keys(path_str: str) -> set[str]:
     """Return raw, absolute-normalized, and resolved forms for reliable DB path matching."""
     keys = {path_str, os.path.normpath(os.path.abspath(path_str))}
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, RuntimeError):
         keys.add(str(Path(path_str).resolve()))
     return keys
 
@@ -191,9 +191,9 @@ def scan_models(
         model_path = entry.get("path") or entry.get("model_path")
         if not model_path:
             continue
-        sources = entry.get("training_sources", []) or []
-        if isinstance(sources, str):
-            sources = [sources]
+        raw_sources = entry.get("training_sources", []) or []
+        is_str_source = isinstance(raw_sources, str)
+        sources = [raw_sources] if is_str_source else raw_sources
         # Normalise DB paths to strings for reporting and match normalized/resolved forms
         source_set = {str(s) for s in sources if s is not None and str(s)}
         source_keys: set[str] = set()
@@ -201,6 +201,7 @@ def scan_models(
             source_keys.update(_path_keys(src))
         if not source_keys & bad_db_keys:
             continue
+        exact_match = (not is_str_source) and bool(source_set & bad_db_set)
 
         bad_entry: dict[str, Any] = {
             "id": entry.get("id"),
@@ -210,12 +211,20 @@ def scan_models(
         bad_models.append(bad_entry)
 
         if delete_bad_models:
-            try:
-                os.remove(model_path)
-                bad_entry["deleted"] = True
-            except OSError as e:
+            if not exact_match:
                 bad_entry["deleted"] = False
-                bad_entry["delete_error"] = str(e)
+                bad_entry["delete_skipped_reason"] = (
+                    "training_sources is a string rather than a list of exact paths"
+                    if is_str_source
+                    else "Matched via normalized/resolved path rather than an exact training_sources entry"
+                )
+            else:
+                try:
+                    os.remove(model_path)
+                    bad_entry["deleted"] = True
+                except OSError as e:
+                    bad_entry["deleted"] = False
+                    bad_entry["delete_error"] = str(e)
 
     return {
         "registry_path": str(registry_path),
