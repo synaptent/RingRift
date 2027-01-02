@@ -7,6 +7,7 @@ import {
   type MouseEvent,
   type RefObject,
 } from 'react';
+import { usePressGuard } from './useRematchPress';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { captureFocusReturn, isInTopDialog } from '../components/ui/Dialog';
 import { isPlainKey, isSidebarPlaybackBlocked } from '../utils/playbackShortcuts';
@@ -83,9 +84,14 @@ export function useHistoryReturn(
     // In landscape the sticky board can still be visible while the turn
     // instruction has scrolled away. Return to the top of the whole table.
     const target = request === 'table' ? table.current : getBoard();
-    if (target && isInTopDialog(target)) {
-      if (request === 'table') target.scrollIntoView?.({ block: 'start', behavior: 'instant' });
-      else target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    if (!target || !isInTopDialog(target)) return;
+    // See the board can also return from the scores. Use the top of the
+    // board's grid area, even when its sticky child is still on screen.
+    const area = target.closest('.game-table-board-area');
+    if (request === 'table' || (area && area.getBoundingClientRect().top < 0)) {
+      (area ?? target).scrollIntoView?.({ block: 'start', behavior: 'instant' });
+    } else {
+      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
   });
 
@@ -142,6 +148,9 @@ export function useSetupFocus(
   toBoard: ReturnType<typeof useHistoryReturn>['toBoard'],
   reset: () => void
 ) {
+  // A second tap on Change the game can select a different opponent
+  // where the button used to be. Keep the press across the view change.
+  const { guard, guardDismiss } = usePressGuard();
   const returning = useRef(false);
   function changeSetup() {
     returning.current = true;
@@ -168,5 +177,5 @@ export function useSetupFocus(
     },
     [fields, cancel, toBoard]
   );
-  return { trackSetup, changeSetup };
+  return { setupFieldset: { ref: trackSetup, ...guard }, changeSetup: guardDismiss(changeSetup) };
 }
