@@ -423,11 +423,20 @@ test.describe('First turn on a landscape phone', () => {
     await expect(page.getByTestId('turn-guide').getByRole('heading')).toBeInViewport({ ratio: 1 });
   }
 
+  // Turning the phone can bring the instruction back two frames later.
+  // Let that finish first, a scripted scroll does not count as the reader's.
+  async function afterTurning(page: Page) {
+    await page.evaluate(async () => {
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    });
+  }
+
   // Reading the explanation beside the pinned board can leave all the
   // marked landings above the viewport when the board moves above the guide.
   async function readHintAndRotate(page: Page, player: 1 | 2) {
     const board = page.getByTestId('board-view');
     const heading = page.getByTestId('turn-guide').getByRole('heading');
+    await afterTurning(page);
     await page.getByTestId('turn-guide-help').evaluate((el) => {
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
     });
@@ -913,6 +922,7 @@ test.describe('First turn on a landscape phone', () => {
     await page.setViewportSize({ width: 568, height: 320 });
 
     const readAndRotate = async () => {
+      await afterTurning(page);
       await page.getByTestId('turn-guide-help').evaluate((el) => {
         el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
       });
