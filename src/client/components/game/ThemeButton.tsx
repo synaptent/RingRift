@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import clsx from 'clsx';
+import { preventHeldEnter } from '../../utils/playbackShortcuts';
 import { SettingsModal } from '../SettingsModal';
 import { Button } from '../ui/Button';
 
@@ -24,8 +25,9 @@ export function ThemeButton({
         size="sm"
         className={clsx('min-h-11! min-w-11!', compact && 'max-sm:px-0!')}
         aria-label="Theme and settings"
+        onKeyDown={preventHeldEnter}
         title={onOpen ? 'Theme and settings (Ctrl+,)' : 'Theme and settings'}
-        onClick={onOpen ?? (() => setOpen(true))}
+        onClick={onOpen ?? guardDismiss(() => setOpen(true))}
       >
         <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" aria-hidden="true">
           <path

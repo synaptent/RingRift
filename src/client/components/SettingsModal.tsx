@@ -6,6 +6,7 @@
  */
 
 import { useRef } from 'react';
+import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { AccessibilitySettingsPanel } from './AccessibilitySettingsPanel';
 import { SoundSettingsPanel } from './SoundSettingsPanel';
 import { ThemeSettingsPanel } from './ThemeSettingsPanel';
@@ -38,6 +39,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           onClick={onClose}
           className="grid h-11 w-11 place-items-center rounded-xl hover:bg-raised"
           aria-label="Close settings"
+          onKeyDown={preventHeldEnter}
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path

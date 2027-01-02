@@ -3,6 +3,7 @@ import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-li
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
 import { GameTopBar } from '../../src/client/components/game/GameTopBar';
+import { ThemeButton } from '../../src/client/components/game/ThemeButton';
 import { usePressGuard } from '../../src/client/hooks/useRematchPress';
 import { SettingsModal } from '../../src/client/components/SettingsModal';
 import { SoundSettingsPanel } from '../../src/client/components/SoundSettingsPanel';
@@ -166,7 +167,7 @@ describe('SettingsModal', () => {
 
   describe('Close Behavior', () => {
     it.each(['backdrop', 'button'])(
-      'does not move a stack with a repeat on the settings %s',
+      'keeps Settings open on a repeat and protects the board after closing via the %s',
       (target) => {
         const move = jest.fn();
         function Game() {
@@ -193,13 +194,15 @@ describe('SettingsModal', () => {
             fireEvent(element, event);
           }
         };
-        fireEvent.click(screen.getByRole('button', { name: 'Theme and settings' }));
+        tap(screen.getByRole('button', { name: 'Theme and settings' }), 500);
         const dialog = screen.getByRole('dialog');
         const close =
           target === 'button'
             ? screen.getByRole('button', { name: 'Close settings' })
             : dialog.parentElement?.querySelector('[aria-hidden="true"]');
         if (!close) throw new Error('Missing settings backdrop');
+        tap(close, 580);
+        expect(dialog).toBeInTheDocument();
         tap(close, 1000);
         expect(dialog).not.toBeInTheDocument();
         const land = screen.getByText('Land');
@@ -209,6 +212,21 @@ describe('SettingsModal', () => {
         expect(move).toHaveBeenCalledTimes(1);
       }
     );
+
+    it('requires a fresh Enter after focus moves between Theme and Close', () => {
+      render(<ThemeButton compact />, { wrapper: Wrapper });
+      const theme = screen.getByRole('button', { name: 'Theme and settings' });
+      theme.focus();
+      fireEvent.click(theme);
+      const close = screen.getByRole('button', { name: 'Close settings' });
+      expect(close).toHaveFocus();
+      expect(fireEvent.keyDown(close, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(close, { key: 'Enter' })).toBe(true);
+      fireEvent.click(close);
+      expect(theme).toHaveFocus();
+      expect(fireEvent.keyDown(theme, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(theme, { key: 'Enter' })).toBe(true);
+    });
 
     it('calls onClose when close button is clicked', () => {
       const onClose = jest.fn();
