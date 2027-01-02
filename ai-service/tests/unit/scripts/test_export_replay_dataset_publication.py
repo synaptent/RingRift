@@ -168,7 +168,12 @@ def test_relative_symlink(publication, tmp_path):
 
 def test_sequential_exporter_wiring():
     source = (ROOT / "app/training/replay_export.py").read_text()
-    (function,) = [n for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi"]
+    parsed = ast.parse(source).body
+    (wrapper,) = [n for n in parsed if getattr(n, "name", "") == "export_replay_dataset_multi"]
+    wrapper_calls = [ast.unparse(n.func) for n in ast.walk(wrapper) if isinstance(n, ast.Call)]
+    assert "contextlib.closing" in wrapper_calls
+    assert "_export_replay_dataset_multi" in wrapper_calls
+    (function,) = [n for n in parsed if getattr(n, "name", "") == "_export_replay_dataset_multi"]
     calls = [n for n in ast.walk(function) if isinstance(n, ast.Call)]
     assert not any(ast.unparse(n.func) == "os.rename" for n in calls)
     (publish,) = [n for n in calls if ast.unparse(n.func) == "publish_npz"]
@@ -1206,7 +1211,7 @@ def test_serial_append_guard(tmp_path, publication, case, monkeypatch):
     np = pytest.importorskip("numpy")
     path = tmp_path / "output.npz"
     source = (ROOT / "app/training/replay_export.py").read_text()
-    body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
+    body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "_export_replay_dataset_multi")
     monkeypatch.setitem(sys.modules, "app.utils.npz_publication", publication)
     nodes = [n for n in body if isinstance(n, ast.Assign)
              and ast.unparse(n.targets[0]) in ("existing_output", "expected_output")]
@@ -1359,7 +1364,7 @@ def test_serial_append_validation(tmp_path, publication, monkeypatch, mode, faul
     """An existing append target has no recovery archive if validation fails."""
     np = pytest.importorskip("numpy")
     source = (ROOT / "app/training/replay_export.py").read_text()
-    body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
+    body = next(n.body for n in ast.parse(source).body if getattr(n, "name", "") == "_export_replay_dataset_multi")
     (validate_fn,) = [n for n in body if getattr(n, "name", "") == "validate"]
     (publish,) = [n for n in body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "archived"]
     code = compile(ast.Module(body=[validate_fn, publish], type_ignores=[]), "serial_validation", "exec")
@@ -1513,7 +1518,7 @@ def test_serial_open_failure_is_fatal(tmp_path, missing):
     import sqlite3
 
     source = (ROOT / "app/training/replay_export.py").read_text()
-    fn = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "export_replay_dataset_multi")
+    fn = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "_export_replay_dataset_multi")
     loop = next(n for n in fn.body if isinstance(n, ast.For) and "db_idx" in ast.unparse(n.target))
     end = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.ImportFrom)
                and n.module == "app.db.move_data_validator")
