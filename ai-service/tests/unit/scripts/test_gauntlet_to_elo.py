@@ -2,6 +2,8 @@
 
 import json
 import logging
+import subprocess
+import sys
 
 import pytest
 
@@ -50,7 +52,7 @@ def test_results_are_stored_with_their_wins_and_losses(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["--process", "--dry-run"])
-@pytest.mark.parametrize("rate", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("rate", [float("nan"), float("inf"), float("-inf"), "0.9"])
 @pytest.mark.parametrize(
     ("field", "opponent"), [("vs_random", "random"), ("vs_heuristic", "heuristic"), ("vs_mcts", "mcts")]
 )
@@ -83,6 +85,22 @@ def test_win_rate_that_is_not_a_number_is_an_error(
         assert good.rating == pytest.approx(gauntlet_to_elo.calibrate_elo_from_gauntlet(0.9, 0.5, 0.4))
     else:
         assert good.games_played == 0
+
+
+@pytest.mark.parametrize("mode", ["--process", "--dry-run"])
+@pytest.mark.parametrize(("rate", "exit_code"), [(0.9, 0), (float("nan"), 1)])
+def test_exit_code_tells_whether_there_were_errors(tmp_path, rate, exit_code, mode):
+    source = tmp_path / "results.json"
+    result = {"model_path": "models/a_hex8_2p.pth", "vs_random": rate, "vs_heuristic": 0.5, "games_played": 20}
+    source.write_text(json.dumps({"results": [result]}), encoding="utf-8")
+
+    ended = subprocess.run(
+        [sys.executable, gauntlet_to_elo.__file__, mode, "--input", str(source), "--db", str(tmp_path / "elo.db")],
+        capture_output=True, text=True, timeout=60,
+    )
+
+    assert f"Errors: {exit_code}\n" in ended.stdout
+    assert ended.returncode == exit_code
 
 
 def test_dry_run_shows_a_missing_win_rate_as_missing(tmp_path, monkeypatch, capsys):

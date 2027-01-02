@@ -223,9 +223,9 @@ def process_gauntlet_results(
         vs_heuristic = result.get("vs_heuristic")
         vs_mcts = result.get("vs_mcts") or None
         faulty = [
-            f"{opponent} ({rate})"
+            f"{opponent} ({rate!r})"
             for opponent, rate in (("random", vs_random), ("heuristic", vs_heuristic), ("mcts", vs_mcts))
-            if rate is not None and not math.isfinite(rate)
+            if rate is not None and not (isinstance(rate, (int, float)) and math.isfinite(rate))
         ]
         if faulty:
             logger.error(
@@ -296,7 +296,7 @@ def process_gauntlet_results(
     }
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description="Convert gauntlet results to Elo ratings")
     parser.add_argument("--process", action="store_true", help="Process gauntlet results")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be updated")
@@ -309,7 +309,7 @@ def main():
 
     if not args.process and not args.dry_run:
         parser.print_help()
-        return
+        return 0
 
     # Load results
     input_path = Path(args.input) if args.input else GAUNTLET_RESULTS_FILE
@@ -317,7 +317,7 @@ def main():
 
     if not results:
         print(f"No gauntlet results found in {input_path}")
-        return
+        return 0
 
     print(f"Loaded {len(results)} gauntlet results")
 
@@ -359,6 +359,8 @@ def main():
         if len(summary["updates"]) > 20:
             print(f"  ... and {len(summary['updates']) - 20} more")
 
+    return 1 if summary["errors"] else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
