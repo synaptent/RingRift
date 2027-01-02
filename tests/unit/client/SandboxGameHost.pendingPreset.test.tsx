@@ -181,6 +181,8 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
   const { board, count, rules } = choice;
   const read = guidedSetup();
   act(() => read().setConfig((c) => ({ ...c, boardType: board, numPlayers: count, rules })));
+  // The offer names the rules and the target that this game then has.
+  const offer = screen.getByText(/This game:/).textContent;
   fireEvent.click(screen.getByRole('button', { name: 'See the rules first' }));
   const intro = within(screen.getByRole('dialog', { name: 'RingRift onboarding' }));
   const next = () => fireEvent.click(intro.getByRole('button', { name: 'Next' }));
@@ -204,6 +206,15 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
   expect(state.players.map((p) => p.type)).toEqual(['human', ...Array(count - 1).fill('ai')]);
   // The guided game has the simple rules unless others were chosen.
   expect(state.rulesOptions).toEqual(rulesForNewGame(board, count, { level: 'simple', ...rules }));
+  expect(offer).toMatch(
+    'classic' in rules
+      ? /2 players, classic rules\.$/
+      : 'edges' in rules
+        ? /2 players, joined edges, 54 points win\.$/
+        : 'level' in rules
+          ? /2 players, expert rules, 120 points win\.$/
+          : new RegExp(`simple rules, ${state.rulesOptions?.pointsTarget} points win\\.$`)
+  );
   expect(checkOpponents).not.toHaveBeenCalled();
   expect(gameApi.createGame).not.toHaveBeenCalled();
 });

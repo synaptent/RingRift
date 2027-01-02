@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import clsx from 'clsx';
 import { LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
-import { guided, type QuickStartPreset } from '../config/quickStartPresets';
+import { guided, guidedRules, type QuickStartPreset } from '../config/quickStartPresets';
 import { useOfferedLevels } from '../hooks/useOfferedLevels';
 import type { OfferedLevel } from '../utils/aiLevels';
 import { AILevelAvailability } from './AILevelAvailability';
@@ -13,6 +13,7 @@ import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { GuestReplays } from './GuestReplays';
 import { NotationImportButton } from './NotationImportDialog';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
+import { rulesForNewGame } from '../../shared/engine/standardRules';
 import { Button } from './ui/Button';
 import { InlineAlert } from './ui/InlineAlert';
 import { Select } from './ui/Select';
@@ -158,6 +159,16 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
   const seconds = Math.round(timeControl.incrementMs / 1000);
   const board = BOARD_CHOICES.find(({ value }) => value === config.boardType);
   const lesson = guided('practice', config.boardType, config.numPlayers);
+  const lessonRules = guidedRules(lesson, config.rules);
+  const { pointsTarget } = rulesForNewGame(config.boardType, config.numPlayers, lessonRules);
+  const lessonSummary = [
+    board?.name,
+    `${config.numPlayers} players`,
+    rulesName(config.boardType, config.numPlayers, lessonRules),
+    pointsTarget && `${pointsTarget} points win`,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   const summary = [
     board?.name,
@@ -191,7 +202,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
           <h2 className="text-2xl font-bold">First game?</h2>
           <p className="max-w-[46ch]">
             Each step is explained as you reach it. The computer, called Best of two, thinks of two
-            turns and plays the better one. This game: {board?.name}, {config.numPlayers} players.
+            turns and plays the better one. This game: {lessonSummary}.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">

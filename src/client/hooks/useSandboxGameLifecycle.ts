@@ -35,7 +35,7 @@ import type {
   SandboxInteractionHandler,
 } from '../sandbox/ClientSandboxEngine';
 import type { LoadedScenario } from './useSandboxScenarios';
-import type { QuickStartPreset } from '../config/quickStartPresets';
+import { guidedRules, type QuickStartPreset } from '../config/quickStartPresets';
 import { gameApi, GameAccountChangedError, UnconfirmedGameCreation } from '../services/api';
 import {
   onlineRulesChoice,
@@ -401,10 +401,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       );
 
       const snapshot: LocalConfig = {
-        rules:
-          preset.id === 'practice'
-            ? { ...preset.config.rules, ...config.rules }
-            : preset.config.rules,
+        rules: preset.id === 'practice' ? guidedRules(preset, config.rules) : preset.config.rules,
         boardType: preset.config.boardType,
         numPlayers: preset.config.numPlayers,
         playerTypes: updatedTypes,

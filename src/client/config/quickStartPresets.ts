@@ -50,6 +50,12 @@ export const guided = (id: string, boardType: BoardType, numPlayers = 2): QuickS
   },
 });
 
+/** The rules of the guided game offered for the board in the setup: simple, unless others were chosen. */
+export const guidedRules = (lesson: QuickStartPreset, chosen?: RulesChoice): RulesChoice => ({
+  ...lesson.config.rules,
+  ...chosen,
+});
+
 /**
  * Games that a link can start, as in `/sandbox?preset=hex8-1h-1ai`. The ids are
  * in shared links, so keep them working.

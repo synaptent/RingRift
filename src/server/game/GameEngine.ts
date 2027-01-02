@@ -48,6 +48,7 @@ import {
   validateSwapSidesMove,
   applySwapSidesIdentitySwap,
 } from '../../shared/engine';
+import { withRingsToLeave } from '../../shared/engine/leaveRing';
 import type {
   GameResult,
   RingEliminationChoice,
@@ -2364,8 +2365,7 @@ export class GameEngine {
       }
 
       // Filter to typed capture moves for type-safe field access
-      const typedCaptures = followUpMoves.filter(isCaptureMove);
-      return typedCaptures.map((m) => ({
+      const continuations = followUpMoves.filter(isCaptureMove).map((m) => ({
         ...m,
         // Re-label the shared overtaking_capture candidates as dedicated
         // continue_capture_segment moves for the unified Move model.
@@ -2383,6 +2383,7 @@ export class GameEngine {
                 m.captureTarget
               )}-${positionToString(m.to)}`,
       }));
+      return withRingsToLeave(this.gameState, continuations);
     }
 
     // Use the same options as AIEngine and the sandbox. The shared engine
