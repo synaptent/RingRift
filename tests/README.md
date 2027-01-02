@@ -108,7 +108,7 @@ in `package.json`. Two more profiles are for your own computer:
 - **Purpose**: Heavy combinatorial/enumeration suites.
 - **Runs**: Only the heavy diagnostic suites.
 - **Duration**: May take 10+ minutes and require increased heap size.
-- **Used by**: Manual debugging. No GitHub workflow runs it.
+- **Used by**: Manual debugging, and once a night on GitHub (`orchestrator-soak-nightly.yml`).
 
 > **Orchestrator defaults:** Unless explicitly overridden, both profiles are
 > expected to run with `ORCHESTRATOR_ADAPTER_ENABLED=true` and
@@ -125,7 +125,6 @@ in `package.json`. Two more profiles are for your own computer:
   - `npm run test:ts-integration` – backend/WebSocket/full game-flow integration tests.
   - `jest --runInBand` on:
     - `tests/contracts/contractVectorRunner.test.ts` (v2 contract vectors, including mixed line+territory sequences),
-    - `tests/parity/Backend_vs_Sandbox.CaptureAndTerritoryParity.test.ts` (advanced capture + single-/multi-region line+territory backend↔sandbox parity),
     - `tests/unit/WebSocketServer.sessionTermination.test.ts` (session termination + decision-phase cancellation, including AI-backed choices).
 - **Recommended use**: Local P0 gate for any change that touches rules, advanced territory behaviour, WebSocket lifecycle, or AI/decision-phase flows. CI can either call this script directly or treat its constituent lanes as required jobs.
 
@@ -135,7 +134,7 @@ in `package.json`. Two more profiles are for your own computer:
 > npm run test:p0-robustness
 > ```
 >
-> locally before pushing. This is the canonical “rules + AI + WebSocket robustness” bundle and includes the fixed `Sandbox_vs_Backend.aiHeuristicCoverage` harness and `WebSocketServer.sessionTermination` tests as first-class signals (not flaky diagnostics).
+> locally before pushing. This is the canonical “rules + AI + WebSocket robustness” bundle and includes the `WebSocketServer.sessionTermination` tests as first-class signals (not flaky diagnostics).
 
 #### Heavy Suites (excluded from core)
 
@@ -1128,7 +1127,7 @@ To debug a tricky AI/parity failure locally:
 
 ## Sandbox AI simulation diagnostics
 
-A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal.
+A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal. GitHub runs only the `square8` tests, once a night (`orchestrator-soak-nightly.yml`). The tests on `square19` and `hexagonal` currently reach the limit of 10 seconds; see [AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
 RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 npm test -- ClientSandboxEngine.aiSimulation
@@ -1164,7 +1163,10 @@ These tests are safe to run in normal CI and serve as targeted, reproducible gua
 For backend-focused termination and S-invariant diagnostics, there is a
 companion AI-vs-AI harness under `tests/unit/GameEngine.aiSimulation.test.ts`.
 Like the sandbox fuzz harness, it is intended as a **diagnostic** tool rather
-than a default CI gate and is disabled unless explicitly opted in:
+than a default CI gate and is disabled unless explicitly opted in. GitHub runs only
+the `square8` tests, once a night (`orchestrator-soak-nightly.yml`). Many games on
+`square19` and `hexagonal` are still open at the test's limit of 500 steps; see
+[AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
 RINGRIFT_ENABLE_BACKEND_AI_SIM=1 npm run test:ai-backend:quiet
@@ -1174,7 +1176,10 @@ The backend harness:
 
 - Drives `GameEngine` (using the orchestrator adapter when enabled) via
   `getValidMoves` and `makeMove`, across multiple board types and player
-  counts with a deterministic PRNG.
+  counts with a deterministic PRNG. It also makes every choice about a line or a
+  territory, so that the game can go on.
+- Fails if a game is still open at the end, and prints the seed and the position of
+  that game.
 - Enforces global non-decreasing S (`S = markers + collapsed + eliminated`)
   over the lifetime of each game, mirroring the rules-level invariant from
   `computeProgressSnapshot`.
@@ -1252,7 +1257,7 @@ This matrix links key sections of `../docs/rules/COMPLETE_RULES.md` and FAQ entr
 
 - **Section 11 (Line Formation & Collapse)**, **FAQ 7, 22**, **Sections 16.5/16.9.4.3**
   - (existing) `tests/unit/lineDecisionHelpers.shared.test.ts` — canonical line‑decision enumeration and application over the shared helpers (`process_line`, `choose_line_option`, and when eliminations are granted).
-  - (existing) `tests/unit/ClientSandboxEngine.lines.test.ts` — sandbox line processing driven by the shared helpers.
+  - (existing) `tests/unit/sandboxLines.test.ts` — sandbox line processing driven by the shared helpers.
   - (existing) `tests/scenarios/RulesMatrix.GameEngine.test.ts` — RulesMatrix line‑reward scenarios (Q7/Q22) for backend.
   - (existing) `tests/unit/GameEngine.lines.scenarios.test.ts` — backend line semantics aligned with Section 11 and FAQ Q7/Q22 on `square8`, using the same shared decision helpers.
 
@@ -1266,7 +1271,6 @@ This matrix links key sections of `../docs/rules/COMPLETE_RULES.md` and FAQ entr
   - (existing) `tests/unit/ClientSandboxEngine.regionOrderChoice.test.ts` — region‑order PlayerChoice in sandbox.
   - (existing) `tests/unit/territoryProcessing.shared.test.ts` — explicit self‑elimination prerequisite and multi‑region chain reactions mapped to Q15, Q20, Q23.
   - (existing, diagnostic; `TerritoryParity` archived) `archive/tests/unit/TerritoryParity.GameEngine_vs_Sandbox.test.ts`, `tests/unit/TerritoryDecisions.GameEngine_vs_Sandbox.test.ts`, and related seed‑based parity suites — backend↔sandbox Q23 parity on larger boards and specific seeds (**diagnostic; canonical semantics live in the shared decision‑helper tests and RulesMatrix/FAQ territory suites such as `RulesMatrix.Territory.MiniRegion.test.ts` and `FAQ_Q22_Q23.test.ts`**).
-  - (existing) `tests/parity/Backend_vs_Sandbox.CaptureAndTerritoryParity.test.ts` — advanced-phase backend↔sandbox parity harness for capture chains, single‑region line→territory, and mixed line+multi‑region territory flows (including Q20/Q23‑style two‑region scenarios on square8/19/hex).
 
 ### Victory conditions & stalemate
 

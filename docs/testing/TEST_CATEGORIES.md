@@ -139,7 +139,9 @@ RINGRIFT_ENABLE_SEED17_PARITY=1 npm test -- Seed17
 - `tests/unit/Seed17*.test.ts`
 - `tests/unit/TraceParity.seed*.test.ts`
 
-**Purpose:** Deep parity investigation for specific game seeds
+**Purpose:** Deep parity investigation for specific game seeds.
+
+**On GitHub:** `Seed14Move35LineParity` runs once a night (`orchestrator-soak-nightly.yml`). `Seed17Move16And33Parity` and `TraceParity.seed17.firstDivergence` don't run there. Both currently fail while they replay the game, before they compare the move they are about.
 
 ---
 
@@ -196,7 +198,7 @@ NODE_OPTIONS="--max-old-space-size=8192" npm run test:diagnostics
 - `tests/unit/ClientSandboxEngine.territoryDecisionPhases.MoveDriven.test.ts`
 - `tests/unit/MovementCaptureParity.RuleEngine_vs_Sandbox.test.ts`
 
-**Issue:** Can cause OOM or Jest worker crashes
+**Issue:** Can cause OOM or Jest worker crashes. GitHub runs them once a night (`orchestrator-soak-nightly.yml`).
 
 #### AI Simulation Tests
 
@@ -211,6 +213,11 @@ RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 npm run test:ai-sandbox:quiet
 - `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`
 
 **Purpose:** Run seeded AI-vs-AI games to stress test termination and invariants
+
+**On GitHub:** only the `square8` tests of both files run, once a night (`orchestrator-soak-nightly.yml`). Without a name filter, the commands above play all three boards, and some tests on `square19` and `hexagonal` fail. In the one run on GitHub that tried them:
+
+- **Server:** 35 of all 90 games were still open after the limit of 500 steps. 14 of them were played on without a limit, and all 14 finished after 517 to 946 steps. Whether the other 21 finish is not known yet.
+- **Sandbox:** all six tests reached Jest's limit of 10 seconds. Whether their games finish is not known yet.
 
 #### AI Stall Diagnostics
 

@@ -8,6 +8,7 @@ import {
   BOARD_CONFIGS,
 } from '../../src/shared/types/game';
 import { computeProgressSnapshot } from '../../src/shared/engine/core';
+import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import { logAiDiagnostic } from '../utils/aiTestLogger';
 import {
   createSimulationStepSnapshot,
@@ -119,6 +120,21 @@ maybeDescribe(
       };
     }
 
+    /**
+     * Seed and position for the failure output. deserializeGameState loads the
+     * position again. Only the last move is kept: without it the engine offers no
+     * moves in the middle of a capture or an elimination. The exact game needs the
+     * seed. recordedMoves also counts the moves that the server adds by itself.
+     */
+    function describeGame(seed: number, steps: number, state: GameState): string {
+      const serialized = serializeGameState(state);
+      const position = { ...serialized, moveHistory: serialized.moveHistory.slice(-1) };
+      return (
+        `seed=${seed} steps=${steps} recordedMoves=${state.moveHistory.length} ` +
+        `position=${JSON.stringify(position)}`
+      );
+    }
+
     for (const boardType of boardTypes) {
       for (const numPlayers of playerCounts) {
         const scenarioLabel = `${boardType} with ${numPlayers} AI players`;
@@ -128,13 +144,12 @@ maybeDescribe(
           const playerCountIndex = playerCounts.indexOf(numPlayers);
 
           const scenarioClassifications: SeedRunClassification[] = [];
+          const failedGames: string[] = [];
+          let steps = 0;
 
-          for (let run = 0; run < RUNS_PER_SCENARIO; run++) {
-            // Derive a reproducible seed for this scenario + run.
-            const seed = 1 + run + playerCountIndex * 1000 + boardIndex * 100000;
+          const playGame = async (run: number, seed: number, engine: GameEngine): Promise<void> => {
+            steps = 0;
             const rng = makePrng(seed);
-
-            const engine = createEngineWithPlayers(boardType, numPlayers);
 
             const snapshots: SimulationStepSnapshot[] = [];
             let lastProgress = computeProgressSnapshot(engine.getGameState());
@@ -156,9 +171,9 @@ maybeDescribe(
                   },
                   'backend-ai-sim'
                 );
-                // Consider this run complete (time limit reached, not a failure).
                 break;
               }
+              steps = i + 1;
 
               const before = engine.getGameState();
               const beforeProgress = computeProgressSnapshot(before);
@@ -172,15 +187,17 @@ maybeDescribe(
                 break;
               }
 
-              // Auto-advance through non-interactive phases before asking
-              // for a player move. During line_processing and
-              // territory_processing there are no legal moves to choose
-              // from; they are internal bookkeeping phases.
+              const moves = engine.getValidMoves(before.currentPlayer);
+
+              // line_processing and territory_processing advance by themselves only
+              // while there is nothing to choose. stepAutomaticPhasesForTesting leaves
+              // a pending choice alone, so it has to be made below like any other move.
               if (
-                before.currentPhase === 'line_processing' ||
-                before.currentPhase === 'territory_processing'
+                moves.length === 0 &&
+                (before.currentPhase === 'line_processing' ||
+                  before.currentPhase === 'territory_processing')
               ) {
-                engine.stepAutomaticPhasesForTesting();
+                await engine.stepAutomaticPhasesForTesting();
                 const afterAuto = engine.getGameState();
                 const afterAutoProgress = computeProgressSnapshot(afterAuto);
 
@@ -194,8 +211,6 @@ maybeDescribe(
                 // Re-evaluate from the new state on the next loop.
                 continue;
               }
-
-              const moves = engine.getValidMoves(before.currentPlayer);
 
               if (!moves.length) {
                 // Diagnostic: we have an active game, in an interactive
@@ -321,10 +336,17 @@ maybeDescribe(
 
             scenarioClassifications.push(classification);
 
-            // For clearly non-terminating runs (exhausted move budget while still
-            // active), log a detailed snapshot to aid debugging. The shared
-            // classification helper will surface these as non_terminating seeds.
-            if (classification.nonTerminating) {
+            // classifySeedRun counts recorded moves, so it misses a game that ran out
+            // of time or loops without making a move.
+            const unfinished = finalState.gameStatus === 'active';
+            if (unfinished || getSeedRunStatus(classification) !== 'ok') {
+              failedGames.push(
+                `${unfinished ? 'still open' : 'finished'} after ${Date.now() - gameStartTime} ms: ` +
+                  describeGame(seed, steps, finalState)
+              );
+            }
+
+            if (unfinished) {
               logAiDiagnostic(
                 'backend-non-terminating-game',
                 {
@@ -356,6 +378,18 @@ maybeDescribe(
                 },
                 'backend-ai-sim'
               );
+            }
+          };
+
+          for (let run = 0; run < RUNS_PER_SCENARIO; run++) {
+            // Derive a reproducible seed for this scenario + run.
+            const seed = 1 + run + playerCountIndex * 1000 + boardIndex * 100000;
+            const engine = createEngineWithPlayers(boardType, numPlayers);
+            try {
+              await playGame(run, seed, engine);
+            } catch (error) {
+              const stopped = `Game stopped: ${describeGame(seed, steps, engine.getGameState())}`;
+              throw new Error([stopped, ...failedGames].join('\n'), { cause: error });
             }
           }
 
@@ -404,7 +438,13 @@ maybeDescribe(
               `Backend AI-style simulation reported actionable seeds for scenario "${scenarioLabel}" ` +
                 `(S-invariant decreases, stalls of ${STALL_WINDOW_STEPS}+ moves, or non-terminating games ` +
                 `within ${MAX_MOVES_PER_GAME} moves): ${summary}. ` +
-                'See logs/ai/backend-ai-sim.log for detailed diagnostics.'
+                `See logs/ai/backend-ai-sim.log for detailed diagnostics.\n${failedGames.join('\n')}`
+            );
+          }
+
+          if (failedGames.length > 0) {
+            throw new Error(
+              `Games still open at the end of "${scenarioLabel}":\n${failedGames.join('\n')}`
             );
           }
         });
