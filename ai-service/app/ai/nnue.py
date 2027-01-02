@@ -24,6 +24,7 @@ import contextlib
 import gc
 import logging
 import math
+import os
 import threading
 import warnings
 from collections.abc import Callable
@@ -37,6 +38,7 @@ import torch.nn as nn
 
 from ..models import BoardType, GameState, Position, require_ai_board
 from ..rules.mutable_state import MutableGameState
+from ..utils import torch_utils
 from ..utils.torch_utils import force_cpu_inference, safe_load_checkpoint
 from .inference_evidence import record_nnue_forward
 from .serving_checkpoint import checkpoint_digest, checkpoint_permitted
@@ -47,18 +49,50 @@ logger = logging.getLogger(__name__)
 # Model Cache
 # =============================================================================
 
+_DEFAULT_NNUE_CACHE_MAX_SIZE = 32
 _NNUE_CACHE: dict[tuple[str, int, str | None, str], nn.Module] = {}
+_NNUE_POLICY_CACHE: dict[tuple[str, int, str, str], nn.Module] = {}
 _NNUE_CACHE_LOCK = threading.RLock()
 
 
+def _get_nnue_cache_max_size() -> int:
+    """Return configured NNUE cache capacity (defaults to 32 on missing/invalid env)."""
+    raw = os.getenv("RINGRIFT_NNUE_CACHE_MAX_SIZE")
+    if not raw:
+        return _DEFAULT_NNUE_CACHE_MAX_SIZE
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEFAULT_NNUE_CACHE_MAX_SIZE
+    return value if value > 0 else _DEFAULT_NNUE_CACHE_MAX_SIZE
+
+
+def _nnue_cache_touch(cache: dict[Any, nn.Module], key: Any) -> nn.Module | None:
+    """Refresh LRU recency for an existing plain-dict cache entry."""
+    model = cache.pop(key, None)
+    if model is not None:
+        cache[key] = model
+    return model
+
+
+def _nnue_cache_put(cache: dict[Any, nn.Module], key: Any, model: nn.Module) -> None:
+    """Insert a model into a bounded plain-dict LRU cache."""
+    max_size = _get_nnue_cache_max_size()
+    cache.pop(key, None)
+    cache[key] = model
+    while len(cache) > max_size:
+        cache.pop(next(iter(cache)))
+
+
 def clear_nnue_cache() -> None:
-    """Clear the NNUE model cache without moving in-use models off GPU/MPS."""
+    """Clear the NNUE value and policy model caches without moving in-use models off GPU/MPS."""
     with _NNUE_CACHE_LOCK:
-        cache_size = len(_NNUE_CACHE)
+        cache_size = len(_NNUE_CACHE) + len(_NNUE_POLICY_CACHE)
         # Models are not moved to CPU here: searches still running (for
         # example during /ai/reload_models) may hold them. GPU/MPS memory is
         # released once nothing references a model any more.
         _NNUE_CACHE.clear()
+        _NNUE_POLICY_CACHE.clear()
 
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -1652,12 +1686,13 @@ def load_nnue_model(
             _NNUE_CACHE.pop(cache_key, None)
     with _NNUE_CACHE_LOCK:
         cached = _NNUE_CACHE.get(cache_key)
-    if (
-        digest and cached is not None
-        and cached.loaded_checkpoint_path == str(model_path)
-        and cached.loaded_checkpoint_sha256 == digest
-    ):
-        return cached
+        if (
+            digest and cached is not None
+            and cached.loaded_checkpoint_path == str(model_path)
+            and cached.loaded_checkpoint_sha256 == digest
+        ):
+            _nnue_cache_touch(_NNUE_CACHE, cache_key)
+            return cached
 
     model = None
     if digest:
@@ -1694,8 +1729,113 @@ def load_nnue_model(
     # Cache the model
     if not model.used_fresh_weights:
         with _NNUE_CACHE_LOCK:
-            _NNUE_CACHE[cache_key] = model
+            _nnue_cache_put(_NNUE_CACHE, cache_key, model)
 
+    return model
+
+
+def get_nnue_policy_model_path(
+    board_type: BoardType,
+    num_players: int = 2,
+    *,
+    models_root: Path | None = None,
+) -> Path:
+    """Get the default NNUE policy model checkpoint path."""
+    root = models_root if models_root is not None else Path(__file__).parent.parent.parent / "models"
+    board_name = board_type.value.lower() if hasattr(board_type, "value") else str(board_type).lower()
+    return root / "nnue" / f"nnue_policy_{board_name}_{num_players}p.pt"
+
+
+def _read_verified_nnue_policy(
+    path: Path,
+    board_type: BoardType,
+    num_players: int,
+    digest: str,
+) -> nn.Module:
+    """Load and verify a RingRiftNNUEWithPolicy checkpoint on CPU before caching."""
+    if not checkpoint_permitted(path, digest):
+        raise ValueError("NNUE policy checkpoint blocked or checksum mismatch")
+    checkpoint = torch_utils.safe_load_checkpoint(
+        str(path), map_location="cpu", warn_on_unsafe=False
+    )
+    if isinstance(checkpoint, dict):
+        board_value = board_type.value if hasattr(board_type, "value") else str(board_type).lower()
+        declared_board = checkpoint.get("board_type")
+        if declared_board is not None and declared_board != board_value:
+            raise ValueError("NNUE policy board does not match selection")
+        declared_seats = checkpoint.get("num_players")
+        if declared_seats is not None and (
+            type(declared_seats) is not int or declared_seats != num_players
+        ):
+            raise ValueError("NNUE policy player count does not match selection")
+
+    from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
+
+    state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
+        checkpoint,
+        board_type,
+    )
+    model = RingRiftNNUEWithPolicy(
+        board_type=board_type,
+        hidden_dim=hidden_dim,
+        num_hidden_layers=num_hidden_layers,
+    )
+    model.load_state_dict(state_dict, strict=True)
+    if not all(torch.isfinite(param).all().item() for param in model.parameters()):
+        raise ValueError("Non-finite NNUE policy parameters")
+    if checkpoint_digest(path) != digest or not checkpoint_permitted(path, digest):
+        raise ValueError("NNUE policy checkpoint changed during load")
+    model.loaded_checkpoint_path = str(path)
+    model.loaded_checkpoint_sha256 = digest
+    return model
+
+
+def load_nnue_policy_model(
+    board_type: BoardType,
+    num_players: int = 2,
+    model_path: str | Path | None = None,
+    device: str | None = None,
+) -> Any | None:
+    """Load and cache a verified RingRiftNNUEWithPolicy checkpoint."""
+    if device is None or (force_cpu_inference() and torch.device(device).type != "meta"):
+        device = "cpu"
+
+    path = Path(model_path) if model_path is not None else get_nnue_policy_model_path(board_type, num_players)
+    board_key = board_type.value if hasattr(board_type, "value") else str(board_type).lower()
+    cache_key = (board_key, num_players, str(path), str(device))
+    digest = checkpoint_digest(path)
+    if digest and not checkpoint_permitted(path, digest):
+        with _NNUE_CACHE_LOCK:
+            _NNUE_POLICY_CACHE.pop(cache_key, None)
+        logger.warning("NNUE policy checkpoint blocked or checksum mismatch at %s", path)
+        return None
+    if not digest:
+        with _NNUE_CACHE_LOCK:
+            _NNUE_POLICY_CACHE.pop(cache_key, None)
+        return None
+
+    with _NNUE_CACHE_LOCK:
+        cached = _NNUE_POLICY_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and getattr(cached, "loaded_checkpoint_path", None) == str(path)
+            and getattr(cached, "loaded_checkpoint_sha256", None) == digest
+        ):
+            _nnue_cache_touch(_NNUE_POLICY_CACHE, cache_key)
+            return cached
+
+    try:
+        model = _read_verified_nnue_policy(path, board_type, num_players, digest)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, ImportError, ModuleNotFoundError) as e:
+        with _NNUE_CACHE_LOCK:
+            _NNUE_POLICY_CACHE.pop(cache_key, None)
+        logger.warning("Failed to load NNUE policy model from %s: %s", path, e)
+        return None
+
+    model = model.to(device)
+    model.eval()
+    with _NNUE_CACHE_LOCK:
+        _nnue_cache_put(_NNUE_POLICY_CACHE, cache_key, model)
     return model
 
 
