@@ -56,7 +56,7 @@ def is_sqlite_cantopen(exc: BaseException) -> bool:
 def _sidecar_bases(path: Path) -> list[Path]:
     """Return *path* and, if it is a symlink, its resolved target path."""
     bases = [path]
-    if path.is_symlink():
+    if os.path.islink(path):
         try:
             resolved = path.resolve(strict=True)
         except (OSError, RuntimeError):
@@ -182,12 +182,12 @@ def open_readonly_sqlite(
     path = Path(db_path)
     bases = _sidecar_bases(path)
     wal_paths = [base.with_name(base.name + "-wal") for base in bases]
-    existing_wal = next((wp for wp in wal_paths if wp.exists()), None)
     try:
         size: int | None = path.stat().st_size
     except OSError:
         size = None
     if size == 0 and (not allow_empty or has_sqlite_sidecar(path)):
+        existing_wal = next((wp for wp in wal_paths if wp.exists()), None)
         if existing_wal is not None:
             msg = f"Refusing to open empty database {path} beside WAL file {existing_wal.name}"
         else:
