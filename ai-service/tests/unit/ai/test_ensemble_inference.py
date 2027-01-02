@@ -8,6 +8,7 @@ Comprehensive test coverage for:
 - Utility functions
 """
 
+import math
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -359,11 +360,12 @@ class TestEnsemblePredictFlow:
             def __init__(self, policy_size=64):
                 super().__init__()
                 self.policy_size = policy_size
+                self._gen = torch.Generator().manual_seed(0)
 
             def forward(self, x):
                 batch_size = x.shape[0]
-                policy = torch.randn(batch_size, self.policy_size)
-                value = torch.randn(batch_size, 1) * 0.5 + 0.5
+                policy = torch.randn(batch_size, self.policy_size, generator=self._gen)
+                value = torch.tanh(torch.randn(batch_size, 1, generator=self._gen))
                 return policy, value
 
         return MockModel()
@@ -391,13 +393,17 @@ class TestEnsemblePredictFlow:
         ensemble.models = [mock_model]
         ensemble.configs = [ModelConfig(path=Path("/tmp/m.pt"))]
 
-        features = np.random.randn(16, 8, 8).astype(np.float32)
+        rng = np.random.default_rng(0)
+        features = rng.standard_normal((16, 8, 8)).astype(np.float32)
         pred = ensemble.predict(features=features)
 
         assert isinstance(pred, EnsemblePrediction)
         assert len(pred.policy) == 64
-        assert 0 <= pred.value <= 1 or pred.value < 0 or pred.value > 1  # May be outside with randn
+        assert np.isclose(pred.policy.sum(), 1.0, atol=1e-5)
+        assert math.isfinite(pred.value)
+        assert -1.0 <= pred.value <= 1.0
         assert len(pred.individual_values) == 1
+        assert pred.value == pytest.approx(pred.individual_values[0])
 
     def test_get_best_move(self, mock_model):
         """Test getting best move."""
@@ -405,12 +411,15 @@ class TestEnsemblePredictFlow:
         ensemble.models = [mock_model]
         ensemble.configs = [ModelConfig(path=Path("/tmp/m.pt"))]
 
-        features = np.random.randn(16, 8, 8).astype(np.float32)
+        rng = np.random.default_rng(1)
+        features = rng.standard_normal((16, 8, 8)).astype(np.float32)
         move, confidence = ensemble.get_best_move(features=features)
 
         assert isinstance(move, int)
         assert 0 <= move < 64
         assert isinstance(confidence, float)
+        assert math.isfinite(confidence)
+        assert 0.0 <= confidence <= 1.0
 
     def test_get_move_with_uncertainty(self, mock_model):
         """Test getting move with uncertainty."""
@@ -421,15 +430,20 @@ class TestEnsemblePredictFlow:
             ModelConfig(path=Path("/tmp/m2.pt")),
         ]
 
-        features = np.random.randn(16, 8, 8).astype(np.float32)
+        rng = np.random.default_rng(2)
+        features = rng.standard_normal((16, 8, 8)).astype(np.float32)
         move, confidence, uncertainty = ensemble.get_move_with_uncertainty(
             features=features,
             exploration_bonus=0.1,
         )
 
         assert isinstance(move, int)
+        assert 0 <= move < 64
         assert isinstance(confidence, float)
+        assert math.isfinite(confidence)
         assert isinstance(uncertainty, float)
+        assert math.isfinite(uncertainty)
+        assert uncertainty >= 0.0
 
 
 class TestAddModel:

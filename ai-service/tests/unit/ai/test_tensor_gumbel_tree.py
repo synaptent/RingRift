@@ -786,8 +786,9 @@ class TestGPUGumbelMCTS:
         move.id = "simulated"
 
         key = mcts._move_to_key(move)
-        # Should call str(move) since 'simulated' ID is skipped
-        assert "MagicMock" in key or "simulated" not in key or key != "simulated"
+        # Should fall back to str(move) since 'simulated' ID is skipped
+        assert key == str(move)
+        assert key != "simulated"
 
     def test_move_to_key_fallback_to_str(self, mcts):
         """Test move to key falls back to str() for unknown moves."""

@@ -144,15 +144,18 @@ class TestVerifyNpzChecksums:
         assert len(errors) == 0
 
     def test_missing_array(self, tmp_path):
-        """Missing array in NPZ file is detected."""
+        """Missing array in NPZ file is detected even when present arrays match."""
         npz_path = tmp_path / "test.npz"
         data = {"features": np.array([1, 2, 3])}
         np.savez(npz_path, **data)
-        # Expect checksum for array not in file
-        checksums = {"features": "abc123" * 10 + "abcd", "labels": "def456" * 10 + "defg"}
+        checksums = compute_npz_checksums(data)
+        # Expect checksum for an extra array absent from the NPZ file
+        checksums["labels"] = "def456" * 10 + "defg"
         is_valid, computed, errors = verify_npz_checksums(npz_path, checksums)
-        # Missing array means mismatch - either errors or invalid
-        assert not is_valid or len(errors) > 0 or "labels" not in computed
+        assert not is_valid
+        assert "features" in computed
+        assert "labels" not in computed
+        assert any("labels" in err for err in errors)
 
     def test_corrupted_data(self, tmp_path):
         """Corrupted data is detected via checksum mismatch."""

@@ -296,20 +296,24 @@ class TestGMOValueNet:
         assert (values >= -1).all() and (values <= 1).all()
 
     def test_dropout_affects_output_in_train_mode(self, value_net, gmo_config):
-        """Test that dropout creates variation in train mode."""
-        value_net.train()
+        """Test that dropout creates variation in train mode but not eval mode."""
+        torch.manual_seed(42)
         state_embed = torch.randn(gmo_config.state_dim)
         move_embed = torch.randn(gmo_config.move_dim)
 
-        # Run multiple times and collect outputs
-        outputs = []
+        value_net.train()
+        train_outputs = []
         for _ in range(10):
             value, _ = value_net(state_embed, move_embed)
-            outputs.append(value.item())
+            train_outputs.append(value.item())
 
-        # There should be some variation due to dropout
-        # (not always, but with high probability)
-        # We just check it doesn't crash
+        assert len(train_outputs) == 10
+        assert all(math.isfinite(v) and -1.0 <= v <= 1.0 for v in train_outputs)
+        assert len(set(train_outputs)) > 1
+
+        value_net.eval()
+        eval_outputs = [value_net(state_embed, move_embed)[0].item() for _ in range(4)]
+        assert len(set(eval_outputs)) == 1
 
 
 # =============================================================================
@@ -321,6 +325,7 @@ class TestUncertaintyEstimation:
 
     def test_estimate_uncertainty_returns_three_values(self, value_net, gmo_config):
         """Test that estimate_uncertainty returns mean, entropy, variance."""
+        torch.manual_seed(42)
         state_embed = torch.randn(gmo_config.state_dim)
         move_embed = torch.randn(gmo_config.move_dim)
 
@@ -335,12 +340,13 @@ class TestUncertaintyEstimation:
 
     def test_more_samples_reduces_estimate_variance(self, value_net, gmo_config):
         """Test that more MC samples leads to more stable estimates."""
+        torch.manual_seed(42)
         state_embed = torch.randn(gmo_config.state_dim)
         move_embed = torch.randn(gmo_config.move_dim)
 
         # Run with few samples multiple times
         few_sample_means = []
-        for _ in range(5):
+        for _ in range(15):
             mean, _, _ = estimate_uncertainty(
                 state_embed, move_embed, value_net, n_samples=2
             )
@@ -348,14 +354,16 @@ class TestUncertaintyEstimation:
 
         # Run with many samples multiple times
         many_sample_means = []
-        for _ in range(5):
+        for _ in range(15):
             mean, _, _ = estimate_uncertainty(
-                state_embed, move_embed, value_net, n_samples=20
+                state_embed, move_embed, value_net, n_samples=30
             )
             many_sample_means.append(mean.item())
 
-        # Many samples should have lower variance (most of the time)
-        # This is a statistical test, so we're lenient
+        few_var = torch.tensor(few_sample_means).var().item()
+        many_var = torch.tensor(many_sample_means).var().item()
+        assert math.isfinite(few_var) and math.isfinite(many_var)
+        assert many_var < few_var
 
 
 # =============================================================================
