@@ -63,3 +63,19 @@ def test_move_record_from_move_defaults_missing_think_time():
 def test_rrn_coordinate_parse_rejects_invalid_square_coordinates(bad_coord):
     with pytest.raises(ValueError):
         RRNCoordinate.parse(bad_coord, BoardType.SQUARE8)
+
+
+@pytest.mark.parametrize("column", ["\u0130", "\u212a"])
+def test_rrn_rejects_non_ascii_columns_before_lowercasing(column):
+    with pytest.raises(ValueError, match="Invalid square coordinate"):
+        rrn_to_moves(f"square19:2:_:P{column}1")
+
+
+def test_rrn_keeps_ascii_column_case_compatibility():
+    assert RRNCoordinate.parse("K1", BoardType.SQUARE19) == Position(x=10, y=0)
+
+
+@pytest.mark.parametrize("bad_hex", ["(\u0661,\u0662)", "(1_0,0)", "(+1,0)", "(1, 2)", "(1,2,3,4)"])
+def test_rrn_coordinate_parse_rejects_non_canonical_hex_coordinates(bad_hex):
+    with pytest.raises(ValueError, match="Invalid hex coordinate"):
+        RRNCoordinate.parse(bad_hex, BoardType.HEX8)
