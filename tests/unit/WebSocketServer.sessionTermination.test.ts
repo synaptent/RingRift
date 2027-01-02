@@ -147,7 +147,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
     const server = wsServer as any;
     server.gameRooms.set('private', new Set(['s1', 's2', 's3']));
     const timeout = setTimeout(() => {}, 10000);
-    server.pendingReconnections.set('private:guest', { timeout });
+    server.reconnections.pendingReconnections.set('private:guest', { timeout });
     server.sessionManager.refreshSeatsAfterJoin = jest.fn(
       async (_gameId: string, _closed: boolean, beforeRefresh: () => Promise<void>) => {
         // A join holding the same lock may open a tab after leave was requested.
@@ -156,7 +156,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
         server.gameRooms.get('private').add('late');
         await beforeRefresh();
         expect(last.leave).toHaveBeenCalledWith('private');
-        expect(server.pendingReconnections.has('private:guest')).toBe(false);
+        expect(server.reconnections.pendingReconnections.has('private:guest')).toBe(false);
         expect([...server.gameRooms.get('private')]).toEqual(['s3']);
       }
     );
@@ -304,7 +304,7 @@ describe('WebSocketServer.terminateUserSessions', () => {
     const socket = Object.assign(createMockSocket('s1', 'user-1'), { gameId: 'watching' });
     mockSockets.set(socket.id, socket);
     wsServer['userSockets'].set(socket.userId, socket.id);
-    const connections = wsServer['playerConnectionStates'];
+    const connections = wsServer['reconnections']['playerConnectionStates'];
     connections.set('former:user-1', markConnected('former', 'user-1', 1, undefined));
     connections.set('playing:user-1', markConnected('playing', 'user-1', 1, undefined));
 

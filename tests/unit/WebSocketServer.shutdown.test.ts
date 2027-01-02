@@ -39,7 +39,7 @@ it('closes an upgraded transport for reconnect, without treating shutdown as a p
     expect(socket.active).toBe(true);
     expect(http.listening).toBe(false);
     expect(remove).not.toHaveBeenCalled();
-    expect(host['pendingReconnections'].size).toBe(0);
+    expect(host['reconnections']['pendingReconnections'].size).toBe(0);
     expect(host['userSockets'].size).toBe(0);
   } finally {
     socket.close();
