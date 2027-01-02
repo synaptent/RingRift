@@ -23,6 +23,9 @@ const tiers = Array.from({ length: 13 }, (_, i) => ({
   ...(i > 0 && { rules, artifacts: { new_ladder: { player: i === 12 ? 'best_first' : 'half' } } }),
 }));
 
+/** The ladder with 13 levels was measured with these rules. */
+const STARTER: RulesChoice = { leaveRing: false };
+
 const original = global.fetch;
 beforeEach(() => {
   // Cast: only `ok` and `json` are read.
@@ -48,7 +51,7 @@ function Lobby({ board = 'square8', choice }: { board?: BoardType; choice?: Rule
 const options = () => screen.getByLabelText('AI difficulty').querySelectorAll('option').length;
 
 test('the lobby offers 13 levels and goes back to the tenth for rules without them', async () => {
-  const { rerender } = render(<Lobby />);
+  const { rerender } = render(<Lobby choice={STARTER} />);
   expect(options()).toBe(10);
   expect(await screen.findByRole('option', { name: 'Max Challenge (D13)' })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('AI difficulty'), { target: { value: '13' } });
@@ -70,6 +73,7 @@ function Setup() {
     boardType: 'square8',
     playerTypes: ['human', 'ai', 'ai', 'ai'],
     aiDifficulties: [4, 4, 4, 4],
+    rules: STARTER,
   });
   const nothing = jest.fn();
   return (

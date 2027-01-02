@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_serializer, model_validator
 
 from app.rules.lps_counts import LpsCount
 
@@ -446,6 +446,17 @@ class BoardState(BaseModel):
     territories: dict[str, Territory] = Field(
         default_factory=dict, alias="territories"
     )
+    #: Spaces where this turn's stack left a ring that it cannot jump, while it may still jump.
+    left_rings: tuple[str, ...] | None = Field(None, alias="leftRings")
+
+    @model_serializer(mode="wrap")
+    def _without_empty_left_rings(self, handler: Any) -> dict[str, Any]:
+        """Nearly every board has none, and the other hosts do not accept null."""
+        data = handler(self)
+        for name in ("left_rings", "leftRings"):
+            if data.get(name, ()) is None:
+                del data[name]
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -522,20 +533,22 @@ class GameState(BaseModel):
         for name in ("boardEdges", "territoryJoins"):
             if options.get(name) is not None:
                 raise ValueError(f"rulesOptions.{name} (joined edges) is not supported by the Python engine")
-        for name, known in (
+        for name, *known in (
             ("scoring", "multiplier"),
             ("territoryClaim", "keep-a-stack"),
             ("landTarget", "alone"),
             ("claimStacks", "one-player"),
             ("territoryRules", "land-target"),
             ("realMoves", "played"),
-            ("leaveRing", "either"),
+            ("leaveRing", "either", "jumps"),
+            ("leftRings", "safe"),
         ):
-            if options.get(name) not in (None, known):
+            if options.get(name) not in (None, *known):
                 raise ValueError(f"Unknown rulesOptions.{name}: {options[name]!r}")
-        target = options.get("pointsTarget")
-        if target is not None and (type(target) is not int or not 1 <= target <= 1000):
-            raise ValueError(f"rulesOptions.pointsTarget must be a whole number from 1 to 1000, got {target!r}")
+        for name in ("pointsTarget", "landSpaces"):
+            target = options.get(name)
+            if target is not None and (type(target) is not int or not 1 <= target <= 1000):
+                raise ValueError(f"rulesOptions.{name} must be a whole number from 1 to 1000, got {target!r}")
         if self.turn_points and len(self.turn_points.points) != len(self.players):
             raise ValueError("turnPoints needs one number for each player")
         return self

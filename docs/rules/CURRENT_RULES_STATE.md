@@ -17,16 +17,17 @@ A central navigation guide for developers to quickly locate all rules-related do
 
 ## Quick Status Summary
 
-| Aspect              | Status                                 | Notes                                                                                                                                                               |
-| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rules of a new game | Points and keep a stack on every board | Decided 28 December 2026, some targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md)                                                                          |
-| Lost single ring    | Decided, implemented, off by default   | RR-CANON-R174, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring)                                      |
-| 3 and 4 players     | Decided, implemented, off by default   | Land target and claims, RR-CANON-R064 and R147, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players) |
-| Rules Engine        | ✅ Fully implemented                   | TS/Python parity verified (core flows)                                                                                                                              |
-| Orchestrator        | ✅ 100% rollout in CI                  | All environments use orchestrator adapter                                                                                                                           |
-| Known Issues        | ⚠️ Frontend UX gaps                    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                                                                   |
-| Weakest Aspect      | Frontend UX Polish                     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3)                                             |
-| Test Health         | ✅ 2,670 tests passing                 | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                                                                      |
+| Aspect                | Status                                 | Notes                                                                                                                                                                                                               |
+| --------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rules of a new game   | Points and keep a stack on every board | Decided 28 December 2026, new targets on every board since 1 January 2027: [STANDARD_RULES.md](STANDARD_RULES.md). All variants: [RULE_VARIANTS.md](RULE_VARIANTS.md)                                               |
+| Leaving a ring behind | 2 players on `square8` and `hex8`      | Default since 1 January 2027; without it: the starter rules. [STANDARD_RULES.md](STANDARD_RULES.md#leaving-a-ring-behind)                                                                                           |
+| Lost single ring      | On, except with the starter rules      | RR-CANON-R174, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#a-lost-single-ring)                                                                                                                  |
+| 3 and 4 players       | Land target on every board             | RR-CANON-R064, decided 29 December 2026, numbers of 1 January 2027. The claim rule RR-CANON-R147 on every board except `hexagonal`, where it is open: [STANDARD_RULES.md](STANDARD_RULES.md#three-and-four-players) |
+| Rules Engine          | ✅ Fully implemented                   | TS/Python parity verified (core flows)                                                                                                                                                                              |
+| Orchestrator          | ✅ 100% rollout in CI                  | All environments use orchestrator adapter                                                                                                                                                                           |
+| Known Issues          | ⚠️ Frontend UX gaps                    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                                                                                                                   |
+| Weakest Aspect        | Frontend UX Polish                     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3)                                                                                             |
+| Test Health           | ✅ 2,670 tests passing                 | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                                                                                                                      |
 
 ---
 

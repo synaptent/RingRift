@@ -32,8 +32,8 @@ export default function LandingPage() {
               A board game about what you leave behind
             </h1>
             <p className="max-w-[42ch] text-lg text-soft md:text-[1.2rem]">
-              Stack your rings and jump your rival’s. Every move drops a marker. Join the markers up
-              and that ground is yours for good.
+              Stack your rings and jump your rival’s. Every move leaves something behind. Join your
+              markers up and that ground is yours for good.
             </p>
             <div className="grid justify-items-start gap-3">
               <ButtonLink to="/sandbox?preset=learn-basics" size="lg" className="w-full sm:w-auto">
@@ -82,7 +82,9 @@ export default function LandingPage() {
           </ul>
           <p>
             Numbers for two players on the small square board. The small hex board needs{' '}
-            {rulesForNewGame('hex8', 2).pointsTarget} points or 31 of its 61 spaces.
+            {rulesForNewGame('hex8', 2).pointsTarget} points or 31 of its 61 spaces. The guided game
+            has simpler rules, and{' '}
+            {rulesForNewGame('square8', 2, { leaveRing: false }).pointsTarget} points win it.
           </p>
         </section>
 

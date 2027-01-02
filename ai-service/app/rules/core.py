@@ -223,8 +223,8 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules
     This dual-condition rule makes territory victory more achievable in
     multiplayer games while maintaining balance.
 
-    With ``landTarget: alone`` it is the land target of RR-CANON-R064, more than
-    2 / (players + 2) of the board, which wins alone.
+    With ``landTarget: alone`` it is the land target of RR-CANON-R064, which wins alone:
+    ``landSpaces``, or else more than 2 / (players + 2) of the board.
 
     Args:
         board_type: The board type.
@@ -236,7 +236,8 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules
     """
     total_spaces = BOARD_CONFIGS[board_type].total_spaces
     if uses_land_target(rules_options):
-        return 2 * total_spaces // (num_players + 2) + 1
+        spaces = (rules_options or {}).get("landSpaces")
+        return spaces if spaces is not None else 2 * total_spaces // (num_players + 2) + 1
     return (total_spaces // num_players) + 1
 
 
@@ -616,6 +617,8 @@ def legacy_game_fingerprint(state: GameState) -> str:
     count = getattr(state, "real_moves", None)
     if count:
         meta += f":real:{','.join(map(str, count.idle))}:{count.solo}:{count.solo_turns}:{count.turn or ''}"
+    if state.board.left_rings:
+        meta += f":left-{','.join(sorted(state.board.left_rings))}"
 
     return "#".join(
         [

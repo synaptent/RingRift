@@ -1,6 +1,6 @@
 import { usesMultiplierScoring } from '../../shared/engine/multiplierScoring';
-import type { RulesChoice } from '../../shared/engine/standardRules';
-import type { RulesOptions } from '../../shared/types/game';
+import { canLeaveRings, type RulesChoice } from '../../shared/engine/standardRules';
+import type { BoardType, RulesOptions } from '../../shared/types/game';
 
 /** Shown with a practice position that does not use the rules of a new game. */
 export const CLASSIC_POSITION_NOTE =
@@ -11,22 +11,45 @@ export function usesClassicRules(state: { rulesOptions?: RulesOptions | undefine
   return !usesMultiplierScoring(state);
 }
 
-/** Play again follows the board just played. Setup may still show a different choice. */
+/**
+ * Play again follows the board just played. Setup may still show a different choice. It starts a new
+ * game, so an older save continues with today's rules and numbers for that kind of game.
+ */
 export function rematchChoice(
-  state: { rulesOptions?: RulesOptions | undefined },
+  state: {
+    rulesOptions?: RulesOptions | undefined;
+    boardType?: BoardType;
+    players?: readonly unknown[];
+  },
   setup?: RulesChoice
 ): RulesChoice {
   if (usesClassicRules(state)) return { classic: true };
   const rules = state.rulesOptions;
+  const played = {
+    realMoves: rules?.realMoves === 'played',
+    claimStacks: rules?.claimStacks === 'one-player',
+  };
+  // A saved position alone cannot opt a player into a hidden trial, or out of a new game's rules.
+  const trial = (key: keyof typeof played) =>
+    setup?.[key] === played[key] && { [key]: played[key] };
+  const edges =
+    rules?.boardEdges !== 'joined'
+      ? undefined
+      : rules.territoryJoins === 'corners'
+        ? 'corners'
+        : 'sides';
+  const suddenDeath = rules?.territoryClaim !== 'keep-a-stack';
+  // Stacks left only markers where a new game lets them leave a ring: those are the starter rules.
+  const starter =
+    !suddenDeath &&
+    !rules?.leaveRing &&
+    !!state.boardType &&
+    canLeaveRings(state.boardType, state.players?.length ?? 2, edges);
   return {
-    ...(rules?.territoryClaim !== 'keep-a-stack' && { claim: 'last-stack' }),
-    ...(rules?.boardEdges === 'joined' && {
-      edges: rules.territoryJoins === 'corners' ? 'corners' : 'sides',
-    }),
-    // A saved position alone cannot opt a player into a hidden trial.
-    ...(rules?.leaveRing === 'either' && setup?.leaveRing && { leaveRing: true }),
-    ...(rules?.realMoves === 'played' && setup?.realMoves && { realMoves: true }),
-    ...(rules?.landTarget === 'alone' && setup?.landTarget && { landTarget: true }),
-    ...(rules?.claimStacks === 'one-player' && setup?.claimStacks && { claimStacks: true }),
+    ...(suddenDeath && { claim: 'last-stack' }),
+    ...(edges && { edges }),
+    ...(starter && { leaveRing: false }),
+    ...trial('realMoves'),
+    ...trial('claimStacks'),
   };
 }

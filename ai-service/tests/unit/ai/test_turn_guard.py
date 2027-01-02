@@ -56,19 +56,23 @@ def _by_engine(state, move, player, budget):
     return False
 
 
-@pytest.mark.parametrize("board", [BoardType.SQUARE8, BoardType.HEX8])
-def test_first_steps_match_the_engine(use_core, board):
+@pytest.mark.parametrize("board, ring", [
+    (BoardType.SQUARE8, None), (BoardType.HEX8, None), (BoardType.SQUARE8, "either"), (BoardType.HEX8, "jumps"),
+])
+def test_first_steps_match_the_engine(use_core, board, ring):
     seen = {True: 0, False: 0}
     for seed in range(60):
         rng = random.Random(seed)
-        state = tsc.random_board(board, rng)
+        state = tsc.random_board(board, rng, ring=ring)
         if state.game_status != ACTIVE:
             continue
         me = state.current_player
-        judged = fts.judge_first_steps(state, me, 60)
+        # With rings left behind, a few made-up positions have turns without end: what is judged by then counts.
+        judged = fts.judge_first_steps(state, me, 1 if ring else 60)
         if not judged:
             continue
-        assert all(verdict != fts.OPEN for _, verdict in judged)
+        assert ring or all(verdict != fts.OPEN for _, verdict in judged)
+        judged = [x for x in judged if x[1] != fts.OPEN]
         losing = [x for x in judged if x[1] == fts.LOSES]
         for move, verdict in rng.sample(judged, min(2, len(judged))) + losing[:1]:
             try:
@@ -98,9 +102,12 @@ def test_a_win_this_turn_is_taken(use_core, guard):
     assert end.game_status != ACTIVE and end.winner == state.current_player
 
 
-@pytest.mark.parametrize("board, target, edge", [(BoardType.SQUARE8, 48, 7), (BoardType.HEX8, 60, 4)])
+@pytest.mark.parametrize("board, target, edge, leave_ring", [
+    (BoardType.SQUARE8, 48, 7, False), (BoardType.HEX8, 60, 4, False),
+    (BoardType.SQUARE8, 72, 7, True), (BoardType.HEX8, 96, 4, True),
+])
 @pytest.mark.parametrize("level", [2, 3, 4, 10])
-def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target, edge, level):
+def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target, edge, leave_ring, level):
     """The standard opponent, not the optional ladder, must spot a win after placement."""
     from app import main
 
@@ -108,7 +115,8 @@ def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target
     monkeypatch.delenv("RINGRIFT_TURN_GUARD", raising=False)
     monkeypatch.setattr(main, "ai_instances", {})
     state = create_initial_state(board, 2, rules="standard")
-    state.rules_options = rules_for_new_game(board, 2)
+    if not leave_ring:  # the starter rules, where stacks leave only markers
+        state.rules_options = rules_for_new_game(board, 2, leave_ring=False)
     state.id = f"points-finish-{board.value}-{level}"
 
     assert state.rules_options["pointsTarget"] == target

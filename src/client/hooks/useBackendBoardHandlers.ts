@@ -32,6 +32,7 @@ import type {
   BoardState,
   PlayerChoice,
   BoardType,
+  RingStack,
 } from '../../shared/types/game';
 import { positionToString, positionsEqual } from '../../shared/types/game';
 import {
@@ -61,6 +62,8 @@ import {
 } from '../utils/onlineChoice';
 import { useOnlineRecovery } from './useOnlineRecovery';
 import { usePendingMovement } from './usePendingMovement';
+import { moveLeaving } from '../../shared/engine/leaveRing';
+import { useRingToLeave, type Leaving } from './useRingToLeave';
 
 /**
  * Extract captureTarget from a move object if it's a capture move.
@@ -407,7 +410,9 @@ export interface UseBackendBoardHandlersReturn {
   /** Pending ring placement for click-to-increment feature */
   pendingRingPlacement: PendingRingPlacement | null;
   /** Handle cell click */
-  handleCellClick: (pos: Position, board: BoardState) => void;
+  handleCellClick: (pos: Position, board: BoardState, leaving?: Leaving) => void;
+  /** What the chosen stack will leave on its space, where the rules give a choice. */
+  ringToLeave: ReturnType<typeof useRingToLeave>;
   /** Handle cell double-click */
   handleCellDoubleClick: (pos: Position, board: BoardState) => void;
   /** Handle cell context-menu (right-click) */
@@ -551,6 +556,32 @@ export function useBackendBoardHandlers(
     null
   );
   const openPendingPlacement = useRef(pendingRingPlacement);
+
+  // Rings chosen for an empty space are not on the board yet, but may already move on from it.
+  const choosing = useMemo(() => {
+    if (!gameState || !isPlayer || !isMyTurn) return null;
+    if (!pendingRingPlacement) return gameState;
+    const { position, positionKey, currentCount, playerNumber } = pendingRingPlacement;
+    const placed: RingStack = {
+      position,
+      rings: Array<number>(currentCount).fill(playerNumber),
+      stackHeight: currentCount,
+      capHeight: currentCount,
+      controllingPlayer: playerNumber,
+    };
+    const stacks = new Map(gameState.board.stacks).set(positionKey, placed);
+    return { ...gameState, board: { ...gameState.board, stacks } };
+  }, [gameState, isPlayer, isMyTurn, pendingRingPlacement]);
+  const phaseNow = gameState?.currentPhase;
+  const jumper =
+    phaseNow === 'capture' || phaseNow === 'chain_capture'
+      ? gameState?.moveHistory[gameState.moveHistory.length - 1]?.to
+      : undefined;
+  const moving = selected ?? mustMoveFrom ?? jumper;
+  const ringToLeave = useRingToLeave(
+    choosing,
+    moving && gameState ? onlineBoardCell(moving, gameState.boardType) : undefined
+  );
 
   // Pending movement handler for skip_placement + movement shortcut
   // When user clicks a valid landing during placement phase, we submit skip_placement
@@ -697,9 +728,16 @@ export function useBackendBoardHandlers(
   });
 
   const submitWithLanding = useCallback(
-    (move: PartialMove, placement: Move, from: Position, to: Position) => {
+    (move: PartialMove, placement: Move, from: Position, to: Position, { leaves }: Leaving) => {
       if (!movementOwner) return;
-      const landing = { owner: movementOwner, placement, from, to, timestamp: Date.now() };
+      const landing = {
+        owner: movementOwner,
+        placement,
+        from,
+        to,
+        ...(leaves && { leaves }),
+        timestamp: Date.now(),
+      };
       // A suppressed second press must leave the first destination intact.
       // A later refusal must forget only the shortcut that actually went out.
       let cancelled = false;
@@ -917,7 +955,7 @@ export function useBackendBoardHandlers(
 
   // Handle cell click
   const handleCellClick = useCallback(
-    (pos: Position, board: BoardState) => {
+    (pos: Position, board: BoardState, leaving: Leaving = ringToLeave.now()) => {
       if (!gameState) return;
       const posKey = positionToString(pos);
 
@@ -1027,7 +1065,8 @@ export function useBackendBoardHandlers(
                 { type: placementSkipMove.type, to: { x: 0, y: 0 } } as PartialMove,
                 placementSkipMove,
                 selected,
-                pos
+                pos,
+                leaving
               );
 
               // Keep selection for the movement phase
@@ -1098,7 +1137,8 @@ export function useBackendBoardHandlers(
                 } as PartialMove,
                 pendingPlaceMove,
                 pendingRingPlacement.position,
-                pos
+                pos,
+                leaving
               );
               setPendingRingPlacement(null);
               setSelected(undefined);
@@ -1184,6 +1224,10 @@ export function useBackendBoardHandlers(
         }
 
         const chosen = placeMovesAtPos[0];
+        if (!chosen && ownStack && ringToLeave.canChoose) {
+          ringToLeave.next();
+          return;
+        }
         if (!chosen) {
           // Leave an existing selection intact when there are no rings to add.
           if (!ownStack) {
@@ -1211,6 +1255,17 @@ export function useBackendBoardHandlers(
         return;
       }
 
+      // Pressing the jumping stack changes what it leaves behind.
+      if (
+        (gameState.currentPhase === 'chain_capture' || gameState.currentPhase === 'capture') &&
+        ringToLeave.canChoose &&
+        moving &&
+        sameCell(moving, pos)
+      ) {
+        ringToLeave.next();
+        return;
+      }
+
       if (gameState.currentPhase === 'chain_capture') {
         // Offers can arrive after the board on reconnect. Only prompt for a
         // landing once there is a jump to make. A mandatory jump has no skip.
@@ -1226,15 +1281,17 @@ export function useBackendBoardHandlers(
         }
 
         const preferredOrigin = selected ?? mustMoveFrom;
-        const chainMove =
-          (preferredOrigin
-            ? chainMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
-            : undefined) ?? chainMoves[0];
+        const fromOrigin = preferredOrigin
+          ? chainMoves.filter((m) => m.from && sameCell(m.from, preferredOrigin))
+          : [];
+        const chainMove = moveLeaving(fromOrigin.length ? fromOrigin : chainMoves, leaving.leaves);
+        if (!chainMove) return;
         submitMove({
           type: chainMove.type,
           from: chainMove.from,
           to: chainMove.to,
           captureTarget: extractCaptureTarget(chainMove),
+          ...(chainMove.leaves && { leaves: chainMove.leaves }),
         } as PartialMove);
         return;
       }
@@ -1253,16 +1310,21 @@ export function useBackendBoardHandlers(
 
         if (captureMoves.length > 0) {
           const preferredOrigin = selected ?? mustMoveFrom;
-          const captureMove =
-            (preferredOrigin
-              ? captureMoves.find((m) => m.from && sameCell(m.from, preferredOrigin))
-              : undefined) ?? captureMoves[0];
+          const fromOrigin = preferredOrigin
+            ? captureMoves.filter((m) => m.from && sameCell(m.from, preferredOrigin))
+            : [];
+          const captureMove = moveLeaving(
+            fromOrigin.length ? fromOrigin : captureMoves,
+            leaving.leaves
+          );
+          if (!captureMove) return;
           const captureTarget = extractCaptureTarget(captureMove);
           submitMove({
             type: captureMove.type,
             from: captureMove.from,
             to: captureMove.to,
             captureTarget,
+            ...(captureMove.leaves && { leaves: captureMove.leaves }),
           } as PartialMove);
           // Don't clear selection - let the auto-selection effect handle the next state
           return;
@@ -1380,6 +1442,10 @@ export function useBackendBoardHandlers(
 
       // Clicking the same cell clears selection, except for the one stack that has to move.
       if (sameCell(selected, pos)) {
+        if (ringToLeave.canChoose) {
+          ringToLeave.next();
+          return;
+        }
         if (mustMoveFrom && sameCell(mustMoveFrom, pos)) return;
         setSelected(undefined);
         setValidTargets([]);
@@ -1405,8 +1471,9 @@ export function useBackendBoardHandlers(
 
       // If highlighted and a matching move exists, submit.
       if (Array.isArray(validMoves) && validMoves.length > 0) {
-        const matching = validMoves.find(
-          (m) => m.from && sameCell(m.from, selected) && sameCell(m.to, pos)
+        const matching = moveLeaving(
+          validMoves.filter((m) => m.from && sameCell(m.from, selected) && sameCell(m.to, pos)),
+          leaving.leaves
         );
 
         if (matching) {
@@ -1417,6 +1484,7 @@ export function useBackendBoardHandlers(
             from: matching.from,
             to: matching.to,
             captureTarget,
+            ...(matching.leaves && { leaves: matching.leaves }),
           } as PartialMove);
 
           setSelected(undefined);
@@ -1445,6 +1513,8 @@ export function useBackendBoardHandlers(
       gameState,
       validMoves,
       selected,
+      moving,
+      ringToLeave,
       mustMoveFrom,
       setSelected,
       setValidTargets,
@@ -1548,6 +1618,11 @@ export function useBackendBoardHandlers(
         });
         return;
       }
+      // Holding down on the chosen stack changes what it leaves, also while a press would add a ring.
+      if (ringToLeave.canChoose && moving && onlineCellMatch(gameState.boardType)(moving, pos)) {
+        ringToLeave.next();
+        return;
+      }
       if (!movementOwner || gameState.currentPhase !== 'ring_placement') {
         return;
       }
@@ -1606,6 +1681,8 @@ export function useBackendBoardHandlers(
       movementOwner,
       isPlayer,
       isConnectionActive,
+      ringToLeave,
+      moving,
       submitMove,
       setSelected,
       setValidTargets,
@@ -1645,6 +1722,7 @@ export function useBackendBoardHandlers(
     placementTouchKey,
     eliminationMoves,
     territoryMoves,
+    ringToLeave,
     ringPlacementCountPrompt,
     territoryRegionPrompt,
     pendingRingPlacement,

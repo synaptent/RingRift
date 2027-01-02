@@ -44,7 +44,7 @@ import { enumerateSimpleMoveTargetsFromStack as enumerateSimpleMoveTargetsFromSt
 import { alternatePosition, storedKey } from '../positionKeys';
 import { createMovementBoardView, matchesStackKey } from '../movementBoardView';
 import { directionId, pointOnRay } from '../joinedEdges';
-import { splitForStep, stepLeavesLegally } from '../leaveRing';
+import { keepRing, splitForStep, stepLeavesLegally } from '../leaveRing';
 import { hasBoardCoordinates, isValidPosition } from '../validators/utils';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -486,7 +486,7 @@ export function applySimpleMovement(
   if (!standing) {
     throw new Error('applySimpleMovement: No stack at origin');
   }
-  const split = splitForStep(state, standing, params);
+  const split = splitForStep(state, standing, { ...params, type: 'move_stack' });
   const stack = split ? split.goes : standing;
 
   const eliminatedRingsByPlayer: { [player: number]: number } = {};
@@ -519,7 +519,7 @@ export function applySimpleMovement(
     { leaveDepartureMarker, direction: params.direction }
   );
 
-  if (split) newState.board.stacks.set(fromKey, split.stays);
+  if (split) keepRing(newState.board, fromKey, split.stays, state.rulesOptions);
 
   // Check if any marker effects were applied
   if (newState.board.collapsedSpaces.size > initialCollapsedCount) {

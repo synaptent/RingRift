@@ -20,8 +20,8 @@ describe('Opening receipts for every public board, seat count and level', () => 
     // Python GameEngine.apply_move on the fixture's two difficulty-one placements.
     const after: Record<string, string> = {
       square8:
-        '1:movement:active:0:multiplier:0,0:0#1:23:0:0|2:24:0:0#6,0:1:1:1###rings-v2:square8:0:6,0:-#6,0=1',
-      hex8: '1:movement:active:0:multiplier:0,0:0#1:23:0:0|2:24:0:0#2,1,-3:1:1:1###rings-v2:hex8:0:2,1,-3:-#2,1,-3=1',
+        '1:movement:active:0:multiplier:0,0:0:real::0:0:#1:23:0:0|2:24:0:0#6,0:1:1:1###rings-v2:square8:0:6,0:-#6,0=1',
+      hex8: '1:movement:active:0:multiplier:0,0:0:real::0:0:#1:23:0:0|2:24:0:0#2,1,-3:1:1:1###rings-v2:hex8:0:2,1,-3:-#2,1,-3=1',
     };
     for (const tier of data.selections) {
       if (tier.num_players !== 2 || tier.difficulty !== 1 || !after[tier.board_type]) {

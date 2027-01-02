@@ -54,8 +54,11 @@
           "swapRuleEnabled": false,
           "ringsPerPlayer": 24,
           "scoring": "multiplier",
-          "pointsTarget": 48,
-          "territoryClaim": "keep-a-stack"
+          "pointsTarget": 72,
+          "territoryClaim": "keep-a-stack",
+          "realMoves": "played",
+          "leaveRing": "either",
+          "leftRings": "safe"
         }
       }
     },
@@ -112,8 +115,11 @@
           "swapRuleEnabled": false,
           "ringsPerPlayer": 24,
           "scoring": "multiplier",
-          "pointsTarget": 60,
-          "territoryClaim": "keep-a-stack"
+          "pointsTarget": 96,
+          "territoryClaim": "keep-a-stack",
+          "realMoves": "played",
+          "leaveRing": "jumps",
+          "leftRings": "safe"
         }
       }
     },
@@ -639,28 +645,28 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
           },
           {
             "playerNumber": 4,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true
@@ -671,14 +677,18 @@
         "turnNumber": 1,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 40,
+        "victoryThreshold": 25,
         "territoryVictoryThreshold": 31,
         "rulesOptions": {
           "departureProtocol": "play-on-v1",
-          "ringsPerPlayer": 24,
+          "ringsPerPlayer": 15,
           "scoring": "multiplier",
           "pointsTarget": 30,
-          "territoryClaim": "keep-a-stack"
+          "territoryClaim": "keep-a-stack",
+          "landTarget": "alone",
+          "landSpaces": 19,
+          "claimStacks": "one-player",
+          "realMoves": "played"
         }
       }
     },
@@ -1411,8 +1421,9 @@
           "swapRuleEnabled": false,
           "ringsPerPlayer": 72,
           "scoring": "multiplier",
-          "pointsTarget": 120,
-          "territoryClaim": "keep-a-stack"
+          "pointsTarget": 192,
+          "territoryClaim": "keep-a-stack",
+          "realMoves": "played"
         }
       }
     },
@@ -2677,8 +2688,11 @@
           "swapRuleEnabled": false,
           "ringsPerPlayer": 24,
           "scoring": "multiplier",
-          "pointsTarget": 60,
-          "territoryClaim": "keep-a-stack"
+          "pointsTarget": 96,
+          "territoryClaim": "keep-a-stack",
+          "realMoves": "played",
+          "leaveRing": "jumps",
+          "leftRings": "safe"
         }
       }
     },
@@ -2712,7 +2726,7 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2720,7 +2734,7 @@
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2728,7 +2742,7 @@
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2740,14 +2754,18 @@
         "turnNumber": 1,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 32,
+        "victoryThreshold": 20,
         "territoryVictoryThreshold": 31,
         "rulesOptions": {
           "departureProtocol": "play-on-v1",
-          "ringsPerPlayer": 24,
+          "ringsPerPlayer": 15,
           "scoring": "multiplier",
-          "pointsTarget": 36,
-          "territoryClaim": "keep-a-stack"
+          "pointsTarget": 30,
+          "territoryClaim": "keep-a-stack",
+          "landTarget": "alone",
+          "landSpaces": 23,
+          "claimStacks": "one-player",
+          "realMoves": "played"
         }
       }
     },
@@ -2781,7 +2799,7 @@
         "players": [
           {
             "playerNumber": 1,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2789,7 +2807,7 @@
           },
           {
             "playerNumber": 2,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2797,7 +2815,7 @@
           },
           {
             "playerNumber": 3,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2805,7 +2823,7 @@
           },
           {
             "playerNumber": 4,
-            "ringsInHand": 24,
+            "ringsInHand": 15,
             "eliminatedRings": 0,
             "territorySpaces": 0,
             "isActive": true,
@@ -2817,14 +2835,18 @@
         "turnNumber": 1,
         "moveHistory": [],
         "gameStatus": "active",
-        "victoryThreshold": 40,
+        "victoryThreshold": 25,
         "territoryVictoryThreshold": 31,
         "rulesOptions": {
           "departureProtocol": "play-on-v1",
-          "ringsPerPlayer": 24,
+          "ringsPerPlayer": 15,
           "scoring": "multiplier",
           "pointsTarget": 30,
-          "territoryClaim": "keep-a-stack"
+          "territoryClaim": "keep-a-stack",
+          "landTarget": "alone",
+          "landSpaces": 19,
+          "claimStacks": "one-player",
+          "realMoves": "played"
         }
       }
     }

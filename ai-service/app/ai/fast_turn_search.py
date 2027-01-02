@@ -80,7 +80,9 @@ class RtState(ctypes.Structure):
         ("points", ctypes.c_int32 * 2), ("ring_start", ctypes.c_int32), ("n_rows", ctypes.c_int32),
         ("rows", (ctypes.c_int32 * 6) * _MAX_ROWS),
         ("n_lps", ctypes.c_int32), ("lps", RtLps * 2),
-        *[(name, ctypes.c_int32) for name in ("real_moves", "real_idle", "real_solo", "real_solo_turns", "real_turn")],
+        *[(name, ctypes.c_int32) for name in ("real_moves", "real_idle", "real_solo", "real_solo_turns", "real_turn",
+                                              "leave_ring", "left_safe")],
+        ("left", ctypes.c_uint64),
     ]
 
 
@@ -121,6 +123,8 @@ _OTHER_TYPE = len(TYPES)
 REAL_TURNS = (None, "real", "recovery", "forced", "lost", "lost-by-choice")  # RealMoveCount.turn, as TurnKind in the core
 _CONTEXTS = {"line": 1, "territory": 2, "recovery": 3}
 _RECOVERY_MODES = {"line": 1, "fallback": 2, "stack_strike": 3}
+LEAVES = (None, "top", "bottom")  # Move.leaves, as Leaves in the core
+_LEAVE_RING = {None: 0, "jumps": 1, "either": 2}
 
 _BOARDS = {
     BoardType.SQUARE8: (0, 8, [(x, y, None) for y in range(8) for x in range(8)]),
@@ -133,7 +137,7 @@ _KEY_CELLS = {board: {key: i for i, key in enumerate(keys)} for board, keys in K
 
 # rulesOptions entries whose effect the core models.
 _KNOWN_OPTIONS = {"swapRuleEnabled", "turnProtocol", "lpsRoundsRequired", "ringsPerPlayer", "scoring", "pointsTarget",
-                  "territoryClaim", "realMoves"}
+                  "territoryClaim", "realMoves", "leaveRing", "leftRings"}
 
 
 def _need(condition: object) -> None:
@@ -174,6 +178,7 @@ def encode(state: GameState) -> RtState:
     """``state`` in the core's form. Raises Unsupported for anything not modelled."""
     from app.game_engine import GameEngine
     from app.rules.core import get_state_territory_victory_minimum
+    from app.rules.leave_ring import rings_stay_safe
     from app.rules.multiplier_scoring import keeps_stack, points_of, points_target, uses_multiplier_scoring
     from app.rules.phase_machine import _NO_BOARD_STATE_CHANGE_MOVES
     from app.rules.real_moves import counts_real_moves
@@ -314,6 +319,11 @@ def encode(state: GameState) -> RtState:
         _need(set(count.idle) <= {1, 2} and count.solo in (0, 1, 2))
         out.real_idle, out.real_solo, out.real_solo_turns = sum(count.idle), count.solo, count.solo_turns
         out.real_turn = REAL_TURNS.index(count.turn)
+    _need(options.get("leaveRing") in _LEAVE_RING and options.get("leftRings") in (None, "safe"))
+    out.leave_ring, out.left_safe = _LEAVE_RING[options.get("leaveRing")], rings_stay_safe(options)
+    for key in board.left_rings or ():
+        _need(key in board.stacks and phase in (GamePhase.CAPTURE, GamePhase.CHAIN_CAPTURE))
+        out.left |= 1 << keys[key]
     out.stack_strike = os.getenv("RINGRIFT_RECOVERY_STACK_STRIKE_V1", "1").lower() in {"1", "true"}
 
     protocol = options.get("turnProtocol")
@@ -347,9 +357,9 @@ def move_key(kind: BoardType, move: Move) -> tuple:
     if t == MoveType.PLACE_RING:
         return (*head, cell(move.to), move.placement_count or 1)
     if t == MoveType.MOVE_STACK:
-        return (*head, cell(move.from_pos), cell(move.to))
+        return (*head, cell(move.from_pos), cell(move.to), LEAVES.index(move.leaves))
     if t in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT):
-        return (*head, cell(move.from_pos), cell(move.capture_target), cell(move.to))
+        return (*head, cell(move.from_pos), cell(move.capture_target), cell(move.to), LEAVES.index(move.leaves))
     if t in (MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION):
         line = move.formed_lines[0].positions
         return (*head, _bits(kind, line), _bits(kind, move.collapsed_markers or line))
@@ -373,9 +383,9 @@ def core_key(move: RtMove) -> tuple:
     if t == MoveType.PLACE_RING:
         return (*head, move.to, move.count)
     if t == MoveType.MOVE_STACK:
-        return (*head, move.from_cell, move.to)
+        return (*head, move.from_cell, move.to, move.mode)
     if t in (MoveType.OVERTAKING_CAPTURE, MoveType.CONTINUE_CAPTURE_SEGMENT):
-        return (*head, move.from_cell, move.target, move.to)
+        return (*head, move.from_cell, move.target, move.to, move.mode)
     if t in (MoveType.PROCESS_LINE, MoveType.CHOOSE_LINE_OPTION):
         return (*head, move.cells, move.collapse)
     if t == MoveType.ELIMINATE_RINGS_FROM_STACK:

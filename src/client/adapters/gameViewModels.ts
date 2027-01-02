@@ -47,6 +47,7 @@ import {
   usesLandTarget,
 } from '../../shared/engine/core';
 import { hasAnyRecoveryMove } from '../../shared/engine/aggregates/RecoveryAggregate';
+import { countsRealMoves, endedWithoutRealMove } from '../../shared/engine/realMoves';
 import {
   formatPosition as sharedFormatPosition,
   type MoveNotationOptions,
@@ -770,9 +771,9 @@ function toPlayerViewModel(
 // Victory Progress
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** The stalemate tiebreak order (RR-CANON-R173). */
-const STALEMATE_BODY =
-  'Nobody can play on. The most territory wins, then the most rings out (rings still in hand count), then the most markers, then the tied player who last completed a turn action.';
+/** The stalemate tiebreak order (RR-CANON-R173), also after a round without a real move (R174). */
+const stalemateBody = (state: GameState): string =>
+  `${endedWithoutRealMove(state) ? 'Nobody made a real move for a full round.' : 'Nobody can play on.'} The most territory wins, then the most rings out (rings still in hand count), then the most markers, then the tied player who last completed a turn action.`;
 
 /**
  * True when a single player owns every ring that is still in hand or on the board.
@@ -805,8 +806,8 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
  * - Ring elimination: GameState.victoryThreshold (RR-CANON-R061), e.g. 18 / 24 / 30
  *   on square8 with 2 / 3 / 4 players.
  * - Territory: GameState.territoryVictoryMinimum (RR-CANON-R062-v2), e.g. 33 on
- *   square8 2-player. A territory win also needs more territory than all
- *   opponents combined, unless the game has the land target (`alone`, RR-CANON-R064).
+ *   square8 2-player. In classic games a territory win also needs more territory than all
+ *   opponents combined. New games of three or four have the land target alone (`alone`, RR-CANON-R064).
  * Territory counts come from board.collapsedSpaces, as in the victory check.
  */
 export function computeVictoryProgress(gameState: GameState): HUDViewModel['victoryProgress'] {
@@ -1191,7 +1192,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
       weirdState = {
         type: 'structural-stalemate',
         title: 'Stalemate',
-        body: STALEMATE_BODY,
+        body: stalemateBody(gameState),
         tone: 'critical',
       };
     } else if (
@@ -1205,7 +1206,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
         title: 'Last Player Standing',
         body: onlyOnePlayerHasRings(gameState)
           ? 'Nobody else has any rings left — the last player standing wins!'
-          : `For ${getLpsRoundsRequired(gameState)} full rounds in a row, only one player could place, move or capture — the last player standing wins!`,
+          : `For ${getLpsRoundsRequired(gameState)} full rounds in a row, only one player ${countsRealMoves(gameState) ? 'made real moves' : 'could place, move or capture'} — the last player standing wins!`,
         tone: 'warning',
       };
     }
@@ -1262,7 +1263,7 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
         weirdState = {
           type: weird.type,
           title: 'Stalemate',
-          body: STALEMATE_BODY,
+          body: stalemateBody(gameState),
           tone: 'critical',
         };
         break;

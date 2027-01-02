@@ -18,12 +18,14 @@ import type { BoardType, Move } from '../../src/shared/types/game';
 import { addMarker, addStack, createTestPlayer } from '../utils/fixtures';
 
 const boards: [BoardType, RulesChoice, number, Move['leaves']][] = [
-  ['square8', {}, 48, undefined],
-  ['hex8', {}, 60, undefined],
+  ['square8', { leaveRing: false }, 48, undefined],
+  ['hex8', { leaveRing: false }, 60, undefined],
+  ['square8', {}, 72, undefined],
+  ['hex8', {}, 96, undefined],
   ['square8', { edges: 'sides', leaveRing: false }, 40, undefined],
   ['square8', { edges: 'corners' }, 60, undefined],
-  ['square8', { leaveRing: true }, 72, 'top'],
-  ['square8', { leaveRing: true }, 72, 'bottom'],
+  ['square8', {}, 72, 'top'],
+  ['square8', {}, 72, 'bottom'],
 ];
 
 function lastChoice(board: BoardType, choice: RulesChoice, players = 2) {
@@ -120,7 +122,7 @@ it.each(boards)(
 
 it('keeps territory ahead of points when both targets are met', () => {
   const state = lastChoice('square8', {});
-  state.turnPoints = { points: [48, 0], ringsAtTurnStart: 1 };
+  state.turnPoints = { points: [72, 0], ringsAtTurnStart: 1 };
   for (let n = 26; n < 59; n++) state.board.collapsedSpaces.set(`${n % 8},${Math.floor(n / 8)}`, 1);
   expect(evaluateVictory(state)).toMatchObject({ winner: 1, reason: 'territory_control' });
 });
@@ -128,7 +130,7 @@ it('keeps territory ahead of points when both targets are met', () => {
 it('uses the stored seat order and permits overshooting the target', () => {
   const state = lastChoice('square8', {});
   state.players.reverse();
-  state.turnPoints = { points: [49, 7], ringsAtTurnStart: 1 };
+  state.turnPoints = { points: [73, 7], ringsAtTurnStart: 1 };
   expect(evaluateVictory(state)).toMatchObject({ winner: 2, reason: 'ring_elimination' });
 });
 

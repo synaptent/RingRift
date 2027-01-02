@@ -76,7 +76,7 @@ export const VICTORY_STALEMATE_TIPS: TeachingTip[] = [
   },
   // Three-round requirement emphasis
   {
-    text: 'LPS requires THREE rounds: In all three rounds you can take a real action and nobody else can. What counts is whether you can, not whether you do. The win is declared at the start of your next turn.',
+    text: 'LPS requires THREE rounds: In all three rounds you take a real action and nobody else does. Placing one ring and losing it on a marker is none. With two players and the starter, sudden death or classic rules, what counts is whether you can, not whether you do. The win is declared at the start of your next turn.',
     category: 'lps',
     emphasis: 'critical',
     addressesGap: 'GAP-LPS-02',

@@ -80,10 +80,12 @@ def noncanonical_rules_options(rules_options: object, board_type: BoardType | st
         "scoring": None,
         "territoryClaim": None,
         "landTarget": None,
+        "landSpaces": None,
         "claimStacks": None,
         "territoryRules": None,
         "realMoves": None,
         "leaveRing": None,
+        "leftRings": None,
         "boardEdges": None,
         "territoryJoins": None,
     }

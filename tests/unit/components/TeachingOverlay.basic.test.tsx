@@ -71,11 +71,23 @@ describe('TeachingOverlay basic rendering', () => {
     expect(lesson).toHaveTextContent(/if you placed a ring this turn, only that stack can move/i);
     expect(lesson).toHaveTextContent(/otherwise, pick one with your ring on top/i);
     expect(lesson).toHaveTextContent('You leave a marker behind.');
-    expect(lesson).not.toHaveTextContent('top or bottom ring');
+    expect(lesson).toHaveTextContent('may leave its top or bottom ring behind');
+  });
+
+  it('explains leaving a ring on joined sides, but not with joined corners', () => {
+    const card = { topic: 'stack_movement' as const, isOpen: true, onClose: jest.fn() };
+    const sides = { leaveRing: 'either', boardEdges: 'joined' } as const;
+    const { rerender } = render(<TeachingOverlay {...card} rulesOptions={sides} />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('top or bottom ring');
+    rerender(<TeachingOverlay {...card} rulesOptions={{ ...sides, territoryJoins: 'corners' }} />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('You leave a marker behind.');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('top or bottom ring');
+    rerender(<TeachingOverlay {...card} rulesOptions={{ leaveRing: 'jumps' }} />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('Only when it jumps');
   });
 
   it.each(['stack_movement', 'capturing', 'chain_capture'] as const)(
-    'explains marker credit in %s and restores the ordinary lesson on joined edges',
+    'explains marker credit in %s and restores the ordinary lesson with joined corners',
     (topic) => {
       const card = { topic, isOpen: true, onClose: jest.fn() };
       const { rerender } = render(
@@ -86,7 +98,10 @@ describe('TeachingOverlay basic rendering', () => {
       expect(lesson).toHaveTextContent('counts for you even if it belongs to a rival');
       expect(lesson).not.toHaveTextContent(/costs your top ring|ring you lose/i);
       rerender(
-        <TeachingOverlay {...card} rulesOptions={{ leaveRing: 'either', boardEdges: 'joined' }} />
+        <TeachingOverlay
+          {...card}
+          rulesOptions={{ leaveRing: 'either', boardEdges: 'joined', territoryJoins: 'corners' }}
+        />
       );
       const joined = screen.getByRole('dialog');
       expect(joined).not.toHaveTextContent('top or bottom ring');

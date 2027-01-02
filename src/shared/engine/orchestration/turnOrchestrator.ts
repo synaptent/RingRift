@@ -111,7 +111,7 @@ import {
   getTerritoryCount,
 } from '../aggregates/VictoryAggregate';
 import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
-import { leavesLegally, withRingsToLeave } from '../leaveRing';
+import { afterJumps, leavesLegally, withRingsToLeave } from '../leaveRing';
 import { countsRealMoves, realMovesVictory, withRealMoves } from '../realMoves';
 import { startsNextTurn } from '../turnStartLps';
 import { claimLimits } from '../claimLimits';
@@ -1750,7 +1750,7 @@ function applyMoveWithChainInfo(
       // player's other stacks and made forced elimination look available.
       return {
         nextState: {
-          ...state,
+          ...afterJumps(state),
           currentPhase: 'line_processing' as GamePhase,
           mustMoveFromStackKey: undefined,
           chainCapturePosition: undefined,
@@ -2508,6 +2508,7 @@ function processPostMovePhases(
         mustMoveFromStackKey: undefined,
       });
     }
+    stateMachine.updateGameState(afterJumps(stateMachine.gameState));
     stateMachine.transitionTo('line_processing');
   }
 

@@ -595,7 +595,7 @@ Rate limit headers are included in responses:
             rulesChoice: {
               type: 'object',
               description:
-                "Which of the offered rules, when not the board's standard rules. Calibration games are always classic.",
+                'Which of the offered rules, when not the standard rules for the board and the number of players. Calibration games are always classic.',
               properties: {
                 classic: {
                   type: 'boolean',
@@ -606,6 +606,12 @@ Rate limit headers are included in responses:
                   enum: ['keep-a-stack', 'last-stack'],
                   description:
                     'What a territory claim may cost. keep-a-stack is the standard, last-stack is "sudden death".',
+                },
+                leaveRing: {
+                  type: 'boolean',
+                  enum: [false],
+                  description:
+                    'false gives the starter rules on a board where a stack may leave a ring behind: stacks leave only markers.',
                 },
               },
             },

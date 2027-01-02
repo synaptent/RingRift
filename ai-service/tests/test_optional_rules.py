@@ -117,6 +117,8 @@ def _with(rules: dict, **fields) -> GameState:
         {"scoring": "multiplier", "pointsTarget": 1001},
         {"scoring": "multiplier", "pointsTarget": 36.5},
         {"scoring": "multiplier", "pointsTarget": True},
+        {"landTarget": "alone", "landSpaces": 0},
+        {"landTarget": "alone", "landSpaces": 21.5},
     ],
 )
 def test_unknown_rules_are_refused(rules):

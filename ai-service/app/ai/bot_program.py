@@ -18,7 +18,9 @@ with TurnRaceAI. A program sees no history: it does not know how many turns
 the other player has been without a real move, except in games that count
 these (rulesOptions.realMoves), where the line ends with "| real 1 2 3":
 player 1 was the last without a real move (3: both were), and only player 2
-has made any, on their last three turns.
+has made any, on their last three turns. Where a stack may leave a ring behind
+(rulesOptions.leaveRing), the line then ends with "| leave either" or "| leave
+jumps", and a step can be "move c3-c5 leaves top" or "cap c5xc6-c7 leaves bottom".
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from .turn_tactics import _moves_for
 
 _SHIFT = {BoardType.SQUARE8: 0, BoardType.HEX8: 4}
 _BOTS = Path(__file__).resolve().parent / "native" / "bots"  # built by native/build_bots.py
-_BOARD = {BoardType.SQUARE8: ("s8", 48), BoardType.HEX8: ("h4", 60)}  # name in the programs, points to win
+_BOARD = {BoardType.SQUARE8: "s8", BoardType.HEX8: "h4"}  # name in the programs
 # Numbers of the styles in styles.cpp: balanced, low risk, builder, breaker, camper, lander.
 STYLES = (0, 1, 5, 6, 12, 14)
 BOTS, BOARDS = ("tree", "tree_8", "tree_4", "greedy", "styles"), frozenset(_BOARD)
@@ -125,8 +127,13 @@ def program_of(name: str) -> Path:
 
 
 def bot_player(name: str, player_number: int, config: AIConfig, state: GameState) -> BotProgramAI:
-    """The bot ``name`` (one of ``BOTS``) for this game, at the settings it was measured with. A board it does not know: KeyError."""
-    board, target = _BOARD[state.board.type]
+    """The bot ``name`` (one of ``BOTS``) for this game. A board it does not know: KeyError.
+
+    The points to win and the rings a stack may leave are the game's own. Its strength is measured only to 48 points
+    on square8 and 60 on hex8, where stacks leave just markers. Games with rules it does not know it leaves to the caller.
+    """
+    board, options = _BOARD[state.board.type], state.rules_options or {}
+    target, ring = options.get("pointsTarget") or 0, options.get("leaveRing")
     seconds = (config.think_time or DEFAULT_THINK_MS) / 1000
     clock = str(0.6 * seconds)  # then it answers with the best turn it has; the rest is for a slow start and its last step
     if name in _TREE_SETTINGS:
@@ -140,7 +147,9 @@ def bot_player(name: str, player_number: int, config: AIConfig, state: GameState
             return [str(program_of(name)), board, str(target), str(style), "5", str(seed), busy, clock]
     else:
         raise ValueError(f"no bot program {name!r}")
-    rules = {"scoring": "multiplier", "pointsTarget": target, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack"}
+    # What the programs know. All other options are checked when the position is encoded (fast_turn_search.encode).
+    rules = {"scoring": "multiplier", "pointsTarget": target, "ringsPerPlayer": 24, "territoryClaim": "keep-a-stack",
+             "leaveRing": ring if ring in ("jumps", "either") else None, "leftRings": "safe" if ring else None}
     return BotProgramAI(player_number, config, command=command, rules=rules, cwd=str(_BOTS))
 
 
@@ -193,9 +202,10 @@ def _points_text(state: GameState) -> str:
 
 def position_line(state: GameState) -> str:
     line, count = f"P{state.current_player} {_board_text(state)} | {_points_text(state)}", state.real_moves
-    if not counts_real_moves(state):
-        return line
-    return f"{line} | real {sum(count.idle)} {count.solo} {count.solo_turns}" if count else f"{line} | real 0 0 0"
+    if counts_real_moves(state):
+        line += f" | real {sum(count.idle)} {count.solo} {count.solo_turns}" if count else " | real 0 0 0"
+    ring = (state.rules_options or {}).get("leaveRing")
+    return f"{line} | leave {ring}" if ring else line
 
 
 def _sorted_cells(text: str) -> list[str]:
@@ -274,17 +284,18 @@ class _Turn:
         def at(p) -> str:
             return _cell(self.state.board.type, p.x, p.y)
 
+        left = ["leaves", move.leaves] if move.leaves else []
         if kind == "place_ring":
             return 1 if step == ["place", at(move.to), f"x{move.placement_count or 1}"] else None
         if kind in ("skip_placement", "no_placement_action"):
             return None if word == "place" else int(word == "skip")
         if kind == "move_stack":
-            return 1 if step == ["move", f"{at(move.from_pos)}-{at(move.to)}"] else None
+            return 1 if step == ["move", f"{at(move.from_pos)}-{at(move.to)}", *left] else None
         if move.capture_target is not None:
             path = f"{at(move.from_pos)}x{at(move.capture_target)}-{at(move.to)}"
             if not step and self.winner is not None and kind == "continue_capture_segment":
                 return 0  # the program stops at the jump that wins, the rules only when no jump is left
-            return 1 if step == ["cap", path] else None
+            return 1 if step == ["cap", path, *left] else None
         if kind == "recovery_slide":
             return 0 if word in ("slide", "strike") and step[1] == f"{at(move.from_pos)}-{at(move.to)}" else None
         if (kind == "skip_capture" and word == "cap") or (kind == "skip_recovery" and word in ("slide", "strike")):

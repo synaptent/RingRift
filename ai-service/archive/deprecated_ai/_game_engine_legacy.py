@@ -94,7 +94,7 @@ from .rules import stack_payments
 from .rules.validators.line import matches_line_decision
 from .rules.validators.territory import TerritoryValidator
 from .rules.core import BOARD_CONFIGS, count_rings_in_play_for_player, get_effective_line_length, territory_winner
-from .rules.leave_ring import split_rings, stack_of, with_rings_to_leave
+from .rules.leave_ring import rings_stay_safe, split_rings, stack_of, with_rings_to_leave
 from .rules.multiplier_scoring import points_winner, score_move, winning_ring_count
 from .rules.real_moves import count_real_moves, counts_real_moves
 from .rules.completed_turns import explicit_turns, record_explicit_action
@@ -1625,6 +1625,7 @@ class GameEngine:
         # This ensures the next capture opportunity (e.g., after a future
         # MOVE_STACK) will be correctly classified as OVERTAKING_CAPTURE.
         game_state.chain_capture_state = None
+        game_state.board.left_rings = None
         # RR-FIX-2025-12-12: Clear must_move_from_stack_key when transitioning
         # to line_processing. The per-turn must-move constraint is only
         # relevant during movement/capture phases; leaving it set can cause
@@ -3631,6 +3632,8 @@ class GameEngine:
             return stack
         ring, rings = split_rings(stack.rings, move.leaves)
         board.stacks[from_key] = stack_of(stack, [ring])
+        if rings_stay_safe(game_state.rules_options):
+            board.left_rings = (*(board.left_rings or ()), from_key)
         if game_state.zobrist_hash is not None:
             game_state.zobrist_hash ^= ZobristHash().get_stack_hash(from_key, ring, 1, (ring,))
         return stack_of(stack, rings)

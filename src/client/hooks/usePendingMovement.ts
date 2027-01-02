@@ -14,6 +14,7 @@
 
 import { useEffect, useRef, MutableRefObject } from 'react';
 import type { BoardType, Position, Move } from '../../shared/types/game';
+import { moveLeaving } from '../../shared/engine/leaveRing';
 import { onlineCellMatch } from '../utils/onlineChoice';
 import type { PartialMove } from './useGameActions';
 
@@ -34,6 +35,8 @@ export interface PendingMovement {
   placement: Move;
   from: Position;
   to: Position;
+  /** The ring to leave on `from` instead of a marker. */
+  leaves?: Move['leaves'];
   timestamp: number;
 }
 
@@ -169,14 +172,17 @@ export function usePendingMovement(
 
     // Match axial offers to cube clicks, but send the server's original coordinates.
     const sameCell = onlineCellMatch(pending.owner.boardType);
-    const pendingMove = validMoves.find(
-      (m) =>
-        m.player === pending.owner.playerNumber &&
-        (m.type === 'move_stack' || m.type === 'overtaking_capture') &&
-        m.from &&
-        sameCell(m.from, pending.from) &&
-        m.to &&
-        sameCell(m.to, pending.to)
+    const pendingMove = moveLeaving(
+      validMoves.filter(
+        (m) =>
+          m.player === pending.owner.playerNumber &&
+          (m.type === 'move_stack' || m.type === 'overtaking_capture') &&
+          m.from &&
+          sameCell(m.from, pending.from) &&
+          m.to &&
+          sameCell(m.to, pending.to)
+      ),
+      pending.leaves
     );
 
     if (pendingMove) {
@@ -190,6 +196,7 @@ export function usePendingMovement(
         from: pendingMove.from,
         to: pendingMove.to,
         captureTarget,
+        ...(pendingMove.leaves && { leaves: pendingMove.leaves }),
       } as PartialMove);
       setSelected(undefined);
       setValidTargets([]);

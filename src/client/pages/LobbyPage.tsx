@@ -47,7 +47,7 @@ interface FormState {
   /** Enable pie rule (swap sides) for 2-player games. Off by default. */
   pieRuleEnabled: boolean;
   /** Which rules, when not the board's standard rules. */
-  rules?: Pick<RulesChoice, 'classic' | 'claim'>;
+  rules?: Pick<RulesChoice, 'classic' | 'claim' | 'leaveRing'>;
 }
 
 interface LobbyFilters {
@@ -858,6 +858,8 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       increment: 5,
       aiCount: 1,
       aiDifficulty: 2,
+      // A first game is simpler when a stack that moves always leaves a marker.
+      rules: { leaveRing: false },
     };
 
     setForm(guidedForm);
@@ -1393,10 +1395,11 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     boardType={form.boardType}
                     numPlayers={form.maxPlayers}
                     value={form.rules}
-                    onChange={({ classic, claim }) =>
+                    onChange={({ classic, claim, leaveRing }) =>
                       handleChange('rules', {
                         ...(classic && { classic }),
                         ...(claim && { claim }),
+                        ...(leaveRing === false && { leaveRing }),
                       })
                     }
                   />
