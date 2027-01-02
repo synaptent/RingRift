@@ -62,7 +62,7 @@ DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev" npm ru
 ```
 
 **This command changes a database.** Without `DATABASE_URL`, it applies all migrations to the database `ringrift` on
-`localhost:5432`, even if `.env` names another one. If you have no `.env`, it creates one that names `ringrift`.
+`localhost:5432`, even if `.env` names another one. If you have no `.env`, both play commands create one that names `ringrift`.
 
 ## Quick Start: Play The Game
 

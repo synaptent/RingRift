@@ -37,6 +37,9 @@ The command opens:
 
 - Demo: `http://localhost:5173/sandbox?preset=hex8-1h-1ai`
 
+The demo uses no database. But if you have no `.env`, the command creates one that
+names the database `ringrift`, and the server reads that file later.
+
 The sandbox uses service-backed AI when available and falls back to browser-local
 AI when backend AI is unavailable. If you want the backend and local database
 running as well, use:
@@ -47,9 +50,9 @@ DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev" npm ru
 
 **This command changes a database.** Without `DATABASE_URL`, it applies all
 migrations to the database `ringrift` on `localhost:5432`. It does so even if `.env`
-names another database, because it only looks at the shell. If you have no `.env`, it
-creates one that names `ringrift`. Put your address there before you start the server
-with another command.
+names another database, because it only looks at the shell. Like `npm run play`, it
+creates a `.env` that names `ringrift` if you have none. Put your address there before
+you start the server with another command.
 
 ## Run the web app
 
