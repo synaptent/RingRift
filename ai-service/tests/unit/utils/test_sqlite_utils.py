@@ -235,3 +235,166 @@ def test_connect_failure_propagates(tmp_path: Path) -> None:
     with pytest.raises(sqlite3.OperationalError):
         connect_safe(missing)
     assert not missing.parent.exists()
+
+
+# ---------------------------------------------------------------------------
+# 6. Exception preservation, parameter validation, and atomic snapshots
+# ---------------------------------------------------------------------------
+
+
+def test_context_manager_preserves_original_exception_when_connection_already_closed(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "closed_inside_with.db"
+    with pytest.raises(RuntimeError, match="boom"), connect_safe(path) as raw:
+        raw.close()
+        raise RuntimeError("boom")
+
+
+def test_context_manager_preserves_original_exception_when_rollback_and_close_fail() -> None:
+    class _BrokenExitConn:
+        def __init__(self) -> None:
+            self.rollback_calls = 0
+            self.close_calls = 0
+
+        def rollback(self) -> None:
+            self.rollback_calls += 1
+            raise sqlite3.OperationalError("rollback failed")
+
+        def close(self) -> None:
+            self.close_calls += 1
+            raise sqlite3.ProgrammingError("close failed")
+
+    fake = _BrokenExitConn()
+    with pytest.raises(ValueError, match="caller boom"), _SafeConnection(fake):  # type: ignore[arg-type]
+        raise ValueError("caller boom")
+    assert fake.rollback_calls == 1
+    assert fake.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"timeout": 0},
+        {"timeout": -1.0},
+        {"timeout": float("nan")},
+        {"timeout": float("inf")},
+        {"timeout": True},
+        {"cache_size_kb": 0},
+        {"cache_size_kb": -64},
+        {"cache_size_kb": True},
+        {"cache_size_kb": 1.5},
+        {"mmap_size": -1},
+        {"mmap_size": True},
+        {"mmap_size": 1.5},
+    ],
+)
+def test_connect_safe_rejects_invalid_numeric_parameters_without_creating_db(
+    tmp_path: Path, kwargs: dict[str, object]
+) -> None:
+    db_path = tmp_path / "should_not_exist.db"
+    with pytest.raises(ValueError):
+        connect_safe(db_path, **kwargs)  # type: ignore[arg-type]
+    assert not db_path.exists()
+
+
+def _make_sample_db(path: Path, row_id: str) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute("CREATE TABLE items (id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO items VALUES (?)", (row_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_write_sqlite_snapshot_file_failure_leaves_no_partial_file_and_preserves_existing(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "src.db"
+    _make_sample_db(src, "src-row")
+
+    # Failure on a fresh destination must not leave a 0-byte or partial file behind.
+    fresh_dst = tmp_path / "fresh_snap.db"
+    with (
+        patch.object(
+            sqlite_utils,
+            "write_sqlite_snapshot",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ),
+        pytest.raises(sqlite3.OperationalError, match="locked"),
+    ):
+        sqlite_utils.write_sqlite_snapshot_file(src, fresh_dst, free_space_margin_bytes=0)
+    assert not fresh_dst.exists()
+
+    # Failure when replacing an existing destination must leave prior contents intact.
+    existing_dst = tmp_path / "existing_snap.db"
+    _make_sample_db(existing_dst, "keep-old")
+    original_bytes = existing_dst.read_bytes()
+    with (
+        patch.object(
+            sqlite_utils,
+            "write_sqlite_snapshot",
+            side_effect=sqlite3.DatabaseError("integrity failed"),
+        ),
+        pytest.raises(sqlite3.DatabaseError, match="integrity failed"),
+    ):
+        sqlite_utils.write_sqlite_snapshot_file(src, existing_dst, free_space_margin_bytes=0)
+    assert existing_dst.read_bytes() == original_bytes
+
+
+def test_write_sqlite_snapshot_file_replaces_symlink_without_clobbering_target(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "src.db"
+    victim = tmp_path / "victim.db"
+    _make_sample_db(src, "from-src")
+    _make_sample_db(victim, "from-victim")
+    victim_before = victim.read_bytes()
+
+    dst_link = tmp_path / "snap_link.db"
+    dst_link.symlink_to(victim)
+
+    size = sqlite_utils.write_sqlite_snapshot_file(src, dst_link, free_space_margin_bytes=0)
+    assert size > 0
+    assert not dst_link.is_symlink()
+    assert victim.read_bytes() == victim_before
+    check = sqlite3.connect(str(dst_link))
+    try:
+        assert check.execute("SELECT id FROM items").fetchall() == [("from-src",)]
+    finally:
+        check.close()
+
+
+def test_write_sqlite_snapshot_file_rejects_same_file_and_invalid_margin(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "same.db"
+    _make_sample_db(src, "only")
+    with pytest.raises(ValueError, match="itself"):
+        sqlite_utils.write_sqlite_snapshot_file(src, src, free_space_margin_bytes=0)
+
+    dst_dir = tmp_path / "dir_target"
+    dst_dir.mkdir()
+    with pytest.raises(IsADirectoryError):
+        sqlite_utils.write_sqlite_snapshot_file(src, dst_dir, free_space_margin_bytes=0)
+
+    for bad_margin in (-1, True, 1.5):
+        with pytest.raises(ValueError):
+            sqlite_utils.write_sqlite_snapshot_file(
+                src, tmp_path / "out.db", free_space_margin_bytes=bad_margin  # type: ignore[arg-type]
+            )
+
+
+@pytest.mark.parametrize("bad_timeout", [0, -1.0, float("nan"), float("inf"), True])
+def test_write_sqlite_snapshot_rejects_invalid_timeout(
+    tmp_path: Path, bad_timeout: object
+) -> None:
+    src = sqlite3.connect(":memory:")
+    dst = sqlite3.connect(":memory:")
+    try:
+        with pytest.raises(ValueError, match="timeout"):
+            sqlite_utils.write_sqlite_snapshot(src, dst, timeout=bad_timeout)  # type: ignore[arg-type]
+    finally:
+        src.close()
+        dst.close()
