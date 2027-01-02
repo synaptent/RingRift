@@ -363,7 +363,7 @@ Key properties:
   - `RINGRIFT_SELFPLAY_STABILITY_GAMES` (env var) – defaults to `3` if unset.
 - AI difficulty band:
   - `RINGRIFT_SELFPLAY_STABILITY_DIFFICULTY_BAND` – defaults to `light`.
-    - `light`: difficulties `[1,2,4,5]` (Random, Heuristic, low-depth Minimax).
+    - `light`: difficulties `[1,2,3]` (Random, Heuristic, low-depth Minimax).
     - `canonical`: full ladder `[1,2,3,4,5,6,7,8,9,10]` including Descent/MCTS/Gumbel.
 
 Example invocations:
@@ -461,8 +461,7 @@ Typical `termination_reason` values:
 To keep CI runs bounded while still exercising strict-invariant semantics:
 
 - **Unit/slow tests**:
-  - `tests/test_self_play_stability.py` is marked `@pytest.mark.slow`. Configure CI to:
-    - Run it with the default `RINGRIFT_SELFPLAY_STABILITY_GAMES=3` and `band=light` on at least one job.
+  - `tests/test_self_play_stability.py` is marked `@pytest.mark.slow`, so pull requests leave it out. The nightly workflow `.github/workflows/gpu-regression-nightly.yml` runs it with the defaults (3 games, `light` band).
 - **Heavier soaks**:
   - Prefer running `run_self_play_soak.py` locally or in dedicated long-running jobs (outside the primary CI path).
   - Use `--difficulty-band light`, `--gc-interval`, and moderate `--max-moves` for invariant coverage.

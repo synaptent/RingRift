@@ -34,6 +34,12 @@ from app.training.tier_eval_runner import run_tier_evaluation
 from scripts import run_tier_gate
 
 
+@pytest.fixture(autouse=True)
+def no_recorded_games(monkeypatch) -> None:
+    """Keep test games out of data/games, where some scripts read every database."""
+    monkeypatch.setenv("RINGRIFT_RECORD_SELFPLAY_GAMES", "false")
+
+
 class TestTierEvaluationRunner:
     """Tests for the tier evaluation runner and config wiring."""
 
@@ -154,7 +160,6 @@ def test_run_tier_evaluation_multiboard_and_multiplayer_smoke(
 class TestTierEvaluationCli:
     """CLI smoke test for run_tier_evaluation.py."""
 
-    @pytest.mark.slow
     def test_run_tier_evaluation_cli_smoke(self, tmp_path) -> None:
         """Run a tiny D2 evaluation via the CLI and check JSON output."""
         output_path = tmp_path / "tier_eval_d2.json"

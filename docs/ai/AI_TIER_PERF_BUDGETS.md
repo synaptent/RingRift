@@ -113,7 +113,11 @@ They cover:
 - Smoke perf tests: for D4/D6/D8 Square‑8 2p, a tiny benchmark run (1 game,
   4 moves) must have `average_ms` and `p95_ms` below the configured
   `max_avg_move_ms` / `max_p95_move_ms` for that tier. D3/D5/D7 budgets are
-  configured but not currently exercised in CI smoke.
+  configured but have no smoke test. No CI job runs the smoke tests: a search
+  uses nearly all of its `think_time_ms`, so a busy runner could exceed the
+  budget without a fault in the code. To run them on a quiet machine, set
+  `RUN_PERF_BENCHMARKS=1`. D6 and D8 also need the network
+  `ringrift_best_sq8_2p`, which is not in the repository.
 - Budget evaluation semantics: `_eval_budget` (used by the CLI and any
   future automation) sets `within_avg`, `within_p95`, and `overall_pass`
   consistently based on the observed metrics and per‑tier budgets.

@@ -12,8 +12,6 @@ import os
 import sys
 from typing import Optional
 
-import pytest
-
 # Ensure app package is importable when running tests directly under ai-service/.
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT not in sys.path:
@@ -60,7 +58,6 @@ def _play_short_game(
             break
 
 
-@pytest.mark.slow
 def test_square19_short_self_play_has_no_active_no_moves() -> None:
     """Short 2p square19 self-play should not hit ACTIVE-no-moves early."""
     _play_short_game(
@@ -72,7 +69,6 @@ def test_square19_short_self_play_has_no_active_no_moves() -> None:
     )
 
 
-@pytest.mark.slow
 def test_hexagonal_short_self_play_has_no_active_no_moves() -> None:
     """Short 2p hex self-play should not hit ACTIVE-no-moves early."""
     _play_short_game(
