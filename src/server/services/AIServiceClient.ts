@@ -11,7 +11,7 @@ import http from 'http';
 import axios, { AxiosInstance } from 'axios';
 import { config } from '../config';
 import { throwIfAborted, type CancellationToken } from '../../shared/utils/cancellation';
-import { getMetricsService, type AIChoiceOutcome } from './MetricsService';
+import { getMetricsService } from './MetricsService';
 import {
   GameState,
   Move,
@@ -39,6 +39,51 @@ import { toPythonWireGameState } from './pythonWire';
  */
 export type AIServiceErrorCode =
   'AI_SERVICE_TIMEOUT' | 'AI_SERVICE_UNAVAILABLE' | 'AI_SERVICE_ERROR' | 'AI_SERVICE_OVERLOADED';
+
+/** What `getAIMove` throws if the service gave no move. */
+interface MoveServiceError extends Error {
+  statusCode: number;
+  code: AIServiceErrorCode;
+  /** A dependency failed, as can happen. The central error handler knows it is no crash. */
+  isOperational: true;
+  /** The exact cause, for the fallback metrics of AIEngine. */
+  aiErrorType?: string;
+  /** The service runs, but had no room. The circuit breaker does not count it. */
+  busy?: true;
+}
+
+/** Causes that the service may get over by itself. Every other one is an AI_SERVICE_ERROR. */
+const PASSING_ERROR_CODES = new Map<string | undefined, AIServiceErrorCode>([
+  ['timeout', 'AI_SERVICE_TIMEOUT'],
+  ['overloaded', 'AI_SERVICE_OVERLOADED'],
+  ['connection_refused', 'AI_SERVICE_UNAVAILABLE'],
+  ['service_unavailable', 'AI_SERVICE_UNAVAILABLE'],
+]);
+
+/** Give a failed move request a stable code, so that callers can answer with a predictable 5xx. */
+function moveServiceError(message: string, aiErrorType?: string, busy = false): MoveServiceError {
+  const passing = PASSING_ERROR_CODES.get(aiErrorType);
+  return Object.assign(new Error(message), {
+    statusCode: passing ? 503 : 502,
+    code: passing ?? ('AI_SERVICE_ERROR' as const),
+    isOperational: true as const,
+    ...(aiErrorType && { aiErrorType }),
+    ...(busy && { busy: true as const }),
+  });
+}
+
+/** Count one answered or failed request, for a move or a choice. */
+function recordRequest(
+  difficulty: number,
+  durationMs: number,
+  outcome: 'success' | 'timeout' | 'error'
+): void {
+  const metrics = getMetricsService();
+  metrics.recordAIRequest(outcome === 'success' ? 'success' : 'error');
+  metrics.recordAIRequestDuration('python', String(difficulty ?? 'n/a'), durationMs / 1000);
+  metrics.recordAIRequestLatencyMs(durationMs, outcome);
+  if (outcome === 'timeout') metrics.recordAIRequestTimeout();
+}
 
 /** A connection that the service had closed fails at once, a search that dies does not. */
 const CLOSED_CONNECTION_MS = 1_000;
@@ -437,6 +482,72 @@ interface AIMoveTrafficSnapshot {
   lastErrorType?: string;
 }
 
+/** The player of one game whose turn time is remembered. */
+function turnSeat(gameState: GameState, playerNumber: number): string {
+  return `${gameState.id}:${playerNumber}`;
+}
+
+type PublishServiceStatus = ReturnType<typeof beginServiceStatusReport>;
+
+/** Metrics, service status and log of a move that arrived. */
+function reportMove(
+  move: MoveResponse,
+  difficulty: number,
+  durationMs: number,
+  publish: PublishServiceStatus
+): void {
+  aiMoveLatencyHistogram.labels('python', String(difficulty ?? 'n/a')).observe(durationMs);
+  recordRequest(difficulty, durationMs, 'success');
+  publish('aiService', 'healthy', undefined, Math.round(durationMs));
+  logger.info('AI move received', {
+    aiType: move.ai_type,
+    thinkingTime: move.thinking_time_ms,
+    evaluation: move.evaluation,
+    latencyMs: Math.round(durationMs),
+    heuristicProfileId: move.heuristic_profile_id,
+    ...servedModel(move),
+    evalMode: move.eval_mode,
+    simulationBudget: move.simulation_budget,
+    device: move.device,
+    optionalNetworkMissing: move.optional_network_missing,
+    searchStatsSummary: move.search_stats_summary,
+  });
+}
+
+/** Log, metrics and service status of a move that did not arrive. Returns the error for the caller. */
+function reportFailedMove(
+  error: unknown,
+  playerNumber: number,
+  difficulty: number,
+  durationMs: number,
+  publish: PublishServiceStatus
+): MoveServiceError {
+  // Set by the response interceptor of the client.
+  const { aiErrorType } = error as { aiErrorType?: string };
+  const latencyMs = Math.round(durationMs);
+  logger.error('Failed to get AI move', {
+    error,
+    latencyMs,
+    playerNumber,
+    difficulty,
+    aiErrorType,
+  });
+  recordRequest(difficulty, durationMs, aiErrorType === 'timeout' ? 'timeout' : 'error');
+
+  const reason = error instanceof Error ? error.message : 'Unknown error';
+  const failure = moveServiceError(
+    `AI Service failed to generate move: ${reason}`,
+    aiErrorType,
+    busyWaitMs(error) !== undefined
+  );
+  // A request that the service rejects as wrong (4xx) says nothing about its health.
+  if (aiErrorType !== 'client_error') {
+    const slow = aiErrorType === 'timeout' || aiErrorType === 'overloaded';
+    publish('aiService', slow ? 'degraded' : 'unhealthy', failure.message, latencyMs);
+  }
+  return failure;
+}
+
 /**
  * Client for interacting with the Python AI microservice.
  * Includes circuit breaker for resilience and timeout handling.
@@ -655,8 +766,6 @@ export class AIServiceClient {
     personaId?: PersonaId
   ): Promise<MoveResponse> {
     const startTime = performance.now();
-    const difficultyLabel = String(difficulty ?? 'n/a');
-    const metrics = getMetricsService();
 
     // Cooperative pre-flight cancellation: if a token is provided and is
     // already canceled, avoid touching the circuit breaker or HTTP layer.
@@ -667,191 +776,88 @@ export class AIServiceClient {
     // Fast-fail when the node-local concurrency cap has been reached so that
     // AI-heavy workloads cannot starve the service or other games.
     if (!AIServiceClient.incrementConcurrency()) {
-      const overloadedError: Error & {
-        statusCode?: number;
-        code?: AIServiceErrorCode | 'AI_SERVICE_OVERLOADED';
-        isOperational?: boolean;
-        aiErrorType?: string;
-      } = new Error('AI service overloaded: too many concurrent requests');
-
-      overloadedError.statusCode = 503;
-      overloadedError.code = 'AI_SERVICE_OVERLOADED';
-      overloadedError.isOperational = true;
-      // Distinct aiErrorType so AIEngine can emit ai_fallback_total{reason="overloaded"}.
-      overloadedError.aiErrorType = 'overloaded';
-
       logger.warn('AI Service concurrency limit reached, rejecting request', {
         playerNumber,
         difficulty,
-        maxConcurrent: AIServiceClient['maxConcurrent'],
+        maxConcurrent: AIServiceClient.maxConcurrent,
       });
-
-      const durationMs = performance.now() - startTime;
+      const metrics = getMetricsService();
       metrics.recordAIRequest('error');
-      metrics.recordAIRequestLatencyMs(durationMs, 'error');
+      metrics.recordAIRequestLatencyMs(performance.now() - startTime, 'error');
       AIServiceClient.recordMoveError('overloaded');
-
-      throw overloadedError;
+      throw moveServiceError('AI service overloaded: too many concurrent requests', 'overloaded');
     }
 
+    const requestMove = async (): Promise<MoveResponse> => {
+      const publish = beginServiceStatusReport();
+      try {
+        const request = this.buildMoveRequest(
+          gameState,
+          playerNumber,
+          difficulty,
+          aiType,
+          seed,
+          personaId
+        );
+        logger.info('Requesting AI move', {
+          playerNumber,
+          difficulty,
+          aiType,
+          phase: gameState.currentPhase,
+        });
+
+        const { data } = await this.postMove(request, options);
+        this.rememberTurnSteps(turnSeat(gameState, playerNumber), data.turn_steps_ms);
+        throwIfAborted(options?.signal);
+        options?.token?.throwIfCanceled('after AIServiceClient.getAIMove response');
+
+        reportMove(data, difficulty, performance.now() - startTime, publish);
+        AIServiceClient.recordMoveSuccess();
+        return data;
+      } catch (error) {
+        if (options?.signal?.aborted || options?.token?.isCanceled) {
+          AIServiceClient.moveTraffic.canceledRequests++;
+          throwIfAborted(options?.signal);
+          options?.token?.throwIfCanceled('during AIServiceClient.getAIMove');
+        }
+        const failure = reportFailedMove(
+          error,
+          playerNumber,
+          difficulty,
+          performance.now() - startTime,
+          publish
+        );
+        AIServiceClient.recordMoveError(failure.aiErrorType ?? 'unknown');
+        throw failure;
+      }
+    };
+
     try {
-      return await this.circuitBreaker.execute(
-        async () => {
-          const publish = beginServiceStatusReport();
-          try {
-            // Derive seed from gameState if not explicitly provided
-            const effectiveSeed = seed ?? gameState.rngSeed;
-
-            const seat = `${gameState.id}:${playerNumber}`;
-            const turnSteps = this.turnSteps.get(seat);
-
-            const request: MoveRequest = {
-              game_state: toPythonWireGameState(gameState),
-              player_number: playerNumber,
-              difficulty,
-              ...(aiType && { ai_type: aiType }),
-              ...(effectiveSeed !== undefined && { seed: effectiveSeed }),
-              ...(personaId && { persona_id: personaId }),
-              ...(turnSteps && { turn_steps_ms: turnSteps }),
-            };
-
-            logger.info('Requesting AI move', {
-              playerNumber,
-              difficulty,
-              aiType,
-              phase: gameState.currentPhase,
-            });
-
-            const signal = options?.signal;
-            const response = await this.postMove(request, options);
-            this.rememberTurnSteps(seat, response.data.turn_steps_ms);
-            throwIfAborted(signal);
-            options?.token?.throwIfCanceled('after AIServiceClient.getAIMove response');
-            const duration = performance.now() - startTime;
-            const durationSeconds = duration / 1000;
-
-            // Record latency for successful Python-service-backed move selection.
-            aiMoveLatencyHistogram.labels('python', difficultyLabel).observe(duration);
-            metrics.recordAIRequest('success');
-            metrics.recordAIRequestDuration('python', difficultyLabel, durationSeconds);
-            metrics.recordAIRequestLatencyMs(duration, 'success');
-
-            // Update ServiceStatusManager on success
-            publish('aiService', 'healthy', undefined, Math.round(duration));
-
-            logger.info('AI move received', {
-              aiType: response.data.ai_type,
-              thinkingTime: response.data.thinking_time_ms,
-              evaluation: response.data.evaluation,
-              latencyMs: Math.round(duration),
-              heuristicProfileId: response.data.heuristic_profile_id,
-              ...servedModel(response.data),
-              evalMode: response.data.eval_mode,
-              simulationBudget: response.data.simulation_budget,
-              device: response.data.device,
-              optionalNetworkMissing: response.data.optional_network_missing,
-              searchStatsSummary: response.data.search_stats_summary,
-            });
-            AIServiceClient.recordMoveSuccess();
-
-            return response.data;
-          } catch (error) {
-            if (options?.signal?.aborted || options?.token?.isCanceled) {
-              AIServiceClient.moveTraffic.canceledRequests++;
-              throwIfAborted(options?.signal);
-              options?.token?.throwIfCanceled('during AIServiceClient.getAIMove');
-            }
-            const duration = performance.now() - startTime;
-            const durationSeconds = duration / 1000;
-
-            // Preserve the low-level error classification set by the axios
-            // interceptor so AIEngine and observability layers can distinguish
-            // between timeouts, connection failures, and other errors.
-            const errorWithType = error as Error & { aiErrorType?: string };
-            const aiErrorType = errorWithType.aiErrorType;
-
-            logger.error('Failed to get AI move', {
-              error,
-              latencyMs: Math.round(duration),
-              playerNumber,
-              difficulty,
-              aiErrorType,
-            });
-
-            const latencyOutcome: 'success' | 'fallback' | 'timeout' | 'error' =
-              aiErrorType === 'timeout' ? 'timeout' : 'error';
-            metrics.recordAIRequest('error');
-            metrics.recordAIRequestDuration('python', difficultyLabel, durationSeconds);
-            metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-            if (aiErrorType === 'timeout') {
-              metrics.recordAIRequestTimeout();
-            }
-            AIServiceClient.recordMoveError(aiErrorType ?? 'unknown');
-
-            const structuredError: Error & {
-              statusCode?: number;
-              code?: AIServiceErrorCode;
-              isOperational?: boolean;
-              aiErrorType?: string;
-              busy?: boolean;
-            } = new Error(
-              `AI Service failed to generate move: ${
-                error instanceof Error ? error.message : 'Unknown error'
-              }`
-            );
-
-            // Map transport-level/category details onto a stable, high-level code
-            // so HTTP handlers and WebSocket flows can surface a predictable 5xx.
-            if (aiErrorType === 'timeout') {
-              structuredError.statusCode = 503;
-              structuredError.code = 'AI_SERVICE_TIMEOUT';
-            } else if (aiErrorType === 'overloaded') {
-              structuredError.statusCode = 503;
-              structuredError.code = 'AI_SERVICE_OVERLOADED';
-            } else if (
-              aiErrorType === 'connection_refused' ||
-              aiErrorType === 'service_unavailable'
-            ) {
-              structuredError.statusCode = 503;
-              structuredError.code = 'AI_SERVICE_UNAVAILABLE';
-            } else {
-              structuredError.statusCode = 502;
-              structuredError.code = 'AI_SERVICE_ERROR';
-            }
-
-            // Mark as operational so the central error handler can treat this as a
-            // handled dependency failure rather than an unexpected crash.
-            structuredError.isOperational = true;
-
-            // Preserve the fine-grained aiErrorType hint for AIEngine fallback
-            // metrics (e.g. ai_fallback_total{reason="timeout"}).
-            if (aiErrorType) {
-              structuredError.aiErrorType = aiErrorType;
-            }
-            if (busyWaitMs(error) !== undefined) structuredError.busy = true;
-
-            // Update ServiceStatusManager on dependency failure (4xx client errors
-            // indicate invalid caller input, not an unhealthy AI service).
-            if (aiErrorType !== 'client_error') {
-              publish(
-                'aiService',
-                aiErrorType === 'timeout' || aiErrorType === 'overloaded'
-                  ? 'degraded'
-                  : 'unhealthy',
-                structuredError.message,
-                Math.round(performance.now() - startTime)
-              );
-            }
-
-            throw structuredError;
-          }
-        },
-        options?.signal,
-        options?.token
-      );
+      return await this.circuitBreaker.execute(requestMove, options?.signal, options?.token);
     } finally {
       AIServiceClient.decrementConcurrency();
     }
+  }
+
+  private buildMoveRequest(
+    gameState: GameState,
+    playerNumber: number,
+    difficulty: number,
+    aiType: AIType | undefined,
+    seed: number | undefined,
+    personaId: PersonaId | undefined
+  ): MoveRequest {
+    const effectiveSeed = seed ?? gameState.rngSeed;
+    const turnSteps = this.turnSteps.get(turnSeat(gameState, playerNumber));
+    return {
+      game_state: toPythonWireGameState(gameState),
+      player_number: playerNumber,
+      difficulty,
+      ...(aiType && { ai_type: aiType }),
+      ...(effectiveSeed !== undefined && { seed: effectiveSeed }),
+      ...(personaId && { persona_id: personaId }),
+      ...(turnSteps && { turn_steps_ms: turnSteps }),
+    };
   }
 
   /** Keep the latest seats only. One that was forgotten gets a full turn again. */
@@ -1068,7 +1074,6 @@ export class AIServiceClient {
     requestOptions?.token?.throwIfCanceled(`before dispatching AIServiceClient.${method}`);
 
     const startTime = performance.now();
-    const difficultyLabel = String(difficulty ?? 'n/a');
     const metrics = getMetricsService();
 
     try {
@@ -1097,9 +1102,7 @@ export class AIServiceClient {
       requestOptions?.token?.throwIfCanceled(`after AIServiceClient.${method} response`);
 
       const duration = performance.now() - startTime;
-      metrics.recordAIRequest('success');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, 'success');
+      recordRequest(difficulty, duration, 'success');
       metrics.recordAIChoiceRequest(choiceType, 'success');
       metrics.recordAIChoiceLatencyMs(choiceType, duration, 'success');
 
@@ -1121,17 +1124,11 @@ export class AIServiceClient {
         error,
       });
       const duration = performance.now() - startTime;
-      const errorWithType = error as Error & { aiErrorType?: string };
-      const aiErrorType = errorWithType.aiErrorType;
-      const latencyOutcome: AIChoiceOutcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
-      metrics.recordAIRequest('error');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-      metrics.recordAIChoiceRequest(choiceType, latencyOutcome);
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, latencyOutcome);
-      if (aiErrorType === 'timeout') {
-        metrics.recordAIRequestTimeout();
-      }
+      const { aiErrorType } = error as { aiErrorType?: string };
+      const outcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
+      recordRequest(difficulty, duration, outcome);
+      metrics.recordAIChoiceRequest(choiceType, outcome);
+      metrics.recordAIChoiceLatencyMs(choiceType, duration, outcome);
 
       throw new Error(
         `AI Service failed to choose ${choiceType}: ${
