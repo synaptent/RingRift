@@ -261,7 +261,7 @@ export interface RulesOptions {
   /** Points that win with multiplier scoring (default 36). */
   pointsTarget?: number;
   /**
-   * When you may claim territory (RR-CANON-R145). Without it: whenever you control a stack outside it.
+   * When you may claim territory (RR-CANON-R143). Without it: whenever you control a stack outside it.
    * - 'keep-a-stack': only while you control two stacks outside it, so one is left after paying.
    * - 'stack-at-start': one stack outside is enough, if you controlled a stack when the turn began.
    * - 'any-when-ahead': the same, but while one player is far ahead on points the limit is off for

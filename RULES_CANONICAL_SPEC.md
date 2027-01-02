@@ -699,6 +699,13 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - A recovery-eligible player may reach recovery by voluntarily recording `skip_placement` in `ring_placement` when `ringsInHand[P] > 0`.
     - If `ringsInHand[P] == 0` (or no legal placements exist), the player records `no_placement_action` and proceeds to `movement` as usual.
   - A player meeting these conditions may use recovery to regain board control even if they still have rings in hand (by skipping placement).
+  - **Games with `rulesOptions.recovery`** decide differently who may recover, and at least one marker and one buried ring of P are still needed:
+    - `'no-placement'`: P controls no stack and cannot place a ring.
+    - `'empty-hand'`: the same, and also P with stacks if P's hand was empty when the turn began. P then chooses between moving, capturing and recovering.
+    - `'empty-hand-or-no-stack'`: P with stacks if P's hand was empty when the turn began, and P without a stack always, also instead of placing a ring.
+    - With any of them nobody may pass: `skip_recovery` is legal only while P can neither place nor move nor capture, and a P without a stack may skip placement only to recover.
+    - The slide is paid with a buried ring, as always. If P controlled a stack when the turn began, a claim after the slide has the rule and the price of a normal claim (RR-CANON-R143, R145).
+    - A recovery by a player who had a real move starts the count of RR-CANON-R174 again.
   - Recovery action is **NOT** a real action for Last-Player-Standing purposes (RR-CANON-R172). Like forced elimination, recovery does not reset the LPS countdown. Only ring placements and stack movements/captures count as real actions.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §2.4; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §4.5.
 
@@ -980,7 +987,9 @@ The canonical rules here are binding whenever the two source documents diverge. 
     - Otherwise, P is **not allowed** to process R at this time; R remains unchanged.
   - **Keep a stack (standard on every board).** With `rulesOptions.territoryClaim = 'keep-a-stack'`, P must control at least **two** stacks outside R in that hypothetical state, so that one is left after paying. The test is made for each region, so a turn with several claims stops when one stack is left.
   - Without that option P's last stack may pay for a claim. This is the optional **sudden death** rule.
-  - A claim in a recovery action is not limited by keep a stack: it is paid with a buried ring, by a player who controls no stack.
+  - **A stack at the start.** With `rulesOptions.territoryClaim = 'stack-at-start'` one stack outside R is enough, so the last one may pay, but only if P controlled a stack when the turn began.
+  - **Any claim when somebody is far ahead.** With `rulesOptions.territoryClaim = 'any-when-ahead'` the rule is the same, but while one player is **far ahead** that limit is off for every player. A player is far ahead with more than half of `pointsTarget` and more than twice the points of every other player, counted when the turn begins.
+  - A claim in a recovery action is not limited by these options if P controlled no stack when the turn began: it is paid with a buried ring.
   - Each stack cap outside R can be used to pay for **one** region only. After processing a region, recompute the prerequisite for remaining regions.
   - **Exception for recovery actions:** When territory processing is triggered by a recovery action (RR-CANON-R114), the self-elimination cost is one buried ring extraction per region, not an entire stack cap.
   - References: [`docs/rules/COMPACT_RULES.md`](docs/rules/COMPACT_RULES.md) §6.3; [`docs/rules/COMPLETE_RULES.md`](docs/rules/COMPLETE_RULES.md) §§12.2, 12.3, 15.4 Q15, Q23.

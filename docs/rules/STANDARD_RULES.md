@@ -51,21 +51,30 @@ A game stores its rules in `rulesOptions`. Without `scoring` it is a classic gam
 training record from before this change is read as before. Clients name a choice (`rulesChoice: { classic, claim, leaveRing: false }`, where `leaveRing: false` means the starter rules) and
 the server writes the options; single options from a client are refused.
 
-| `rulesOptions`                   | Meaning                                                                                                                      | Without it                                      |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `scoring: 'multiplier'`          | Points for rings × stacks win, not the number of eliminated rings                                                            | Eliminated rings win                            |
-| `pointsTarget: 72`               | Points that win                                                                                                              | 36                                              |
-| `territoryClaim: 'keep-a-stack'` | A claim must leave you a stack after paying                                                                                  | One stack outside is enough                     |
-| `ringsPerPlayer: 24`             | Rings at the start                                                                                                           | The classic number                              |
-| `landTarget: 'alone'`            | [Land target](#three-and-four-players) for 3 and 4 players                                                                   | More land than all others together, too         |
-| `landSpaces: 23`                 | With the land target: the spaces that win, where the board has its own number                                                | The formula of the land target                  |
-| `claimStacks: 'one-player'`      | [Stricter claims](#three-and-four-players) for 3 and 4 players, not on `hexagonal`                                           | One player with rings must have no stack inside |
-| `territoryRules: 'land-target'`  | Older name for the two options above together                                                                                |                                                 |
-| `realMoves: 'played'`            | [A lost single ring](#a-lost-single-ring) is no real move, and a round without one ends the game                             | Rounds count the moves you could make           |
-| `boardEdges: 'joined'`           | Left joins right and top joins bottom                                                                                        | Edges end the board                             |
-| `territoryJoins: 'corners'`      | With joined edges: territory also connects over corners                                                                      | Over the 4 sides only                           |
-| `leaveRing: 'either'`            | [A stack may leave a ring](#leaving-a-ring-behind) instead of a marker when it moves or jumps; `'jumps'`: only when it jumps | Every step leaves a marker                      |
-| `leftRings: 'safe'`              | A ring just left cannot be jumped again in the same turn. Joined edges always have this                                      | It can                                          |
+| `rulesOptions`                       | Meaning                                                                                                                      | Without it                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `scoring: 'multiplier'`              | Points for rings × stacks win, not the number of eliminated rings                                                            | Eliminated rings win                            |
+| `pointsTarget: 72`                   | Points that win                                                                                                              | 36                                              |
+| `territoryClaim: 'keep-a-stack'`     | A claim must leave you a stack after paying                                                                                  | One stack outside is enough                     |
+| `territoryClaim: 'stack-at-start'`   | Your last stack may pay, but only if you controlled a stack when your turn began                                             | One stack outside is enough                     |
+| `territoryClaim: 'any-when-ahead'`   | The same, but while one player is far ahead on points every player's last stack may pay                                      | One stack outside is enough                     |
+| `recovery: 'no-placement'`           | You may slide a marker when you control no stack and cannot place a ring                                                     | Whenever you control no stack                   |
+| `recovery: 'empty-hand'`             | The same, and also with stacks once you have no rings left to place                                                          | Whenever you control no stack                   |
+| `recovery: 'empty-hand-or-no-stack'` | With stacks once you have no rings left to place, and without a stack always                                                 | Whenever you control no stack                   |
+| `ringsPerPlayer: 24`                 | Rings at the start                                                                                                           | The classic number                              |
+| `landTarget: 'alone'`                | [Land target](#three-and-four-players) for 3 and 4 players                                                                   | More land than all others together, too         |
+| `landSpaces: 23`                     | The spaces that win, where the board has its own number                                                                      | The formula of the land target                  |
+| `claimStacks: 'one-player'`          | [Stricter claims](#three-and-four-players) for 3 and 4 players, not on `hexagonal`                                           | One player with rings must have no stack inside |
+| `territoryRules: 'land-target'`      | Older name for the two options above together                                                                                |                                                 |
+| `realMoves: 'played'`                | [A lost single ring](#a-lost-single-ring) is no real move, and a round without one ends the game                             | Rounds count the moves you could make           |
+| `boardEdges: 'joined'`               | Left joins right and top joins bottom                                                                                        | Edges end the board                             |
+| `territoryJoins: 'corners'`          | With joined edges: territory also connects over corners                                                                      | Over the 4 sides only                           |
+| `leaveRing: 'either'`                | [A stack may leave a ring](#leaving-a-ring-behind) instead of a marker when it moves or jumps; `'jumps'`: only when it jumps | Every step leaves a marker                      |
+| `leftRings: 'safe'`                  | A ring just left cannot be jumped again in the same turn. Joined edges always have this                                      | It can                                          |
+
+**Far ahead** means more than half of the points that win and more than twice the points of every other player, when the turn begins.
+With any `recovery` option nobody may pass while they can place or move. No new game has `recovery`, `stack-at-start` or
+`any-when-ahead` yet: both engines know them, the compiled search, the bot programs and the GPU engine do not.
 
 ## Where the rules work
 
