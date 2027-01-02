@@ -596,12 +596,15 @@
     grid-area: others;
   }
 
+  /* In landscape the tools span both columns. Keep the sticky board inside
+     its own grid area so a tap on the timeline cannot place a ring. */
+  .game-table-board-area {
+    grid-area: board;
+  }
+
   .game-table-board {
-    /* Stays in view while the player reads further down the side. */
     position: sticky;
     top: 0.75rem;
-    grid-area: board;
-    align-self: start;
   }
 
   .game-table-guide {

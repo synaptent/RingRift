@@ -381,6 +381,34 @@ test.describe('First turn on a landscape phone', () => {
       return page.getByTestId('board-view');
     };
 
+    test(`${preset} keeps the timeline clear of the live board in landscape`, async ({ page }) => {
+      await page.setViewportSize({ width: 667, height: 375 });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.addInitScript(() => localStorage.setItem('ringrift:look', 'tabletop'));
+      await goToSandbox(page, `/sandbox?preset=${preset}`);
+      const board = page.getByTestId('board-view');
+      const cell = ([x, y]: readonly [number, number]) =>
+        board.locator(`button[data-x="${x}"][data-y="${y}"]`).first();
+      await cell(first).tap();
+      await expect(cell(landing)).toHaveClass(/valid-move-cell/);
+      await cell(landing).tap();
+      const heading = page.getByTestId('turn-guide').getByRole('heading');
+      await expect(heading).toContainText('Player 2');
+      await expect(cell(second)).toHaveClass(/valid-move-cell/);
+
+      await openGameTools(page);
+      const step = page
+        .getByTestId('sandbox-advanced-sidebar-panels')
+        .getByRole('button', { name: 'Step back', exact: true });
+      await expect(step).toBeEnabled();
+      await step.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      // Tap where Step back is drawn. A locator tap can scroll away from an obstruction.
+      const box = await step.boundingBox();
+      if (!box) throw new Error('Step back is missing');
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(heading).toHaveText('Looking back');
+    });
+
     test(`${preset} restores the first instruction and ring choices after closing help`, async ({
       page,
     }) => {
