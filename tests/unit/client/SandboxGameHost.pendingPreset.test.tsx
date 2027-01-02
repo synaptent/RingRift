@@ -206,6 +206,43 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
   expect(gameApi.createGame).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['square8', 'g2'],
+  ['hex8', 'd1'],
+] as const)(
+  'keeps a second tap on the introduction start from placing a ring on %s',
+  async (board, cell) => {
+    const read = guidedSetup();
+    act(() => read().setConfig((c) => ({ ...c, boardType: board })));
+    fireEvent.click(screen.getByRole('button', { name: 'See the rules first' }));
+    const intro = within(screen.getByRole('dialog', { name: 'RingRift onboarding' }));
+    for (let i = 0; i < 3; i++) fireEvent.click(intro.getByRole('button', { name: 'Next' }));
+
+    const tap = async (target: Element, time: number) => {
+      await act(async () => {
+        for (const type of ['pointerdown', 'click']) {
+          const event = new MouseEvent(type, {
+            bubbles: true,
+            detail: 1,
+            clientX: 552,
+            clientY: 713,
+          });
+          fireEvent(target, Object.defineProperty(event, 'timeStamp', { value: time }));
+        }
+      });
+    };
+
+    await tap(intro.getByRole('button', { name: 'Start the guided game' }), 1000);
+    const field = await screen.findByTestId('board-view');
+    const firstCell = within(field).getByLabelText(new RegExp(`^Cell ${cell}\\.`));
+    const moves = () => read().sandboxEngine?.getGameState().moveHistory;
+    await tap(firstCell, 1120);
+    expect(moves()).toHaveLength(0);
+    await tap(firstCell, 1450);
+    expect(moves()).toHaveLength(1);
+  }
+);
+
 const testBoards = ['square8', 'square10', 'square19', 'hex8', 'hexagonal'] as const;
 it.each(testBoards.flatMap((board) => [2, 3, 4].map((count) => ({ board, count }))))(
   'offers guided Best of two on $board for $count players',

@@ -2602,11 +2602,11 @@ export const SandboxGameHost: React.FC = () => {
             setIntroPreset(null);
             markWelcomeSeen();
           }}
-          onStartTutorial={() => {
+          onStartTutorial={rematch.guardDismiss(() => {
             if (!introPreset) return;
             setIntroPreset(null);
             applyQuickStartPreset(introPreset);
-          }}
+          })}
         />
       </div>
     );

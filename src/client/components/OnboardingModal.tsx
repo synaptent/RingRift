@@ -27,7 +27,7 @@ interface OnboardingModalProps {
   isOpen: boolean;
   setup?: Pick<LocalConfig, 'boardType' | 'numPlayers' | 'rules'>;
   onClose: () => void;
-  onStartTutorial: () => void;
+  onStartTutorial: (event?: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
 interface StepProps {
