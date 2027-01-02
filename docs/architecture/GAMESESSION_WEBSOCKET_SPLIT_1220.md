@@ -1,7 +1,7 @@
 # GameSession.ts and websocket/server.ts: split design note (mission 1220)
 
 > Status: proposal, written against branch HEAD 1eb1c39d8. No source change. All line numbers refer to that HEAD and will drift.
-> Done since: step 1 (`src/server/websocket/rateLimits.ts`) and step 5 (`src/server/websocket/handlers/`, replies pinned by `tests/unit/WebSocketServer.replies.test.ts`).
+> Done since: step 1 (`src/server/websocket/rateLimits.ts`), step 4 (`src/server/websocket/ReconnectionRegistry.ts`; clean-up, a seat given up and a restart are pinned by `tests/unit/WebSocketServer.presenceCleanup.test.ts`) and step 5 (`src/server/websocket/handlers/`, replies pinned by `tests/unit/WebSocketServer.replies.test.ts`).
 > Sizes: `src/server/game/GameSession.ts` 2,851 lines, `src/server/websocket/server.ts` 2,243 lines.
 
 ## 0. Summary

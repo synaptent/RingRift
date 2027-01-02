@@ -384,7 +384,9 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         try {
           drop(third);
           await jest.advanceTimersByTimeAsync(grace + queue.lockMaxWaitMs);
-          expect(wsServer['playerConnectionStates'].get(key)?.kind).toBe('disconnected_expired');
+          expect(wsServer['reconnections']['playerConnectionStates'].get(key)?.kind).toBe(
+            'disconnected_expired'
+          );
           expect(cancel).not.toHaveBeenCalled();
           expect(abandon).not.toHaveBeenCalled();
           if (outcome === 'still busy') await jest.advanceTimersByTimeAsync(200);
@@ -394,7 +396,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         }
         await jest.advanceTimersByTimeAsync(0);
         const attempts = acquire.mock.calls.length;
-        const hadPending = wsServer['pendingReconnections'].has(key);
+        const hadPending = wsServer['reconnections']['pendingReconnections'].has(key);
         await join(3, 'after');
         expect({
           attempts,
@@ -435,14 +437,16 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
           host().io.sockets.sockets.set('third-tab', { userId: 'user-3', connected: true });
         }
         if (change === 'new window') drop(await join(3, 'return'));
-        const replacement = wsServer['pendingReconnections'].get(key);
+        const replacement = wsServer['reconnections']['pendingReconnections'].get(key);
         await retry();
         if (change === 'new window') {
           expect(replacement).toBeDefined();
-          expect(wsServer['pendingReconnections'].get(key)).toBe(replacement);
+          expect(wsServer['reconnections']['pendingReconnections'].get(key)).toBe(replacement);
         }
         if (change === 'live tab')
-          expect(wsServer['playerConnectionStates'].get(key)?.kind).toBe('connected');
+          expect(wsServer['reconnections']['playerConnectionStates'].get(key)?.kind).toBe(
+            'connected'
+          );
         expect(
           mockSession.getInteractionHandler().cancelAllChoicesForPlayer
         ).not.toHaveBeenCalled();
@@ -460,7 +464,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       await jest.advanceTimersByTimeAsync(grace + 500);
       expect(acquire).toHaveBeenCalledTimes(1);
       expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledTimes(1);
-      expect(wsServer['pendingReconnections'].size).toBe(0);
+      expect(wsServer['reconnections']['pendingReconnections'].size).toBe(0);
     });
 
     it('reports both absent seats to a viewer in seat order with separate remaining times', async () => {
@@ -490,7 +494,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         drop(c);
         expect(notices(a)).toEqual([]);
         expect(notices(b)).toEqual([]);
-        expect(wsServer['pendingReconnections'].size).toBe(0);
+        expect(wsServer['reconnections']['pendingReconnections'].size).toBe(0);
         await jest.advanceTimersByTimeAsync(grace);
         expect(
           mockSession.getInteractionHandler().cancelAllChoicesForPlayer
@@ -545,7 +549,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         }
 
         const key = gameId + ':user-2';
-        const pending = () => wsServer['pendingReconnections'].get(key);
+        const pending = () => wsServer['reconnections']['pendingReconnections'].get(key);
         const presence = () =>
           wsServer.getPlayerConnectionStateSnapshotForTesting(gameId, 'user-2');
         const original = pending();
@@ -598,7 +602,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         const peer = await join(2);
         drop(await join(3));
         const third = gameId + ':user-3';
-        const original = wsServer['pendingReconnections'].get(third);
+        const original = wsServer['reconnections']['pendingReconnections'].get(third);
         const handler = new WebSocketInteractionHandler(wsServer['io'], gameId, () => first.id);
         mockSession.getInteractionHandler.mockReturnValue(handler);
         const deadline = Date.now() + 1;
@@ -655,8 +659,10 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         expect(back.join).toHaveBeenCalledTimes(1);
         expect(room.has(back.id)).toBe(stays);
         expect(wsServer['gameRooms'].get(gameId)?.has(back.id)).toBe(stays);
-        expect(wsServer['pendingReconnections'].get(third)).toBe(original);
-        expect(wsServer['pendingReconnections'].has(gameId + ':user-1')).toBe(false);
+        expect(wsServer['reconnections']['pendingReconnections'].get(third)).toBe(original);
+        expect(wsServer['reconnections']['pendingReconnections'].has(gameId + ':user-1')).toBe(
+          false
+        );
         const phases = back.emit.mock.calls
           .filter(([event]) => event === 'game_state')
           .map(([, payload]) => payload.data.gameState.currentPhase);
@@ -903,7 +909,8 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       await server.handleJoinGame(socket, gameId);
       expect(events).toEqual(['player_joined', 'player_disconnected']);
     } finally {
-      for (const item of server.pendingReconnections.values()) clearTimeout(item.timeout);
+      for (const item of server.reconnections.pendingReconnections.values())
+        clearTimeout(item.timeout);
     }
   });
 
@@ -911,8 +918,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     const key = gameId + ':third';
     let server: {
       handleJoinGame: WebSocketServer['handleJoinGame'];
-      pendingReconnections: WebSocketServer['pendingReconnections'];
-      playerConnectionStates: WebSocketServer['playerConnectionStates'];
+      reconnections: WebSocketServer['reconnections'];
       gameRooms: WebSocketServer['gameRooms'];
       sessionManager: { withGameLock: (id: string, run: () => Promise<void>) => Promise<void> };
     };
@@ -958,14 +964,15 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       wsServer['matchmakingService'].removeFromQueue = jest.fn().mockResolvedValue(false);
       wsServer['handleDisconnect']({ ...socket, id: 'previous', gameId });
       notice.mockClear();
-      const window = server.pendingReconnections.get(key);
+      const window = server.reconnections.pendingReconnections.get(key);
       if (!window) throw new Error('Disconnect did not create a reconnection window');
       grace = window;
     });
 
     afterEach(() => {
       clearTimeout(grace.timeout);
-      for (const { timeout } of server.pendingReconnections.values()) clearTimeout(timeout);
+      for (const { timeout } of server.reconnections.pendingReconnections.values())
+        clearTimeout(timeout);
     });
 
     it('returns the public board before the lock, then refreshes without duplicating presence', async () => {
@@ -996,9 +1003,9 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
           })
         );
         expect(server.gameRooms.get(gameId)?.has(socket.id)).toBe(true);
-        expect(server.pendingReconnections.has(key)).toBe(false);
+        expect(server.reconnections.pendingReconnections.has(key)).toBe(false);
         expect(cancel).toHaveBeenCalledWith(grace.timeout);
-        expect(server.playerConnectionStates.get(key)?.kind).toBe('connected');
+        expect(server.reconnections.playerConnectionStates.get(key)?.kind).toBe('connected');
         expect(notice).toHaveBeenCalledWith(
           'player_reconnected',
           expect.objectContaining({
@@ -1034,10 +1041,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       socket.emit.mock.calls.filter(([event]: [string]) => event === 'game_state');
 
     it('coalesces concurrent returning joins through the locked callback', async () => {
-      const absent = jest.spyOn(
-        wsServer as unknown as { sendPendingAbsences: WebSocketServer['sendPendingAbsences'] },
-        'sendPendingAbsences'
-      );
+      const absent = jest.spyOn(server.reconnections, 'sendPendingAbsences');
       const lock = jest.spyOn(server.sessionManager, 'withGameLock');
       await Promise.all([join(), join()]);
       expect(socket.join).toHaveBeenCalledTimes(1);
@@ -1128,9 +1132,9 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         expect(socket.rooms.has(gameId)).toBe(false);
         expect(server.gameRooms.get(gameId)).toEqual(new Set(['other-tab']));
         expect(socket.gameId).toBeUndefined();
-        expect(server.playerConnectionStates.get(gameId + ':' + socket.userId)?.kind).not.toBe(
-          'connected'
-        );
+        expect(
+          server.reconnections.playerConnectionStates.get(gameId + ':' + socket.userId)?.kind
+        ).not.toBe('connected');
         // The failed attempt cannot block a later authorized join.
         handler.pendingForPlayer.mockReturnValue(undefined);
         server.sessionManager.withGameLock = async (_, run) => run();
@@ -1170,11 +1174,13 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       };
       try {
         await expect(join()).rejects.toThrow('after disconnect');
-        expect(server.pendingReconnections.get(key)).not.toBe(grace);
-        expect(server.playerConnectionStates.get(key)?.kind).toBe('disconnected_pending_reconnect');
+        expect(server.reconnections.pendingReconnections.get(key)).not.toBe(grace);
+        expect(server.reconnections.playerConnectionStates.get(key)?.kind).toBe(
+          'disconnected_pending_reconnect'
+        );
         expect(socket.leave).not.toHaveBeenCalled();
       } finally {
-        clearTimeout(server.pendingReconnections.get(key)?.timeout);
+        clearTimeout(server.reconnections.pendingReconnections.get(key)?.timeout);
       }
     });
 
@@ -1192,7 +1198,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(socket.leave).toHaveBeenCalledTimes(stage === 'lookup' ? 0 : 1);
       expect(socket.emit).not.toHaveBeenCalled();
       expect(notice).not.toHaveBeenCalled();
-      expect(server.pendingReconnections.get(key)).toBe(grace);
+      expect(server.reconnections.pendingReconnections.get(key)).toBe(grace);
       expect(socket.gameId).toBeUndefined();
       expect(server.gameRooms.has(gameId)).toBe(false);
       expect(mockGetOrCreateSession).not.toHaveBeenCalled();
@@ -1213,7 +1219,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         if (mode === 'waiting') handler.pendingForPlayer.mockReturnValue(undefined);
         const leaving = wsServer['leaveGame'](socket, gameId);
         await Promise.all([leaving, join()]);
-        const absence = server.pendingReconnections.get(gameId + ':' + userId);
+        const absence = server.reconnections.pendingReconnections.get(gameId + ':' + userId);
         if (mode === 'waiting') {
           expect(absence?.returning?.has(socket)).toBe(true);
           return;
@@ -1391,7 +1397,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
           await expect(join()).rejects.toThrow('Access denied');
           expect(socket.gameId).toBe(other);
           expect(socket.join).not.toHaveBeenCalledWith(gameId);
-          expect(server.pendingReconnections.get(key)).toBe(grace);
+          expect(server.reconnections.pendingReconnections.get(key)).toBe(grace);
           return;
         }
         await join();
@@ -1400,7 +1406,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         expect(socket.leave).toHaveBeenCalledWith(other);
         expect(server.gameRooms.has(other)).toBe(false);
         expect(server.gameRooms.get(gameId)?.has(socket.id)).toBe(true);
-        expect(server.pendingReconnections.has(key)).toBe(false);
+        expect(server.reconnections.pendingReconnections.has(key)).toBe(false);
         expect(handler.resumeChoice).not.toHaveBeenCalled();
         expect(mockGameFindUnique).toHaveBeenCalledTimes(3);
       }
@@ -1513,15 +1519,16 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
           locks.push(run);
         };
         const expire = () => {
-          const status = server.playerConnectionStates.get(key);
+          const status = server.reconnections.playerConnectionStates.get(key);
           if (status?.kind === 'disconnected_pending_reconnect') status.deadlineAt = Date.now();
         };
-        if (when === 'queued expiry') wsServer['handleReconnectionTimeout'](gameId, 'third', 3);
+        if (when === 'queued expiry')
+          wsServer['reconnections']['handleReconnectionTimeout'](gameId, 'third', 3);
         else if (when === 'during subscribe') socket.join.mockImplementationOnce(expire);
         else expire();
         await join();
         expect(handler.resumeChoice).not.toHaveBeenCalled();
-        expect(server.pendingReconnections.get(key)).toBe(grace);
+        expect(server.reconnections.pendingReconnections.get(key)).toBe(grace);
         expect(socket.emit).not.toHaveBeenCalled();
         expect(locks).toHaveLength(when === 'queued expiry' ? 2 : 1);
         if (when === 'queued expiry') {
@@ -1554,14 +1561,14 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       async (reason) => {
         if (reason === 'spectator') state.spectators.push('third');
         if (reason === 'expired') {
-          const status = server.playerConnectionStates.get(key);
+          const status = server.reconnections.playerConnectionStates.get(key);
           if (status?.kind === 'disconnected_pending_reconnect') status.deadlineAt = Date.now() - 1;
         }
         if (reason === 'unseated')
           mockGameFindUnique.mockResolvedValue({ status: 'active', player1Id: userId });
         if (reason === 'closed')
           mockGameFindUnique.mockResolvedValue({ status: 'completed', player3Id: 'third' });
-        if (reason === 'new') server.pendingReconnections.delete(key);
+        if (reason === 'new') server.reconnections.pendingReconnections.delete(key);
         if (reason === 'unrelated') socket.gameId = 'elsewhere';
         server.sessionManager.withGameLock = jest.fn();
         await server.handleJoinGame(socket, gameId);
@@ -1596,7 +1603,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         if (reason === 'ended') state.gameStatus = 'completed';
         if (reason === 'prompt')
           pending = { ...pending, choice: { ...pending.choice, id: 'next' } };
-        if (reason === 'window') server.pendingReconnections.set(key, { ...grace });
+        if (reason === 'window') server.reconnections.pendingReconnections.set(key, { ...grace });
       });
       server.sessionManager.withGameLock = jest.fn();
       await server.handleJoinGame(socket, gameId);
@@ -1604,7 +1611,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expect(socket.emit).not.toHaveBeenCalled();
       expect(notice).not.toHaveBeenCalled();
       expect(handler.resumeChoice).not.toHaveBeenCalled();
-      expect(server.pendingReconnections.has(key)).toBe(true);
+      expect(server.reconnections.pendingReconnections.has(key)).toBe(true);
       expect(server.gameRooms.get(gameId)?.has(socket.id)).toBeFalsy();
       if (reason === 'room') {
         expect(socket.gameId).toBe('another');
@@ -1679,7 +1686,10 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     io.sockets.sockets.delete(socket.id);
     (wsServer as any).handleDisconnect(socket);
 
-    const pendingReconnections = (wsServer as any).pendingReconnections as Map<string, unknown>;
+    const pendingReconnections = (wsServer as any).reconnections.pendingReconnections as Map<
+      string,
+      unknown
+    >;
     expect(pendingReconnections.size).toBe(0);
     expect((wsServer as any).userSockets.get(userId)).toBe('socket-tab-2');
     expect(messages).not.toHaveBeenCalledWith('player_disconnected', expect.anything());
@@ -1708,9 +1718,9 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     };
     const disconnect = (id: string) =>
       wsServer['handleDisconnect']({ ...socket, id: 'tab-' + id, userId: id, gameId });
-    const pending = () => wsServer['pendingReconnections'];
+    const pending = () => wsServer['reconnections']['pendingReconnections'];
     const expire = async (id: string, n: number) => {
-      wsServer['handleReconnectionTimeout'](gameId, id, n);
+      wsServer['reconnections']['handleReconnectionTimeout'](gameId, id, n);
       await new Promise((resolve) => setImmediate(resolve));
     };
     afterEach(() => {
@@ -1777,7 +1787,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       state.gameStatus = 'active';
       state.isRated = true;
       state.players.push({ id: 'u2', playerNumber: 2, type: 'human' });
-      server.playerConnectionStates.set(gameId + ':u2', { kind: 'connected' });
+      server.reconnections.playerConnectionStates.set(gameId + ':u2', { kind: 'connected' });
       await server.handleJoinGame(socket, gameId);
       server.handleDisconnect(socket);
       let queued!: () => Promise<void>;
@@ -1789,7 +1799,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         queued = operation;
         return Promise.resolve();
       }) as never);
-      server.handleReconnectionTimeout(gameId, userId, 1);
+      server.reconnections.handleReconnectionTimeout(gameId, userId, 1);
       const rejoined = { ...socket, id: 'again' };
       await server.handleJoinGame(rejoined, gameId);
       if (mode === 'new disconnect') server.handleDisconnect(rejoined);
@@ -1799,12 +1809,13 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
           mockSession.getInteractionHandler().cancelAllChoicesForPlayer
         ).not.toHaveBeenCalled();
         expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
-        expect(server.playerConnectionStates.get(gameId + ':' + userId).kind).toBe(
+        expect(server.reconnections.playerConnectionStates.get(gameId + ':' + userId).kind).toBe(
           mode === 'reconnected' ? 'connected' : 'disconnected_pending_reconnect'
         );
-        expect(server.pendingReconnections.size).toBe(mode === 'reconnected' ? 0 : 1);
+        expect(server.reconnections.pendingReconnections.size).toBe(mode === 'reconnected' ? 0 : 1);
       } finally {
-        for (const item of server.pendingReconnections.values()) clearTimeout(item.timeout);
+        for (const item of server.reconnections.pendingReconnections.values())
+          clearTimeout(item.timeout);
       }
     }
   );
@@ -1816,7 +1827,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       await server.handleJoinGame(socket, gameId);
       server.handleDisconnect(socket);
       const key = gameId + ':' + userId;
-      const pending = server.pendingReconnections.get(key);
+      const pending = server.reconnections.pendingReconnections.get(key);
       const next = { ...socket, id: 'new', gameId: undefined, join: jest.fn() };
       if (stage === 'session') mockGetOrCreateSession.mockRejectedValueOnce(new Error('restore'));
       else
@@ -1825,8 +1836,10 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         });
       try {
         await expect(server.handleJoinGame(next, gameId)).rejects.toThrow('restore');
-        expect(server.pendingReconnections.get(key)).toBe(pending);
-        expect(server.playerConnectionStates.get(key).kind).toBe('disconnected_pending_reconnect');
+        expect(server.reconnections.pendingReconnections.get(key)).toBe(pending);
+        expect(server.reconnections.playerConnectionStates.get(key).kind).toBe(
+          'disconnected_pending_reconnect'
+        );
         expect(next.gameId).toBeUndefined();
       } finally {
         clearTimeout(pending.timeout);
@@ -1839,7 +1852,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     const state = mockSession.getGameState();
     state.gameStatus = 'active';
     state.players[0].id = 'new occupant';
-    server.handleReconnectionTimeout(gameId, userId, 1);
+    server.reconnections.handleReconnectionTimeout(gameId, userId, 1);
     expect(mockSession.getInteractionHandler().cancelAllChoicesForPlayer).not.toHaveBeenCalled();
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
   });
@@ -1915,7 +1928,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     expect(before).toBeDefined();
     expect(before!.kind).toBe('disconnected_pending_reconnect');
 
-    (wsServer as any).handleReconnectionTimeout(gameId, userId, playerNumber);
+    (wsServer as any).reconnections.handleReconnectionTimeout(gameId, userId, playerNumber);
 
     const after = wsServer.getPlayerConnectionStateSnapshotForTesting(gameId, userId);
     expect(after).toBeDefined();
@@ -1971,7 +1984,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
         expect(abandon).toHaveBeenCalledWith(playerNumber, true);
         await tc.advanceTime(timeout);
         expect(abandon).toHaveBeenCalledTimes(1);
-        expect(wsServer['pendingReconnections'].size).toBe(0);
+        expect(wsServer['reconnections']['pendingReconnections'].size).toBe(0);
       });
     }
   );
@@ -1989,7 +2002,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
 
       wsServer.terminateUserSessions(userId, 'Account deleted');
       expect(socket.disconnect).toHaveBeenCalledWith(true);
-      expect(wsServer['pendingReconnections'].size).toBe(0);
+      expect(wsServer['reconnections']['pendingReconnections'].size).toBe(0);
       await tc.advanceTime(config.server.wsReconnectionTimeoutMs);
       expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
     });
@@ -2119,7 +2132,10 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     (wsServer as any).handleDisconnect(socket);
 
     // Spectator disconnect should not schedule a reconnection timeout entry.
-    const pendingReconnections = (wsServer as any).pendingReconnections as Map<string, unknown>;
+    const pendingReconnections = (wsServer as any).reconnections.pendingReconnections as Map<
+      string,
+      unknown
+    >;
     expect(pendingReconnections.size).toBe(0);
 
     // And the diagnostics entry for this spectator should be removed.
@@ -2158,7 +2174,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
 
     // The only human left: nobody waits on them, so the game stays open
     // for a rejoin instead of being abandoned.
-    (wsServer as any).handleReconnectionTimeout(gameId, userId, playerNumber);
+    (wsServer as any).reconnections.handleReconnectionTimeout(gameId, userId, playerNumber);
 
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
   });
@@ -2208,7 +2224,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       // user-2 is still connected when user-1's reconnect window expires.
       putInRoom(wsServer, ratedGameId, userId2);
 
-      (wsServer as any).handleReconnectionTimeout(ratedGameId, userId1, 1);
+      (wsServer as any).reconnections.handleReconnectionTimeout(ratedGameId, userId1, 1);
 
       expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(1, true);
     }
@@ -2258,7 +2274,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
     // Seed connection state to indicate that *both* humans have already had
     // their reconnect windows expire when user-1's timeout handler runs. In
     // this case nobody is removed and the clock decides.
-    (wsServer as any).playerConnectionStates.set(`${ratedGameId}:${userId1}`, {
+    (wsServer as any).reconnections.playerConnectionStates.set(`${ratedGameId}:${userId1}`, {
       kind: 'disconnected_expired',
       gameId: ratedGameId,
       userId: userId1,
@@ -2266,7 +2282,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       disconnectedAt: now - 10_000,
       expiredAt: now - 5_000,
     });
-    (wsServer as any).playerConnectionStates.set(`${ratedGameId}:${userId2}`, {
+    (wsServer as any).reconnections.playerConnectionStates.set(`${ratedGameId}:${userId2}`, {
       kind: 'disconnected_expired',
       gameId: ratedGameId,
       userId: userId2,
@@ -2275,7 +2291,7 @@ describe('WebSocketServer PlayerConnectionState diagnostics', () => {
       expiredAt: now - 5_000,
     });
 
-    (wsServer as any).handleReconnectionTimeout(ratedGameId, userId1, 1);
+    (wsServer as any).reconnections.handleReconnectionTimeout(ratedGameId, userId1, 1);
 
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
   });

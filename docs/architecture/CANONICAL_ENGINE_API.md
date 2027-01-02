@@ -1627,7 +1627,8 @@ Adapters (Server GameEngine, Client Sandbox, Python AI Service) must handle:
 ### 6.2 Reconnection Window Semantics
 
 The backend maintains a **bounded reconnection window** for players via
-`pendingReconnections` and a connection state machine (`PlayerConnectionState`):
+`pendingReconnections` and a connection state machine (`PlayerConnectionState`),
+both in `src/server/websocket/ReconnectionRegistry.ts`:
 
 - **Disconnect handling**
 - When a player disconnects from a game room:

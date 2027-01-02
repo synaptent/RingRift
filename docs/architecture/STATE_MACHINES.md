@@ -87,10 +87,7 @@ export interface AbandonedSession {
 }
 
 export type GameSessionStatus =
-  | WaitingForPlayersSession
-  | ActiveTurnSession
-  | CompletedSession
-  | AbandonedSession;
+  WaitingForPlayersSession | ActiveTurnSession | CompletedSession | AbandonedSession;
 ```
 
 `deriveGameSessionStatus(state: GameState, result?: GameResult)` is a **side‑effect‑free** helper that maps from canonical `GameState` to one of the four variants.
@@ -392,7 +389,7 @@ The WebSocket flow for player choices and AI-backed decisions composes the
   - On disconnect or explicit server cancel, calls
     `cancelAllChoicesForPlayer`, using `markChoiceCanceled` with
     `reason: 'DISCONNECT'` / `'SERVER_CANCEL'`.
-- `src/server/websocket/server.ts`:
+- `src/server/websocket/ReconnectionRegistry.ts`:
   - On reconnection window expiry (`handleReconnectionTimeout`), calls
     `session.getInteractionHandler().cancelAllChoicesForPlayer(...)`
     before invoking abandonment handling. This keeps the choice state
@@ -482,7 +479,7 @@ This model is used to:
 
 ### 5.3 WebSocket integration and tests
 
-On the backend, `WebSocketServer` drives this state machine in three places:
+On the backend, `WebSocketServer` and its `ReconnectionRegistry` (`src/server/websocket/ReconnectionRegistry.ts`) drive this state machine in three places:
 
 - `handleJoinGame` – calls `markConnected` whenever a player joins or successfully reconnects, and emits `player_joined` or `player_reconnected` to the room.
 - `handleDisconnect` – calls `markDisconnectedPendingReconnect` with the configured reconnection window (`WS_RECONNECTION_TIMEOUT_MS`) and schedules `handleReconnectionTimeout`.

@@ -370,7 +370,10 @@ describe('Spectator Flow Tests', () => {
       expect(afterDisconnect).toBeUndefined();
 
       // Verify no pending reconnections for spectator
-      const pendingReconnections = (wsServer as any).pendingReconnections as Map<string, unknown>;
+      const pendingReconnections = (wsServer as any).reconnections.pendingReconnections as Map<
+        string,
+        unknown
+      >;
       expect(pendingReconnections.size).toBe(0);
     });
 

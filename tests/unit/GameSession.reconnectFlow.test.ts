@@ -459,7 +459,7 @@ describe('GameSession Reconnect Flow Tests', () => {
       expect(pendingState!.kind).toBe('disconnected_pending_reconnect');
 
       // Simulate timeout expiration
-      (wsServer as any).handleReconnectionTimeout(gameId, userId1, 1);
+      (wsServer as any).reconnections.handleReconnectionTimeout(gameId, userId1, 1);
 
       const expiredState = wsServer.getPlayerConnectionStateSnapshotForTesting(gameId, userId1);
       expect(expiredState!.kind).toBe('disconnected_expired');
@@ -539,7 +539,7 @@ describe('GameSession Reconnect Flow Tests', () => {
       (wsServer as any).handleDisconnect(socket1);
 
       // Simulate timeout expiration
-      (wsServer as any).handleReconnectionTimeout(gameId, userId1, 1);
+      (wsServer as any).reconnections.handleReconnectionTimeout(gameId, userId1, 1);
 
       // Verify choices are cancelled
       expect(interactionHandler.cancelAllChoicesForPlayer).toHaveBeenCalledWith(1);
@@ -688,7 +688,7 @@ describe('WebSocketServer Reconnection Lifecycle', () => {
     expect(state!.kind).toBe('disconnected_pending_reconnect');
 
     // Timeout expires without reconnect
-    (wsServer as any).handleReconnectionTimeout(gameId, userId, 1);
+    (wsServer as any).reconnections.handleReconnectionTimeout(gameId, userId, 1);
     state = wsServer.getPlayerConnectionStateSnapshotForTesting(gameId, userId);
     expect(state!.kind).toBe('disconnected_expired');
   });
@@ -789,7 +789,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
   });
 
   it('awards abandonment win to an opponent who is connected', () => {
-    const states = (wsServer as any).playerConnectionStates as Map<string, any>;
+    const states = (wsServer as any).reconnections.playerConnectionStates as Map<string, any>;
     states.set(`${gameId}:${disconnectingUserId}`, {
       kind: 'disconnected_pending_reconnect',
       gameId,
@@ -798,7 +798,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
     });
     putInRoom(wsServer, gameId, opponentUserId);
 
-    (wsServer as any).handleReconnectionTimeout(gameId, disconnectingUserId, 1);
+    (wsServer as any).reconnections.handleReconnectionTimeout(gameId, disconnectingUserId, 1);
 
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).toHaveBeenCalledWith(1, true);
   });
@@ -807,7 +807,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
     const ratedState = mockSession.getGameState() as GameState;
     ratedState.isRated = true;
 
-    const states = (wsServer as any).playerConnectionStates as Map<string, any>;
+    const states = (wsServer as any).reconnections.playerConnectionStates as Map<string, any>;
     states.set(`${gameId}:${disconnectingUserId}`, {
       kind: 'disconnected_pending_reconnect',
       gameId,
@@ -821,7 +821,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
       playerNumber: 2,
     });
 
-    (wsServer as any).handleReconnectionTimeout(gameId, disconnectingUserId, 1);
+    (wsServer as any).reconnections.handleReconnectionTimeout(gameId, disconnectingUserId, 1);
 
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
   });
@@ -840,7 +840,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
 
     mockSession.getGameState.mockReturnValueOnce(completedState);
 
-    const states = (wsServer as any).playerConnectionStates as Map<string, any>;
+    const states = (wsServer as any).reconnections.playerConnectionStates as Map<string, any>;
     states.set(`${gameId}:${disconnectingUserId}`, {
       kind: 'disconnected_pending_reconnect',
       gameId,
@@ -854,7 +854,7 @@ describe('WebSocketServer reconnection timeout abandonment semantics', () => {
       playerNumber: 2,
     });
 
-    (wsServer as any).handleReconnectionTimeout(gameId, disconnectingUserId, 1);
+    (wsServer as any).reconnections.handleReconnectionTimeout(gameId, disconnectingUserId, 1);
 
     // Abandonment helper must not be invoked once the rules-level result is final.
     expect(mockSession.handleAbandonmentForDisconnectedPlayer).not.toHaveBeenCalled();
