@@ -55,6 +55,28 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
     expect(text).toMatch(/place, move or capture for three rounds/i);
   });
 
+  it('uses the selected land target instead of requiring a lead over the other players', () => {
+    const setup = { boardType: 'square8', numPlayers: 3, rules: { landTarget: true } } as const;
+    render(<OnboardingModal {...defaultProps} setup={setup} />);
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    expect(screen.getByText('26 spaces win, whatever the others hold.')).toBeVisible();
+  });
+
+  it('reports the selected board and seats throughout the introduction', () => {
+    const setup = { boardType: 'hex8', numPlayers: 3 } as const;
+    const { rerender } = render(<OnboardingModal {...defaultProps} setup={setup} />);
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Points'));
+    rerender(<OnboardingModal {...defaultProps} setup={setup} isOpen={false} />);
+
+    const context = { ...setup, rulesConcept: 'board_intro_hex8' };
+    expect(mockLogHelpOpenEvent).toHaveBeenCalledWith(expect.objectContaining(context));
+    expect(mockSendRulesUxEvent.mock.calls).toHaveLength(3);
+    for (const [event] of mockSendRulesUxEvent.mock.calls) expect(event).toMatchObject(context);
+  });
+
   it('emits a spec-aligned help_open and legacy rules_help_open event when opened', async () => {
     render(<OnboardingModal {...defaultProps} />);
 

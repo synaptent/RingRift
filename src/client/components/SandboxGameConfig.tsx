@@ -36,7 +36,7 @@ export interface SandboxGameConfigProps {
   onShowScenarioPicker: () => void;
   onShowSelfPlayBrowser: () => void;
   onImportScenario?: (scenario: LoadableScenario) => void;
-  onShowIntro: () => void;
+  onShowIntro: (lesson: QuickStartPreset) => void;
 
   isBeginnerMode: boolean;
   onModeChange: (mode: 'beginner' | 'debug') => void;
@@ -191,7 +191,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
           </Button>
           <button
             type="button"
-            onClick={onShowIntro}
+            onClick={() => onShowIntro(lesson)}
             className="min-h-11 font-bold underline underline-offset-4"
           >
             See the rules first
