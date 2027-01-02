@@ -89,6 +89,35 @@
     }
   }
 
+  /* A points win can take six lines beside the board. Share the next
+     row so Play again stays in sight with the scoring calculation. */
+  @media (orientation: landscape) and (height < 22rem) {
+    @container local-guide (width < 10rem) {
+      /* In the shortest landscape view, six lines at double text size
+         need the same size and line spacing as the heading to fit both buttons. */
+      @media (height < 20rem) {
+        .game-table-guide section:has([data-rematch-choice] + [data-rematch-choice]) p {
+          font-size: 1rem;
+          line-height: 1;
+        }
+      }
+
+      .game-table-guide div:has(> [data-rematch-choice] + [data-rematch-choice]) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: stretch;
+        column-gap: 8px;
+        justify-self: stretch;
+
+        & [data-rematch-choice] {
+          padding-inline: 4px;
+          font-size: max(16px, 0.8rem);
+          line-height: 1;
+        }
+      }
+    }
+  }
+
   @container local-guide (width < 10rem) {
     .game-table:has([data-turn-clock]) .game-table-guide h2 {
       margin-inline-end: 0;
@@ -603,6 +632,23 @@
 
   .game-top-bar:has(~ [data-local-game]) > div:last-child {
     column-gap: 4px;
+  }
+}
+
+/* A loaded opening adds Reset beside the visible Theme label. Keep the
+   board name on one line and let the buttons share its row, or Help can
+   wrap onto a third row and push the lowest landings out of sight. */
+@media (40rem <= width < 64rem) and (orientation: landscape) {
+  .game-top-bar:has(~ [data-local-game]):has(> div > [data-game-start]) {
+    justify-content: end;
+
+    & > div:has(> h1) {
+      min-width: max-content;
+    }
+
+    & > div:last-child {
+      display: contents;
+    }
   }
 }
 

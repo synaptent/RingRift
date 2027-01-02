@@ -1218,6 +1218,20 @@ test.describe('Keeping the opening cell under a finger', () => {
     await expect(page.getByRole('button', { name: 'Show board controls' })).toBeInViewport({
       ratio: 1,
     });
+
+    // When the Theme label appears, Help used to wrap below Reset,
+    // hiding two board rows. Check the landing view and Undo without scrolling.
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(button('Show board controls')).toBeInViewport({ ratio: 1 });
+    const landscape = await board.boundingBox();
+    await board.locator('button[data-x="4"][data-y="3"]').tap();
+    await expect(heading).toContainText('Now move');
+    expect(await board.boundingBox()).toEqual(landscape);
+    await button('Undo').tap();
+    await expect(heading).toContainText('Your turn: place a ring');
+    expect(await board.boundingBox()).toEqual(landscape);
   });
 
   test('declining a jump leaves both ways to start the next turn in view', async ({ page }) => {
