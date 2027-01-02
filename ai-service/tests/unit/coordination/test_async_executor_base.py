@@ -854,17 +854,26 @@ class TestConcurrency:
 
     @pytest.mark.asyncio
     async def test_concurrent_task_group(self) -> None:
-        """Test tasks in group run concurrently."""
-        start = time.time()
+        """Test tasks in group run concurrently using a deterministic barrier."""
+        started = 0
+        max_concurrent = 0
+        in_flight = 0
+        all_started = asyncio.Event()
 
         async with TaskGroup(name="test") as group:
             for _ in range(3):
                 async def task() -> None:
-                    await asyncio.sleep(0.1)
+                    nonlocal started, in_flight, max_concurrent
+                    started += 1
+                    in_flight += 1
+                    max_concurrent = max(max_concurrent, in_flight)
+                    if started == 3:
+                        all_started.set()
+                    await asyncio.wait_for(all_started.wait(), timeout=2.0)
+                    in_flight -= 1
 
                 group.create_task(task())
 
-        elapsed = time.time() - start
-
-        # All tasks should run concurrently, so total time ~0.1s not 0.3s
-        assert elapsed < 0.25
+        assert started == 3
+        assert max_concurrent == 3
+        assert in_flight == 0

@@ -643,8 +643,8 @@ class TestBatchEvents:
                 elif 'app.distributed.data_events' in sys.modules:
                     del sys.modules['app.distributed.data_events']
 
-            # Should return False on import error
-            assert result is False or result is True  # Depends on actual import
+            # Should return False when data_events cannot be imported
+            assert result is False
 
     @pytest.mark.asyncio
     async def test_emit_batch_dispatched(self, mock_orchestrator):

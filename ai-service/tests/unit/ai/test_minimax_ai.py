@@ -89,45 +89,34 @@ class TestMinimaxAIDepthScaling:
         config = AIConfig(difficulty=1)
         ai = MinimaxAI(player_number=0, config=config)
 
-        # Should have _get_max_depth method
-        if hasattr(ai, '_get_max_depth'):
-            depth = ai._get_max_depth()
-            assert depth >= 1
-            assert depth <= 3  # Low difficulty = shallow search
+        depth = ai._get_max_depth()
+        assert 1 <= depth <= 3  # Low difficulty = shallow search
 
     def test_medium_difficulty_depth(self):
         """Test medium difficulty yields moderate depth."""
         config = AIConfig(difficulty=5)
         ai = MinimaxAI(player_number=0, config=config)
 
-        if hasattr(ai, '_get_max_depth'):
-            depth = ai._get_max_depth()
-            assert depth >= 2
-            assert depth <= 4
+        depth = ai._get_max_depth()
+        assert 2 <= depth <= 4
 
     def test_high_difficulty_depth(self):
         """Test high difficulty yields deep search."""
         config = AIConfig(difficulty=9)
         ai = MinimaxAI(player_number=0, config=config)
 
-        if hasattr(ai, '_get_max_depth'):
-            depth = ai._get_max_depth()
-            assert depth >= 4
-            assert depth <= 6
+        depth = ai._get_max_depth()
+        assert 4 <= depth <= 6
 
     def test_depth_increases_with_difficulty(self):
         """Test that depth increases with difficulty."""
-        depths = []
-        for difficulty in [1, 5, 9]:
-            config = AIConfig(difficulty=difficulty)
-            ai = MinimaxAI(player_number=0, config=config)
-            if hasattr(ai, '_get_max_depth'):
-                depths.append(ai._get_max_depth())
+        depths = [
+            MinimaxAI(player_number=0, config=AIConfig(difficulty=difficulty))._get_max_depth()
+            for difficulty in (1, 5, 9)
+        ]
 
-        if depths:
-            # Depth should be non-decreasing with difficulty
-            for i in range(len(depths) - 1):
-                assert depths[i] <= depths[i + 1]
+        assert depths[0] <= depths[1] <= depths[2]
+        assert depths[0] < depths[2]
 
 
 class TestMinimaxAIInheritance:
@@ -161,13 +150,13 @@ class TestMinimaxZeroSumEval:
     """Tests for zero-sum evaluation mode."""
 
     def test_zero_sum_env_var_default(self):
-        """Test MINIMAX_ZERO_SUM_EVAL defaults to True."""
-        # Default should be True (enabled)
-        assert MINIMAX_ZERO_SUM_EVAL is True or MINIMAX_ZERO_SUM_EVAL is False
+        """Test MINIMAX_ZERO_SUM_EVAL matches the RINGRIFT_MINIMAX_ZERO_SUM env setting (default True)."""
+        expected = os.environ.get("RINGRIFT_MINIMAX_ZERO_SUM", "true").lower() in ("true", "1", "yes")
+        assert isinstance(MINIMAX_ZERO_SUM_EVAL, bool)
+        assert MINIMAX_ZERO_SUM_EVAL is expected
 
     def test_zero_sum_env_var_parsing(self):
         """Test environment variable parsing for zero-sum eval."""
-        # The constant is evaluated at import time, so we verify the logic
         for value in ['true', '1', 'yes']:
             result = value.lower() in ('true', '1', 'yes')
             assert result is True
@@ -194,10 +183,7 @@ class TestMinimaxAITranspositionTable:
         config = AIConfig(difficulty=5)
         ai = MinimaxAI(player_number=0, config=config)
 
-        # Should have max_entries attribute
-        if hasattr(ai.transposition_table, 'max_entries'):
-            assert ai.transposition_table.max_entries > 0
-            assert ai.transposition_table.max_entries <= 1000000  # Reasonable limit
+        assert 0 < ai.transposition_table.max_entries <= 1_000_000
 
     def test_killer_moves_table_bounded(self):
         """Test killer moves table is bounded."""
@@ -213,17 +199,22 @@ class TestMinimaxAINNUE:
     """Tests for NNUE integration at D4+ difficulty."""
 
     def test_nnue_at_high_difficulty(self):
-        """Test NNUE integration at difficulty >= 4."""
+        """Test NNUE lazy initialization is queued at difficulty >= 4."""
         config = AIConfig(difficulty=5, use_neural_net=True)
-        ai = MinimaxAI(player_number=0, config=config)
-        # Should initialize without error even if NNUE unavailable
-        assert ai is not None
+        ai = MinimaxAI(player_number=1, config=config)
+
+        assert ai._pending_nnue_init is True
+        assert ai.use_nnue is False
+        assert ai.nnue_evaluator is None
 
     def test_no_nnue_at_low_difficulty(self):
-        """Test no NNUE at difficulty < 4."""
+        """Test NNUE is disabled when use_neural_net=False at low difficulty."""
         config = AIConfig(difficulty=2, use_neural_net=False)
-        ai = MinimaxAI(player_number=0, config=config)
-        assert ai is not None
+        ai = MinimaxAI(player_number=1, config=config)
+
+        assert ai._pending_nnue_init is False
+        assert ai.use_nnue is False
+        assert ai.nnue_evaluator is None
 
     def test_policy_loader_migrates_legacy_checkpoint_width(self, tmp_path, monkeypatch):
         """Legacy policy checkpoints should still enable policy ordering."""
@@ -285,11 +276,19 @@ class TestMinimaxAISearch:
         state.game_phase = GamePhase.MOVEMENT
         return state
 
-    def test_tracks_nodes_visited(self, simple_ai):
-        """Test AI tracks nodes visited during search."""
-        # Reset counter
-        simple_ai.nodes_visited = 0
-        assert simple_ai.nodes_visited == 0
+    def test_tracks_nodes_visited(self):
+        """Test AI increments nodes_visited during a real search."""
+        from app.training.initial_state import create_initial_state
+
+        config = AIConfig(difficulty=3, think_time=100, use_neural_net=False, randomness=0.0, rngSeed=1)
+        ai = MinimaxAI(player_number=1, config=config)
+        state = create_initial_state(BoardType.SQUARE8, 2)
+
+        assert ai.nodes_visited == 0
+        move = ai.select_move(state)
+        assert move is not None
+        assert move.player == 1
+        assert ai.nodes_visited > 0
 
 
 class TestMinimaxAIRobustness:
@@ -298,26 +297,29 @@ class TestMinimaxAIRobustness:
     def test_handles_low_difficulty(self):
         """Test handling of minimum difficulty."""
         config = AIConfig(difficulty=1)
-        ai = MinimaxAI(player_number=0, config=config)
-        assert ai is not None
+        ai = MinimaxAI(player_number=1, config=config)
+        assert ai.config.difficulty == 1
+        assert ai._get_max_depth() >= 1
 
     def test_handles_high_difficulty(self):
         """Test handling of maximum difficulty."""
         config = AIConfig(difficulty=10)
-        ai = MinimaxAI(player_number=0, config=config)
-        assert ai is not None
+        ai = MinimaxAI(player_number=1, config=config)
+        assert ai.config.difficulty == 10
+        assert ai._get_max_depth() >= 4
 
     def test_handles_zero_think_time(self):
         """Test handling of zero think time."""
         config = AIConfig(difficulty=5, think_time=0)
-        ai = MinimaxAI(player_number=0, config=config)
-        assert ai is not None
+        ai = MinimaxAI(player_number=1, config=config)
+        assert ai.config.think_time == 0
+        assert ai.time_limit == 0.0
 
     def test_handles_incremental_search_disabled(self):
         """Test handling when incremental search is disabled."""
         config = AIConfig(difficulty=5, use_incremental_search=False)
-        ai = MinimaxAI(player_number=0, config=config)
-        assert ai is not None
+        ai = MinimaxAI(player_number=1, config=config)
+        assert ai.use_incremental_search is False
 
 
 class TestMinimaxAILogging:
