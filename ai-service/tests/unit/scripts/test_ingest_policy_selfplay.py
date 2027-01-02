@@ -225,3 +225,125 @@ def test_ingest_summary_games_kept_matches_manifest_and_cleans_temp_jsonl(
     assert manifest["games_kept"] == 1
     assert summary.games_kept == 1
     assert not list(state_dir.glob("filtered_*.jsonl"))
+
+
+@pytest.mark.parametrize("bad_game_id", [None, "", "   ", True, 123, ["g1"]])
+def test_ingest_rejects_null_blank_or_non_string_game_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_game_id: object
+) -> None:
+    """Null, blank, or non-string game_id must fail closed instead of becoming 'None'."""
+    jsonl_path = tmp_path / "null_gid.jsonl"
+    record = {
+        "game_id": bad_game_id,
+        "board_type": "hex8",
+        "num_players": 2,
+        "status": "completed",
+        "moves": [{"policy_target": True, "mcts_policy": {"0": 0.5, "1": 0.5}}],
+    }
+    jsonl_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        ingest,
+        "convert_jsonl_to_npz",
+        lambda *_a, **_kw: pytest.fail("invalid game_id bypassed validation"),
+    )
+
+    state_dir = tmp_path / "state"
+    with pytest.raises(ValueError, match="game ID"):
+        ingest_policy_selfplay_files(
+            input_paths=[jsonl_path],
+            output_dir=tmp_path / "out",
+            state_dir=state_dir,
+            board_type="hex8",
+            num_players=2,
+        )
+    assert not (state_dir / "seen_game_ids.txt").exists()
+
+
+def test_ingest_ignores_null_provenance_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Null provenance entries must be omitted instead of stored as the literal string 'None'."""
+    jsonl_path = tmp_path / "null_prov.jsonl"
+    record = {
+        "game_id": "prov-null-1",
+        "board_type": "hex8",
+        "num_players": 2,
+        "status": "completed",
+        "moves": [{"policy_target": True, "mcts_policy": {"0": 0.5, "1": 0.5}}],
+        "provenance": {
+            "node_id": None,
+            "model_sha": None,
+            "opponent_type": "selfplay",
+            "engine_mode": None,
+        },
+    }
+    jsonl_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    def fake_convert(_files, candidate: Path, *_args, **_kwargs):
+        np.savez_compressed(candidate, features=np.zeros((2, 1), dtype=np.float32))
+        return SimpleNamespace(
+            games_skipped_error=0,
+            games_processed=1,
+            games_left_out={},
+            copies_left_out={},
+            positions_extracted=2,
+        )
+
+    monkeypatch.setattr(ingest, "convert_jsonl_to_npz", fake_convert)
+    monkeypatch.setattr(
+        ingest,
+        "compute_fingerprint",
+        lambda _path: SimpleNamespace(value_std=0.5, policy_entropy_median=0.9),
+    )
+
+    summary = ingest_policy_selfplay_files(
+        input_paths=[jsonl_path],
+        output_dir=tmp_path / "out",
+        state_dir=tmp_path / "state",
+        board_type="hex8",
+        num_players=2,
+    )
+
+    assert summary.provenance["node_ids"] == []
+    assert summary.provenance["model_shas"] == []
+    assert summary.provenance["model_sha"] == ""
+    assert summary.provenance["engine_modes"] == []
+    assert summary.provenance["opponent_types"] == ["selfplay"]
+
+    with np.load(summary.output_npz, allow_pickle=True) as data:
+        assert str(data["supplemental_node_ids"]) == ""
+        assert str(data["supplemental_model_sha"]) == ""
+        assert str(data["supplemental_opponent_types"]) == "selfplay"
+
+
+@pytest.mark.parametrize("bad_flag", ["false", "true", "0", 1, ["yes"]])
+def test_ingest_rejects_non_bool_policy_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_flag: object
+) -> None:
+    """Non-boolean policy_target values (such as 'false') must fail closed instead of evaluating truthy."""
+    jsonl_path = tmp_path / "bad_flag.jsonl"
+    record = {
+        "game_id": "bad-flag-1",
+        "board_type": "hex8",
+        "num_players": 2,
+        "status": "completed",
+        "moves": [{"policy_target": bad_flag, "mcts_policy": {"0": 0.5, "1": 0.5}}],
+    }
+    jsonl_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        ingest,
+        "convert_jsonl_to_npz",
+        lambda *_a, **_kw: pytest.fail("invalid policy_target bypassed validation"),
+    )
+
+    with pytest.raises(ValueError, match="policy_target"):
+        ingest_policy_selfplay_files(
+            input_paths=[jsonl_path],
+            output_dir=tmp_path / "out",
+            state_dir=tmp_path / "state",
+            board_type="hex8",
+            num_players=2,
+        )
+
