@@ -58,7 +58,7 @@ def test_the_numbers():
     assert table(None) == [[33, 22, 17], [31, 21, 16], [181, 121, 91], [235, 157, 118]]
     own = {"landSpaces": 21}
     assert get_territory_victory_minimum(BoardType.HEX8, 3, {**LAND, **own}) == 21
-    assert get_territory_victory_minimum(BoardType.HEX8, 4, own) == 16  # not without the land target
+    assert get_territory_victory_minimum(BoardType.HEX8, 4, own) == 21
 
 
 @pytest.mark.parametrize("players, spaces, before", [(3, 23, 25), (4, 19, 21)])

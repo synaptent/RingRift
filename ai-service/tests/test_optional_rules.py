@@ -108,6 +108,7 @@ def _with(rules: dict, **fields) -> GameState:
         {"territoryJoins": "corners"},
         {"scoring": "something else"},
         {"territoryClaim": "something else"},
+        {"recovery": "something else"},
         {"landTarget": "something else"},
         {"claimStacks": "something else"},
         {"territoryRules": "something else"},
@@ -117,7 +118,7 @@ def _with(rules: dict, **fields) -> GameState:
         {"scoring": "multiplier", "pointsTarget": 1001},
         {"scoring": "multiplier", "pointsTarget": 36.5},
         {"scoring": "multiplier", "pointsTarget": True},
-        {"landTarget": "alone", "landSpaces": 0},
+        {"landSpaces": 0},
         {"landTarget": "alone", "landSpaces": 21.5},
     ],
 )

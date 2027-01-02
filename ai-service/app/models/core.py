@@ -295,6 +295,8 @@ class TurnPoints(BaseModel):
 
     points: tuple[Annotated[int, Field(ge=0)], ...]
     rings_at_turn_start: int = Field(ge=0, alias="ringsAtTurnStart")
+    #: Whether the player controlled a stack when the open turn began, in games whose claims or recovery need it
+    stack_at_turn_start: Optional[bool] = Field(None, alias="stackAtTurnStart")
 
 
 class RealMoveCount(BaseModel):
@@ -307,7 +309,7 @@ class RealMoveCount(BaseModel):
     solo: int = Field(0, ge=0)
     solo_turns: int = Field(0, ge=0, alias="soloTurns")
     #: What the open turn is so far
-    turn: Optional[Literal["real", "recovery", "forced", "lost", "lost-by-choice"]] = None
+    turn: Optional[Literal["real", "recovery", "recovery-by-choice", "forced", "lost", "lost-by-choice"]] = None
 
 
 class TimeControl(BaseModel):
@@ -535,7 +537,8 @@ class GameState(BaseModel):
                 raise ValueError(f"rulesOptions.{name} (joined edges) is not supported by the Python engine")
         for name, *known in (
             ("scoring", "multiplier"),
-            ("territoryClaim", "keep-a-stack"),
+            ("territoryClaim", "keep-a-stack", "stack-at-start", "any-when-ahead"),
+            ("recovery", "no-placement", "empty-hand", "empty-hand-or-no-stack"),
             ("landTarget", "alone"),
             ("claimStacks", "one-player"),
             ("territoryRules", "land-target"),

@@ -122,7 +122,7 @@ def _find_eligible_territory_cap(
 def _recovered_this_turn(state: BatchGameState, game_idx: int, player: int) -> bool:
     """Whether the player's current turn includes a recovery slide, from the move history.
 
-    Mirrors app.rules.turn_history.did_current_turn_include_recovery_slide.
+    Mirrors app.rules.turn_history.claims_cost_buried_ring.
     """
     recorded = min(int(state.move_count[game_idx].item()), state.max_history_moves)
     openings = (MoveType.PLACEMENT, MoveType.SKIP_PLACEMENT, MoveType.NO_PLACEMENT_ACTION)

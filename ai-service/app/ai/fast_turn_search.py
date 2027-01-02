@@ -307,6 +307,7 @@ def encode(state: GameState) -> RtState:
     out.victory_threshold = state.victory_threshold
     out.territory_minimum = get_state_territory_victory_minimum(state)
     out.ring_cap = GameEngine._estimate_rings_per_player(state)
+    _need(options.get("territoryClaim") in (None, "keep-a-stack"))
     out.keep_stack = keeps_stack(state)
     if uses_multiplier_scoring(state):
         out.points_target = points_target(state)

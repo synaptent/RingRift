@@ -53,7 +53,6 @@ from app.models import (
 )
 from app.rules import stack_payments
 from app.rules.core import (
-    count_buried_rings,
     get_effective_line_length,
     is_eligible_for_recovery,
 )
@@ -564,7 +563,7 @@ def enumerate_recovery_slide_targets(
     targets: list[RecoverySlideTarget] = []
     board = state.board
     line_length = get_effective_line_length(board.type, len(state.players))
-    buried_ring_count = count_buried_rings(board, player)
+    paying_stacks = len(enumerate_eligible_extraction_stacks(board, player))
 
     # Find all markers owned by the player
     player_marker_positions: list[Position] = []
@@ -598,7 +597,7 @@ def enumerate_recovery_slide_targets(
 
                 # For exact-length: need 1 buried ring (Option 1 only)
                 # For overlength: Option 2 is free, so always legal
-                if buried_ring_count >= 1 or is_overlength:
+                if paying_stacks >= 1 or is_overlength:
                     targets.append(
                         RecoverySlideTarget(
                             from_pos=marker_pos,
@@ -641,7 +640,7 @@ def enumerate_expanded_recovery_targets(
     targets: list[ExpandedRecoveryTarget] = []
     board = state.board
     line_length = get_effective_line_length(board.type, len(state.players))
-    buried_ring_count = count_buried_rings(board, player)
+    paying_stacks = len(enumerate_eligible_extraction_stacks(board, player))
 
     # Stack-strike recovery is enabled by default (v1 rules)
     # Set RINGRIFT_RECOVERY_STACK_STRIKE_V1=0 to disable
@@ -693,7 +692,7 @@ def enumerate_expanded_recovery_targets(
                 is_overlength = len(line_positions) > line_length
                 # For exact-length: need 1 buried ring (Option 1 only)
                 # For overlength: Option 2 is free, so always legal
-                if buried_ring_count >= 1 or is_overlength:
+                if paying_stacks >= 1 or is_overlength:
                     targets.append(
                         ExpandedRecoveryTarget(
                             from_pos=marker_pos,
@@ -709,7 +708,7 @@ def enumerate_expanded_recovery_targets(
 
     # If no line recovery options exist, add fallback options (condition b)
     # Per RR-CANON-R112(b): Fallback slides now ALLOW territory disconnection
-    if not has_line_recovery and buried_ring_count >= 1:
+    if not has_line_recovery and paying_stacks >= 1:
         for from_pos, to_pos in all_valid_slides:
             # All adjacent slides are permitted for fallback (including territory disconnect)
             targets.append(
@@ -755,8 +754,8 @@ def has_any_recovery_move(state: GameState, player: int) -> bool:
     if not is_eligible_for_recovery(state, player):
         return False
 
-    buried_ring_count = count_buried_rings(state.board, player)
-    if buried_ring_count < 1:
+    paying_stacks = len(enumerate_eligible_extraction_stacks(state.board, player))
+    if paying_stacks < 1:
         return False
 
     board = state.board
@@ -768,7 +767,7 @@ def has_any_recovery_move(state: GameState, player: int) -> bool:
     }
     directions = _get_moore_directions(board.type)
 
-    # Since buried_ring_count >= 1 is already established, ANY valid adjacent
+    # Since paying_stacks >= 1 is already established, ANY valid adjacent
     # empty slide (fallback or line) OR valid adjacent stack-strike target
     # guarantees at least one legal recovery move under RR-CANON-R112.
     # Short-circuit immediately without mutating board.markers or scanning lines.
@@ -892,8 +891,8 @@ def validate_recovery_slide(
                 reason="Fallback-class recovery is only allowed when no line-forming recovery exists",
             )
 
-        buried_rings = count_buried_rings(board, player)
-        if buried_rings < 1:
+        paying_stacks = len(enumerate_eligible_extraction_stacks(board, player))
+        if paying_stacks < 1:
             return RecoveryValidationResult(
                 valid=False,
                 reason="Fallback-class recovery requires at least 1 buried ring",
@@ -980,7 +979,7 @@ def _validate_recovery_line(board: BoardState, move: Move, num_players: int) -> 
 
     # Option 1/2 cost model (RR-CANON-R113)
     is_overlength = markers_count > line_length
-    buried_rings = count_buried_rings(board, player)
+    paying_stacks = len(enumerate_eligible_extraction_stacks(board, player))
 
     option_used: RecoveryOption
     cost: int
@@ -991,7 +990,7 @@ def _validate_recovery_line(board: BoardState, move: Move, num_players: int) -> 
                 valid=False,
                 reason="Option 2 is only available for overlength lines",
             )
-        if requested_option == 1 and buried_rings < 1:
+        if requested_option == 1 and paying_stacks < 1:
             return RecoveryValidationResult(
                 valid=False,
                 reason="Option 1 requires 1 buried ring",
@@ -1001,7 +1000,7 @@ def _validate_recovery_line(board: BoardState, move: Move, num_players: int) -> 
     else:
         # Option 2 is free but only available for overlength lines
         # Option 1 costs 1 buried ring
-        can_use_option1 = buried_rings >= 1
+        can_use_option1 = paying_stacks >= 1
         can_use_option2 = is_overlength  # Free, only for overlength
 
         if not can_use_option1 and not can_use_option2:
@@ -1177,6 +1176,28 @@ def apply_recovery_slide(
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+def may_skip_to_recovery(state: GameState, player: int) -> bool:
+    """Whether a player without stacks may skip placement in order to recover.
+
+    A game that allows no pass must not let them skip to a recovery without a slide.
+    """
+    if (state.rules_options or {}).get("recovery"):
+        return has_any_recovery_move(state, player)
+    return is_eligible_for_recovery(state, player)
+
+
+def may_decline_recovery(state: GameState, player: int) -> bool:
+    """Whether a player who could slide may pass instead (``skip_recovery``, RR-CANON-R115).
+
+    In games with ``rulesOptions.recovery`` only a player who can neither place nor move may.
+    """
+    if not (state.rules_options or {}).get("recovery"):
+        return True
+    from app.game_engine import GameEngine
+
+    return not GameEngine._has_valid_actions(state, player)
+
+
 def get_recovery_moves(state: GameState, player: int) -> list[Move]:
     """Line-only recovery actions, using the same choices as live play."""
     return [move for move in get_expanded_recovery_moves(state, player) if move.recovery_mode == "line"]
@@ -1251,7 +1272,7 @@ def get_expanded_recovery_moves(state: GameState, player: int) -> list[Move]:
     # R075 (user decision 21 Dec 2026): skip_recovery declines a choice, so it
     # is offered only when at least one slide exists. With no slide the player
     # records no_movement_action (get_phase_requirement).
-    if moves:
+    if moves and may_decline_recovery(state, player):
         moves.append(
             Move(
                 id=f"skip-recovery-{move_number}",

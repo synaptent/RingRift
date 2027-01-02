@@ -99,7 +99,6 @@ from .rules.multiplier_scoring import points_winner, score_move, winning_ring_co
 from .rules.real_moves import count_real_moves, counts_real_moves
 from .rules.completed_turns import explicit_turns, record_explicit_action
 from .rules.lps_counts import LpsCount, advance_counts, reported_seat
-from .rules.turn_history import did_current_turn_include_recovery_slide
 from .rules.generators import (
     CaptureGenerator,
     LineGenerator,
@@ -111,7 +110,6 @@ from .rules.geometry import BoardGeometry
 from .rules.recovery import (
     apply_recovery_slide,
     get_expanded_recovery_moves,
-    has_any_recovery_move,
 )
 
 # SSoT generators for move enumeration (Phase 1-2 consolidation, December 2025)
@@ -2595,9 +2593,9 @@ class GameEngine:
         board = game_state.board
         player_stacks = BoardManager.get_player_stacks(board, player_number)
         if not player_stacks:
-            from app.rules.core import is_eligible_for_recovery
+            from app.rules.recovery import may_skip_to_recovery
 
-            if not is_eligible_for_recovery(game_state, player_number):
+            if not may_skip_to_recovery(game_state, player_number):
                 return []
 
             return [
@@ -2988,9 +2986,10 @@ class GameEngine:
         Combined placement/movement/capture availability check.
 
         This is a Python analogue of TS hasValidActions used to decide when
-        forced elimination is required. If ANY legal placement, movement,
-        capture, or recovery action exists for the player, forced elimination
-        is not permitted.
+        forced elimination is required. If ANY legal placement, movement or
+        capture exists for the player, forced elimination is not permitted.
+        Recovery does not count: in games where a player with stacks may slide
+        (rulesOptions.recovery), a blocked player may pass and lose a cap.
 
         When must_move_from_stack_key is set, only that stack can move/capture.
         This constraint is active after a place_ring until the turn ends, and
@@ -3002,9 +3001,7 @@ class GameEngine:
         # Respect must_move_from_stack_key constraint - only that stack can move/capture
         if GameEngine._has_valid_movements(game_state, player_number, ignore_must_move_key=False):
             return True
-        if GameEngine._has_valid_captures(game_state, player_number):
-            return True
-        return bool(has_any_recovery_move(game_state, player_number))
+        return bool(GameEngine._has_valid_captures(game_state, player_number))
 
     @staticmethod
     def _has_real_action_for_player(
@@ -3023,8 +3020,8 @@ class GameEngine:
 
         Forced elimination and line/territory decision moves also do not count.
 
-        NOTE: This differs from _has_valid_actions which DOES include recovery
-        (used for FE eligibility checks).
+        NOTE: This differs from _has_valid_actions, which keeps to the stack that
+        must move (used for FE eligibility checks).
         """
         # Check placement, movement, capture - but NOT recovery
         if GameEngine._has_valid_placements(game_state, player_number):
@@ -3321,21 +3318,6 @@ class GameEngine:
         """
         # Delegate to SSoT generator
         return _line_generator.generate(game_state, player_number)
-
-    @staticmethod
-    def _did_current_turn_include_recovery_slide(
-        game_state: GameState,
-        player_number: int,
-    ) -> bool:
-        """
-        True iff the current player's turn (as recorded in move_history) includes
-        a RECOVERY_SLIDE.
-
-        Mirrors the TS helper used to decide whether territory processing should
-        use the recovery self-elimination context (RR-CANON-R114) for any
-        disconnected regions created by the recovery slide.
-        """
-        return did_current_turn_include_recovery_slide(game_state, player_number)
 
     @staticmethod
     def _get_territory_processing_moves(

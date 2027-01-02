@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compare the Python and TypeScript engines on games with optional rules, move by move.
 
-The optional rules are ``scoring: multiplier``, ``pointsTarget``, ``territoryClaim``,
-``landTarget``, ``claimStacks``, ``realMoves`` and ``leaveRing`` in ``rulesOptions``. The TypeScript engine, the source of truth, plays random games
-(scripts/optional-rules-games.ts). Python replays them and compares, at every position, the
+The optional rules are ``scoring: multiplier``, ``pointsTarget``, ``territoryClaim``, ``recovery``,
+``landTarget``, ``landSpaces``, ``claimStacks``, ``realMoves`` and ``leaveRing`` in ``rulesOptions``.
+The TypeScript engine, the source of truth, plays random games (scripts/optional-rules-games.ts). Python replays them and compares, at every position, the
 allowed moves, and after every move the board, points, eliminated rings, phase, player and winner.
 
 Needs node_modules in the repository. Ends with 1 if anything differs.
@@ -11,6 +11,7 @@ Needs node_modules in the repository. Ends with 1 if anything differs.
 Usage (from ai-service/):
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8 --standard
+  PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8 --option recovery=empty-hand
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 8 --drop scoring    # must differ
   PYTHONPATH=. python scripts/check_optional_rules_parity.py --games 1 --save games.json
 """
@@ -220,6 +221,7 @@ def main() -> int:
     parser.add_argument("--real-moves", action="store_true", help="realMoves in every game")
     parser.add_argument("--leave-ring", choices=("either", "jumps"), nargs="?", const="either", help="leaveRing in every game")
     parser.add_argument("--safe", action="store_true", help="with --leave-ring: leftRings too")
+    parser.add_argument("--option", action="append", default=[], metavar="NAME=VALUE", help="this in every game")
     parser.add_argument("--drop", help="control: leave this option out in Python only")
     parser.add_argument("--repo", type=Path, default=REPO, help="another checkout to take the TypeScript engine from")
     parser.add_argument("--save", type=Path, help="write the games for a test")
@@ -236,6 +238,9 @@ def main() -> int:
         extra["leaveRing"] = args.leave_ring
         if args.safe:
             extra["leftRings"] = "safe"
+    for option in args.option:
+        name, value = option.split("=")
+        extra[name] = int(value) if value.isdigit() else value
     wanted = list(plans(args.games, args.seed, args.departures, args.only, args.standard, extra))
     count: Counter[str] = Counter()
     ended: Counter[str] = Counter()

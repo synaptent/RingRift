@@ -462,7 +462,7 @@ def serialize_game_state(state: GameState) -> SerializedDict:
         # A saved branch owns its rules, including nested JSON extension fields.
         payload["rulesOptions"] = deepcopy(state.rules_options)
     if state.turn_points is not None:
-        payload["turnPoints"] = state.turn_points.model_dump(mode="json", by_alias=True)
+        payload["turnPoints"] = state.turn_points.model_dump(mode="json", by_alias=True, exclude_none=True)
     if state.real_moves is not None:
         payload["realMoves"] = state.real_moves.model_dump(mode="json", by_alias=True, exclude_none=True)
     if (state.rules_options or {}).get("turnProtocol") == "explicit-v2":

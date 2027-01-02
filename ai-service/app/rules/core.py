@@ -223,8 +223,8 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules
     This dual-condition rule makes territory victory more achievable in
     multiplayer games while maintaining balance.
 
-    With ``landTarget: alone`` it is the land target of RR-CANON-R064, which wins alone:
-    ``landSpaces``, or else more than 2 / (players + 2) of the board.
+    ``landSpaces`` replaces that number. With ``landTarget: alone`` it is the land target of
+    RR-CANON-R064, otherwise more than 2 / (players + 2) of the board, which wins alone.
 
     Args:
         board_type: The board type.
@@ -235,9 +235,11 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules
         Minimum territory spaces required for victory consideration.
     """
     total_spaces = BOARD_CONFIGS[board_type].total_spaces
+    spaces = (rules_options or {}).get("landSpaces")
+    if spaces is not None:
+        return spaces
     if uses_land_target(rules_options):
-        spaces = (rules_options or {}).get("landSpaces")
-        return spaces if spaces is not None else 2 * total_spaces // (num_players + 2) + 1
+        return 2 * total_spaces // (num_players + 2) + 1
     return (total_spaces // num_players) + 1
 
 
@@ -614,6 +616,8 @@ def legacy_game_fingerprint(state: GameState) -> str:
     if scoring and state.turn_points:
         points = ",".join(map(str, state.turn_points.points))
         meta += f":{scoring}:{points}:{state.turn_points.rings_at_turn_start}"
+        if state.turn_points.stack_at_turn_start is not None:
+            meta += f":stack-{str(state.turn_points.stack_at_turn_start).lower()}"
     count = getattr(state, "real_moves", None)
     if count:
         meta += f":real:{','.join(map(str, count.idle))}:{count.solo}:{count.solo_turns}:{count.turn or ''}"
@@ -679,6 +683,11 @@ def count_buried_rings(board: BoardState, player_number: int) -> int:
     return count
 
 
+def has_buried_ring(board: BoardState, player_number: int) -> bool:
+    """Whether one of the player's rings lies below the top of any stack, an own one included."""
+    return any(player_number in stack.rings[:-1] for stack in board.stacks.values())
+
+
 def is_eligible_for_recovery(state: GameState, player_number: int) -> bool:
     """
     Check if a player is eligible for recovery action.
@@ -688,28 +697,31 @@ def is_eligible_for_recovery(state: GameState, player_number: int) -> bool:
     - They own at least one marker
     - They have at least one buried ring
 
-    Note: Recovery eligibility is independent of rings in hand.
-    Players with rings in hand may reach recovery by voluntarily recording
-    skip_placement in ring_placement and then using recovery in movement.
+    Without ``rulesOptions.recovery`` the rings in hand do not matter: such a player may record
+    skip_placement in ring_placement and then use recovery in movement. With it, some games
+    also need that no ring can be placed, and some allow recovery with stacks (RulesOptions in
+    src/shared/types/game.ts explains the values).
 
     Mirrors TS playerStateHelpers.ts:isEligibleForRecovery
     """
-    player = None
-    for p in state.players:
-        if p.player_number == player_number:
-            player = p
-            break
-
-    if not player:
+    player = next((p for p in state.players if p.player_number == player_number), None)
+    if (
+        player is None
+        or not player_has_markers(state.board, player_number)
+        or not has_buried_ring(state.board, player_number)
+    ):
         return False
 
-    # Must control no stacks
+    rule = (getattr(state, "rules_options", None) or {}).get("recovery")
     if player_controls_any_stack(state.board, player_number):
-        return False
+        # A ring placed in this turn has to move, so the hand was not empty when the turn began.
+        return (
+            rule in ("empty-hand", "empty-hand-or-no-stack")
+            and player.rings_in_hand == 0
+            and state.must_move_from_stack_key is None
+        )
+    if not rule or rule == "empty-hand-or-no-stack":
+        return True
+    from app.rules.global_actions import has_global_placement_action
 
-    # Must own at least one marker
-    if not player_has_markers(state.board, player_number):
-        return False
-
-    # Must have at least one buried ring
-    return count_buried_rings(state.board, player_number) >= 1
+    return not has_global_placement_action(state, player_number)

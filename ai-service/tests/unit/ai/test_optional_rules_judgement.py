@@ -70,7 +70,8 @@ def test_the_gpu_engine_refuses_rules_it_does_not_know():
     BatchGameState.from_single_game(_state(rules={}), torch.device("cpu"))
     for rules in (
         RULES, {"territoryClaim": "keep-a-stack"}, {"territoryRules": "land-target"}, {"realMoves": "played"},
-        {"leaveRing": "either"}, {"landTarget": "alone"}, {"claimStacks": "one-player"},
+        {"leaveRing": "either"}, {"landTarget": "alone"}, {"claimStacks": "one-player"}, {"landSpaces": 32},
+        {"territoryClaim": "stack-at-start"}, {"recovery": "empty-hand"},
     ):
         with pytest.raises(ValueError, match="does not know"):
             BatchGameState.from_single_game(_state(rules=rules), torch.device("cpu"))

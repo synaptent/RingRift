@@ -52,7 +52,7 @@ from app.models import (
 from app.rules import elimination, stack_payments
 from app.rules.core import get_effective_line_length, uses_land_target
 from app.rules.leave_ring import rings_stay_safe, split_rings, stack_of
-from app.rules.multiplier_scoring import points_target, uses_multiplier_scoring
+from app.rules.multiplier_scoring import needs_stack_at_turn_start, points_target, uses_multiplier_scoring
 from app.rules.real_moves import (
     count_turn,
     counts_real_moves,
@@ -1046,6 +1046,12 @@ class MutableGameState:
         if self._turn_points is None and uses_multiplier_scoring(self):
             self._turn_points = TurnPoints(
                 points=(0,) * len(self._players), ringsAtTurnStart=self._players[move.player].eliminated_rings
+            )
+
+        if self._phase == GamePhase.RING_PLACEMENT and needs_stack_at_turn_start(self):
+            had_stack = any(s.controlling_player == move.player for s in self._stacks.values())
+            self._turn_points = self._turn_points and self._turn_points.model_copy(
+                update={"stack_at_turn_start": had_stack}
             )
 
         real = counts_real_moves(self)
