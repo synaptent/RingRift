@@ -381,3 +381,102 @@ class TestPathConsistency:
         from app.utils.paths import ARCHIVED_MODELS_DIR, MODELS_DIR
 
         assert ARCHIVED_MODELS_DIR.parent == MODELS_DIR
+
+
+def _load_fresh_paths_module():
+    """Execute app/utils/paths.py in an isolated module without mutating sys.modules."""
+    import importlib.util
+
+    from app.utils import paths
+
+    spec = importlib.util.spec_from_file_location("_paths_isolated_probe", paths.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestEnvOverrideRegressions:
+    """Regressions for env overrides, whitespace handling, and str path helpers."""
+
+    def test_data_dir_env_override_updates_all_derived_dirs_and_files(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        custom_data = tmp_path / "custom_data"
+        custom_models = tmp_path / "custom_models"
+        custom_logs = tmp_path / "custom_logs"
+        monkeypatch.setenv("AI_SERVICE_DATA_DIR", str(custom_data))
+        monkeypatch.setenv("AI_SERVICE_MODELS_DIR", str(custom_models))
+        monkeypatch.setenv("AI_SERVICE_LOGS_DIR", str(custom_logs))
+
+        mod = _load_fresh_paths_module()
+
+        expected_paths = {
+            "DATA_DIR": custom_data,
+            "GAMES_DIR": custom_data / "games",
+            "TRAINING_DIR": custom_data / "training",
+            "SELFPLAY_DIR": custom_data / "selfplay",
+            "METRICS_DIR": custom_data / "metrics",
+            "HOLDOUT_DIR": custom_data / "holdouts",
+            "QUARANTINE_DIR": custom_data / "quarantine",
+            "BACKUP_DIR": custom_data / "backups",
+            "COORDINATION_DIR": custom_data / "coordination",
+            "UNIFIED_ELO_DB": custom_data / "unified_elo.db",
+            "TRAINING_METRICS_DB": custom_data / "metrics" / "training_metrics.db",
+            "WORK_QUEUE_DB": custom_data / "work_queue.db",
+            "GAUNTLET_RESULTS_FILE": custom_data / "aggregated_gauntlet_results.json",
+            "MODEL_REGISTRY_FILE": custom_data / "model_registry.json",
+            "MODELS_DIR": custom_models,
+            "ARCHIVED_MODELS_DIR": custom_models / "archived",
+            "LOGS_DIR": custom_logs,
+            "TRAINING_LOGS_DIR": custom_logs / "training",
+            "DEPLOYMENT_LOGS_DIR": custom_logs / "deployment",
+        }
+        actual_paths = {name: getattr(mod, name) for name in expected_paths}
+        assert actual_paths == expected_paths
+
+    def test_whitespace_only_env_overrides_fall_back_to_defaults(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.utils.paths import get_env_path, get_user_coordination_dir
+
+        monkeypatch.setenv("AI_SERVICE_DATA_DIR", "   ")
+        monkeypatch.setenv("AI_SERVICE_MODELS_DIR", "\t ")
+        monkeypatch.setenv("AI_SERVICE_LOGS_DIR", "\n")
+
+        mod = _load_fresh_paths_module()
+        root = mod.AI_SERVICE_ROOT
+        actual_defaults = {
+            "DATA_DIR": mod.DATA_DIR,
+            "MODELS_DIR": mod.MODELS_DIR,
+            "LOGS_DIR": mod.LOGS_DIR,
+        }
+        assert actual_defaults == {
+            "DATA_DIR": root / "data",
+            "MODELS_DIR": root / "models",
+            "LOGS_DIR": root / "logs",
+        }
+
+        monkeypatch.setenv("TEST_BLANK_PATH", "   ")
+        assert get_env_path("TEST_BLANK_PATH", Path("/default/path")) == Path("/default/path")
+        monkeypatch.setenv("TEST_PADDED_PATH", "  /custom/padded  ")
+        assert get_env_path("TEST_PADDED_PATH", Path("/default/path")) == Path("/custom/padded")
+
+        monkeypatch.setenv("RINGRIFT_COORDINATION_DIR", "   ")
+        monkeypatch.setenv("XDG_RUNTIME_DIR", " \t ")
+        coord_dir = get_user_coordination_dir()
+        assert str(coord_dir).startswith("/tmp/ringrift_coordination")
+
+    def test_ensure_dir_and_ensure_parent_dir_accept_str(self, tmp_path: Path) -> None:
+        from app.utils.paths import ensure_dir, ensure_parent_dir
+
+        str_dir = str(tmp_path / "created_from_str")
+        result_dir = ensure_dir(str_dir)
+        assert isinstance(result_dir, Path)
+        assert result_dir.is_dir()
+
+        str_file = str(tmp_path / "parent_from_str" / "child.txt")
+        result_file = ensure_parent_dir(str_file)
+        assert isinstance(result_file, Path)
+        assert result_file.parent.is_dir()
+        assert not result_file.exists()
