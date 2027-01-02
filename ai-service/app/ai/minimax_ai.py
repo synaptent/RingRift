@@ -239,40 +239,21 @@ class MinimaxAI(HeuristicAI):
         self._pending_policy_init = False
 
         try:
-            from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
+            from . import nnue
 
-            # Try to load policy model checkpoint
-            model_path = os.path.join(
-                os.path.dirname(__file__), "..", "..",
-                "models", "nnue", f"nnue_policy_{board_type.value}_{num_players}p.pt"
+            model_path = nnue.get_nnue_policy_model_path(board_type, num_players)
+            loaded = nnue.load_nnue_policy_model(
+                board_type,
+                num_players,
+                model_path=model_path,
+                device="cpu",
             )
-            model_path = os.path.normpath(model_path)
-
-            if os.path.exists(model_path):
-                # Use safe loading utility - tries weights_only=True first,
-                # falls back to full loading for legacy checkpoints with metadata
-                from app.utils.torch_utils import safe_load_checkpoint
-                checkpoint = safe_load_checkpoint(model_path, map_location="cpu", warn_on_unsafe=False)
-                state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
-                    checkpoint,
-                    board_type,
-                )
-
-                self.policy_model = RingRiftNNUEWithPolicy(
-                    board_type=board_type,
-                    hidden_dim=hidden_dim,
-                    num_hidden_layers=num_hidden_layers,
-                )
-                self.policy_model.load_state_dict(state_dict)
-                self.policy_model.eval()
+            if loaded is not None:
+                self.policy_model = loaded
                 self.use_policy_ordering = True
-                logger.info(
-                    f"MinimaxAI: Loaded policy model from {model_path}"
-                )
+                logger.info(f"MinimaxAI: Loaded policy model from {model_path}")
             else:
-                logger.debug(
-                    f"MinimaxAI: No policy model found at {model_path}"
-                )
+                logger.debug(f"MinimaxAI: No policy model found at {model_path}")
         except Exception as e:
             logger.warning(f"Failed to load policy model: {e}")
         if not self.use_policy_ordering:

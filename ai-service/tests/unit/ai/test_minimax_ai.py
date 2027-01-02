@@ -225,8 +225,9 @@ class TestMinimaxAINNUE:
         ai = MinimaxAI(player_number=0, config=config)
         assert ai is not None
 
-    def test_policy_loader_migrates_legacy_checkpoint_width(self):
+    def test_policy_loader_migrates_legacy_checkpoint_width(self, tmp_path, monkeypatch):
         """Legacy policy checkpoints should still enable policy ordering."""
+        from app.ai import nnue
         from app.ai.nnue_policy import RingRiftNNUEWithPolicy
 
         base_model = RingRiftNNUEWithPolicy(
@@ -242,14 +243,20 @@ class TestMinimaxAINNUE:
         checkpoint["model_state_dict"]["accumulator.weight"] = (
             checkpoint["model_state_dict"]["accumulator.weight"][:, :-8].clone()
         )
+        ckpt_path = tmp_path / "nnue_policy_square8_2p.pt"
+        torch.save(checkpoint, ckpt_path)
+
+        monkeypatch.setattr(nnue, "_NNUE_POLICY_CACHE", {})
+        monkeypatch.setattr(
+            nnue,
+            "get_nnue_policy_model_path",
+            lambda board_type, num_players=2, **kw: ckpt_path,
+        )
 
         config = AIConfig(difficulty=5, use_neural_net=True)
         ai = MinimaxAI(player_number=0, config=config)
-
-        with patch("app.ai.minimax_ai.os.path.exists", return_value=True):
-            with patch("app.utils.torch_utils.safe_load_checkpoint", return_value=checkpoint):
-                ai._pending_policy_init = True
-                ai._init_policy_model(BoardType.SQUARE8, 2)
+        ai._pending_policy_init = True
+        ai._init_policy_model(BoardType.SQUARE8, 2)
 
         assert ai.use_policy_ordering is True
         assert ai.policy_model is not None

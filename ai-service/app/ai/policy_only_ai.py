@@ -157,42 +157,25 @@ class PolicyOnlyAI(BaseAI):
     def _load_nnue_policy(self, config: AIConfig) -> None:
         """Load NNUE policy model if available."""
         try:
-            import os
-            from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
-            from app.utils.torch_utils import safe_load_checkpoint
+            from . import nnue
 
-            # Try to find NNUE policy model
             num_players = getattr(config, 'num_players', 2)
-            # Handle both BoardType enum and string arguments
-            board_type_str = (
-                self.board_type.value if hasattr(self.board_type, "value")
-                else str(self.board_type).lower()
+            model = nnue.load_nnue_policy_model(
+                self.board_type,
+                num_players,
+                device="cpu",
             )
-            model_path = os.path.join(
-                os.path.dirname(__file__), "..", "..",
-                "models", "nnue", f"nnue_policy_{board_type_str}_{num_players}p.pt"
-            )
-            model_path = os.path.normpath(model_path)
-
-            if os.path.exists(model_path):
-                checkpoint = safe_load_checkpoint(model_path, map_location="cpu", warn_on_unsafe=False)
-                state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
-                    checkpoint,
-                    self.board_type,
-                )
-
-                model = RingRiftNNUEWithPolicy(
-                    board_type=self.board_type,
-                    hidden_dim=hidden_dim,
-                    num_hidden_layers=num_hidden_layers,
-                )
-                model.load_state_dict(state_dict)
-                model.eval()
-
+            if model is not None:
                 self.nnue_policy = model
-                logger.debug(f"PolicyOnlyAI: Loaded NNUE policy from {model_path}")
+                logger.debug(
+                    "PolicyOnlyAI: Loaded NNUE policy from %s",
+                    getattr(model, "loaded_checkpoint_path", "cache"),
+                )
             else:
-                logger.debug(f"PolicyOnlyAI: No NNUE policy model at {model_path}")
+                logger.debug(
+                    "PolicyOnlyAI: No NNUE policy model at %s",
+                    nnue.get_nnue_policy_model_path(self.board_type, num_players),
+                )
 
         except (ImportError, ModuleNotFoundError, RuntimeError, FileNotFoundError, OSError) as e:
             logger.debug(f"PolicyOnlyAI: Could not load NNUE policy: {e}")
