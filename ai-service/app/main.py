@@ -108,7 +108,11 @@ from .models.core import AI_BOARDS, MOST_LEVELS, AIGameState, UncheckedAIGameSta
 from .routes import include_all_routes
 from .routes.replay import reset_replay_db as _close_replay_db
 from .routes.running_parts import running_daemon_manager
+from .rules.core import uses_land_target
 from .rules.default_engine import DefaultRulesEngine
+from .rules.leave_ring import may_leave_rings
+from .rules.multiplier_scoring import keeps_stack, one_owner_claims, uses_multiplier_scoring
+from .rules.real_moves import counts_real_moves
 from .utils.torch_utils import LinkedModelCorruptionError, ModelCorruptionError
 
 # Configure logging
@@ -915,31 +919,12 @@ def _infer_ai_device(ai: Any) -> str | None:
 
 class BatchMoveRequest(BaseModel):
     """Request model for batch AI move selection (multiple games at once)"""
-    game_states: list[UncheckedAIGameState] = Field(
-        ...,
-        description="List of game states to get moves for (1-64 games)"
-    )
-    player_numbers: list[int] = Field(
-        ...,
-        description="Player number for each game state (1-indexed)"
-    )
-    difficulty: int = Field(
-        ge=1, le=10, default=8, description="Compatibility field. This route does not use the ladder."
-    )
-    mode: str = Field(
-        default="batch",
-        description="Heuristic batch search via the move-only or tensor interface"
-    )
-    device: str = Field(
-        default="auto",
-        description="Device: auto, cpu, or cuda"
-    )
-    simulation_budget: int = Field(
-        ge=10,
-        le=1000,
-        default=64,
-        description="Simulation budget per move"
-    )
+    game_states: list[UncheckedAIGameState] = Field(..., description="List of game states to get moves for (1-64 games)")
+    player_numbers: list[int] = Field(..., description="Player number for each game state (1-indexed)")
+    difficulty: int = Field(ge=1, le=10, default=8, description="Compatibility field. This route does not use the ladder.")
+    mode: str = Field(default="batch", description="Heuristic batch search via the move-only or tensor interface")
+    device: str = Field(default="auto", description="Device: auto, cpu, or cuda")
+    simulation_budget: int = Field(ge=10, le=1000, default=64, description="Simulation budget per move")
 
     @field_validator("game_states")
     @classmethod
@@ -961,6 +946,18 @@ class BatchMoveRequest(BaseModel):
         for i, (state, seat) in enumerate(zip(self.game_states, self.player_numbers, strict=True)):
             if not 1 <= seat <= len(state.players) or seat != state.current_player:
                 raise ValueError(f"player_numbers[{i}] must identify the current seat")
+            if (
+                uses_multiplier_scoring(state)
+                or keeps_stack(state)
+                or one_owner_claims(state)
+                or uses_land_target(state.rules_options)
+                or counts_real_moves(state)
+                or may_leave_rings(state)
+            ):
+                raise ValueError(
+                    "The GPU engine does not know rulesOptions.scoring, territoryClaim, "
+                    "landTarget, claimStacks, territoryRules, realMoves and leaveRing"
+                )
         return self
 
 
@@ -1829,7 +1826,8 @@ async def _get_ai_move(
             heuristic_profile_id = persona_profile_id
             persona_applied = True
 
-        if use_neural_net and ladder_config is not None and ladder_config.model_id:
+        same_model_family = (ai_type == AIType.MINIMAX) == (base_ai_type == AIType.MINIMAX)
+        if use_neural_net and ladder_config is not None and ladder_config.model_id and same_model_family:
             nn_model_id = ladder_config.model_id
 
         if ai_type not in (
