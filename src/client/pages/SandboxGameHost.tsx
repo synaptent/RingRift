@@ -1082,7 +1082,7 @@ export const SandboxGameHost: React.FC = () => {
     });
   };
 
-  const { trackSetup, changeSetup } = useSetupFocus(
+  const { setupFieldset, changeSetup } = useSetupFocus(
     setup.fields,
     cancelCheck,
     toBoard,
@@ -2536,7 +2536,7 @@ export const SandboxGameHost: React.FC = () => {
         <main id="main-content">
           <fieldset
             className="m-0 min-w-0 border-0 px-4 py-6 sm:px-6"
-            ref={trackSetup}
+            {...setupFieldset}
             disabled={!!launchStage}
             aria-busy={!!launchStage}
           >

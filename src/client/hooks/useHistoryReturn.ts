@@ -7,6 +7,7 @@ import {
   type MouseEvent,
   type RefObject,
 } from 'react';
+import { usePressGuard } from './useRematchPress';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { captureFocusReturn, isInTopDialog } from '../components/ui/Dialog';
 import { isPlainKey, isSidebarPlaybackBlocked } from '../utils/playbackShortcuts';
@@ -141,6 +142,9 @@ export function useSetupFocus(
   toBoard: ReturnType<typeof useHistoryReturn>['toBoard'],
   reset: () => void
 ) {
+  // A second tap on Change the game can select a different opponent
+  // where the button used to be. Keep the press across the view change.
+  const { guard, guardDismiss } = usePressGuard();
   const returning = useRef(false);
   function changeSetup() {
     returning.current = true;
@@ -167,5 +171,5 @@ export function useSetupFocus(
     },
     [fields, cancel, toBoard]
   );
-  return { trackSetup, changeSetup };
+  return { setupFieldset: { ref: trackSetup, ...guard }, changeSetup: guardDismiss(changeSetup) };
 }
