@@ -6,7 +6,8 @@ or ``-m scripts.…`` in Python strings, shell scripts, services, schedules, wor
 Dockerfiles and package.json. It can't see a path that is put together from parts, or
 a module name that is stored without ``-m``. Outside Python it also misses a module if
 ``-m`` and the name are on separate lines, as in a ``.plist``. A second call to a known
-missing program in the same file isn't noticed.
+missing program in the same file isn't noticed. A program counts as present even if it
+exists only in the other ``scripts`` folder (main folder or ``ai-service``).
 """
 
 from __future__ import annotations
@@ -240,5 +241,6 @@ def test_the_message_says_what_to_do(repo, tmp_path: Path, monkeypatch: pytest.M
 
 def test_without_git_the_check_fails(tmp_path: Path) -> None:
     (tmp_path / ".git").write_text("gitdir: gone\n", encoding="utf-8")
-    with pytest.raises(AssertionError, match="needs Git"):
+    with pytest.raises(BaseException, match="needs Git") as stopped:  # A skip isn't an Exception.
         find_missing(tmp_path)
+    assert stopped.type is AssertionError
