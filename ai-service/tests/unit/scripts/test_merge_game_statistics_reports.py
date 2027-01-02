@@ -101,3 +101,79 @@ def test_separate_combined_report_is_still_an_input(tmp_path):
     previous = prior.read_bytes()
     assert main(["--inputs", str(prior), str(second), "-o", str(target)]) == 1
     assert prior.read_bytes() == previous
+
+
+@pytest.mark.parametrize(
+    "raw_json",
+    [
+        "[1, 2, 3]",
+        "null",
+        '{"summary": [], "configurations": {}}',
+        '{"summary": {}, "configurations": []}',
+        '{"summary": {}, "configurations": {"hex8_2p": "bad-cfg"}}',
+    ],
+)
+def test_malformed_json_shapes_warn_in_default_mode_and_fail_in_strict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw_json: str
+) -> None:
+    """Non-object reports or wrong summary/configurations shapes must warn instead of crashing."""
+    bad = tmp_path / "bad.json"
+    bad.write_text(raw_json, encoding="utf-8")
+    good = tmp_path / "good.json"
+    _report(good)
+
+    assert main(["--inputs", str(bad), str(good)]) == 0
+    merged = json.loads(capsys.readouterr().out)
+    assert merged["summary"]["total_games"] == 3
+    assert len(merged["merge_warnings"]) == 1
+
+    with pytest.raises(ValueError):
+        main(["--inputs", str(bad), str(good), "--strict"])
+
+
+def test_json_directory_inside_input_dir_is_skipped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A subdirectory ending in .json must not be passed to merge_reports()."""
+    (tmp_path / "nested.json").mkdir()
+    good = tmp_path / "host.json"
+    _report(good)
+
+    assert main(["--inputs", str(tmp_path), "--strict"]) == 0
+    merged = json.loads(capsys.readouterr().out)
+    assert merged["summary"]["total_games"] == 3
+    assert merged["merge_warnings"] == []
+
+
+@pytest.mark.parametrize("bad_time", ["NaN", "Infinity", "-Infinity"])
+def test_nonfinite_total_time_seconds_cannot_poison_merged_rates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad_time: str
+) -> None:
+    """Non-finite total_time_seconds in one report must not poison merged totals or rates."""
+    r1 = tmp_path / "r1.json"
+    summary1 = {"total_games": 3, "total_moves": 27, "data_sources": 1}
+    r1.write_text(
+        json.dumps(
+            {
+                "summary": summary1,
+                "configurations": {
+                    "hex8_2p": {"board_type": "hex8", "num_players": 2, **summary1, "total_time_seconds": 10.0}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    r2 = tmp_path / "r2.json"
+    r2.write_text(
+        '{"summary": {"total_games": 3, "total_moves": 27, "data_sources": 1}, '
+        '"configurations": {"hex8_2p": {"board_type": "hex8", "num_players": 2, '
+        f'"total_games": 3, "total_moves": 27, "total_time_seconds": {bad_time}' + "}}}",
+        encoding="utf-8",
+    )
+
+    assert main(["--inputs", str(r1), str(r2)]) == 0
+    merged = json.loads(capsys.readouterr().out)
+    cfg = merged["configurations"]["hex8_2p"]
+    assert cfg["total_time_seconds"] == pytest.approx(10.0)
+    assert cfg["games_per_second"] == pytest.approx(0.6)
+
