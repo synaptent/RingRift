@@ -245,6 +245,8 @@ def validate_database(
     if delete_invalid:
         logger.error(DELETE_REFUSED_MESSAGE)
         raise RuntimeError(DELETE_REFUSED_MESSAGE)
+    if isinstance(max_games, bool) or not isinstance(max_games, int) or max_games < 0:
+        raise ValueError(f"max_games must be a non-negative integer, got {max_games!r}")
 
     engine = DefaultRulesEngine()
 
@@ -322,14 +324,28 @@ def main():
         print(DELETE_REFUSED_MESSAGE)
         return 1
 
-    db_path = args.db
+    if args.max_games < 0:
+        parser.error("--max-games must be non-negative")
 
-    if not Path(db_path).exists():
-        logger.error(f"Database not found: {db_path}")
+    db_path = args.db
+    db = Path(db_path)
+
+    try:
+        if not db.exists():
+            logger.error(f"Database not found: {db_path}")
+            return 1
+        if db.is_dir():
+            parser.error(f"Database path is a directory: {db_path}")
+    except OSError as exc:
+        logger.error(f"Cannot inspect database path {db_path}: {exc}")
         return 1
 
     logger.info(f"Validating: {db_path}")
-    stats = validate_database(db_path, args.max_games, delete_invalid=False)
+    try:
+        stats = validate_database(db_path, args.max_games, delete_invalid=False)
+    except (sqlite3.Error, OSError) as exc:
+        logger.error(f"Failed to validate database {db_path}: {exc}")
+        return 1
 
     logger.info(f"\nResults for {db_path}:")
     logger.info(f"  Total in DB: {stats['total_in_db']}")
