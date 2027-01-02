@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -58,6 +59,15 @@ def create_mock_orchestrator(
     mock._work_queue.qsize.return_value = queue_depth
 
     return mock
+
+
+def create_loop_with_game_counts(**fewer_games: int) -> AutonomousQueuePopulationLoop:
+    """A loop that knows just enough games of every config, except for those given here."""
+    boards = ("hex8", "square8", "square19", "hexagonal")
+    enough = {f"{board}_{players}p": games for board in boards for players, games in ((3, 1000), (4, 500))}
+    orchestrator = create_mock_orchestrator()
+    orchestrator.selfplay_scheduler = SimpleNamespace(_config_game_counts=enough | fewer_games)
+    return AutonomousQueuePopulationLoop(orchestrator)
 
 
 # =============================================================================
@@ -463,20 +473,37 @@ class TestWorkItemCreation:
         assert "num_players" in item
         assert item["source"] == "autonomous_queue"
 
-    def test_work_items_rotate_through_configs(self) -> None:
-        """Test that work items rotate through configs."""
-        orchestrator = create_mock_orchestrator()
-        loop = AutonomousQueuePopulationLoop(orchestrator)
+    def test_work_items_rotate_in_order_when_no_config_is_starved(self) -> None:
+        loop = create_loop_with_game_counts()
 
-        items = []
-        for _ in range(3):
+        config_keys = []
+        with patch("random.random", return_value=0.0):  # Would choose a starved config
+            for _ in range(3):
+                config_keys.append(loop._create_work_item()["config_key"])
+                loop._state.items_populated += 1
+
+        assert config_keys == ["hex8_2p", "hex8_3p", "hex8_4p"]
+
+    @pytest.mark.parametrize(("starved", "games"), [("hexagonal_4p", 499), ("square8_3p", 999)])
+    @pytest.mark.parametrize(("draw", "is_chosen"), [(0.0, True), (0.699, True), (0.7, False), (0.999, False)])
+    def test_a_starved_config_is_chosen_in_70_percent_of_cases(
+        self, starved: str, games: int, draw: float, is_chosen: bool
+    ) -> None:
+        loop = create_loop_with_game_counts(**{starved: games})
+
+        with patch("random.random", return_value=draw):
             item = loop._create_work_item()
-            loop._state.items_populated += 1
-            items.append(item)
 
-        config_keys = [item["config_key"] for item in items]
-        # Should have different configs
-        assert len(set(config_keys)) > 1 or config_keys == ["hex8_2p", "hex8_3p", "hex8_4p"][:len(config_keys)]
+        assert item["config_key"] == (starved if is_chosen else "hex8_2p")
+
+    def test_any_starved_config_can_be_chosen(self) -> None:
+        loop = create_loop_with_game_counts(hexagonal_4p=499, square8_3p=999)
+
+        with patch("random.random", return_value=0.0), patch("random.choice", return_value="square8_3p") as choice:
+            item = loop._create_work_item()
+
+        choice.assert_called_once_with(["hexagonal_4p", "square8_3p"])
+        assert item["config_key"] == "square8_3p"
 
     def test_uses_scheduler_priorities_when_available(self) -> None:
         """Test that scheduler priorities are used when available."""
