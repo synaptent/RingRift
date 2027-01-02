@@ -30,9 +30,24 @@ from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, Re
 from app.rules.lps_counts import LpsCount
 from app.rules.multiplier_scoring import points_of, won_by_rings
 from app.rules.real_moves import ended_without_real_move
+from app.training.initial_state import create_initial_state
 
 _HISTORY_FIELDS = ("last_type", "last_player", "streak_player", "streak_recovery", "streak_change",
                    "last_actor", "pending_region", "must_move", "chain_at")
+
+
+def ring_game(board: BoardType):
+    """Two players, 24 rings, and stacks that leave rings behind: the most the compiled search and the bot programs know.
+
+    The levels of a new game (app/rules/standard_rules.py) have rules that they do not know.
+    """
+    state = create_initial_state(board, 2, rings_per_player_override=24)
+    ring, points = {BoardType.SQUARE8: ("either", 72), BoardType.HEX8: ("jumps", 96)}[board]
+    state.rules_options = {
+        "swapRuleEnabled": False, "ringsPerPlayer": 24, "scoring": "multiplier", "pointsTarget": points,
+        "territoryClaim": "keep-a-stack", "realMoves": "played", "leaveRing": ring, "leftRings": "safe",
+    }
+    return state
 
 
 def engine_view(state: GameState) -> dict:
@@ -57,6 +72,7 @@ def engine_view(state: GameState) -> dict:
         "lps counts": fts.lps_counts(state),
         "evidence": [tuple(r) for r in state.turn_evidence or []],
         "points": (points_of(state), state.turn_points.rings_at_turn_start if state.turn_points else 0),
+        "left rings": set(state.board.left_rings or ()),
         "real moves": (count.idle, count.solo, count.solo_turns, count.turn) if count else ((), 0, 0, None),
     }
     if not done:
@@ -92,6 +108,7 @@ def core_view(kind: BoardType, s: fts.RtState) -> dict:
                         bool(c.spent)) for c in s.lps[:s.n_lps]],
         "evidence": [tuple(s.rows[i]) for i in range(s.n_rows)],
         "points": (tuple(s.points), s.ring_start),
+        "left rings": {key for i, key in enumerate(keys) if s.left >> i & 1},
         "real moves": (tuple(p for p in (1, 2) if s.real_idle & p), s.real_solo, s.real_solo_turns,
                        fts.REAL_TURNS[s.real_turn]),
     }
@@ -207,6 +224,10 @@ class Comparison:
         for i in indices:
             move = moves[i]
             count[f"move {move.type.value}"] += 1
+            if move.leaves:
+                count[f"{move.type.value} leaves {move.leaves}"] += 1
+                if state.board.left_rings:
+                    count["a second ring left in one turn"] += 1
             if move.type == MoveType.RECOVERY_SLIDE:
                 count[f"recovery {move.recovery_mode} option {move.recovery_option}"] += 1
             if move.type == MoveType.ELIMINATE_RINGS_FROM_STACK:
@@ -246,6 +267,9 @@ class Comparison:
             turn = after.real_moves.turn if after.real_moves else None
             if turn in ("lost", "lost-by-choice"):
                 count[f"a ring {turn.replace('-', ' ')}"] += 1
+            if move.leaves and after.board.stacks.get(move.to.to_key()) \
+                    and after.board.stacks[move.to.to_key()].controlling_player != move.player:
+                count["the other player's stack after leaving a ring"] += 1
             if after.game_status != GameStatus.ACTIVE:
                 count[f"ended by {how_it_ended(state, after)}"] += 1
                 continue
@@ -306,11 +330,12 @@ class Comparison:
 # ------------------------------------------------------------------ positions
 
 def start(board: BoardType, rng: random.Random | None = None, explicit: bool = False, points: bool = False,
-          real: bool = False) -> GameState:
+          real: bool = False, ring: str | None = None) -> GameState:
     """An opening position. With ``rng``, sometimes a short game that reaches endings sooner.
 
     ``points``: multiplier scoring, and by chance the claim rule and other ring counts.
     ``real``: rounds counted by the real moves players made.
+    ``ring``: ``rulesOptions.leaveRing``, mostly with rings that are safe for the rest of the turn.
     """
     from app.training.initial_state import create_initial_state
 
@@ -329,6 +354,10 @@ def start(board: BoardType, rng: random.Random | None = None, explicit: bool = F
                 player.rings_in_hand = 24
     if real:
         options["realMoves"] = "played"
+    if ring:
+        options["leaveRing"] = ring
+        if (rng or random.Random(0)).random() < 0.8:
+            options["leftRings"] = "safe"
     state.rules_options = options
     if rng is not None and rng.random() < 0.6:
         hands = rng.choice([(2, 2), (3, 3), (4, 4), (6, 6), (2, 6), (6, 2), (1, 4), (9, 9)])
@@ -341,11 +370,11 @@ def start(board: BoardType, rng: random.Random | None = None, explicit: bool = F
 
 
 def random_board(board: BoardType, rng: random.Random, explicit: bool = False, points: bool = False,
-          real: bool = False) -> GameState:
+          real: bool = False, ring: str | None = None) -> GameState:
     """A made-up position, not necessarily reachable, aimed at the rules random play rarely meets."""
     from app.models import ChainCaptureState, MarkerInfo, Move, Position, RingStack
 
-    state = start(board, rng if points else None, explicit, points, real)
+    state = start(board, rng if points or ring else None, explicit, points, real, ring)
     cells = [Position(x=x, y=y, z=z) for x, y, z in fts._BOARDS[board][2]]
     at = {(p.x, p.y): p for p in cells}
     aim = rng.choice(["any", "recovery", "lines", "bare", "stuck", "territory", "last player", "tie"])
@@ -542,7 +571,7 @@ def some_of(rng: random.Random, limit: int, must: int):
         seen, first, later = set(), [], []
         for i in rest:
             m = moves[i]
-            tag = (m.type, m.recovery_mode, m.recovery_option)
+            tag = (m.type, m.recovery_mode, m.recovery_option, m.leaves)
             (later if tag in seen else first).append(i)
             seen.add(tag)
         return [must, *(first + later)[: limit - 1]]

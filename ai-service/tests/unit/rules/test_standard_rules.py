@@ -2,69 +2,92 @@
 
 from __future__ import annotations
 
+import json
 import random
-import re
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from app.db.game_replay import _deserialize_state, _serialize_state
 from app.models import BoardType, GameStatus
-from app.rules.standard_rules import _STANDARD, rules_for_new_game
+from app.rules.core import get_territory_victory_minimum
+from app.rules.standard_rules import DEFAULT_LEVEL, RULES_LEVELS, rules_for_new_game
 from app.training.env import TrainingEnvConfig, make_env
 from app.training.initial_state import create_initial_state
 
-TYPESCRIPT = Path(__file__).parents[4] / "src/shared/engine/standardRules.ts"
+ROOT = Path(__file__).parents[4]
 BOARDS = [(board, players) for board in BoardType for players in (2, 3, 4)]
 
 
-def test_rings_and_targets_are_those_of_typescript():
-    rows = re.findall(r"(\w+): \{ rings: (\d+), targets: \[(\d+), (\d+), (\d+)\] \}", TYPESCRIPT.read_text())
-    assert {BoardType(board): (int(rings), tuple(map(int, targets))) for board, rings, *targets in rows} == _STANDARD
+def test_every_new_game_has_the_rules_of_typescript():
+    """All boards, players and choices, as scripts/optional-rules-games.ts writes them."""
+    levels = {BoardType.SQUARE8, BoardType.HEX8}
+    wanted = [
+        (board, players, rules)
+        for board, players in BOARDS
+        for rules in ("classic", "standard", *(RULES_LEVELS if board in levels else ("sudden-death",)))
+    ]
+    plans = [{"board": board.value, "players": players, "rules": rules} for board, players, rules in wanted]
+    done = subprocess.run(
+        ["npx", "tsx", "scripts/optional-rules-games.ts", "--rules-only"], cwd=ROOT, check=True, text=True,
+        input="\n".join(map(json.dumps, plans)), capture_output=True,
+    )
+    typescript = [json.loads(line) for line in done.stdout.splitlines()]
+    assert typescript == [rules_for_new_game(*choice) for choice in wanted]
 
 
-def test_the_rules_are_written_as_typescript_writes_them():
-    two = {"swapRuleEnabled": False}
-    more = {"departureProtocol": "play-on-v1"}
-    points = {"ringsPerPlayer": 24, "scoring": "multiplier"}
-    keep = {"territoryClaim": "keep-a-stack"}
-    board = BoardType.SQUARE8
-    assert rules_for_new_game(board, 2) == {**two, **points, **keep, "pointsTarget": 48}
-    assert rules_for_new_game(board, 2, "sudden-death") == {**two, **points, "pointsTarget": 48}
-    assert rules_for_new_game(board, 4) == {**more, **points, **keep, "pointsTarget": 24}
-    assert rules_for_new_game(board, 2, "classic") == two
-    land, claims = {"landTarget": "alone"}, {"claimStacks": "one-player"}
-    for chosen, written in (
-        ({"land_target": True}, land),
-        ({"claim_stacks": True}, claims),
-        ({"land_target": True, "claim_stacks": True}, {**land, **claims}),
-    ):
-        assert rules_for_new_game(board, 2, **chosen) == rules_for_new_game(board, 2)
-        for players, target in ((3, 30), (4, 27)):
-            assert rules_for_new_game(board, players, **chosen) == {
-                **more, **points, **keep, **written, "pointsTarget": target
-            }
-            assert rules_for_new_game(BoardType.HEX8, players, **chosen) == {
-                **rules_for_new_game(BoardType.HEX8, players), **written
-            }
-            assert rules_for_new_game(board, players, "classic", **chosen) == more
-    for players in (2, 3, 4):
-        assert rules_for_new_game(board, players, real_moves=True) == {
-            **rules_for_new_game(board, players), "realMoves": "played"
-        }
-    assert rules_for_new_game(board, 2, "classic", real_moves=True) == two
-    assert rules_for_new_game(board, 2, leave_ring=True) == {
-        **rules_for_new_game(board, 2), "leaveRing": "either", "pointsTarget": 72
+def test_the_numbers_of_the_small_boards():
+    numbers = {
+        (board, level): [
+            (rules["pointsTarget"], rules["ringsPerPlayer"], get_territory_victory_minimum(board, players, rules))
+            for players in (2, 3, 4)
+            for rules in [rules_for_new_game(board, players, level)]
+        ]
+        for board in (BoardType.SQUARE8, BoardType.HEX8)
+        for level in RULES_LEVELS
     }
-    for other, players in ((board, 3), (BoardType.HEX8, 2)):  # not tested there
-        assert rules_for_new_game(other, players, leave_ring=True) == rules_for_new_game(other, players)
-    with pytest.raises(ValueError, match="rules must be"):
-        rules_for_new_game(board, 2, "new")
+    square, hexagon = BoardType.SQUARE8, BoardType.HEX8
+    assert numbers == {
+        (square, "simple"): [(36, 24, 32), (30, 24, 24), (24, 24, 20)],
+        (square, "skilled"): [(60, 24, 32), (42, 24, 24), (36, 24, 20)],
+        (square, "expert"): [(72, 24, 32), (54, 24, 24), (48, 24, 20)],
+        (hexagon, "simple"): [(60, 24, 31), (27, 15, 23), (30, 15, 19)],
+        (hexagon, "skilled"): [(96, 24, 31), (48, 15, 23), (48, 15, 19)],
+        (hexagon, "expert"): [(120, 24, 31), (60, 15, 23), (60, 15, 19)],
+    }
+    for board in (square, hexagon):
+        assert rules_for_new_game(board, 2) == rules_for_new_game(board, 2, DEFAULT_LEVEL)
 
 
-@pytest.mark.parametrize("rules", ["standard", "sudden-death"])
+def test_the_claim_rule_can_be_changed_with_three_and_four_players():
+    claims = {"claimStacks": "one-player"}
+    for name in BoardType:
+        usual = name != BoardType.HEXAGONAL
+        assert "claimStacks" not in rules_for_new_game(name, 2, claim_stacks=True)
+        assert "claimStacks" not in rules_for_new_game(name, 3, "classic", claim_stacks=True)
+        for players in (3, 4):
+            loose = rules_for_new_game(name, players, claim_stacks=False)
+            assert "claimStacks" not in loose
+            assert rules_for_new_game(name, players, claim_stacks=True) == {**loose, **claims}
+            assert rules_for_new_game(name, players) == ({**loose, **claims} if usual else loose)
+
+
+@pytest.mark.parametrize("board, rules, message", [
+    (BoardType.SQUARE8, "new", "rules must be"),
+    (BoardType.SQUARE8, "sudden-death", "square8 has no sudden-death rules"),
+    (BoardType.SQUARE19, "expert", "square19 has no expert rules"),
+])
+def test_rules_that_do_not_exist_are_refused(board, rules, message):
+    with pytest.raises(ValueError, match=message):
+        rules_for_new_game(board, 2, rules)
+
+
+@pytest.mark.parametrize("rules", ["standard", "simple", "expert"])
 @pytest.mark.parametrize("board, players", BOARDS)
 def test_a_new_game_has_the_rules_and_keeps_them_when_saved(board, players, rules):
+    if rules != "standard" and board not in (BoardType.SQUARE8, BoardType.HEX8):
+        rules = "sudden-death"
     state = create_initial_state(board, players, rules=rules)
     expected = rules_for_new_game(board, players, rules)
     assert {key: state.rules_options[key] for key in expected} == expected

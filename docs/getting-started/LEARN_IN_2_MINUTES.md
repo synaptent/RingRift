@@ -35,7 +35,8 @@ BEFORE                    AFTER
 ```
 
 - Move in a straight line (min distance = stack height)
-- You **always leave a marker** where you started
+- You **leave a marker** where you started
+- **On 8×8 and Hex8:** in a **Skilled** game a stack of two or more rings that **jumps** may leave its **top or bottom ring** there instead, in an **Expert** game also when it moves. It is a stack of its own, for the player of its colour, and nobody can jump it again this turn. **Simple** games leave this out ([details](../rules/STANDARD_RULES.md#the-three-rulesets))
 - Land on a marker? It's removed and your **top ring is eliminated**
 - Pass over an opponent's marker: it becomes yours. Pass over your own: that space becomes your territory
 - You can't cross stacks or territory
@@ -61,15 +62,15 @@ BEFORE                    AFTER
 
 ## Victory (Pick One)
 
-| Path                  | What You Need                                                                                             |
-| --------------------- | --------------------------------------------------------------------------------------------------------- |
-| **Points**            | Each turn scores the rings you eliminated × the stacks you control when it ends (48 wins on 8×8 2-player) |
-| **Territory Control** | Own at least floor(spaces ÷ players) + 1 spaces (33 on 8×8 2-player) and more than all opponents combined |
-| **Last Standing**     | Be the only player able to place, move or capture for three rounds in a row                               |
+| Path                  | What You Need                                                                                                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Points**            | Each turn scores the rings you eliminated × the stacks you control when it ends (on 8×8 2-player 36, 60, 72 win in a Simple, Skilled and Expert game)                                                                                                        |
+| **Territory Control** | Own at least half the board with two players, and more than your opponent; 3/8 with three, 3/10 with four (32 on 8×8 2-player, then 24 and 20). Other boards with 3 or 4 players have [their own numbers](../rules/STANDARD_RULES.md#three-and-four-players) |
+| **Last Standing**     | Be the only player who really places, moves or captures for three rounds in a row                                                                                                                                                                            |
 
-Decided, not yet in the game, for three and four players: more than 2/5 or 1/3 of the board wins without beating all others together, and you can claim an area only if at most one player has stacks in it ([details](../rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players)).
+With three or four players, on every board except the large hexagon, you can claim an area only if at most one player has stacks in it ([details](../rules/STANDARD_RULES.md#three-and-four-players)).
 
-Decided, not yet in the game: a full round without a real move will end the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region. It counts toward that ending only if you had no real move ([details](../rules/STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring)).
+A full round in which nobody makes a real move ends the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims an area. Classic games do not have this ([details](../rules/STANDARD_RULES.md#a-lost-single-ring)).
 
 ---
 

@@ -88,13 +88,17 @@ const card = (topic: string) => {
   return { title: heading, description: body };
 };
 
-function movementLessons(canLeave: boolean) {
+const choosingRings =
+  'To choose, press your stack again before you press where it goes. A ring you have just left cannot be jumped again in the same turn.';
+
+/** @param canLeave When a stack may leave a ring: at moves and jumps, only at jumps, or never. */
+function movementLessons(canLeave?: 'either' | 'jumps') {
   const marker =
     'A ring left behind stays put. On a marker, the ring on top at landing comes off. It counts for you even if it belongs to a rival.';
   const scoring =
     'In a points game, each ring out earns one point per stack you own at the end of your turn.';
   const moveLanding = canLeave
-    ? [marker, 'If a rival’s ring is now on top, they get the stack.', scoring]
+    ? [marker, 'If a rival’s ring is now on top, they get the stack.', scoring, choosingRings]
     : [
         'Landing on any marker costs the stack its top ring. If that uncovers a rival’s ring, they get the stack.',
         'You get credit for the ring you lose. In a points game, no stacks at turn end means zero points.',
@@ -143,7 +147,14 @@ function movementLessons(canLeave: boolean) {
   };
 }
 
-const withRingChoice = movementLessons(true);
+const lessons = {
+  either: movementLessons('either'),
+  jumps: movementLessons('jumps'),
+  marker: movementLessons(),
+};
+
+const leavingRings =
+  'In the standard game for two on the small boards, a stack of two or more rings may leave its top or bottom ring behind instead of a marker. On the small hex board it can only do so when it jumps. That ring is a stack of its own, for the player of its colour.';
 
 const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   ring_placement: {
@@ -154,7 +165,16 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'If one of your stacks can already move, you may skip placing. If none can and you have rings left, you have to place, unless you can come back with a marker.',
     ],
   },
-  ...movementLessons(false),
+  ...lessons.marker,
+  // Without a game at hand, the lessons also name the other rule.
+  stack_movement: {
+    ...lessons.marker.stack_movement,
+    tips: [...lessons.marker.stack_movement.tips, leavingRings, choosingRings],
+  },
+  capturing: {
+    ...lessons.marker.capturing,
+    tips: [...lessons.marker.capturing.tips, leavingRings],
+  },
   line_bonus: {
     ...card('line_bonus'),
     alsoKnownAs: 'lines and rewards',
@@ -181,8 +201,10 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     alsoKnownAs: 'region disconnected',
     tips: [
       'An area is sealed off when the edge of the board, territory and markers of one colour close it in, and at least one player with rings on the board has no stack inside.',
+      'With three or four players, on every board except the large hexagon, only one player may have stacks inside. In a classic game it can be more.',
       'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count as rings you took out.',
-      'Normally you pay with one of your stacks outside the area. You lose all the rings of your colour on top of it. You need a second stack outside unless you play sudden death or classic.',
+      'Normally you pay with one of your stacks outside the area. You lose all the rings of your colour on top of it. In a Simple game, and on the larger boards, you need a second stack outside that stays.',
+      'In Skilled and Expert games your last stack may pay too, but you may claim only if you had a stack when your turn began. In an Expert game that limit is off while one player is far ahead: past half the points that win, with more than twice the points of anyone else.',
       'After a recovery slide, each area costs you one of your buried rings outside that area instead.',
       'The markers can be any one player’s. Those that touch the area side-on become your territory too. You may also leave an area unclaimed.',
     ],
@@ -193,7 +215,7 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     tips: [
       'If you still have stacks, you have to give up the rings of your colour on top of one of them, unless you claim an area this turn. You choose the stack.',
       'If you have no stacks, you may still be able to slide one of your markers.',
-      'If only one player can place, move or jump for three full rounds in a row, that player wins at the start of their next turn.',
+      'If only one player can place, move or jump for three full rounds in a row, that player wins at the start of their next turn. What counts is who really does it. In a classic game, and on joined corners, it is who could.',
     ],
   },
   forced_elimination: {
@@ -207,20 +229,21 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   recovery_action: {
     title: 'Coming back with a marker',
     description:
-      'If you control no stacks and one of your rings is buried inside a stack, you may be able to slide a marker one space. If no marker can slide, skipping placement leaves you without a move.',
+      'If one of your rings is buried inside a stack, you may be able to slide a marker one space to get it out.',
     alsoKnownAs: 'recovery action buried rings stack-strike temporarily eliminated',
     tips: [
       'If you slide and can make a line, choose a slide that makes one. The line becomes your territory.',
       'If no slide makes a line, you can slide to a neighboring empty space or onto a neighboring stack. Sliding onto a stack uses up the marker and knocks out the top ring of that stack.',
       'It costs you one buried ring. If your line is longer than it needs to be, you can take just the length it needs for free, but that part must include the marker you just moved.',
-      'You can do this even with rings left to place, if you skip placing. You can also skip the slide and keep your buried ring.',
+      'In a Simple game you can do this only when you control no stack and cannot place a ring. In Skilled and Expert games you can also do it beside your stacks, once you have no rings left to place. In an Expert game you can do it without a stack instead of placing a ring.',
+      'On the larger boards and in classic games you need to control no stack. You can then do it even with rings left to place, if you skip placing, and you can also skip the slide. If no marker can slide, skipping placement leaves you without a move.',
     ],
   },
   victory_elimination: {
     ...card('victory_elimination'),
     alsoKnownAs: 'ring elimination victory rings out multiplier',
     tips: [
-      'Each player’s panel shows the target. With two players on the small square board it is 48.',
+      'Each player’s panel shows the target. With two players on the small square board it is 36 in a Simple game, 60 in a Skilled one and 72 in an Expert one.',
       'Take 3 rings out and end the turn with 4 stacks, and you score 12. End it without a stack and you score nothing.',
       'Rings go out when you land on a marker, take a line, claim an area or come back with a marker. Your own rings count too.',
       'In a classic game there are no points. The number of rings you took out wins.',
@@ -231,8 +254,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('victory_territory'),
     alsoKnownAs: 'territory control victory',
     tips: [
-      'Each player’s panel shows the target. With two players it is just over half the board: 33 spaces on the small square board and 31 on the small hex board.',
-      'With three or four players the target is lower, but you still need more than everyone else put together.',
+      'Each player’s panel shows the target. With two players it is half the board, and your rival must have less: 32 spaces on the small square board and 31 on the small hex board.',
+      'With three or four players the target is lower, and it is enough whatever the others hold. In a classic game you also need more than everyone else put together.',
       'Nobody can take territory back from you.',
     ],
   },
@@ -240,9 +263,10 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
     ...card('victory_stalemate'),
     alsoKnownAs: 'last player standing stalemate',
     tips: [
-      'What counts is whether you can place, move or jump, not whether you do.',
+      'You have to do it, not only be able to. Placing one ring and losing it on a marker does not count, unless you also take a line or claim an area.',
+      'Classic games and games on joined corners go by whether you could place, move or jump, not by whether you did.',
       'Giving up rings because you are stuck does not count, and neither does sliding a marker with no stacks left.',
-      'If nobody can do anything at all, the game ends. The most territory wins, then the most rings out, not points, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
+      'If nobody can do anything at all, the game ends. It also ends after a full round in which nobody really placed, moved or jumped, except with the rules that go by what you could do. The most territory wins, then the most rings out, not points, then the most markers, then the tied player who last completed a turn action. Rings nobody has placed yet count as rings out for their owner.',
     ],
   },
 };
@@ -299,14 +323,14 @@ export function getTeachingContent(
   topic: TeachingTopic,
   ctx?: TeachingRulesContext | null
 ): TeachingContent {
-  const base = TEACHING_CONTENT[topic];
   if (
-    ctx &&
-    mayLeaveRings(ctx) &&
+    ctx?.rulesOptions &&
     (topic === 'stack_movement' || topic === 'capturing' || topic === 'chain_capture')
   ) {
-    return withRingChoice[topic];
+    const canLeave = mayLeaveRings(ctx) ? ctx.rulesOptions.leaveRing || 'marker' : 'marker';
+    return lessons[canLeave][topic];
   }
+  const base = TEACHING_CONTENT[topic];
   if (knownLineLength(ctx) === null) return base;
   const genericLine = describeLineLengthRequirement();
   const genericOverlength = describeOverlengthLineOptions();

@@ -104,7 +104,7 @@ export function applyRecordedDeparture(state: GameState, move: Move): GameState 
       // The next player's turn starts from their own rings, not from the leaver's.
       const starter = next.players.find((p) => p.playerNumber === next.currentPlayer);
       next.turnPoints = {
-        ...state.turnPoints,
+        points: state.turnPoints.points,
         ringsAtTurnStart: starter?.eliminatedRings ?? 0,
       };
     }

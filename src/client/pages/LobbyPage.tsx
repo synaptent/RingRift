@@ -1,5 +1,5 @@
 import { RulesPicker } from '../components/RulesPicker';
-import type { RulesChoice } from '../../shared/engine/standardRules';
+import { onlineRulesChoice, type RulesChoice } from '../../shared/engine/standardRules';
 import { LobbyLevelChoice } from '../components/LobbyLevelChoice';
 import { CopyInviteLinkButton } from '../components/CopyInviteLinkButton';
 import { useAuth } from '../contexts/AuthContext';
@@ -47,7 +47,7 @@ interface FormState {
   /** Enable pie rule (swap sides) for 2-player games. Off by default. */
   pieRuleEnabled: boolean;
   /** Which rules, when not the board's standard rules. */
-  rules?: Pick<RulesChoice, 'classic' | 'claim'>;
+  rules?: Pick<RulesChoice, 'classic' | 'level' | 'claim'>;
 }
 
 interface LobbyFilters {
@@ -785,7 +785,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       ...(effectiveMaxPlayers === 2 && formState.pieRuleEnabled
         ? { rulesOptions: { swapRuleEnabled: true } }
         : {}),
-      ...(!isCalibration && formState.rules && { rulesChoice: formState.rules }),
+      ...(!isCalibration &&
+        formState.rules && {
+          rulesChoice: onlineRulesChoice(effectiveBoardType, formState.rules),
+        }),
       ...(isCalibration
         ? {
             isCalibrationGame: true,
@@ -858,6 +861,7 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       increment: 5,
       aiCount: 1,
       aiDifficulty: 2,
+      rules: { level: 'simple' },
     };
 
     setForm(guidedForm);
@@ -1393,9 +1397,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
                     boardType={form.boardType}
                     numPlayers={form.maxPlayers}
                     value={form.rules}
-                    onChange={({ classic, claim }) =>
+                    onChange={({ classic, level, claim }) =>
                       handleChange('rules', {
                         ...(classic && { classic }),
+                        ...(level && { level }),
                         ...(claim && { claim }),
                       })
                     }

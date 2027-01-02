@@ -259,20 +259,26 @@ RingRift is an abstract strategy board game where 2-4 players compete for territ
 Four versions of the game exist, offering different strategic landscapes while sharing core mechanics:
 
 - **8×8 Simplified Version**: A smaller square grid (64 spaces) for faster games and easier learning. Uses 24 rings per player.
-- **Hex8 Version**: A small hex grid (61 spaces; radius 4) that parallels 8×8 in scale while using hex geometry. Uses the same ring supply as 8×8 and the 8×8 line-length thresholds (4 in 2-player, 3 in 3–4 player games).
+- **Hex8 Version**: A small hex grid (61 spaces; radius 4) that parallels 8×8 in scale while using hex geometry. Uses the same ring supply as 8×8 with two players, 15 rings with three or four, and the 8×8 line-length thresholds (4 in 2-player, 3 in 3–4 player games).
 - **19×19 Full Version**: The original, larger square grid (361 spaces) offering maximum tactical complexity. Uses 72 rings per player.
-- **Hexagonal Version**: A regular hexagonal grid with 13 spaces per side (469 total spaces), providing the deepest strategic landscape and the fullest realization of the design vision. Uses 96 rings per player.
+- **Hexagonal Version**: A regular hexagonal grid with 13 spaces per side (469 total spaces), providing the deepest strategic landscape and the fullest realization of the design vision. Uses 120 rings per player with two players and 96 with three or four.
 
-A **10×10 board** (100 spaces) is a tested option on the practice board, and no default. It uses 36 rings per player, needs 4 markers for a line with any number of players, and is won with 60, 48 or 42 points with two, three or four players. Everything said here about square grids applies to it. See [STANDARD_RULES.md](STANDARD_RULES.md#a-tested-option-the-10x10-board).
+A **10×10 board** (100 spaces) is a tested option on the practice board, and no default. It uses 36 rings per player, needs 4 markers for a line with any number of players, and is won with 66, 48 or 39 points with two, three or four players. Everything said here about square grids applies to it. See [STANDARD_RULES.md](STANDARD_RULES.md#a-tested-option-the-10x10-board).
 
 ### Standard and Classic Rules
 
 Since 28 December 2026 a new game uses the **standard rules**, and this document describes them:
 
 - Points decide instead of a number of eliminated rings: at the end of your turn you score the rings you eliminated in it times the stacks you control (Section 13.1).
-- A claim must leave you a stack (Section 12.2). The option **sudden death** lets your last stack pay.
+- On 8×8 and Hex8 there are **three rulesets**, each for two, three or four players ([details](STANDARD_RULES.md#the-three-rulesets)). On the other boards a claim must leave you a stack (Section 12.2), and the option **sudden death** lets your last stack pay.
 
-The **default games on the small boards** are for two players with 24 rings each: 8×8 with ordinary edges to **48 points**, and Hex8 to **60 points**.
+| On 8×8 and Hex8                                                     | Simple                                             | Skilled (the usual game)                                                                    | Expert                                                                     |
+| ------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| A stack may leave its top or bottom ring behind instead of a marker | Never                                              | When it jumps                                                                               | When it moves or jumps                                                     |
+| Claims                                                              | You must still control a stack after paying        | Your last stack may pay, but only a player who controlled one when the turn began may claim | The same, but everyone may claim while one player is far ahead             |
+| Recovery                                                            | With no stack, and only if you cannot place a ring | The same, and also with stacks once you have no rings left to place                         | With no stack always, and with stacks once you have no rings left to place |
+
+**Far ahead** means more than half of the points that win and more than twice the points of every other player.
 
 **Classic rules** are the earlier ones. They can still be chosen, and every game started before keeps them. Several examples were written for them; they are marked as classic where the difference matters. All numbers are in [STANDARD_RULES.md](STANDARD_RULES.md).
 
@@ -293,7 +299,7 @@ The game's rich strategic depth, tension and drama emerge from the interplay bet
 > - Sections marked "Small-Board Versions" apply to 8×8 and Hex8.
 > - Sections marked "19×19 / Hexagonal Versions" apply to those two large-format versions.
 > - Sections marked "8×8 Version", "Hex8 Version", "19×19 Version", or "Hexagonal Version" are specific.
-> - Hex8 uses hex adjacency with 8×8-scale parameters (24 rings; line length 4 in 2-player, 3 in 3–4 player games).
+> - Hex8 uses hex adjacency with 8×8-scale parameters (24 rings, 15 with 3–4 players; line length 4 in 2-player, 3 in 3–4 player games).
 > - For player count variations, see [Section 13](#13-victory-conditions-all-versions).
 > - For a detailed comparison, see [Section 16.10](#1610-comparing-the-four-editions).
 
@@ -302,8 +308,8 @@ The game's rich strategic depth, tension and drama emerge from the interplay bet
 | Feature                  | 19×19 Full Version                              | 8×8 Simplified Version                          | Hex8 Version                                    | Hexagonal Version                               |
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
-| Rings per Player         | 72 rings                                        | 24 rings                                        | 24 rings                                        | 96 rings                                        |
-| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 60 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
+| Rings per Player         | 72 rings                                        | 24 rings                                        | 24 (2p), 15 (3p, 4p) rings                      | 120 (2p), 96 (3p, 4p) rings                     |
+| Points that Win          | 192 (2p), 144 (3p), 108 (4p)                    | 72 (2p), 30 (3p), 27 (4p)                       | 96 (2p), 30 (3p), 30 (4p)                       | 720 (2p), 360 (3p), 240 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
@@ -324,7 +330,7 @@ Hex8 note: hex8 is the small hex variant (61 spaces, the ring supply of 8×8) th
 RingRift is a territory control and ring elimination game where you'll build stacks, capture rings, claim territory, and form temporary alliances. To win, either:
 
 - Reach the points target. A turn scores the rings you eliminated in it × the stacks you control when it ends; the target depends on the board and the number of players (Section 13.1). In a classic game you win by eliminating enough rings instead: two thirds of your starting rings plus one third of your opponents' combined starting rings
-- Control enough territory to dominate (at least floor(totalSpaces/numPlayers)+1 AND more than all opponents combined)
+- Own enough territory: more than 1/2 of the board with two players, 2/5 with three, 1/3 with four (Section 13.2)
 - Win by last-player-standing: be the only player with a **real action** (a legal placement, movement or overtaking capture) available for **three consecutive full rounds**. Forced elimination and recovery are not real actions (see Section 13.3 for details)
 
 #### Start With The Simpler Version
@@ -349,7 +355,7 @@ Each turn follows the same rhythm. Here's the short version:
    - If you placed this turn, you must move the stack you placed on
    - Slide it in a straight line (orthogonal or diagonal on square boards, along the 6 hex directions on hex boards)
    - It must travel at least as many spaces as rings it contains
-   - You'll leave a marker behind where you started
+   - You'll leave a marker behind where you started. In Skilled and Expert games a stack may leave a ring instead ([details](STANDARD_RULES.md#leaving-a-ring-behind))
 
 3. **CAPTURE** if you can _(optional to start, then mandatory)_
    - Jump over a stack whose cap is no taller than yours to take its top ring (usually an enemy's, but your own stacks count too)
@@ -1401,7 +1407,7 @@ _4. For a region to be processed as "disconnected", it must also lack representa
     - **Active Players:** Only players who currently have rings on the board (not just in hand) are considered for this check.
     - **Empty Regions:** A region containing no ring stacks (only empty spaces and/or markers) automatically lacks representation from **all** active players, which satisfies the color representation requirement. Such empty regions are fully eligible for processing, subject to the self-elimination prerequisite.
 
-> **Decided on 29 December 2026, not yet in the game.** A region may be claimed only if **at most one player** has stacks in it, besides the conditions above. With two players nothing changes (RR-CANON-R147; [details](STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players)). Classic games are unchanged.
+**With three or four players, on every board except the large hexagon,** a region may be claimed only if **at most one player** has stacks in it, besides the conditions above (RR-CANON-R147; [details](STANDARD_RULES.md#three-and-four-players)).
 
 • When you choose to **process** a region that meets both criteria above:
 
@@ -1411,7 +1417,7 @@ _4. For a region to be processed as "disconnected", it must also lack representa
 - **Self-Elimination Prerequisite Check (Per Region):** Before you process a specific disconnected region, you must already have enough controlled stacks located _outside that particular region_: **two** in a standard game, one in a sudden death or classic game.
   - Each cap you pay with processes **exactly one** disconnected region.
   - Disconnected regions are processed one at a time, in any order you choose. Before processing each region, you re-check that you still have enough controlled stacks outside that region.
-  - **Keep a stack (standard):** you need **two** controlled stacks outside the region, so that one is left after you pay. With the option **sudden death** one is enough and your last stack may pay. In classic games, too, your last stack may pay. Claims in a recovery action are not limited, because they are paid with a buried ring.
+  - **Keep a stack (Simple, and the other boards):** you need **two** controlled stacks outside the region, so that one is left after you pay. In **Skilled** games one is enough, but without a stack at the start of your turn you may not claim, and in **Expert** games one is always enough while one player is far ahead. With the option **sudden death** one is enough and your last stack may pay. In classic games, too, your last stack may pay. Claims in a recovery action are not limited, because they are paid with a buried ring.
   - **Equivalent Hypothetical View:** If you _hypothetically_ eliminated all rings currently inside that region, you must still have two controlled stacks (one with sudden death or in a classic game) somewhere else on the board afterward in order to pay the self-elimination cost. Because eliminating rings inside the region does not affect stacks outside it, these two formulations are logically equivalent.
   - If you do **not** have that many controlled stacks outside that specific region, processing that region is **illegal**: the region remains unchanged and no rings are eliminated.
   - If the prerequisite **is** satisfied:
@@ -1501,14 +1507,14 @@ RingRift offers three distinct paths to victory, with clear resolution mechanics
 
 **Points for a turn = rings you eliminated in it × stacks you control when it ends.** The turn ends after movement, captures, lines, claims and the rings paid for them. Three rings and four stacks score 12. Without a stack you score nothing, and a forced elimination scores nothing. You win at the end of the turn in which your points reach the target:
 
-| Board     | 2 players | 3 players | 4 players |
-| --------- | --------: | --------: | --------: |
-| 8×8       |        48 |        24 |        24 |
-| Hex8      |        60 |        36 |        30 |
-| 19×19     |       120 |        60 |        48 |
-| Hexagonal |       336 |       240 |       168 |
+| Board                           |     2 players |    3 players |    4 players |
+| ------------------------------- | ------------: | -----------: | -----------: |
+| 8×8, Simple / Skilled / Expert  |  36 / 60 / 72 | 30 / 42 / 54 | 24 / 36 / 48 |
+| Hex8, Simple / Skilled / Expert | 60 / 96 / 120 | 27 / 48 / 60 | 30 / 48 / 60 |
+| 19×19                           |           192 |          144 |          108 |
+| Hexagonal                       |           720 |          360 |          240 |
 
-Some targets are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
+How sure each target is: [STANDARD_RULES.md](STANDARD_RULES.md).
 
 #### Classic games
 
@@ -1539,7 +1545,22 @@ Note: The threshold formula `round((2/3) × ringsPerPlayer + (1/3) × opponentsC
 
 ### 13.2 Territory Victory (Primary Victory Path)
 
-• **Dual-Condition Rule (RR-CANON-R062-v2):** A player wins by Territory when BOTH conditions are met:
+• **Land target (RR-CANON-R064):** With two players you win when you own **at least half of the board and more than your opponent**. With three or four players you need the number below, and it does not matter what the others hold. On 8×8 and Hex8 it is 3/8 of the board with three players and 3/10 with four, rounded up.
+
+| Board              | 2 players | 3 players | 4 players |
+| ------------------ | --------: | --------: | --------: |
+| 8×8 (64 spaces)    |        32 |        24 |        20 |
+| Hex8 (61 spaces)   |        31 |        23 |        19 |
+| 19×19 (361 spaces) |       181 |       136 |       109 |
+| Hexagonal (469)    |       235 |       149 |       141 |
+
+19×19 and Hexagonal have their own numbers with three and four players. They were chosen in test games together with the rings and points.
+
+Two players cannot reach it together: only the player on turn gains spaces, and the game ends at once.
+
+#### Classic games
+
+• **Dual-Condition Rule (RR-CANON-R062-v2):** In a classic game a player wins by Territory when BOTH conditions are met.
 
 1. **Minimum threshold:** `territorySpaces >= floor(totalSpaces / numPlayers) + 1`
 2. **Dominance:** `territorySpaces > sum of all opponents' territory`
@@ -1552,8 +1573,6 @@ Note: The threshold formula `round((2/3) × ringsPerPlayer + (1/3) × opponentsC
 - Hexagonal (469 spaces): 2p ≥235, 3p ≥157, 4p ≥118
 
 Note: Simultaneous territory victory by multiple players is impossible because condition 2 requires strict dominance over all opponents combined.
-
-> **Decided on 29 December 2026, not yet in the game.** The land target alone will decide: more than 2 / (players + 2) of the board. That is 26 / 22 spaces on 8×8, 25 / 21 on Hex8, 145 / 121 on 19×19 and 188 / 157 on the large hexagon with 3 / 4 players. "More than all opponents combined" will no longer be needed. With two players nothing changes (RR-CANON-R064; [details](STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players)). Classic games are unchanged.
 
 ### 13.3 Last Player Standing
 
@@ -1585,7 +1604,7 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 • **Recovery:** A temporarily inactive player can return to full activity if they regain a real action, most commonly by gaining control of a multicolored stack through its top ring becoming their color, thereby regaining a controlled stack, or by reduction of the height of a stack they control so that it can move again. If any temporarily inactive player regains a real action **before** the three-round condition above has been satisfied, the Last Player Standing condition is not met.
 
-> **Decided on 29 December 2026, not yet in the game.** A turn in which you only place **one ring** and lose it on a marker will not be a real move, unless the turn also forms a line or claims a region. It stays legal and still scores. Last Player Standing will count the real moves that are **played**: you win at the start of your turn if you made a real move on each of your last three turns, nobody else has made one since the first of them, and you can make another. See the end of Section 13.4.
+**In standard games** (RR-CANON-R174; not in classic games) Last Player Standing counts the real moves that are **played**. A turn in which you only place **one ring** and lose it on a marker is not a real move, unless the turn also forms a line or claims a region. It stays legal and still scores. You win at the start of your turn if you made a real move on each of your last three turns, nobody else has made one since the first of them, and you can make another. See the end of Section 13.4.
 
 ### 13.4 End of Game "Stalemate" Resolution
 
@@ -1606,13 +1625,13 @@ Note: Simultaneous territory victory by multiple players is impossible because c
 
 This victory system ensures every game reaches a definitive conclusion with a definitive winner, while rewarding both tactical play (ring control) and strategic positioning (territorial control), and it formalises the idea that **structural terminality only happens once both ordinary actions and forced eliminations have been exhausted**.
 
-> **Decided on 29 December 2026, not yet in the game: a round without a real move (RR-CANON-R174).** The game will also end after a full round in which nobody makes a real move. The tie-break above names the winner.
->
-> - Placing, moving and capturing are real moves. Recovery, forced elimination and turns without an action are not. Neither is placing one ring on an empty space and losing it on a marker, unless the turn also forms a line or claims a region.
-> - **A lost single ring counts toward this ending only if you had no real move.** If you had one, the count starts again. It also starts again after a forced elimination.
-> - Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker.
->
-> Classic games keep the rules above without this change.
+**A round without a real move (RR-CANON-R174).** The game also ends after a full round in which nobody makes a real move. The tie-break above names the winner.
+
+- Placing, moving and capturing are real moves. Recovery, forced elimination and turns without an action are not. Neither is placing one ring on an empty space and losing it on a marker, unless the turn also forms a line or claims a region.
+- **A lost single ring counts toward this ending only if you had no real move.** If you had one, the count starts again. It also starts again after a forced elimination.
+- Placing two or three rings, or placing on a stack, is a real move, also when the stack lands on a marker.
+
+Classic games do not have this ending.
 
 ### 13.5 Progress & Termination Guarantee
 
@@ -1837,7 +1856,7 @@ When only one player has not left, that player wins at once. This is the only ca
 > - The **19×19 version** of the game
 > - **3 players** as the default player count
 > - **72 rings per player** (216 total rings)
-> - **Points target** of 120 (2p), 60 (3p) or 48 (4p) for 19×19, or in a classic game a threshold of 72 (2p), 96 (3p), or 120 (4p) eliminated rings (formula: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings))
+> - **Points target** of 120 (2p, 3p) or 108 (4p) for 19×19, or in a classic game a threshold of 72 (2p), 96 (3p), or 120 (4p) eliminated rings (formula: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings))
 >
 > Where rules differ between versions (8×8/hex8 vs. 19×19/Hex) or player counts (2, 3, or 4), this is explicitly indicated in headings or explained in the text. For comprehensive differences between game versions, refer to Section 16.10 which provides detailed comparisons.
 
@@ -2175,7 +2194,7 @@ A17: No. Even on an entirely empty board, when you place your first ring, it mus
 
 A18:
 • Points Victory (Ring Elimination in a classic game): Only the player whose turn it is scores, so two players cannot reach it together.
-• Territory Victory: Similarly, this condition cannot be met by multiple players simultaneously since it requires strict dominance (more territory than all opponents combined).
+• Territory Victory: Similarly, this condition cannot be met by multiple players simultaneously because only the player on turn gains territory and the game ends at once.
 • Priority of Victory Conditions: If a player achieves both victory conditions in the same turn (reaching the target and meeting the territory victory conditions), they have won either way. With points the game is recorded as a Territory Victory, because territory is checked first: after your last claim, before the points are counted; in a classic game as a Ring Elimination Victory.
 • If no player reaches either the Elimination or Territory Control threshold: The game will resolve either through "Last Player Standing" or, if necessary, the tie-breakers listed under Stalemate Resolution.
 
@@ -2183,13 +2202,13 @@ A18:
 
 A19: Yes, RingRift can be played with 2, 3, or 4 players, though 3 players is the recommended count that best balances the game's social dynamics. When playing with different player counts:
 
-• 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 120 for 19×19, 48 for 8×8 and 60 for hex8.
+• 2 Players: The game retains most core mechanics but loses some of the alliance dynamics. Each player uses 72 rings in the 19×19 version and 24 rings in the 8×8/hex8 version. The points target is 192 for 19×19, 72 for 8×8 and 96 for hex8.
 
-• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (24 in the 8×8/hex8 version). The points target is 60 for 19×19, 24 for 8×8 and 36 for hex8.
+• 3 Players: This is the preferred player count, using 72 rings per player in the 19×19 version (24 on 8×8, 15 on hex8). The points target is 144 for 19×19, 30 for 8×8 and 30 for hex8.
 
-• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 48 for 19×19, 24 for 8×8 and 30 for hex8. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
+• 4 Players: The 19×19 version can accommodate 4 players, each using 72 rings (288 total). The points target is 108 for 19×19, 27 for 8×8 and 30 for hex8, where each player has 15 rings. Four-player games create the richest alliance dynamics and strategic depth, but with longer playtimes.
 
-Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (meeting the dual-condition rule in Section 13.2) or by Last Player Standing (Section 13.3).
+Regardless of player count, the core mechanics remain the same, and victory can also be achieved through territory control (Section 13.2) or by Last Player Standing (Section 13.3).
 
 #### Q20: How do territory disconnection rules differ between the 8×8 and 19×19 versions?
 
@@ -2207,7 +2226,7 @@ A21: The points targets are in the table of Section 13.1. With more players the 
 • **19×19 (72 rings/player):** 72 (2p), 96 (3p), 120 (4p) rings
 • **Hexagonal (96 rings/player):** 96 (2p), 128 (3p), 160 (4p) rings
 
-Additionally, a player can win by satisfying the territory victory dual-condition rule (Section 13.2): territory >= floor(totalSpaces/numPlayers)+1 AND more territory than all opponents combined.
+Additionally, a player can win by territory: more than 2 / (players + 2) of the board, or the board's own number with three or four players (Section 13.2).
 
 If no player reaches these thresholds, victory can be achieved by Last Player Standing (Section 13.3). In case of a stalemate, the tiebreaker sequence remains: most collapsed spaces, most eliminated rings, most remaining markers, then the tied player who most recently completed a turn action.
 
@@ -2250,8 +2269,8 @@ Note that by definition, any stack you control must have at least one ring of yo
 | Feature                  | 19×19 Full Version                              | 8×8 Simplified Version                          | Hex8 Version                                    | Hexagonal Version                               |
 | ------------------------ | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
 | Board Size               | 361 spaces (19×19)                              | 64 spaces (8×8)                                 | 61 spaces (radius 4)                            | 469 spaces (13 per side)                        |
-| Rings per Player         | 72 rings                                        | 24 rings                                        | 24 rings                                        | 96 rings                                        |
-| Points that Win          | 120 (2p), 60 (3p), 48 (4p)                      | 48 (2p), 24 (3p), 24 (4p)                       | 60 (2p), 36 (3p), 30 (4p)                       | 336 (2p), 240 (3p), 168 (4p)                    |
+| Rings per Player         | 72 rings                                        | 24 rings                                        | 24 (2p), 15 (3p, 4p) rings                      | 120 (2p), 96 (3p, 4p) rings                     |
+| Points that Win          | 192 (2p), 144 (3p), 108 (4p)                    | 72 (2p), 30 (3p), 27 (4p)                       | 96 (2p), 30 (3p), 30 (4p)                       | 720 (2p), 360 (3p), 240 (4p)                    |
 | Classic: Rings that Win  | 72 (2p), 96 (3p), 120 (4p)                      | 18 (2p), 24 (3p), 30 (4p)                       | 18 (2p), 24 (3p), 30 (4p)                       | 96 (2p), 128 (3p), 160 (4p)                     |
 | Movement Adjacency       | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
 | Line Formation Adjacency | Moore (8-direction)                             | Moore (8-direction)                             | Hexagonal (6-direction)                         | Hexagonal (6-direction)                         |
@@ -2276,7 +2295,7 @@ Note that by definition, any stack you control must have at least one ring of yo
 
 - Points: reach the target of Section 13.1 with rings eliminated × stacks controlled, turn by turn
 - In a classic game instead: eliminate rings equal to the victory threshold: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings). For 2-player games this equals ringsPerPlayer (72 for 19×19, 18 for 8×8/hex8, 96 for Hexagonal); for 3+ players it is higher.
-- Territory victory: control territory >= floor(totalSpaces/numPlayers)+1 AND more than all opponents combined
+- Territory victory: own more than 2 / (players + 2) of the board (Section 13.2)
 - Last Player Standing: be the only player with a real action available for three consecutive full rounds (Section 13.3)
 
 ### 16.3 Overview of Simplifications on 8x8
@@ -2291,7 +2310,7 @@ Note that by definition, any stack you control must have at least one ring of yo
     • The landing rule after passing markers during non-capture moves is consistent across all versions. You are not required to stop at the first valid space after markers.
 3.  Rings & Counts
     • Each player has 24 rings of their own color (instead of 72). These are their entire personal ring supply; this yields 48 total rings for 2 players, or 72 for 3 players.
-    • The points target is 48 (2p) or 24 (3p and 4p). In a classic game everyone has 18 rings and the ring Elimination victory threshold is: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings). For 8×8 this is 18 (2p), 24 (3p), or 30 (4p) rings.
+    • The points target is 36, 60 or 72 with two players (Simple, Skilled, Expert), 30, 42 or 54 with three and 24, 36 or 48 with four. In a classic game everyone has 18 rings and the ring Elimination victory threshold is: round((2/3) × ringsPerPlayer + (1/3) × opponentsCombinedStartingRings). For 8×8 this is 18 (2p), 24 (3p), or 30 (4p) rings.
 4.  Line and Territory Formation
     • Lines of **3+** markers trigger line processing in 3–4 player games; in 2-player games, **4+** markers are required. Lines can be formed in both orthogonal and diagonal directions (Moore neighborhood).
     • Territory disconnection uses **Von Neumann neighborhood (4-direction)** adjacency, consistent with the 19×19 version.
@@ -2355,8 +2374,8 @@ Turn Flow Summary:
 
 ### 16.6 Winning Conditions (8×8)
 
-1.  Points Victory: Once a player's points reach 48/24/24 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
-2.  Territory Victory: At the end of a turn you hold at least 33/22/17 collapsed spaces (2/3/4 players on 8×8) and more than all opponents combined (Section 13.2).
+1.  Points Victory: Once a player's points reach 48/30/27 for 2/3/4 players, they win at the end of that turn (Section 13.1). In a classic game the same holds for 18/24/30 eliminated rings (RR-CANON-R061).
+2.  Territory Victory: At the end of a turn you hold at least 33/26/22 collapsed spaces (2/3/4 players on 8×8; Section 13.2).
 3.  Last Player Standing: If you satisfy the Last Player Standing condition from Section 13.3 (for three consecutive full rounds you are the only player with a real action available), then you win by Last Player Standing.
 4.  Stalemate: If no player can act at all, not even by forced elimination, compare collapsed spaces (then ring Elimination totals, then markers, then which tied player most recently completed a turn action) to pick a winner.
 
@@ -2433,14 +2452,14 @@ Below are the 19×19 full rules in comparison with the simplified 8×8 version.
 • Board: 19×19 intersections, with Moore adjacency for movement & lines of 4+, but Von Neumann adjacency for territory disconnection.
 • Movement: Minimum distance = stack height. Landing after markers allows landing on any valid space beyond them meeting the distance requirement (no mandatory stop at first).
 • Captures: "Overtaking" vs. "Elimination," as introduced, with partial ring capture.
-• Victory: Reach the points target (120/60/48 for 2/3/4 players on 19×19; 336/240/168 on Hex), hold the territory of Section 13.2, or last standing, or stalemate tiebreak.
+• Victory: Reach the points target (192/144/108 for 2/3/4 players on 19×19; 720/360/240 on Hex), hold the territory of Section 13.2, or last standing, or stalemate tiebreak.
 
 #### 16.9.1 Major Differences from 8×8
 
 1.  **Line Formation:**
     • Line Formation: Requires **4+** markers.
 2.  Bigger Board = 361 spaces, and 72 rings per player (216 total for 3p).
-    • The points target is 120/60/48 for 2/3/4 players. In a classic game 72/96/120 eliminated rings win.
+    • The points target is 192/144/108 for 2/3/4 players. In a classic game 72/96/120 eliminated rings win.
 
 #### 16.9.2 Components & Setup (19×19)
 
@@ -2651,7 +2670,7 @@ Hex8 Version:
 • Regular hex board with radius 4 (61 spaces).
 • 6-direction hex adjacency for movement, line formation, and territory connectivity.
 • Line formation requires **3+** markers in 3–4 player games, **4+** markers in 2-player games.
-• 24 rings per player. The points targets are in Section 13.1.
+• 24 rings per player with two players, 15 with three or four. The points targets are in Section 13.1.
 • Unified minimum-distance movement and capture landing rules (same as full boards).
 • Faster pacing than full Hexagonal while preserving hex geometry.
 
@@ -2666,7 +2685,7 @@ Hex8 Version:
 Hexagonal Version:
 • Regular hexagon with 13 spaces per side (469 total spaces).
 • 6-direction hexagonal adjacency used for movement, line formation, AND territory connectivity.
-• 96 rings per player. The points targets are in Section 13.1; in a classic game 96/128/160 eliminated rings win for 2/3/4 players (RR-CANON-R061).
+• 120 rings per player with two players, 96 with three or four and in a classic game. The points targets are in Section 13.1; in a classic game 96/128/160 eliminated rings win for 2/3/4 players (RR-CANON-R061).
 • Movement landing rule: Min distance, any valid space beyond markers (Unified rule).
 • Capture landing rule: Min distance, any empty or marker beyond target (same as 19×19).
 • Unique spatial dynamics due to 6-directional movement and 3 line axes.

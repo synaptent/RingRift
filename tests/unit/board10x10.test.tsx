@@ -44,9 +44,9 @@ const game = (count: number): GameState =>
 
 describe('the 10x10 board', () => {
   it.each([
-    [2, 60, 51],
-    [3, 48, 41],
-    [4, 42, 34],
+    [2, 66, 50],
+    [3, 48, 38],
+    [4, 39, 31],
   ])('has the numbers for %i players', (count, points, land) => {
     const rules = rulesForNewGame('square10', count);
     expect(rules).toMatchObject({
@@ -55,20 +55,18 @@ describe('the 10x10 board', () => {
       territoryClaim: 'keep-a-stack',
     });
     expect(getEffectiveLineLengthThreshold('square10', count)).toBe(4);
-    expect(computeTerritoryVictoryMinimum(100, count, { territoryRules: 'land-target' })).toBe(
-      land
-    );
+    expect(computeTerritoryVictoryMinimum(100, count, rules)).toBe(land);
     const state = game(count);
     expect(state.board).toMatchObject({ type: 'square10', size: 10 });
     expect(state.players.map((player) => player.ringsInHand)).toEqual(Array(count).fill(36));
   });
 
-  it('keeps the rules that are only decided switched off', () => {
+  it('has the land target and the claim rule with three or four players', () => {
     for (const count of [2, 3, 4]) {
-      const usual = rulesForNewGame('square10', count);
-      expect([usual.landTarget, usual.claimStacks, usual.territoryRules]).toEqual(
-        Array(3).fill(undefined)
-      );
+      const { landTarget, claimStacks, territoryRules } = rulesForNewGame('square10', count);
+      expect(landTarget).toBe(count > 2 ? 'alone' : undefined);
+      expect(claimStacks).toBe(count > 2 ? 'one-player' : undefined);
+      expect(territoryRules).toBeUndefined();
     }
   });
 

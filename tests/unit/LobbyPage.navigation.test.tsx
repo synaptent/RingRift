@@ -254,9 +254,10 @@ describe('lobby navigation after a delayed reply', () => {
   });
 
   it.each([
-    [/^Sudden death/, { claim: 'last-stack' }],
+    [/^Simple/, { level: 'simple' }],
+    [/^Expert/, { level: 'expert' }],
     [/^Classic/, { classic: true }],
-    [/^Standard/, undefined],
+    [/^Skilled/, undefined],
   ])('creates the game with the rules picked as %s', async (label, choice) => {
     (gameApi.createGame as jest.Mock).mockResolvedValue({ id: 'new' });
     const { container } = render(app());

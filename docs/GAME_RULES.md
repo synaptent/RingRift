@@ -19,10 +19,19 @@ Choose a board and give each player the matching ring supply:
 | `square8`   |   `64` |             `24` | `4` in 2-player, `3` in 3-4 player |
 | `hex8`      |   `61` |             `24` | `4` in 2-player, `3` in 3-4 player |
 | `square19`  |  `361` |             `72` | `4`                                |
-| `hexagonal` |  `469` |             `96` | `4`                                |
+| `hexagonal` |  `469` |            `120` | `4`                                |
 
-The default game is for two players on a small board: `square8` to `48` points or
-`hex8` to `60`.
+With three or four players, `hex8` starts with `15` rings each and `hexagonal` with `96`.
+
+On `square8` and `hex8` you choose one of three sets of rules, for any number of
+players:
+
+- **Simple:** every move leaves a marker, and a claim must leave you a stack.
+- **Skilled**, the usual game: a stack of two or more rings that **jumps** may leave its top or
+  bottom ring behind instead of a marker, and your last stack may pay for a claim.
+- **Expert:** a stack may also leave a ring when it **moves**, and claims and recovery are freer.
+
+[Details](rules/STANDARD_RULES.md#the-three-rulesets).
 
 Everyone starts with an empty board and their own rings in hand.
 
@@ -134,8 +143,8 @@ markers of one single color (any player's), collapsed spaces and board edges.
 Stacks are never walls.
 
 A region is eligible if at least one player with rings on the board controls no
-stack inside it, and you control a stack outside it to pay with. You need two,
-so that one is left after paying. For each eligible region, the acting player may:
+stack inside it, and you control a stack outside it to pay with. In a Simple game, and
+on the large boards, you need two, so that one is left after paying. For each eligible region, the acting player may:
 
 - eliminate every stack inside that region
 - claim every space in that region as permanent territory, together with the
@@ -145,7 +154,10 @@ so that one is left after paying. For each eligible region, the acting player ma
 This is one of the game's signature ideas: the biggest territorial gain often
 requires sacrificing some of your own material too.
 
-**Sudden death** is an option: your last stack may pay for a claim.
+In a **Skilled** game your last stack may pay, but you may claim only if you controlled a stack when your turn began. In an
+**Expert** game that condition falls away while one player is **far ahead**: with more than half the
+points that win and more than twice the points of everyone else. On the large boards **sudden death** is
+an option: your last stack may always pay.
 
 ## 5. Special Rules That Matter
 
@@ -163,7 +175,12 @@ safe.
 ### Recovery
 
 If you control no stacks but still have a marker on the board and a ring buried
-below the top of some stack, you may recover, even if you have rings in hand.
+below the top of some stack, you may recover:
+
+- **Simple:** only if you cannot place a ring.
+- **Skilled:** the same, and also with stacks once you have no rings left to place.
+- **Expert, the large boards and classic games:** even if you have rings in hand. In an Expert game
+  also with stacks once you have none left.
 
 Slide one of your markers to a neighboring space:
 
@@ -186,12 +203,16 @@ At the end of your turn you score **the rings you eliminated in it times the
 stacks you control**. Eliminate 3 rings and end with 4 stacks, and you score 12.
 Without a stack you score nothing. The first to the target wins:
 
-| Board       | 2-Player | 3-Player | 4-Player |
-| ----------- | -------: | -------: | -------: |
-| `square8`   |     `48` |     `24` |     `24` |
-| `hex8`      |     `60` |     `36` |     `30` |
-| `square19`  |    `120` |     `60` |     `48` |
-| `hexagonal` |    `336` |    `240` |    `168` |
+| Board              | 2-Player | 3-Player | 4-Player |
+| ------------------ | -------: | -------: | -------: |
+| `square8`, Simple  |     `36` |     `30` |     `24` |
+| `square8`, Skilled |     `60` |     `42` |     `36` |
+| `square8`, Expert  |     `72` |     `54` |     `48` |
+| `hex8`, Simple     |     `60` |     `27` |     `30` |
+| `hex8`, Skilled    |     `96` |     `48` |     `48` |
+| `hex8`, Expert     |    `120` |     `60` |     `60` |
+| `square19`         |    `192` |    `144` |    `108` |
+| `hexagonal`        |    `720` |    `360` |    `240` |
 
 Some targets are provisional. [STANDARD_RULES.md](rules/STANDARD_RULES.md)
 says what is still being tested, and lists the options, such as joined edges.
@@ -213,17 +234,15 @@ or 30 on the small boards, 72, 96 or 120 on `square19`, 96, 128 or 160 on
 
 ### Territory victory
 
-To win on territory, you must satisfy both:
+With two players you win when you own at least half of the board and more than the other
+player: 32 spaces on `square8`, 31 on `hex8`, 181 on `square19` and 235 on `hexagonal`.
+Three or four players need 3/8 or 3/10 of a small board, 24 or 20 spaces on `square8` and 23 or 19
+on `hex8`, 136 or 109 on `square19` and 149 or 141 on `hexagonal`, whatever the others hold. With three or four players, on every board except `hexagonal`, a region can be claimed only if at most one
+player has stacks in it.
+[Details](rules/STANDARD_RULES.md#three-and-four-players).
 
-- your territory is at least `floor(total spaces / players) + 1`
-- your territory is greater than all opponents' territory combined
-
-So you need both a big footprint and true board dominance.
-
-**Decided on 29 December 2026, not yet in the game:** with three or four players you will need
-only more than 2/5 or 1/3 of the board, and no longer more than all others together. In return, a
-region can be claimed only if at most one player has stacks in it. With two players nothing
-changes. [Details](rules/STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players).
+In a classic game you need at least `floor(total spaces / players) + 1` spaces and more
+than all opponents together.
 
 ### Last player standing
 
@@ -244,25 +263,24 @@ as eliminated for their owner, which rewards holding some back), then markers,
 then whichever tied player most recently completed a turn action (no-action
 bookkeeping moves and skips do not count).
 
-### Decided, not yet in the game: a lost single ring
+### A lost single ring
 
-This was decided on 29 December 2026. Placing one ring on an empty space and losing it on a
-marker stays legal and still scores, but it will not be a real move, unless the turn also forms a line
+Placing one ring on an empty space and losing it on a
+marker is legal and scores, but it is not a real move, unless the turn also forms a line
 or claims a region.
 
-- The game will also end after a full round in which nobody makes a real move. The
+- The game also ends after a full round in which nobody makes a real move. The
   tie-break above names the winner. **A lost ring counts toward that ending only if you
   had no real move.** If you had one, the count starts again.
-- Last Player Standing will count the real moves that are played, not those that are
+- Last Player Standing counts the real moves that are played, not those that are
   possible.
-
-[STANDARD_RULES.md](rules/STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring) has the details.
+  Classic games do not have this rule. [STANDARD_RULES.md](rules/STANDARD_RULES.md#a-lost-single-ring) has the details.
 
 ## 7. Why The Game Feels Different
 
 RingRift is strategically interesting because the board never stays neutral.
 
-- Every move leaves a marker, so movement also builds future structure.
+- Most moves leave a marker, so movement also builds future structure.
 - Captures steal rings into stacks instead of simply deleting them.
 - Territory usually requires self-sacrifice, so "winning locally" can cost you.
 - Buried rings and recovery actions make player elimination less final than it

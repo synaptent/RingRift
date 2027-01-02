@@ -76,7 +76,7 @@ export const VICTORY_STALEMATE_TIPS: TeachingTip[] = [
   },
   // Three-round requirement emphasis
   {
-    text: 'LPS requires THREE rounds: In all three rounds you can take a real action and nobody else can. What counts is whether you can, not whether you do. The win is declared at the start of your next turn.',
+    text: 'LPS requires THREE rounds: In all three rounds you take a real action and nobody else does. Placing one ring and losing it on a marker is none. In classic games what counts is whether you can, not whether you do. The win is declared at the start of your next turn.',
     category: 'lps',
     emphasis: 'critical',
     addressesGap: 'GAP-LPS-02',
@@ -275,14 +275,14 @@ export const TERRITORY_TIPS: TeachingTip[] = [
     addressesGap: 'GAP-TERR-04',
   },
   {
-    text: 'The self-elimination cost ensures territory is not free. You pay it with a stack you control outside the region, and a second one must be left there (in sudden death and classic games one is enough). Any controlled stack is eligible, including a single ring.',
+    text: 'The self-elimination cost ensures territory is not free. You pay it with a stack you control outside the region, and a second one must be left there. In Skilled and Expert games one is enough, but you must have controlled a stack when your turn began. In classic games one is always enough. Any controlled stack is eligible, including a single ring.',
     category: 'self_elimination',
     emphasis: 'normal',
     addressesGap: 'GAP-TERR-04',
   },
   // GAP-TERR-03: Eligibility indicator
   {
-    text: "CAN'T PROCESS A REGION? You need two controlled stacks OUTSIDE the pending region: one pays the elimination cost, one must be left. In sudden death and classic games one is enough. Any controlled stack is eligible, including height-1 standalone rings.",
+    text: "CAN'T PROCESS A REGION? You need two controlled stacks OUTSIDE the pending region: one pays the elimination cost, one must be left. In Skilled and Expert games one is enough, but you must have controlled a stack when your turn began. In classic games one is always enough. Any controlled stack is eligible, including height-1 standalone rings.",
     category: 'eligibility',
     emphasis: 'important',
     addressesGap: 'GAP-TERR-03',
@@ -327,18 +327,18 @@ export const LPS_FIRST_OCCURRENCE_TIPS: TeachingTip[] = [
 export const RECOVERY_ACTION_TIPS: TeachingTip[] = [
   // Eligibility
   {
-    text: 'RECOVERY ACTION: When you control no stacks but still have markers AND buried rings, you can perform a recovery action. Recovery is available even if you have rings in hand.',
+    text: 'RECOVERY ACTION: With markers AND buried rings you can slide a marker when you control no stack. In Skilled and Expert games you can also do it beside your stacks once your hand is empty.',
     category: 'eligibility',
     emphasis: 'critical',
   },
   {
-    text: 'Recovery eligibility requires: (1) No stacks you control, (2) At least one marker on the board, (3) At least one buried ring in any stack. Rings in hand do NOT prevent recovery.',
+    text: 'Recovery eligibility requires: (1) At least one marker on the board, (2) At least one buried ring in any stack, (3) No stacks you control, or in Skilled and Expert games an empty hand. In Simple and Skilled games you cannot recover while you can place a ring.',
     category: 'eligibility',
     emphasis: 'important',
   },
   // Two recovery modes
   {
-    text: "TWO RECOVERY MODES: (a) LINE RECOVERY - slide a marker to complete a line of required length, OR (b) FALLBACK RECOVERY - if no line-forming slide exists, slide any marker to an adjacent empty cell (including slides that cause territory disconnection) or onto an adjacent stack, which removes the marker and eliminates that stack's top ring. You may also skip recovery.",
+    text: "TWO RECOVERY MODES: (a) LINE RECOVERY - slide a marker to complete a line of required length, OR (b) FALLBACK RECOVERY - if no line-forming slide exists, slide any marker to an adjacent empty cell (including slides that cause territory disconnection) or onto an adjacent stack, which removes the marker and eliminates that stack's top ring. You may skip recovery when you can neither place a ring nor move a stack, and always on the larger boards and in classic games.",
     category: 'modes',
     emphasis: 'critical',
   },

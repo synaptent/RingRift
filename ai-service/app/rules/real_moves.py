@@ -107,9 +107,13 @@ def turn_after(before: GameState | MutableGameState, move: Move) -> str | None:
     if move.type in _LINES:
         return "real" if turn in _LOST else turn
     if move.type in _CLAIMS:
-        return turn if turn == "recovery" else "real"
+        return turn if turn in ("recovery", "recovery-by-choice") else "real"
     if move.type == MoveType.RECOVERY_SLIDE:
-        return "recovery"
+        if not (before.rules_options or {}).get("recovery"):
+            return "recovery"
+        # Such a player may slide although a real move was there, as for a lost ring.
+        state = before if isinstance(before, GameState) else before.to_immutable()
+        return "recovery-by-choice" if has_real_move(state, move.player) else "recovery"
     if move.type == MoveType.FORCED_ELIMINATION:
         return "forced"
     return turn
@@ -125,7 +129,7 @@ def count_turn(
     if turn == "real":
         turns = min(count.solo_turns + 1, before.lps_rounds_required) if count.solo == player else 1
         return RealMoveCount(solo=player, soloTurns=turns)
-    starts_again = turn in ("forced", "lost-by-choice")
+    starts_again = turn in ("forced", "lost-by-choice", "recovery-by-choice")
     alone = {} if count.solo == player else {"solo": count.solo, "soloTurns": count.solo_turns}
     return RealMoveCount(idle=() if starts_again else tuple(sorted({*count.idle, player})), **alone)
 

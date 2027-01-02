@@ -12,7 +12,7 @@ from app.game_engine import GameEngine
 from app.models import BoardType, GamePhase, GameState, GameStatus, MoveType, Position
 from app.rules.core import is_eligible_for_recovery
 from app.rules.elimination import EliminationContext, has_eligible_elimination_target
-from app.rules.turn_history import did_current_turn_include_recovery_slide
+from app.rules.turn_history import claims_cost_buried_ring
 
 
 def _canonical_pos_key(pos: Position, board_type: BoardType) -> str:
@@ -45,9 +45,9 @@ def _derive_territory_elimination_context(state: GameState, player: int) -> Elim
         player: Player to check
 
     Returns:
-        RECOVERY if turn included recovery slide, TERRITORY otherwise
+        RECOVERY if a claim costs a buried ring in this turn, TERRITORY otherwise
     """
-    if did_current_turn_include_recovery_slide(state, player):
+    if claims_cost_buried_ring(state, player):
         return EliminationContext.RECOVERY
     return EliminationContext.TERRITORY
 

@@ -15,7 +15,7 @@ import { buildGameEndExplanationForVictory } from '../victoryExplanation';
 import { playsOnAfterDeparture } from '../departures';
 import { recordedDeparture, applyRecordedDeparture } from '../recordedDeparture';
 import { recordExplicitAction } from '../completedTurns';
-import { currentTurnMoves, didCurrentTurnIncludeRecoverySlide } from '../turnHistory';
+import { currentTurnMoves, deriveTerritoryEliminationContext } from '../turnHistory';
 import type { VictoryResult as AggregateVictoryResult } from '../aggregates/VictoryAggregate';
 
 import { matchesStackKey } from '../movementBoardView';
@@ -111,7 +111,7 @@ import {
   getTerritoryCount,
 } from '../aggregates/VictoryAggregate';
 import { pointsWinner, usesMultiplierScoring, withTurnPoints } from '../multiplierScoring';
-import { leavesLegally, withRingsToLeave } from '../leaveRing';
+import { afterJumps, leavesLegally, withRingsToLeave } from '../leaveRing';
 import { countsRealMoves, realMovesVictory, withRealMoves } from '../realMoves';
 import { startsNextTurn } from '../turnStartLps';
 import { claimLimits } from '../claimLimits';
@@ -789,9 +789,7 @@ function derivePendingDecisionFromFSM(
 
     case 'region_order_required': {
       // Enumerate choose_territory_option moves
-      const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(state, player)
-        ? 'recovery'
-        : 'territory';
+      const territoryEliminationContext = deriveTerritoryEliminationContext(state, player);
       const regions = getProcessableTerritoryRegions(state.board, {
         player,
         eliminationContext: territoryEliminationContext,
@@ -1750,7 +1748,7 @@ function applyMoveWithChainInfo(
       // player's other stacks and made forced elimination look available.
       return {
         nextState: {
-          ...state,
+          ...afterJumps(state),
           currentPhase: 'line_processing' as GamePhase,
           mustMoveFromStackKey: undefined,
           chainCapturePosition: undefined,
@@ -2508,6 +2506,7 @@ function processPostMovePhases(
         mustMoveFromStackKey: undefined,
       });
     }
+    stateMachine.updateGameState(afterJumps(stateMachine.gameState));
     stateMachine.transitionTo('line_processing');
   }
 
@@ -2660,12 +2659,10 @@ function processPostMovePhases(
     // Line-phase move was applied and no more lines; decide the next phase using
     // the canonical FSM helper so TS and Python share the same semantics.
     const player = updatedStateForLines.currentPlayer;
-    const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(
+    const territoryEliminationContext = deriveTerritoryEliminationContext(
       updatedStateForLines,
       player
-    )
-      ? 'recovery'
-      : 'territory';
+    );
     const regionsForPlayer = getProcessableTerritoryRegions(updatedStateForLines.board, {
       player,
       eliminationContext: territoryEliminationContext,
@@ -2745,12 +2742,10 @@ function processPostMovePhases(
       // IMPORTANT: Use stateMachine.gameState (updated after move application),
       // not the stale `state` snapshot from function start.
       const updatedState = stateMachine.gameState;
-      const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(
+      const territoryEliminationContext = deriveTerritoryEliminationContext(
         updatedState,
         updatedState.currentPlayer
-      )
-        ? 'recovery'
-        : 'territory';
+      );
 
       // Mandatory self-elimination after processing a region (RR-CANON-R145 / RR-CANON-R114).
       //

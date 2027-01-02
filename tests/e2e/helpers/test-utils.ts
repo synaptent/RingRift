@@ -554,7 +554,11 @@ export async function goToSandbox(page: Page, url = '/sandbox'): Promise<void> {
  * Start a local game against level 2 from the setup screen, as a new guest would.
  * The guided game has its own opponent on the device, so tests of the service use this.
  */
-export async function startAgainstLevel2(page: Page, board: 'square8' | 'hex8'): Promise<void> {
+export async function startAgainstLevel2(
+  page: Page,
+  board: 'square8' | 'hex8',
+  rules: 'Simple' | 'Skilled' = 'Skilled'
+): Promise<void> {
   await page.goto('/sandbox');
   // Fonts that arrive between aiming and clicking move the page, and the click misses.
   await expect(page.getByRole('heading', { name: 'Start a game' })).toBeVisible({
@@ -563,6 +567,10 @@ export async function startAgainstLevel2(page: Page, board: 'square8' | 'hex8'):
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.locator(`input[type="radio"][value="${board}"]`).check({ force: true });
   await page.getByRole('radio', { name: /^Level 2,/ }).check({ force: true });
+  if (rules === 'Simple') {
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('radio', { name: /^Simple/ }).check({ force: true });
+  }
   await page.getByRole('button', { name: 'Start game' }).click();
 }
 

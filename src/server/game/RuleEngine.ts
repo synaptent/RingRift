@@ -21,6 +21,7 @@ import {
   evaluateSkipPlacementEligibilityAggregate,
   // Recovery action (RR-CANON-R110–R115)
   isEligibleForRecovery,
+  mayDeclineRecovery,
   validateRecoverySlide as validateRecoverySlideAggregate,
 } from '../../shared/engine';
 import { getValidMoves as getOrchestratorMoves } from '../../shared/engine/orchestration/turnOrchestrator';
@@ -112,7 +113,8 @@ export class RuleEngine {
         return (
           gameState.currentPhase === 'movement' &&
           !gameState.mustMoveFromStackKey &&
-          isEligibleForRecovery(gameState, move.player)
+          isEligibleForRecovery(gameState, move.player) &&
+          mayDeclineRecovery(gameState, move.player)
         );
       case 'skip_capture':
       case 'skip_territory_processing':

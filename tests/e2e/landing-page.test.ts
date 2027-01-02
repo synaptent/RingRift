@@ -57,8 +57,9 @@ async function checkReply(reply: Response, board: 'square8' | 'hex8') {
       rulesOptions: {
         scoring: 'multiplier',
         ringsPerPlayer: 24,
-        pointsTarget: board === 'square8' ? 48 : 60,
-        territoryClaim: 'keep-a-stack',
+        pointsTarget: board === 'square8' ? 60 : 96,
+        leaveRing: 'jumps',
+        territoryClaim: 'stack-at-start',
       },
     },
   });

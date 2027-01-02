@@ -7,6 +7,7 @@
  */
 
 import swaggerJsdoc from 'swagger-jsdoc';
+import { DEFAULT_LEVEL, RULES_LEVELS } from '../../shared/engine/standardRules';
 
 const options: swaggerJsdoc.Options = {
   definition: {
@@ -595,17 +596,22 @@ Rate limit headers are included in responses:
             rulesChoice: {
               type: 'object',
               description:
-                "Which of the offered rules, when not the board's standard rules. Calibration games are always classic.",
+                'Which of the offered rules, when not the standard rules for the board and the number of players. Calibration games are always classic.',
               properties: {
                 classic: {
                   type: 'boolean',
                   description: 'The rules from before 28 December 2026, without points',
                 },
+                level: {
+                  type: 'string',
+                  enum: [...RULES_LEVELS],
+                  description: `The ruleset on square8 and hex8. Without it: ${DEFAULT_LEVEL}.`,
+                },
                 claim: {
                   type: 'string',
                   enum: ['keep-a-stack', 'last-stack'],
                   description:
-                    'What a territory claim may cost. keep-a-stack is the standard, last-stack is "sudden death".',
+                    'What a territory claim may cost on the other boards. keep-a-stack is the standard, last-stack is "sudden death".',
                 },
               },
             },

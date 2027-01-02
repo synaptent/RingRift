@@ -1,4 +1,4 @@
-import type { BoardType } from '../../src/shared/types/game';
+import type { BoardType, RulesOptions } from '../../src/shared/types/game';
 import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 import {
   describeLevel,
@@ -445,7 +445,8 @@ describe('offeredLevels', () => {
     easy(2, 'best_of_6'),
     ...Array.from({ length: 11 }, (_, i) => easy(i + 3, i ? 'tree' : 'someone new')),
   ];
-  const standard = rulesForNewGame('square8', 2);
+  // The new ladder plays only the rules it was measured with.
+  const standard = { swapRuleEnabled: false, ...rules } as RulesOptions;
 
   test('gives as many levels as the service reports, with their own names', () => {
     const levels = offeredLevels({ tiers: [...thirteen].reverse() }, 'square8', 2, standard);
@@ -462,9 +463,11 @@ describe('offeredLevels', () => {
     ['no answer', null, standard],
     ['today’s ladder', { tiers: [row({ difficulty: 1 }), row({ difficulty: 2 })] }, standard],
     ['a gap', { tiers: thirteen.filter((r) => r.difficulty !== 7) }, standard],
+    ['simple rules', { tiers: thirteen }, rulesForNewGame('square8', 2, { level: 'simple' })],
+    ['skilled rules', { tiers: thirteen }, rulesForNewGame('square8', 2, { level: 'skilled' })],
     ['older rules', { tiers: thirteen }, rulesForNewGame('square8', 2, { classic: true })],
     ['joined sides', { tiers: thirteen }, rulesForNewGame('square8', 2, { edges: 'sides' })],
-    ['sudden death', { tiers: thirteen }, rulesForNewGame('square8', 2, { claim: 'last-stack' })],
+    ['expert rules', { tiers: thirteen }, rulesForNewGame('square8', 2, { level: 'expert' })],
   ])('keeps the usual ten: %s', (_name, data, wanted) => {
     expect(offeredLevels(data, 'square8', 2, wanted)).toBe(DIFFICULTY_DESCRIPTORS);
   });

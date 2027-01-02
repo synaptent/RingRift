@@ -24,6 +24,7 @@ import * as clock from '../../../src/client/hooks/useSandboxClock';
 import * as board from '../../../src/client/components/sandbox/SandboxBoardSection';
 import * as sidebar from '../../../src/client/components/sandbox/SandboxGameTools';
 import { addMarker, addStack, createTestMove } from '../../utils/fixtures';
+import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 import type { GameState, Move, PlayerChoice } from '../../../src/shared/types/game';
 import * as picker from '../../../src/client/components/ScenarioPickerModal';
 import { serializeGameState } from '../../../src/shared/engine/contracts/serialization';
@@ -116,6 +117,8 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
       boardType: 'square8',
       numPlayers,
       playerTypes: ['human', 'human', 'human', 'human'],
+      // Stacks leave only markers, so that a sole landing is one move.
+      rules: { level: 'simple' },
     })
   );
   start();
@@ -1525,7 +1528,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
   it.each([
     { boardType: 'square8', setupRules: { classic: true }, original: {} },
     { boardType: 'square8', setupRules: { edges: 'sides' }, original: { classic: true } },
-    { boardType: 'hex8', setupRules: {}, original: { claim: 'last-stack' } },
+    { boardType: 'hex8', setupRules: {}, original: { level: 'expert' } },
   ] as const)(
     'repeats the rules of a $boardType replay fork after setup $setupRules',
     async ({ boardType, setupRules, original }) => {
@@ -1567,7 +1570,7 @@ describe('sandbox choice lifetime across game boundaries', () => {
       const game = setup();
       const state = game.state();
       if (returnToBoard) {
-        act(() => state.setConfig({ ...state.config, rules: { claim: 'last-stack' } }));
+        act(() => state.setConfig({ ...state.config, rules: { level: 'expert' } }));
       }
       const { rulesOptions: _, ...classic } = game.engine().getGameState();
       await game.restore(false, classic, undefined, source);
@@ -1583,8 +1586,9 @@ describe('sandbox choice lifetime across game boundaries', () => {
         fireEvent.click(result.getByRole('button', { name: 'Play again' }));
       });
       const fresh = game.engine().getGameState();
-      expect(fresh.rulesOptions?.pointsTarget).toBe(48);
-      expect(fresh.rulesOptions?.territoryClaim).toBe(returnToBoard ? undefined : 'keep-a-stack');
+      expect(fresh.rulesOptions).toEqual(
+        rulesForNewGame('square8', 2, { level: returnToBoard ? 'expert' : 'simple' })
+      );
       expect(fresh.players.map((player) => player.ringsInHand)).toEqual([24, 24]);
       expect(fresh.moveHistory).toHaveLength(0);
     }

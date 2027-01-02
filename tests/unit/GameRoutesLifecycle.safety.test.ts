@@ -210,10 +210,12 @@ describe('Game lifecycle routes safety regressions', () => {
           { pointsTarget: 36 },
           { territoryClaim: 'keep-a-stack' },
           { landTarget: 'alone' },
+          { landSpaces: 21 },
           { claimStacks: 'one-player' },
           { territoryRules: 'land-target' },
           { realMoves: 'played' },
           { leaveRing: 'either' },
+          { leftRings: 'safe' },
           { boardEdges: 'joined' },
           { territoryJoins: 'corners' },
         ]) {
@@ -231,8 +233,30 @@ describe('Game lifecycle routes safety regressions', () => {
     });
 
     it.each([
-      [undefined, { scoring: 'multiplier', pointsTarget: 48, territoryClaim: 'keep-a-stack' }],
-      [{ claim: 'last-stack' }, { scoring: 'multiplier', pointsTarget: 48 }],
+      [
+        undefined,
+        {
+          scoring: 'multiplier',
+          pointsTarget: 60,
+          territoryClaim: 'stack-at-start',
+          recovery: 'empty-hand',
+          realMoves: 'played',
+          leaveRing: 'jumps',
+          leftRings: 'safe',
+          landSpaces: 32,
+        },
+      ],
+      [
+        { level: 'simple' },
+        {
+          scoring: 'multiplier',
+          pointsTarget: 36,
+          territoryClaim: 'keep-a-stack',
+          recovery: 'no-placement',
+          realMoves: 'played',
+          landSpaces: 32,
+        },
+      ],
       [{ classic: true }, {}],
     ])('stores the full rules of a new game for the choice %j', async (rulesChoice, rules) => {
       mockGameCreate.mockResolvedValue({ id: 'g', gameState: {} });
@@ -244,6 +268,20 @@ describe('Game lifecycle routes safety regressions', () => {
         ...('scoring' in rules && { ringsPerPlayer: 24 }),
         ...rules,
       });
+    });
+
+    it.each([
+      ['square8', 400],
+      ['hex8', 400],
+      ['square19', 201],
+    ])('answers a request for sudden death on %s with %i', async (boardType, status) => {
+      mockGameCreate.mockResolvedValue({ id: 'g', gameState: {} });
+      const answer = await request(buildApp(null, errorHandler))
+        .post('/api/games')
+        .send({ ...validCreatePayload, boardType, rulesChoice: { claim: 'last-stack' } });
+      expect(answer.status).toBe(status);
+      expect(mockGameCreate).toHaveBeenCalledTimes(status === 201 ? 1 : 0);
+      if (status === 400) expect(answer.body.error.message).toMatch(/Reload the page/);
     });
 
     it('retries prisma.game.create on P2002 inviteCode race collision instead of failing 500', async () => {

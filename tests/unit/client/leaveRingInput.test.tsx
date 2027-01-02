@@ -49,7 +49,7 @@ function load(stacks: Stack[], { hand = 0, leaveRing = true, phase = 'movement' 
       numPlayers: 2,
       playerTypes: ['human', 'human'],
       interactionHandler: handler,
-      rules: { leaveRing },
+      rules: { level: leaveRing ? 'expert' : 'simple' },
     });
     const state = engine.getGameState();
     state.players[0].ringsInHand = hand;
@@ -333,7 +333,7 @@ describe('the local computer player', () => {
             numPlayers: 2,
             playerKinds: ['ai', 'ai'],
             aiDifficulties: [4, 4],
-            rulesOptions: rulesForNewGame('square8', 2, { leaveRing: true }),
+            rulesOptions: rulesForNewGame('square8', 2, { level: 'expert' }),
           },
           interactionHandler: handler,
           rngSeed: seed,

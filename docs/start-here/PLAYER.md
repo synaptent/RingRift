@@ -6,8 +6,8 @@ space, then choose where to move it. Notice the marker you leave behind.
 
 To choose your own board or opponent, [open the sandbox](https://ringrift.ai/sandbox).
 
-Two players have 24 rings each on the small boards. The first to 48 points wins on
-8×8, and to 60 on Hex8. [Other boards and rules](../rules/STANDARD_RULES.md).
+Two players have 24 rings each on the small boards. On 8×8 the first to 36 points
+wins a Simple game, to 60 a Skilled one and to 72 an Expert one. The guided game is Simple. [Other boards and rules](../rules/STANDARD_RULES.md).
 
 1. [Learn the rules in two minutes](../getting-started/LEARN_IN_2_MINUTES.md).
    Look at the top ring to see who controls a stack.

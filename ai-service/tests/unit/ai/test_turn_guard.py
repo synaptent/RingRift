@@ -18,7 +18,6 @@ from app.ai.random_ai import RandomAI
 from app.ai.turn_tactics import _moves_for
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType, GameStatus, Move, MoveType, TurnPoints
-from app.rules.standard_rules import rules_for_new_game
 from app.training.initial_state import create_initial_state
 from tests.unit.ai import turn_search_compare as tsc
 from tests.unit.ai.test_fast_turn_search import _load, core, use_core
@@ -56,19 +55,23 @@ def _by_engine(state, move, player, budget):
     return False
 
 
-@pytest.mark.parametrize("board", [BoardType.SQUARE8, BoardType.HEX8])
-def test_first_steps_match_the_engine(use_core, board):
+@pytest.mark.parametrize("board, ring", [
+    (BoardType.SQUARE8, None), (BoardType.HEX8, None), (BoardType.SQUARE8, "either"), (BoardType.HEX8, "jumps"),
+])
+def test_first_steps_match_the_engine(use_core, board, ring):
     seen = {True: 0, False: 0}
     for seed in range(60):
         rng = random.Random(seed)
-        state = tsc.random_board(board, rng)
+        state = tsc.random_board(board, rng, ring=ring)
         if state.game_status != ACTIVE:
             continue
         me = state.current_player
-        judged = fts.judge_first_steps(state, me, 60)
+        # With rings left behind, a few made-up positions have turns without end: what is judged by then counts.
+        judged = fts.judge_first_steps(state, me, 1 if ring else 60)
         if not judged:
             continue
-        assert all(verdict != fts.OPEN for _, verdict in judged)
+        assert ring or all(verdict != fts.OPEN for _, verdict in judged)
+        judged = [x for x in judged if x[1] != fts.OPEN]
         losing = [x for x in judged if x[1] == fts.LOSES]
         for move, verdict in rng.sample(judged, min(2, len(judged))) + losing[:1]:
             try:
@@ -98,17 +101,20 @@ def test_a_win_this_turn_is_taken(use_core, guard):
     assert end.game_status != ACTIVE and end.winner == state.current_player
 
 
-@pytest.mark.parametrize("board, target, edge", [(BoardType.SQUARE8, 48, 7), (BoardType.HEX8, 60, 4)])
+@pytest.mark.parametrize("board, target, edge, rules", [
+    (BoardType.SQUARE8, 36, 7, "simple"), (BoardType.HEX8, 60, 4, "simple"),
+    (BoardType.SQUARE8, 60, 7, "skilled"), (BoardType.HEX8, 96, 4, "skilled"),
+    (BoardType.SQUARE8, 72, 7, "expert"), (BoardType.HEX8, 120, 4, "expert"),
+])
 @pytest.mark.parametrize("level", [2, 3, 4, 10])
-def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target, edge, level):
+def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target, edge, rules, level):
     """The standard opponent, not the optional ladder, must spot a win after placement."""
     from app import main
 
     monkeypatch.delenv("RINGRIFT_NEW_LADDER", raising=False)
     monkeypatch.delenv("RINGRIFT_TURN_GUARD", raising=False)
     monkeypatch.setattr(main, "ai_instances", {})
-    state = create_initial_state(board, 2, rules="standard")
-    state.rules_options = rules_for_new_game(board, 2)
+    state = create_initial_state(board, 2, rules=rules)
     state.id = f"points-finish-{board.value}-{level}"
 
     assert state.rules_options["pointsTarget"] == target
@@ -153,7 +159,7 @@ def test_served_opponent_takes_a_points_win(use_core, monkeypatch, board, target
     assert _move_key(chosen) in {_move_key(m) for m in legal}
     assert chosen.to == marker
     state = finish(state, chosen)
-    assert state.turn_points.points == (0, target)
+    assert state.turn_points.points[1] >= target  # more if the stack leaves a ring behind
     assert state.game_status == GameStatus.COMPLETED and state.winner == 2
 
 

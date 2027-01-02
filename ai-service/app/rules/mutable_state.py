@@ -51,8 +51,8 @@ from app.models import (
 )
 from app.rules import elimination, stack_payments
 from app.rules.core import get_effective_line_length, uses_land_target
-from app.rules.leave_ring import split_rings, stack_of
-from app.rules.multiplier_scoring import points_target, uses_multiplier_scoring
+from app.rules.leave_ring import rings_stay_safe, split_rings, stack_of
+from app.rules.multiplier_scoring import needs_stack_at_turn_start, points_target, uses_multiplier_scoring
 from app.rules.real_moves import (
     count_turn,
     counts_real_moves,
@@ -294,6 +294,7 @@ class MoveUndo:
     prev_phase: GamePhase | None = None
     prev_player: int = 0
     prev_chain_capture_state: ChainCaptureState | None = None
+    prev_left_rings: tuple[str, ...] | None = None
     prev_pending_line_reward_elimination: bool = False
     prev_turn_points: TurnPoints | None = None
     prev_real_moves: RealMoveCount | None = None
@@ -459,6 +460,7 @@ class MutableGameState:
         self._phase: GamePhase = GamePhase.RING_PLACEMENT
         self._active_player: int = 1
         self._chain_capture_state: ChainCaptureState | None = None
+        self._left_rings: tuple[str, ...] | None = None
         self._pending_line_reward_elimination = False
         self._rules_options: dict[str, object] | None = None
         self._turn_points: TurnPoints | None = None  # replaced on change, never edited in place
@@ -537,6 +539,7 @@ class MutableGameState:
         mutable._phase = state.current_phase
         mutable._active_player = state.current_player
         mutable._chain_capture_state = state.chain_capture_state
+        mutable._left_rings = state.board.left_rings
         mutable._pending_line_reward_elimination = state.pending_line_reward_elimination
         mutable._rules_options = None if state.rules_options is None else dict(state.rules_options)
         mutable._turn_points = state.turn_points
@@ -620,6 +623,7 @@ class MutableGameState:
         clone._phase = self._phase
         clone._active_player = self._active_player
         clone._chain_capture_state = self._chain_capture_state
+        clone._left_rings = self._left_rings
         clone._pending_line_reward_elimination = self._pending_line_reward_elimination
         clone._rules_options = None if self._rules_options is None else dict(self._rules_options)
         clone._turn_points = self._turn_points
@@ -694,6 +698,7 @@ class MutableGameState:
             eliminatedRings=dict(self._board_eliminated_rings),
             formedLines=list(self._formed_lines),
             territories=dict(self._territories),
+            leftRings=self._left_rings,
         )
 
         # Build player list (sorted by player_number for consistency)
@@ -842,6 +847,11 @@ class MutableGameState:
     def total_rings_eliminated(self) -> int:
         """Total rings eliminated."""
         return self._total_rings_eliminated
+
+    @property
+    def left_rings(self) -> tuple[str, ...] | None:
+        """Spaces where this turn's stack left a ring that it cannot jump."""
+        return self._left_rings
 
     @property
     def chain_capture_state(self) -> ChainCaptureState | None:
@@ -1001,6 +1011,7 @@ class MutableGameState:
         undo.prev_phase = self._phase
         undo.prev_player = self._active_player
         undo.prev_chain_capture_state = self._chain_capture_state
+        undo.prev_left_rings = self._left_rings
         undo.prev_pending_line_reward_elimination = self._pending_line_reward_elimination
         undo.prev_turn_points = self._turn_points
         undo.prev_real_moves = self._real_moves
@@ -1035,6 +1046,12 @@ class MutableGameState:
         if self._turn_points is None and uses_multiplier_scoring(self):
             self._turn_points = TurnPoints(
                 points=(0,) * len(self._players), ringsAtTurnStart=self._players[move.player].eliminated_rings
+            )
+
+        if self._phase == GamePhase.RING_PLACEMENT and needs_stack_at_turn_start(self):
+            had_stack = any(s.controlling_player == move.player for s in self._stacks.values())
+            self._turn_points = self._turn_points and self._turn_points.model_copy(
+                update={"stack_at_turn_start": had_stack}
             )
 
         real = counts_real_moves(self)
@@ -1101,6 +1118,8 @@ class MutableGameState:
 
         # Update phase (simplified for search)
         self._update_phase_for_search(move)
+        if self._phase not in (GamePhase.CAPTURE, GamePhase.CHAIN_CAPTURE):
+            self._left_rings = None
         if self._turn_points is not None:
             self._score_move(move)
         if real:
@@ -1176,6 +1195,7 @@ class MutableGameState:
         self._phase = undo.prev_phase or GamePhase.RING_PLACEMENT
         self._active_player = undo.prev_player
         self._chain_capture_state = undo.prev_chain_capture_state
+        self._left_rings = undo.prev_left_rings
         self._pending_line_reward_elimination = undo.prev_pending_line_reward_elimination
         self._turn_points = undo.prev_turn_points
         self._real_moves = undo.prev_real_moves
@@ -1271,6 +1291,8 @@ class MutableGameState:
             return stack
         ring, rings = split_rings(stack.rings, move.leaves)
         self._stacks[from_key] = MutableStack.from_ring_stack(stack_of(stack, [ring]))
+        if rings_stay_safe(self._rules_options):
+            self._left_rings = (*(self._left_rings or ()), from_key)
         self._zobrist_hash ^= self._zobrist.get_stack_hash(from_key, ring, 1, (ring,))
         return MutableStack.from_ring_stack(stack_of(stack, rings))
 

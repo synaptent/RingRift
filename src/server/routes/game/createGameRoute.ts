@@ -15,7 +15,7 @@ import { p2002Target } from '../../utils/prismaErrors';
 import { CreateGameSchema, CreateGameInput } from '../../../shared/validation/schemas';
 import { AiOpponentsConfig, GameState } from '../../../shared/types/game';
 import { generateGameSeed } from '../../../shared/utils/rng';
-import { rulesForNewGame } from '../../../shared/engine/standardRules';
+import { hasLevels, rulesForNewGame } from '../../../shared/engine/standardRules';
 import { config } from '../../config';
 import type { GameRouteContext } from './routeContext';
 
@@ -248,16 +248,29 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         requestedRulesOptions?.scoring !== undefined ||
         requestedRulesOptions?.pointsTarget !== undefined ||
         requestedRulesOptions?.territoryClaim !== undefined ||
+        requestedRulesOptions?.recovery !== undefined ||
         requestedRulesOptions?.landTarget !== undefined ||
+        requestedRulesOptions?.landSpaces !== undefined ||
         requestedRulesOptions?.claimStacks !== undefined ||
         requestedRulesOptions?.territoryRules !== undefined ||
         requestedRulesOptions?.realMoves !== undefined ||
         requestedRulesOptions?.leaveRing !== undefined ||
+        requestedRulesOptions?.leftRings !== undefined ||
         requestedRulesOptions?.boardEdges !== undefined ||
         requestedRulesOptions?.territoryJoins !== undefined
       ) {
         throw createError(
           'Name the rules in rulesChoice. The single options are not accepted.',
+          400,
+          'INVALID_RULES_OPTIONS'
+        );
+      }
+
+      const { rulesChoice } = gameData;
+      if (rulesChoice?.claim && !rulesChoice.classic && hasLevels(gameData.boardType)) {
+        // A page from before the three rulesets: better no game than another one than was chosen.
+        throw createError(
+          'These rules are no longer offered on this board. Reload the page and choose again.',
           400,
           'INVALID_RULES_OPTIONS'
         );
@@ -279,7 +292,7 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         ...rulesForNewGame(
           gameData.boardType,
           gameData.maxPlayers,
-          gameData.isCalibrationGame ? { classic: true } : gameData.rulesChoice
+          gameData.isCalibrationGame ? { classic: true } : rulesChoice
         ),
         ...(swapRuleEnabled !== undefined ? { swapRuleEnabled } : {}),
         ...(ringsPerPlayer !== undefined ? { ringsPerPlayer } : {}),

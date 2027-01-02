@@ -38,6 +38,7 @@ import {
   enumerateAllCaptureMoves as enumerateAllCaptureMovesAggregate,
   // LPS helpers
   createLpsTrackingState,
+  lpsProgress,
   type LpsTrackingState,
   LPS_DEFAULT_REQUIRED_ROUNDS,
   // Type guards for move narrowing
@@ -47,6 +48,7 @@ import {
   validateSwapSidesMove,
   applySwapSidesIdentitySwap,
 } from '../../shared/engine';
+import { withRingsToLeave } from '../../shared/engine/leaveRing';
 import type {
   GameResult,
   RingEliminationChoice,
@@ -121,6 +123,19 @@ function generateUUID(...parts: Array<string | number | undefined>): string {
 type DepartureResult =
   { success: false; gameResult?: never } | { success: true; gameResult: GameResult };
 
+/** Takes over the eliminated rings; the count of a player never goes down. */
+function syncEliminatedRings(
+  current: Record<number, number>,
+  incoming: Record<number, number>
+): void {
+  const before = { ...current };
+  for (const key of Object.keys(current)) delete current[Number(key)];
+  Object.assign(current, incoming);
+  for (const [key, count] of Object.entries(before)) {
+    current[Number(key)] = Math.max(count, current[Number(key)] ?? 0);
+  }
+}
+
 /** No gameResult: the game goes on without the player who left. */
 export type PlayOnResult = { success: boolean; gameResult?: GameResult };
 
@@ -187,15 +202,14 @@ export class GameEngine {
 
   /**
    * Returns a lightweight summary of LPS tracking state for client display.
-   * Per RR-CANON-R172, LPS victory requires 3 consecutive rounds where only
-   * one player has real actions available.
+   * It takes 3 consecutive rounds (RR-CANON-R172, R174).
    */
   public getLpsTrackingSummary(): GameState['lpsTracking'] {
-    return {
-      roundIndex: this._lpsState.roundIndex,
-      consecutiveExclusiveRounds: this._lpsState.consecutiveExclusiveRounds,
-      consecutiveExclusivePlayer: this._lpsState.consecutiveExclusivePlayer,
-    };
+    const { roundIndex, consecutiveExclusiveRounds, consecutiveExclusivePlayer } = lpsProgress(
+      this._lpsState,
+      this.gameState.realMoves
+    );
+    return { roundIndex, consecutiveExclusiveRounds, consecutiveExclusivePlayer };
   }
 
   /**
@@ -534,26 +548,12 @@ export class GameEngine {
         // shared TS core, and soak harness all assume that rings, once
         // eliminated, are never "returned to play" and that
         // board.eliminatedRings[player] is non-decreasing.
-        const previousElims = { ...existingBoard.eliminatedRings };
-
-        for (const key of Object.keys(existingBoard.eliminatedRings)) {
-          delete existingBoard.eliminatedRings[key as unknown as number];
-        }
-        for (const [key, value] of Object.entries(incomingBoard.eliminatedRings)) {
-          existingBoard.eliminatedRings[key as unknown as number] = value;
-        }
-        // Enforce per-player monotonicity: never allow a host/orchestrator
-        // update to reduce the recorded elimination count for any player.
-        for (const [key, prevValue] of Object.entries(previousElims)) {
-          const numKey = key as unknown as number;
-          const current = existingBoard.eliminatedRings[numKey] ?? 0;
-          if (prevValue > current) {
-            existingBoard.eliminatedRings[numKey] = prevValue;
-          }
-        }
+        syncEliminatedRings(existingBoard.eliminatedRings, incomingBoard.eliminatedRings);
 
         // Update scalar board fields
         existingBoard.size = incomingBoard.size;
+        if (incomingBoard.leftRings) existingBoard.leftRings = [...incomingBoard.leftRings];
+        else delete existingBoard.leftRings;
 
         // Update the gameState while preserving the board reference
         this.gameState = {
@@ -2365,8 +2365,7 @@ export class GameEngine {
       }
 
       // Filter to typed capture moves for type-safe field access
-      const typedCaptures = followUpMoves.filter(isCaptureMove);
-      return typedCaptures.map((m) => ({
+      const continuations = followUpMoves.filter(isCaptureMove).map((m) => ({
         ...m,
         // Re-label the shared overtaking_capture candidates as dedicated
         // continue_capture_segment moves for the unified Move model.
@@ -2384,6 +2383,7 @@ export class GameEngine {
                 m.captureTarget
               )}-${positionToString(m.to)}`,
       }));
+      return withRingsToLeave(this.gameState, continuations);
     }
 
     // Use the same options as AIEngine and the sandbox. The shared engine

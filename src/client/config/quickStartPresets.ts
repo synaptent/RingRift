@@ -1,3 +1,4 @@
+import { hasLevels, type RulesChoice } from '../../shared/engine/standardRules';
 import type { BoardType } from '../../shared/types/game';
 import type { LocalPlayerType } from '../contexts/SandboxContext';
 
@@ -10,6 +11,8 @@ export interface QuickStartPreset {
     playerTypes: LocalPlayerType[];
     /** Computer level for every seat. Without it, the player's current levels are kept. */
     aiDifficulty?: number;
+    /** Rules for this game. Without them, the rules chosen in the setup are kept. */
+    rules?: RulesChoice;
   };
 }
 
@@ -43,7 +46,14 @@ export const guided = (id: string, boardType: BoardType, numPlayers = 2): QuickS
     playerTypes: [...guidedSeats(numPlayers), ...Array(4 - numPlayers).fill('human')],
     // Not this game's opponent: the level the setup offers for the next one.
     aiDifficulty: 2,
+    ...(hasLevels(boardType) && { rules: { level: 'simple' } }),
   },
+});
+
+/** The rules of the guided game offered for the board in the setup: simple, unless others were chosen. */
+export const guidedRules = (lesson: QuickStartPreset, chosen?: RulesChoice): RulesChoice => ({
+  ...lesson.config.rules,
+  ...chosen,
 });
 
 /**

@@ -30,26 +30,29 @@ A file that declares a result, or `[Termination "abandoned"]`, is a finished gam
 
 Other tags are allowed but change nothing, and import lists them. A tag may appear twice only with the same value. Tags with a fixed set of values, such as `Players` and `SwapRule`, must match one of them exactly.
 
-| Tag                    | Example                                      | Description                                                                                                                                          |
-| :--------------------- | :------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SwapRule`             | `"true"` \| `"false"`                        | Whether the 2-player pie/swap rule is enabled                                                                                                        |
-| `Departures`           | `"play-on"`                                  | Three or four players: the others play on when someone leaves (RR-CANON-R185). Without it, the first departure ends the game, as in older recordings |
-| `RingsPerPlayer`       | `"9"`                                        | Rings per player, 1 to 200, only if not the board's classic number (18 on 8x8 and Hex8)                                                              |
-| `Scoring`              | `"multiplier"`                               | Points win (RR-CANON-R063). Without it the game is a classic one. Needs `PointsTarget`                                                               |
-| `PointsTarget`         | `"48"`                                       | Points that win, 1 to 1000. Only together with `Scoring`                                                                                             |
-| `TerritoryClaim`       | `"keep-a-stack"`                             | A claim must leave a stack (RR-CANON-R143). Without it the last stack may pay                                                                        |
-| `LandTarget`           | `"alone"`                                    | The land target alone wins (RR-CANON-R064). Off by default                                                                                           |
-| `ClaimStacks`          | `"one-player"`                               | A claimed region has stacks of one player at most (RR-CANON-R147). Off by default                                                                    |
-| `TerritoryRules`       | `"land-target"`                              | Older header for `LandTarget` and `ClaimStacks` together. Still read                                                                                 |
-| `RealMoves`            | `"played"`                                   | Rounds are counted by the real moves played, and a lost single ring is none (RR-CANON-R174). Off by default                                          |
-| `LeaveRing`            | `"either"`                                   | A stack may leave its top or bottom ring instead of a marker ([rules](STANDARD_RULES.md#an-option-leaving-a-ring-behind)). Off by default            |
-| `LastPlayerRounds`     | `"2"`                                        | Rounds needed to win as the last player standing, 1 to 10, only if not 3                                                                             |
-| `Termination`          | `"abandoned"`                                | The game was given up. Other values are ignored                                                                                                      |
-| `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"` | Final outcome                                                                                                                                        |
-| `Winner`               | `"1"`                                        | Winning player number (1-indexed)                                                                                                                    |
-| `Event`                | `"Hex8 Invited Test"`                        | Event or match label                                                                                                                                 |
-| `Date`                 | `"2026-12-22"`                               | ISO date                                                                                                                                             |
-| `Player1` .. `Player4` | `"Alice"`                                    | Player display names                                                                                                                                 |
+| Tag                    | Example                                                        | Description                                                                                                                                                   |
+| :--------------------- | :------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SwapRule`             | `"true"` \| `"false"`                                          | Whether the 2-player pie/swap rule is enabled                                                                                                                 |
+| `Departures`           | `"play-on"`                                                    | Three or four players: the others play on when someone leaves (RR-CANON-R185). Without it, the first departure ends the game, as in older recordings          |
+| `RingsPerPlayer`       | `"9"`                                                          | Rings per player, 1 to 200, only if not the board's classic number (18 on 8x8 and Hex8)                                                                       |
+| `Scoring`              | `"multiplier"`                                                 | Points win (RR-CANON-R063). Without it the game is a classic one. Needs `PointsTarget`                                                                        |
+| `PointsTarget`         | `"48"`                                                         | Points that win, 1 to 1000. Only together with `Scoring`                                                                                                      |
+| `TerritoryClaim`       | `"keep-a-stack"`, `"stack-at-start"` or `"any-when-ahead"`     | What a claim needs besides a stack outside the region (RR-CANON-R143). Without it the last stack may always pay                                               |
+| `Recovery`             | `"no-placement"`, `"empty-hand"` or `"empty-hand-or-no-stack"` | When a player may recover (RR-CANON-R110). Without it: whenever the player controls no stack                                                                  |
+| `LandTarget`           | `"alone"`                                                      | The land target alone wins (RR-CANON-R064). Three and four players                                                                                            |
+| `LandSpaces`           | `"23"`                                                         | The spaces that win, 1 to 1000, where the game stores its own number. Without it the formula of RR-CANON-R064                                                 |
+| `ClaimStacks`          | `"one-player"`                                                 | A claimed region has stacks of one player at most (RR-CANON-R147)                                                                                             |
+| `TerritoryRules`       | `"land-target"`                                                | Older header for `LandTarget` and `ClaimStacks` together. Still read                                                                                          |
+| `RealMoves`            | `"played"`                                                     | Rounds are counted by the real moves played, and a lost single ring is none (RR-CANON-R174)                                                                   |
+| `LeaveRing`            | `"either"` or `"jumps"`                                        | A stack may leave its top or bottom ring instead of a marker when it moves or jumps, or only when it jumps ([rules](STANDARD_RULES.md#leaving-a-ring-behind)) |
+| `LeftRings`            | `"safe"`                                                       | A ring just left cannot be jumped again in the same turn                                                                                                      |
+| `LastPlayerRounds`     | `"2"`                                                          | Rounds needed to win as the last player standing, 1 to 10, only if not 3                                                                                      |
+| `Termination`          | `"abandoned"`                                                  | The game was given up. Other values are ignored                                                                                                               |
+| `Result`               | `"1-0"`, `"0-1"`, `"P3"`, `"1/2-1/2"`, `"*"`                   | Final outcome                                                                                                                                                 |
+| `Winner`               | `"1"`                                                          | Winning player number (1-indexed)                                                                                                                             |
+| `Event`                | `"Hex8 Invited Test"`                                          | Event or match label                                                                                                                                          |
+| `Date`                 | `"2026-12-22"`                                                 | ISO date                                                                                                                                                      |
+| `Player1` .. `Player4` | `"Alice"`                                                      | Player display names                                                                                                                                          |
 
 `PlayerN` identifies the person in seat N at the start of the recording. If the moves include `SWAP`, replay exchanges those identities. `Winner` identifies the winning seat at the end.
 
@@ -102,7 +105,7 @@ Each move entry has the form:
 | `resign`                     | `RESIGN`  | _(none)_ — `P2:RESIGN`                                                                                                                      |
 | `timeout`                    | `TIMEOUT` | _(none)_ — `P2:TIMEOUT`                                                                                                                     |
 
-In a game with `[LeaveRing "either"]`, a move or jump that leaves a ring instead of a marker ends with `[top]` or
+In a game with `[LeaveRing "either"]` or `[LeaveRing "jumps"]`, a move or jump that leaves a ring instead of a marker ends with `[top]` or
 `[bottom]`: `P1:M e5-e7[top]`, `P2:CC h9xf6-c4[bottom]`.
 
 ## 4. Strict Lossless Round-Trip Contract

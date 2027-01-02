@@ -2,18 +2,15 @@
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
-import type { RulesChoice } from '../../../src/shared/engine/standardRules';
+import { rulesForNewGame, type RulesChoice } from '../../../src/shared/engine/standardRules';
 import type { BoardType } from '../../../src/shared/types/game';
 import { LobbyLevelChoice } from '../../../src/client/components/LobbyLevelChoice';
 import { SandboxGameConfig } from '../../../src/client/components/SandboxGameConfig';
 import type { LocalConfig } from '../../../src/client/contexts/SandboxContext';
 
-const rules = {
-  scoring: 'multiplier',
-  pointsTarget: 48,
-  ringsPerPlayer: 24,
-  territoryClaim: 'keep-a-stack',
-};
+/** In this test, a ladder with 13 levels was measured with the simple rules. */
+const SIMPLE: RulesChoice = { level: 'simple' };
+const rules = rulesForNewGame('square8', 2, SIMPLE);
 const tiers = Array.from({ length: 13 }, (_, i) => ({
   board_type: 'square8',
   num_players: 2,
@@ -48,7 +45,7 @@ function Lobby({ board = 'square8', choice }: { board?: BoardType; choice?: Rule
 const options = () => screen.getByLabelText('AI difficulty').querySelectorAll('option').length;
 
 test('the lobby offers 13 levels and goes back to the tenth for rules without them', async () => {
-  const { rerender } = render(<Lobby />);
+  const { rerender } = render(<Lobby choice={SIMPLE} />);
   expect(options()).toBe(10);
   expect(await screen.findByRole('option', { name: 'Max Challenge (D13)' })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('AI difficulty'), { target: { value: '13' } });
@@ -70,6 +67,7 @@ function Setup() {
     boardType: 'square8',
     playerTypes: ['human', 'ai', 'ai', 'ai'],
     aiDifficulties: [4, 4, 4, 4],
+    rules: SIMPLE,
   });
   const nothing = jest.fn();
   return (

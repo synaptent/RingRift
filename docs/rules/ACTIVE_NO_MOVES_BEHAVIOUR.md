@@ -160,7 +160,7 @@ The scenarios below capture concrete shapes that have historically exercised the
   - Stalemate scenarios in [`tests/unit/GameEngine.victory.scenarios.test.ts`](../../tests/unit/GameEngine.victory.scenarios.test.ts) and Python parity tests.
 - **RR-CANON mapping:**
   - `RR-CANON-R173` plus the global ANM property that no non-terminal ACTIVE state may be a global stalemate.
-- **Decided change, not implemented:** under `RR-CANON-R174` (29 December 2026) a full round without a real move will also end the game by this ladder, while players may still have legal turns. A single ring placed and lost on a marker counts toward it only if the player had no real move. That ending is not an ANM state.
+- **Standard games:** under `RR-CANON-R174` a full round without a real move also ends the game by this ladder, while players may still have legal turns. A single ring placed and lost on a marker counts toward it only if the player had no real move. That ending is not an ANM state.
 
 ### ANM-SCEN-07 – Last-player-standing with only one player having real actions
 
@@ -172,7 +172,7 @@ The scenarios below capture concrete shapes that have historically exercised the
   - Per [`RR-CANON-R172`](../../RULES_CANONICAL_SPEC.md) and clarifications in [`COMPLETE_RULES.md`](COMPLETE_RULES.md) §13.3, P should win by Last Player Standing once the “exclusive real-action” condition has held for **three consecutive full rounds** (P has at least one real action available on each of their turns; all others have none).
   - Forced eliminations for other players keep the game legal (no ANM), but do **not** count as real actions that would block Last-Player-Standing victory.
   - **Turn-start timing vs forced no-ops:** LPS is evaluated at the **start** of the candidate’s next interactive turn (ring_placement / movement / capture / chain_capture) using “has any real action” semantics that are **not** limited to the current phase. As a result, LPS may trigger even when the candidate begins in `ring_placement` with `ringsInHand == 0` (i.e., their next recorded move would be the forced bookkeeping `no_placement_action` before movement becomes available). In that case the game ends immediately on the turn boundary and the `no_placement_action` must **not** be recorded after termination.
-- **Decided change, not implemented:** `RR-CANON-R174` counts real moves that are played, and a single ring placed and lost on a marker is not one.
+- **Standard games:** `RR-CANON-R174` counts real moves that are played, and a single ring placed and lost on a marker is not one.
 - **Current implementation status:**
   - TS and Python engines now implement explicit early LPS detection via the shared LPS tracker:
     - Shared TS helpers in [`src/shared/engine/lpsTracking.ts`](../../src/shared/engine/lpsTracking.ts) (`updateLpsTracking`, `evaluateLpsVictory`).

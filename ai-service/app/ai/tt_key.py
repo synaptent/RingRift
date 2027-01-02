@@ -94,7 +94,7 @@ def tt_key(state: Any, zobrist_hash: int) -> int:
         state.lps_consecutive_exclusive_player, state.lps_rounds_required,
         frozenset(state.lps_counts.items()),
         turn_evidence,
-        points and (points.points, points.rings_at_turn_start),
+        points and (points.points, points.rings_at_turn_start, points.stack_at_turn_start),
         getattr(state, "real_moves", None),
         departed,
         _rules_key(rules),

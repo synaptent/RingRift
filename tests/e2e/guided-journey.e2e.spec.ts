@@ -19,7 +19,7 @@ function turn(moves: string[], round: number) {
 }
 
 test('a guest plays from setup to a points loss and plays again', async ({ page }, info) => {
-  // All 28 turns include the normal board animations. Keep per-action timeouts and zero retries.
+  // All 24 turns include the normal board animations. Keep per-action timeouts and zero retries.
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -56,14 +56,14 @@ test('a guest plays from setup to a points loss and plays again', async ({ page 
     await expect(opponent).toContainText('Level 2');
     for (const panel of [you, opponent]) {
       await expect(panel).toContainText('24 rings to place');
-      await expect(panel.getByText('0 of 48', { exact: true })).toBeVisible();
+      await expect(panel.getByText('0 of 36', { exact: true })).toBeVisible();
     }
   };
 
   // The guided game's own opponent plays on the device and cannot be scripted.
-  await startAgainstLevel2(page, 'square8');
+  await startAgainstLevel2(page, 'square8', 'Simple');
   await opening();
-  for (let round = 0; round < 14; round++) {
+  for (let round = 0; round < 12; round++) {
     const { from, to } = turn(guest, round);
     await expect(guide).toContainText('Your turn: place a ring');
     await expect(cell(from)).toHaveAttribute('aria-label', /valid move target/i);
@@ -75,12 +75,12 @@ test('a guest plays from setup to a points loss and plays again', async ({ page 
     if (round === 5) {
       const gain = guide.getByText('Your last turn: 1 ring out × 5 stacks = 5 points.');
       await expect(gain).toBeInViewport({ ratio: 1 });
-      await expect(you.getByText('5 of 48', { exact: true })).toBeVisible();
+      await expect(you.getByText('5 of 36', { exact: true })).toBeVisible();
       await capture('first-guest-points');
     }
-    if (round === 12) {
-      await expect(you.getByText('40 of 48', { exact: true })).toBeVisible();
-      await expect(opponent.getByText('42 of 48', { exact: true })).toBeVisible();
+    if (round === 10) {
+      await expect(you.getByText('30 of 36', { exact: true })).toBeVisible();
+      await expect(opponent.getByText('30 of 36', { exact: true })).toBeVisible();
     }
   }
 
@@ -91,15 +91,15 @@ test('a guest plays from setup to a points loss and plays again', async ({ page 
   await expect(notice).toHaveText('Game saved on this device');
   await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
   const reason =
-    'The computer scored 48 points. The first to 48 wins. Winning turn: 1 ring out × 6 stacks = 6 points.';
+    'The computer scored 36 points. The first to 36 wins. Winning turn: 1 ring out × 6 stacks = 6 points.';
   await expect(result.getByText(reason)).toBeInViewport({ ratio: 1 });
   const scores = result.getByRole('table', { name: 'Final scores' });
   // Points follow the player name, before territory, regardless of row order.
   const rows = scores.locator('tbody tr');
   const points = 'th[scope="row"] + td';
-  await expect(rows.filter({ hasNotText: '(winner)' }).locator(points)).toHaveText('45');
-  await expect(rows.filter({ hasText: '(winner)' }).locator(points)).toHaveText('48');
-  expect(choices).toBe(28);
+  await expect(rows.filter({ hasNotText: '(winner)' }).locator(points)).toHaveText('35');
+  await expect(rows.filter({ hasText: '(winner)' }).locator(points)).toHaveText('36');
+  expect(choices).toBe(24);
   await capture('points-finish');
 
   const again = result.getByRole('button', { name: 'Play again' });
@@ -116,10 +116,10 @@ test('a guest plays from setup to a points loss and plays again', async ({ page 
   await review.getByText('Points over time', { exact: true }).tap();
   await review.getByRole('button', { name: 'Step back' }).tap();
   await expect(step).not.toContainText('Winning turn');
-  await expect(review.getByText('Colour 1: 45', { exact: true })).toBeVisible();
-  await expect(review.getByText('Colour 2: 42', { exact: true })).toBeVisible();
+  await expect(review.getByText('Colour 1: 35', { exact: true })).toBeVisible();
+  await expect(review.getByText('Colour 2: 30', { exact: true })).toBeVisible();
   await review.getByRole('button', { name: 'Step forward' }).tap();
-  await expect(review.getByText('Colour 2: 48', { exact: true })).toBeVisible();
+  await expect(review.getByText('Colour 2: 36', { exact: true })).toBeVisible();
   await expect(step).toContainText(reason);
   await review.getByRole('button', { name: 'Back to result' }).tap();
   await expect(result.getByText(reason)).toBeVisible();

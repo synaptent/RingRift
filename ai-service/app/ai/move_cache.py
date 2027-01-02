@@ -254,7 +254,7 @@ class MoveCache:
 
         return (
             board_type, board_size, max_players, counts, player, phase_value, history_len,
-            must_move_key, rules_str, last_move_sig, swap_sig, state.id, state.last_move_at,
+            must_move_key, rules_str, last_move_sig, swap_sig, state.turn_points, state.id, state.last_move_at,
             board_contents(board),
         )
 

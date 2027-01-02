@@ -35,9 +35,10 @@ import type {
   SandboxInteractionHandler,
 } from '../sandbox/ClientSandboxEngine';
 import type { LoadedScenario } from './useSandboxScenarios';
-import type { QuickStartPreset } from '../config/quickStartPresets';
+import { guidedRules, type QuickStartPreset } from '../config/quickStartPresets';
 import { gameApi, GameAccountChangedError, UnconfirmedGameCreation } from '../services/api';
 import {
+  onlineRulesChoice,
   rulesForNewGame,
   staysOnDevice,
   type RulesChoice,
@@ -342,10 +343,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             // Data shows P2 wins >55% with pie rule enabled by default.
             // The server adds what three and four player games need.
             rulesOptions: snapshot.numPlayers === 2 ? { swapRuleEnabled: false } : undefined,
-            rulesChoice: snapshot.rules && {
-              classic: snapshot.rules.classic,
-              claim: snapshot.rules.claim,
-            },
+            rulesChoice: snapshot.rules && onlineRulesChoice(snapshot.boardType, snapshot.rules),
           };
 
           launch.submitting(signal);
@@ -403,7 +401,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       );
 
       const snapshot: LocalConfig = {
-        ...(preset.id === 'practice' && { rules: config.rules }),
+        rules: preset.id === 'practice' ? guidedRules(preset, config.rules) : preset.config.rules,
         boardType: preset.config.boardType,
         numPlayers: preset.config.numPlayers,
         playerTypes: updatedTypes,

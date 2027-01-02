@@ -10,13 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **New games score points.** A turn scores the rings you eliminated times the stacks you control when it ends, on every
-  board. On 8×8 everyone starts with 24 rings; two players play to 48, three or four to 24.
-- **A territory claim must leave you a stack**, on every board. The earlier rule is the option "Sudden death".
+  board.
+- **Three rulesets on 8×8 and Hex8: Simple, Skilled and Expert**, each the same for two, three and four players. They differ in
+  when a stack may leave a ring behind, which stack may pay for a claim and when a player may recover. New games are Skilled,
+  the guided first game is Simple.
+- On the other boards **a territory claim must leave you a stack**. The earlier rule is the option "Sudden death" there.
+- **Half of the board is enough to win by territory** with two players, if the opponent owns less.
 - "Classic" games with the earlier rules can still be chosen. Existing games and replays keep the rules they were
   started with.
 - See `docs/rules/STANDARD_RULES.md` for the numbers and for what is still provisional.
-- **Rules documents only, not yet in the game:** placing one ring and losing it on a marker will not be a real move, and a
-  full round without a real move will end the game. The lost ring counts toward that ending only if the player had no real
+- Placing one ring and losing it on a marker is not a real move, and a full round without a real move ends the game. The lost ring counts toward that ending only if the player had no real
   move (RR-CANON-R174).
 - **Rules documents only, not yet in the game:** with three and four players more than 2/5 or 1/3 of the board will win by
   territory, without "more than all others together", and a region can be claimed only if at most one player has stacks in it

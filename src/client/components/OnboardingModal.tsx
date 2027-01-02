@@ -126,7 +126,7 @@ const VICTORY_SHORT_DESCRIPTIONS: Record<string, string> = {
   'onboarding.victory.elimination':
     'Knock rings out of the game. A turn scores those rings times your stacks at the end of the turn. Reach the target to win.',
   'onboarding.victory.territory':
-    'Turn lines of markers into territory and claim areas you seal off. With two players, own more than half the board to win.',
+    'Turn lines of markers into territory and claim areas you seal off. With two players, own at least half the board, and more than your rival, to win.',
   'onboarding.victory.lps':
     'Be the only player who can place, move or capture for three rounds in a row.',
 };

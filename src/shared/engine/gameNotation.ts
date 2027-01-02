@@ -50,10 +50,13 @@ export interface NotationHeaders {
   /** Points for rings times stacks win at `pointsTarget`. */
   multiplierScoring?: boolean;
   pointsTarget?: number;
-  /** A claim must leave a stack. */
-  claimKeepsStack?: boolean;
-  /** More than 2 / (players + 2) of the board wins alone (RR-CANON-R064). */
+  /** When territory may be claimed, and when a marker may slide to recover. */
+  territoryClaim?: NonNullable<RulesOptions['territoryClaim']>;
+  recovery?: NonNullable<RulesOptions['recovery']>;
+  /** The land target wins alone (RR-CANON-R064). */
   landTarget?: boolean;
+  /** The spaces that win by territory, where the game stores another number than the board gives. */
+  landSpaces?: number;
   /** Only a region with at most one player's stacks can be claimed (RR-CANON-R147). */
   claimStacks?: boolean;
   /** The older header for both of these rules. */
@@ -61,7 +64,9 @@ export interface NotationHeaders {
   /** Rounds are counted by the real moves that players made. */
   realMoves?: boolean;
   /** A stack may leave its top or bottom ring instead of a marker. */
-  leaveRing?: boolean;
+  leaveRing?: NonNullable<RulesOptions['leaveRing']>;
+  /** A ring just left cannot be jumped again in the same turn. */
+  leftRings?: boolean;
   /** Set only when last player standing did not take the standard number of rounds. */
   lpsRoundsRequired?: number;
   /** The game was given up without a result. */
@@ -465,12 +470,17 @@ export function serializeGameNotation(input: SerializeGameNotationInput): string
       `[PointsTarget "${pointsTarget({ rulesOptions: rules })}"]`
     );
   }
-  if (rules?.territoryClaim === 'keep-a-stack') lines.push('[TerritoryClaim "keep-a-stack"]');
+  if (rules?.territoryClaim) lines.push(`[TerritoryClaim "${rules.territoryClaim}"]`);
+  if (rules?.recovery) lines.push(`[Recovery "${rules.recovery}"]`);
   if (rules?.landTarget === 'alone') lines.push('[LandTarget "alone"]');
+  if (rules?.landSpaces !== undefined) lines.push(`[LandSpaces "${rules.landSpaces}"]`);
   if (rules?.claimStacks === 'one-player') lines.push('[ClaimStacks "one-player"]');
   if (rules?.territoryRules === 'land-target') lines.push('[TerritoryRules "land-target"]');
   if (countsRealMoves({ rulesOptions: rules })) lines.push('[RealMoves "played"]');
-  if (mayLeaveRings({ rulesOptions: rules })) lines.push('[LeaveRing "either"]');
+  if (mayLeaveRings({ rulesOptions: rules })) {
+    lines.push(`[LeaveRing "${rules?.leaveRing}"]`);
+    if (rules?.leftRings) lines.push('[LeftRings "safe"]');
+  }
   const rounds = rules?.lpsRoundsRequired ?? LPS_DEFAULT_REQUIRED_ROUNDS;
   if (rounds !== LPS_DEFAULT_REQUIRED_ROUNDS) {
     lines.push(`[LastPlayerRounds "${rounds}"]`);
@@ -781,11 +791,14 @@ const KNOWN_HEADERS = new Set([
   'Scoring',
   'PointsTarget',
   'TerritoryClaim',
+  'Recovery',
   'LandTarget',
+  'LandSpaces',
   'ClaimStacks',
   'TerritoryRules',
   'RealMoves',
   'LeaveRing',
+  'LeftRings',
   'LastPlayerRounds',
   'Result',
   'Winner',
@@ -979,12 +992,23 @@ export function parseGameNotation(text: string): ParsedGameNotation {
       headerMap.get(scoring ? 'Scoring' : 'PointsTarget')?.line ?? 1
     );
   }
-  const claim = strict('TerritoryClaim', /^keep-a-stack$/, 'keep-a-stack');
+  const claim = strict(
+    'TerritoryClaim',
+    /^(?:keep-a-stack|stack-at-start|any-when-ahead)$/,
+    'keep-a-stack, stack-at-start or any-when-ahead'
+  );
+  const recovery = strict(
+    'Recovery',
+    /^(?:no-placement|empty-hand|empty-hand-or-no-stack)$/,
+    'no-placement, empty-hand or empty-hand-or-no-stack'
+  );
   const landTarget = strict('LandTarget', /^alone$/, 'alone');
+  const landSpaces = strict('LandSpaces', /^(?:[1-9]\d{0,2}|1000)$/, '1 to 1000');
   const claimStacks = strict('ClaimStacks', /^one-player$/, 'one-player');
   const territoryRules = strict('TerritoryRules', /^land-target$/, 'land-target');
   const realMoves = strict('RealMoves', /^played$/, 'played');
-  const leaveRing = strict('LeaveRing', /^either$/, 'either');
+  const leaveRing = strict('LeaveRing', /^(?:either|jumps)$/, 'either or jumps');
+  const leftRings = strict('LeftRings', /^safe$/, 'safe');
   const rounds = strict('LastPlayerRounds', /^(?:[1-9]|10)$/, '1 to 10');
   const winner = headerMap.get('Winner');
   if (winner && !/^[1-4]$/.test(winner.value)) {
@@ -999,12 +1023,15 @@ export function parseGameNotation(text: string): ParsedGameNotation {
     ...(departures ? { playOnAfterDeparture: true } : {}),
     ...(rings ? { ringsPerPlayer: Number(rings) } : {}),
     ...(scoring ? { multiplierScoring: true, pointsTarget: Number(target) } : {}),
-    ...(claim ? { claimKeepsStack: true } : {}),
+    ...(claim ? { territoryClaim: claim as NonNullable<RulesOptions['territoryClaim']> } : {}),
+    ...(recovery ? { recovery: recovery as NonNullable<RulesOptions['recovery']> } : {}),
     ...(landTarget ? { landTarget: true } : {}),
+    ...(landSpaces ? { landSpaces: Number(landSpaces) } : {}),
     ...(claimStacks ? { claimStacks: true } : {}),
     ...(territoryRules ? { landTargetAndClaims: true } : {}),
     ...(realMoves ? { realMoves: true } : {}),
-    ...(leaveRing ? { leaveRing: true } : {}),
+    ...(leaveRing ? { leaveRing: leaveRing as 'either' | 'jumps' } : {}),
+    ...(leftRings ? { leftRings: true } : {}),
     ...(rounds ? { lpsRoundsRequired: Number(rounds) } : {}),
     ...(headerMap.get('Termination')?.value === 'abandoned' ? { abandoned: true } : {}),
     ...(headerMap.get('Result') ? { result: headerMap.get('Result')!.value } : {}),
@@ -1148,12 +1175,15 @@ function rulesFromHeaders(headers: NotationHeaders): RulesOptions | undefined {
       scoring: 'multiplier' as const,
       ...(headers.pointsTarget !== undefined && { pointsTarget: headers.pointsTarget }),
     }),
-    ...(headers.claimKeepsStack && { territoryClaim: 'keep-a-stack' as const }),
+    ...(headers.territoryClaim && { territoryClaim: headers.territoryClaim }),
+    ...(headers.recovery && { recovery: headers.recovery }),
     ...(headers.landTarget && { landTarget: 'alone' as const }),
+    ...(headers.landSpaces !== undefined && { landSpaces: headers.landSpaces }),
     ...(headers.claimStacks && { claimStacks: 'one-player' as const }),
     ...(headers.landTargetAndClaims && { territoryRules: 'land-target' as const }),
     ...(headers.realMoves && { realMoves: 'played' as const }),
-    ...(headers.leaveRing && { leaveRing: 'either' as const }),
+    ...(headers.leaveRing && { leaveRing: headers.leaveRing }),
+    ...(headers.leftRings && { leftRings: 'safe' as const }),
     ...(headers.lpsRoundsRequired !== undefined && {
       lpsRoundsRequired: headers.lpsRoundsRequired,
     }),

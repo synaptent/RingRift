@@ -1,9 +1,9 @@
 """Multiplier scoring and the keep-a-stack claim rule, as the TypeScript engine plays them.
 
-tests/fixtures/optional-rules-games.json holds games of the shared engine with the rules of new
-games, some with departures. It is written by
-``scripts/check_optional_rules_parity.py --standard --games 1 --seed 4003 --only "8 " --save FILE``,
-which also compares any number of fresh games.
+tests/fixtures/optional-rules-games.json holds games of the shared engine with earlier rules of new
+games, some with departures, and ruleset-games.json games with the three rulesets, as
+``scripts/check_optional_rules_parity.py --standard expert --games 1 --seed 4003 --only "8 " --save FILE``
+writes them. That script also compares any number of fresh games.
 """
 
 from __future__ import annotations
@@ -25,14 +25,14 @@ from app.rules.serialization import deserialize_game_state, serialize_game_state
 from app.training.initial_state import create_initial_state
 from scripts.check_optional_rules_parity import replay, start
 
-GAMES = json.loads(
-    (Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "optional-rules-games.json").read_text()
-)
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
+GAMES = json.loads((FIXTURES / "optional-rules-games.json").read_text())
+RULESET_GAMES = json.loads((FIXTURES / "ruleset-games.json").read_text())
 TWO_PLAYERS = GAMES[0]
 
 
 def _name(game: dict) -> str:
-    return f"{game['board']}-{game['players']}p-{game['seed']}"
+    return f"{game['board']}-{game['players']}p-{game['rules']['pointsTarget']}-{game['seed']}"
 
 
 def _moves(game: dict) -> list[Move]:
@@ -41,17 +41,17 @@ def _moves(game: dict) -> list[Move]:
 
 
 @pytest.mark.parametrize("trace_mode", [False, True])
-@pytest.mark.parametrize("game", GAMES, ids=_name)
+@pytest.mark.parametrize("game", GAMES + RULESET_GAMES, ids=_name)
 def test_games_of_the_shared_engine(game, trace_mode):
     assert replay(game, trace_mode=trace_mode) is None
 
 
-@pytest.mark.parametrize("option", ["scoring", "territoryClaim"])
+@pytest.mark.parametrize("option", ["scoring", "territoryClaim", "recovery"])
 def test_without_the_option_the_same_games_differ(option):
-    assert any(replay(game, drop=option) for game in GAMES if option in game["rules"])
+    assert any(replay(game, drop=option) for game in GAMES + RULESET_GAMES if option in game["rules"])
 
 
-@pytest.mark.parametrize("game", GAMES, ids=_name)
+@pytest.mark.parametrize("game", GAMES + RULESET_GAMES, ids=_name)
 def test_other_ways_to_apply_a_move_agree(game):
     """The mutator path, the exact search state (with undo) and a round trip as JSON."""
     engine = DefaultRulesEngine()
@@ -108,6 +108,7 @@ def _with(rules: dict, **fields) -> GameState:
         {"territoryJoins": "corners"},
         {"scoring": "something else"},
         {"territoryClaim": "something else"},
+        {"recovery": "something else"},
         {"landTarget": "something else"},
         {"claimStacks": "something else"},
         {"territoryRules": "something else"},
@@ -117,6 +118,8 @@ def _with(rules: dict, **fields) -> GameState:
         {"scoring": "multiplier", "pointsTarget": 1001},
         {"scoring": "multiplier", "pointsTarget": 36.5},
         {"scoring": "multiplier", "pointsTarget": True},
+        {"landSpaces": 0},
+        {"landTarget": "alone", "landSpaces": 21.5},
     ],
 )
 def test_unknown_rules_are_refused(rules):

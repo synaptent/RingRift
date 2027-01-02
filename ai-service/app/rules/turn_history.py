@@ -24,6 +24,12 @@ def current_turn_moves(state: GameState, player: int) -> Iterator[Move]:
             return
 
 
-def did_current_turn_include_recovery_slide(state: GameState, player: int) -> bool:
-    """Territory self-elimination after a recovery slide costs a buried ring (RR-CANON-R114)."""
-    return any(move.type == MoveType.RECOVERY_SLIDE for move in current_turn_moves(state, player))
+def claims_cost_buried_ring(state: GameState, player: int) -> bool:
+    """After a recovery slide a claim costs a buried ring (RR-CANON-R114).
+
+    Not for a player who had a stack when the turn began: that claim has the usual rule and price.
+    """
+    points = state.turn_points
+    return not (points and points.stack_at_turn_start) and any(
+        move.type == MoveType.RECOVERY_SLIDE for move in current_turn_moves(state, player)
+    )

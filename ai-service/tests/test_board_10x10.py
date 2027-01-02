@@ -40,13 +40,12 @@ REFUSED = "10x10 board"
 def test_numbers():
     config = BOARD_CONFIGS[BOARD]
     assert (config.size, config.total_spaces, config.rings_per_player, config.line_length) == (10, 100, 36, 4)
-    alone = {"territoryRules": "land-target"}
-    for players, points, land, today in ((2, 60, 51, 51), (3, 48, 41, 34), (4, 42, 34, 26)):
+    for players, points, land, classic in ((2, 66, 50, 51), (3, 48, 38, 34), (4, 39, 31, 26)):
         rules = rules_for_new_game(BOARD, players)
         assert (rules["ringsPerPlayer"], rules["pointsTarget"]) == (36, points)
         assert get_effective_line_length(BOARD, players) == 4
-        assert get_territory_victory_minimum(BOARD, players, alone) == land
-        assert get_territory_victory_minimum(BOARD, players, rules) == today
+        assert get_territory_victory_minimum(BOARD, players, rules) == land
+        assert get_territory_victory_minimum(BOARD, players, rules_for_new_game(BOARD, players, "classic")) == classic
         assert [p.rings_in_hand for p in create_initial_state(BOARD, players).players] == [36] * players
     assert BoardGeometry.get_center_positions(BOARD, 10) == {"4,4", "4,5", "5,4", "5,5"}
 

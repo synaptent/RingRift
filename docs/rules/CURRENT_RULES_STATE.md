@@ -2,7 +2,7 @@
 
 A central navigation guide for developers to quickly locate all rules-related documentation, implementation details, and verification reports.
 
-**Last Updated:** 2026-12-29 (rules of new games: [STANDARD_RULES.md](STANDARD_RULES.md))
+**Last Updated:** 2027-01-02 (rules of new games: [STANDARD_RULES.md](STANDARD_RULES.md))
 
 > **Doc Status (2025-12-11): Active (with historical appendix)**
 > Index and navigation guide to rules specifications, implementation mapping, and verification/audit docs. This file is **not** a rules semantics SSoT; it points to the true SSoTs and their verification harnesses.
@@ -17,16 +17,17 @@ A central navigation guide for developers to quickly locate all rules-related do
 
 ## Quick Status Summary
 
-| Aspect              | Status                                 | Notes                                                                                                                                                               |
-| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rules of a new game | Points and keep a stack on every board | Decided 28 December 2026, some targets provisional: [STANDARD_RULES.md](STANDARD_RULES.md)                                                                          |
-| Lost single ring    | Decided, implemented, off by default   | RR-CANON-R174, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#decided-not-yet-in-the-game-a-lost-single-ring)                                      |
-| 3 and 4 players     | Decided, implemented, off by default   | Land target and claims, RR-CANON-R064 and R147, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#decided-not-yet-in-the-game-three-and-four-players) |
-| Rules Engine        | ✅ Fully implemented                   | TS/Python parity verified (core flows)                                                                                                                              |
-| Orchestrator        | ✅ 100% rollout in CI                  | All environments use orchestrator adapter                                                                                                                           |
-| Known Issues        | ⚠️ Frontend UX gaps                    | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                                                                   |
-| Weakest Aspect      | Frontend UX Polish                     | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3)                                             |
-| Test Health         | ✅ 2,670 tests passing                 | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                                                                      |
+| Aspect                | Status                                                                                         | Notes                                                                                                                                                                                                                     |
+| --------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rules of a new game   | Simple, Skilled or Expert on `square8` and `hex8`; points and keep a stack on the other boards | Three rulesets decided 2 January 2027: [STANDARD_RULES.md](STANDARD_RULES.md). All variants: [RULE_VARIANTS.md](RULE_VARIANTS.md)                                                                                         |
+| Leaving a ring behind | Skilled (jumps) and Expert games                                                               | Part of the three rulesets since 2 January 2027. [STANDARD_RULES.md](STANDARD_RULES.md#leaving-a-ring-behind)                                                                                                             |
+| Lost single ring      | On                                                                                             | RR-CANON-R174, decided 29 December 2026: [STANDARD_RULES.md](STANDARD_RULES.md#a-lost-single-ring)                                                                                                                        |
+| 3 and 4 players       | Land target on every board                                                                     | RR-CANON-R064, decided 29 December 2026, numbers of 1 and 2 January 2027. The claim rule RR-CANON-R147 on every board except `hexagonal`, where it is open: [STANDARD_RULES.md](STANDARD_RULES.md#three-and-four-players) |
+| Rules Engine          | ✅ Fully implemented                                                                           | TS/Python parity verified (core flows)                                                                                                                                                                                    |
+| Orchestrator          | ✅ 100% rollout in CI                                                                          | All environments use orchestrator adapter                                                                                                                                                                                 |
+| Known Issues          | ⚠️ Frontend UX gaps                                                                            | See [PASS18_ASSESSMENT_REPORT_PASS3.md](../archive/assessments/PASS18_ASSESSMENT_REPORT_PASS3.md)                                                                                                                         |
+| Weakest Aspect        | Frontend UX Polish                                                                             | See [WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md](../archive/assessments/WEAKNESS_AND_HARDEST_PROBLEM_REPORT.md) (Pass 18-3)                                                                                                   |
+| Test Health           | ✅ 2,670 tests passing                                                                         | 0 failing, 176 skipped (orchestrator-conditional + diagnostic)                                                                                                                                                            |
 
 ---
 

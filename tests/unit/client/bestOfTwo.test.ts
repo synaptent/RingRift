@@ -12,7 +12,7 @@ const cases: [BoardType, number, RulesChoice][] = boards.flatMap((board) =>
 cases.push(
   ['square8', 2, { edges: 'sides' }],
   ['square8', 2, { edges: 'corners' }],
-  ['square8', 2, { leaveRing: true }]
+  ['square8', 2, { level: 'expert' }]
 );
 function make(boardType: BoardType, numPlayers: number, rules: RulesChoice) {
   return new ClientSandboxEngine({

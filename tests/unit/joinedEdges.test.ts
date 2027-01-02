@@ -392,16 +392,137 @@ describe('the state of the board', () => {
   });
 
   it('exists for two players on square8 only', () => {
-    const sides = { scoring: 'multiplier', boardEdges: 'joined', pointsTarget: 40 };
-    expect(rulesForNewGame('square8', 2, { edges: 'sides' })).toMatchObject(sides);
+    const sides = { scoring: 'multiplier', boardEdges: 'joined', ringsPerPlayer: 24 };
+    const rings = { leaveRing: 'either', realMoves: 'played', pointsTarget: 54 };
+    expect(rulesForNewGame('square8', 2, { edges: 'sides' })).toMatchObject({ ...sides, ...rings });
+    const starter = rulesForNewGame('square8', 2, { edges: 'sides', leaveRing: false });
+    expect(starter).toMatchObject({ ...sides, pointsTarget: 40, realMoves: 'played' });
+    expect(starter).not.toHaveProperty('leaveRing');
     expect(rulesForNewGame('square8', 2, { edges: 'sides' })).not.toHaveProperty('territoryJoins');
     expect(rulesForNewGame('square8', 2, { edges: 'corners' })).toMatchObject({
       ...sides,
       pointsTarget: 60,
       territoryJoins: 'corners',
     });
+    for (const choice of [{}, { leaveRing: true }]) {
+      expect(rulesForNewGame('square8', 2, { edges: 'corners', ...choice })).not.toHaveProperty(
+        'leaveRing'
+      );
+    }
     expect(rulesForNewGame('square8', 3, { edges: 'sides' })).not.toHaveProperty('boardEdges');
     expect(rulesForNewGame('hex8', 2, { edges: 'sides' })).not.toHaveProperty('boardEdges');
     expect(rulesForNewGame('square8', 2)).not.toHaveProperty('boardEdges');
+  });
+});
+
+describe('leaving a ring on joined sides', () => {
+  const RINGS: RulesOptions = {
+    ...SIDES,
+    scoring: 'multiplier',
+    pointsTarget: 1000,
+    leaveRing: 'either',
+  };
+  const jumps = (state: GameState) =>
+    getValidMoves(state).filter((m) => m.type.includes('capture') && m.captureTarget);
+  const over = (state: GameState) => [
+    ...new Set(jumps(state).map((m) => name(m.captureTarget as { x: number; y: number }))),
+  ];
+  /** The caller of processTurn keeps the list of moves, which says where a jump must start. */
+  const after = (state: GameState, move: Move): GameState => {
+    const next = processTurn(state, move).nextState;
+    const known = next.moveHistory.length > state.moveHistory.length;
+    return known ? next : { ...next, moveHistory: [...state.moveHistory, move] };
+  };
+  const play = (
+    state: GameState,
+    from: string,
+    to: string,
+    leaves: Move['leaves'],
+    by?: { x: number; y: number }
+  ) => {
+    const move = getValidMoves(state).find(
+      (m) =>
+        m.from &&
+        name(m.from) === from &&
+        name(m.to) === to &&
+        m.leaves === leaves &&
+        (!by || (m.direction?.x === by.x && m.direction.y === by.y))
+    );
+    if (!move) throw new Error(`${from} to ${to} is not legal`);
+    expect(validateMove(state, move).valid).toBe(true);
+    return after(state, move);
+  };
+
+  it('does not let a stack jump the ring it has just left by a move', () => {
+    const start = position(RINGS, { a1: [1, 1, 1], d8: [2], h6: [2] });
+    // Three to the right. From d1 a ring at a1 could be jumped to the left, over the edge.
+    const left = play(start, 'a1', 'd1', 'top', { x: 1, y: 0 });
+    expect(left.board.stacks.get(key('a1'))?.rings).toEqual([1]);
+    expect(left.currentPhase).toBe('capture');
+    expect(left.board.leftRings).toEqual([key('a1')]);
+    expect(over(left)).toEqual(['d8']);
+
+    // The same place with a ring that stood there before can be jumped.
+    const { leftRings: _, ...board } = left.board;
+    expect(over({ ...left, board }).sort()).toEqual(['a1', 'd8']);
+  });
+
+  it('ends a turn that has only its own left ring to jump', () => {
+    const start = position(RINGS, { a1: [1, 1, 1], h6: [2] });
+    const next = play(start, 'a1', 'd1', 'top', { x: 1, y: 0 });
+    expect(['capture', 'chain_capture']).not.toContain(next.currentPhase);
+    expect(next.board).not.toHaveProperty('leftRings');
+  });
+
+  it('keeps every ring of a chain out of reach, and forgets them when the jumps end', () => {
+    // Up the first column over a3, then on over the edge: the ring left at a1 is next in line.
+    const start = position(RINGS, { a1: [1, 1, 1], a3: [2], h5: [2] });
+    const jumped = play(start, 'a1', 'a5', 'top', { x: 0, y: 1 });
+    expect(jumped.board.stacks.get(key('a1'))?.rings).toEqual([1]);
+    expect(over(jumped)).not.toContain('a1');
+    expect(over(jumped)).toEqual(['h5']);
+    const again = play(jumped, 'a5', 'e5', 'bottom', { x: -1, y: 0 });
+    // Whoever is next may jump any of them.
+    expect(again.board).not.toHaveProperty('leftRings');
+  });
+
+  it('forgets the left ring when the player does not jump', () => {
+    const start = position(RINGS, { a1: [1, 1, 1], d8: [2], h6: [2] });
+    const left = play(start, 'a1', 'd1', 'top', { x: 1, y: 0 });
+    const skip = getValidMoves(left).find((m) => m.type === 'skip_capture');
+    expect(skip).toBeDefined();
+    expect(after(left, skip as Move).board).not.toHaveProperty('leftRings');
+  });
+
+  it('is kept in saved states and tells positions apart', () => {
+    const left = play(position(RINGS, { a1: [1, 1, 1], d8: [2], h6: [2] }), 'a1', 'd1', 'top', {
+      x: 1,
+      y: 0,
+    });
+    const saved = JSON.parse(JSON.stringify(serializeGameState(left)));
+    expect(ZodSerializedGameStateSchema.safeParse(saved).success).toBe(true);
+    const back = deserializeGameState(saved);
+    expect(back.board.leftRings).toEqual([key('a1')]);
+    expect(over(back)).toEqual(['d8']);
+    expect(hashGameState(back)).toBe(hashGameState(left));
+    const { leftRings: _, ...board } = left.board;
+    expect(hashGameState({ ...left, board })).not.toBe(hashGameState(left));
+  });
+
+  it('does not change the option on normal edges', () => {
+    const { boardEdges: _, ...normal } = RINGS;
+    const start = position(normal, { a1: [1, 1, 1], d8: [2] });
+    const left = play(start, 'a1', 'd1', 'top');
+    expect(left.board).not.toHaveProperty('leftRings');
+    expect(over(left)).not.toContain('a1');
+  });
+
+  it('ends a chain that could go round for ever', () => {
+    // From h7 over b5 to a6, on over h7 to f1, over a6 to h7 and so on along one diagonal: each
+    // jump leaves a ring for the next lap.
+    const start = position(RINGS, { h7: [1, 1, 1], b5: [2] });
+    const jumped = play(start, 'h7', 'a6', 'top', { x: -1, y: 1 });
+    expect(jumped.board.stacks.get(key('a6'))?.rings).toEqual([1, 1, 2]);
+    expect(['capture', 'chain_capture']).not.toContain(jumped.currentPhase);
   });
 });

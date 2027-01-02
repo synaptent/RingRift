@@ -925,15 +925,20 @@ test.describe('First turn on a landscape phone', () => {
     await expect(instruction).toHaveText('Player 1: move 3 or more spaces');
   });
 
-  for (const [preset, n] of [
-    ['sq8-2h', 3],
-    ['hex8-2h', 0],
+  for (const [boardType, n] of [
+    ['square8', 3],
+    ['hex8', 0],
   ] as const) {
-    test(`${preset} can skip placing to slide a marker after losing the only stack`, async ({
+    test(`${boardType} can skip placing to slide a marker after losing the only stack`, async ({
       page,
     }) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      await goToSandbox(page, '/sandbox?preset=' + preset);
+      // Of the three rulesets, only the expert one lets a player with rings to place slide.
+      await goToSandbox(page);
+      await page.locator(`input[type="radio"][value="${boardType}"]`).check({ force: true });
+      await page.getByRole('button', { name: 'More options', exact: true }).click();
+      await page.getByRole('radio', { name: /^Expert/ }).check({ force: true });
+      await startSharedDeviceGame(page);
       const board = page.getByTestId('board-view');
       const cell = (x: number, y: number) => board.locator(`button[data-x="${x}"][data-y="${y}"]`);
       const heading = page.getByTestId('turn-guide').getByRole('heading');
@@ -960,17 +965,16 @@ test.describe('First turn on a landscape phone', () => {
       const before = await board.boundingBox();
       await skip.tap();
       await expect(heading).toHaveText('Player 1: slide a marker');
+      // Nobody may pass: a player who skipped placing has to slide.
       const decline = page.getByRole('button', { name: "Don't slide", exact: true });
-      await expect(decline).toBeInViewport({ ratio: 1 });
+      await expect(decline).toHaveCount(0);
       expect(await board.boundingBox()).toEqual(before);
       await marker.tap();
-      await expect(decline).toBeInViewport({ ratio: 1 });
       await expect(cell(n, n)).toHaveClass(/valid-move-cell/);
 
       // Reading the hint beside the board must not strand a picked marker.
       await page.setViewportSize({ width: 568, height: 320 });
       await readHintAndRotate(page, 1);
-      await expect(decline).toBeInViewport({ ratio: 1 });
       await expect(cell(n, n)).toBeInViewport({ ratio: 1 });
       await cell(n, n).tap();
       await expect(heading).toContainText('Player 2:');

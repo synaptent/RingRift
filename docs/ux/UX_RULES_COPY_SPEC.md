@@ -37,7 +37,8 @@ Semantics must always match:
 
 - Points for a turn = rings eliminated in the turn × stacks controlled when it ends. Say "rings you took out" and "points", never "multiplier".
 - Targets and the claim rule of each board: [STANDARD_RULES.md](../rules/STANDARD_RULES.md). Take the number from the game, never from the copy.
-- The option where the last stack may pay for a claim is called **"Sudden death"**, the one where a stack must be left **"Keep a stack"**, and the earlier rules **"Classic"**.
+- The three rulesets of `square8` and `hex8` are called **"Simple"**, **"Skilled"** and **"Expert"**, and the earlier rules **"Classic"**. On the other boards the option where the last stack may pay for a claim is called **"Sudden death"**.
+- Territory with two players: "at least half the board, and more than the other player", never "more than half".
 - `"Rings out"` is the label of classic games only.
 
 **Elimination threshold of classic games (R060–R061)**
@@ -60,10 +61,10 @@ Semantics must always match:
 
 - _Real moves_ are placements, movements, and captures.
 - Forced elimination, recovery and automatic line/territory processing are **not** real moves for LPS.
-- Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
-- **Decided on 29 December 2026, not yet in the game (RR-CANON-R174):** a single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. Do not show this in the game before the engines apply it. The copy to use then is in 3.3.
+- In classic games, Last‑Player‑Standing is determined only by availability of real moves across three consecutive full rounds.
+- **In standard games (RR-CANON-R174)** it counts the real moves that are played. A single ring placed and lost on a marker is not a real move, and it counts toward ending the game only if the player had no real move. The copy is in 3.3.
 
-- **Decided on 29 December 2026, not yet in the game (RR-CANON-R064 and R147):** with three and four players more than 2/5 or 1/3 of the board wins by territory, and a region can be claimed only if at most one player has stacks in it. Do not show this in the game before the engines apply it.
+- **With three or four players (RR-CANON-R064)** more than 2/5 or 1/3 of the board wins by territory. On every board except `hexagonal` a region can also be claimed only if at most one player has stacks in it (RR-CANON-R147). Classic games keep both conditions above.
 
 **Elimination cost distinctions (RR-CANON-R022)**
 
@@ -92,7 +93,7 @@ This section defines the canonical labels and one‑liners used by:
 **Standard game**
 
 - Label: `"Points"`
-- Text: `"Score 48 points. A turn scores the rings you took out times the stacks you control when it ends."` with the game's own target.
+- Text: `"Score 72 points. A turn scores the rings you took out times the stacks you control when it ends."` with the game's own target.
 
 **HUD label (classic)**
 
@@ -122,18 +123,18 @@ Short description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_eliminatio
 
 **HUD one‑liner**
 
-- `"Win by dominating territory – control more than your fair share AND more than all opponents combined."`
+- `"Win by owning enough of the board: more than 1/2 with two players, 2/5 with three, 1/3 with four."`
 
 **Tooltip (multi‑line)**
 
 - Line 1: `"Territory spaces are collapsed cells you permanently own."`
-- Line 2: `"Territory victory requires two conditions: (1) control at least floor(spaces ÷ players) + 1 spaces, AND (2) control more territory than all opponents combined."`
+- Line 2: `"You win with more than 2 / (players + 2) of the board, whatever the others hold. A classic game also needs more than all opponents combined."`
 - Line 3: `"Claiming a region requires eliminating the entire cap of a stack you control outside that region (mandatory self‑elimination cost)."`
 
 **TeachingOverlay victory topic – territory**
 Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../../src/client/components/TeachingOverlay.tsx)):
 
-- `"Own enough of the board and you win. You need the target number of spaces, and more than all your rivals put together."`
+- `"Own enough of the board and you win. The number of spaces you need depends on the board and the number of players."`
 
 ### 3.3 Last Player Standing (LPS)
 
@@ -151,7 +152,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../.
 - Line 2: `"Last Player Standing requires three consecutive full rounds in which you can take a real action and no other player can."`
 - Line 3: `"If any other player regains a real move before all three rounds complete, the LPS condition resets and victory is not declared."`
 
-**Copy for RR-CANON-R174 (use only once the engines apply the rule)**
+**Copy for RR-CANON-R174 (standard games)**
 
 - LPS one‑liner: `"Win when you make a real move on three turns in a row and nobody else makes one."`
 - Lost single ring: `"Placing one ring and losing it on a marker is not a real move, unless the turn also forms a line or claims a region."`
@@ -160,7 +161,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_territory`](../.
 **TeachingOverlay victory topic – stalemate / LPS**
 Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../../src/client/components/TeachingOverlay.tsx)):
 
-- `"If you are the only player who can place, move or jump for three full rounds in a row, you win."`
+- `"If you are the only player who can place, move or jump for three full rounds in a row, you win. With three or four players it goes by who really does."`
 
 ## 4. Movement semantics
 
@@ -178,7 +179,7 @@ Description (used in [`TeachingOverlay.TEACHING_CONTENT.victory_stalemate`](../.
 Used in [`TeachingOverlay.TEACHING_CONTENT.stack_movement`](../../src/client/components/TeachingOverlay.tsx):
 
 - `"If you placed a ring this turn, only that stack can move. Otherwise, pick one with your ring on top. Move straight at least one space per ring in the stack. You leave a marker behind."`
-- In a practice position that [allows leaving a ring](../rules/STANDARD_RULES.md#an-option-leaving-a-ring-behind), the last sentence changes to “A stack of two or more rings can leave its top or bottom ring instead of a marker.” Joined edges always use the marker sentence.
+- In a game that [allows leaving a ring](../rules/STANDARD_RULES.md#leaving-a-ring-behind), the last sentence changes to “A stack of two or more rings can leave its top or bottom ring instead of a marker.” Joined edges always use the marker sentence.
 
 **Turn guide – Movement**
 See section 8.
@@ -244,12 +245,12 @@ For scenarios about lines in [`curated.json`](../../src/client/public/scenarios/
 **Core semantics (R140–R145)**
 
 - Territory processing examines **disconnected regions**: regions walled off by collapsed spaces, board edges and markers of one colour, in which at least one player with rings on the board has no stack.
-- On your turn you may process any such region if you control two stacks outside it, one to pay with and one that stays (RR-CANON-R143). In a sudden death or classic game one is enough:
+- On your turn you may process any such region if you control a stack outside it to pay with, and in Simple games and on the large boards a second one that stays (RR-CANON-R143). In a sudden death or classic game one is enough:
   - All spaces in that region become your Territory spaces (collapsed).
   - All rings in the region are eliminated and credited to you.
   - You must pay the **territory elimination cost** from a stack you control **outside** the region.
 - **Territory elimination cost:** Eliminate the **entire cap** from any controlled stack outside the region, including height-1 standalone rings. Per RR-CANON-R022/R145, all controlled stacks are eligible.
-- Territory victory is checked at the end of the turn: you need the minimum number of spaces and more than all opponents combined.
+- Territory victory is checked at the end of the turn: you need more than 2 / (players + 2) of the board, whatever the others hold (RR-CANON-R064). A classic game also needs more than all opponents combined.
 
 **TeachingOverlay – Territory description**
 Used in [`TeachingOverlay.TEACHING_CONTENT.territory`](../../src/client/components/TeachingOverlay.tsx):

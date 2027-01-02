@@ -440,6 +440,37 @@ describe('GameSession Move Handling', () => {
         );
       });
 
+      it.each([
+        ['top', true],
+        ['bottom', true],
+        [null, true],
+        ['middle', false],
+        [1, false],
+      ])('passes on which ring stays behind: %s', async (leaves, accepted) => {
+        const session = new GameSession('test-game-id', createMockIo(), {} as any, new Map());
+        const state = createBaseGameState();
+        const makeMove = jest.fn().mockResolvedValue({ success: true, gameState: state });
+        (session as any).rulesFacade = { applyMove: makeMove };
+        (session as any).gameEngine = {
+          getGameState: jest.fn(() => state),
+          getValidMoves: jest.fn(() => []),
+        };
+        jest.spyOn(session as any, 'broadcastUpdate').mockResolvedValue(undefined);
+        jest.spyOn(session as any, 'maybePerformAITurn').mockResolvedValue(undefined);
+        const sent = session.handlePlayerMove(createMockSocket('player-1'), {
+          position: JSON.stringify({ from: { x: 0, y: 0 }, to: { x: 0, y: 3 }, leaves }),
+          moveType: 'move_stack',
+        });
+        if (!accepted) {
+          await expect(sent).rejects.toThrow('Invalid move position payload');
+          expect(makeMove).not.toHaveBeenCalled();
+          return;
+        }
+        await sent;
+        const move = makeMove.mock.calls[0][0];
+        expect(move.leaves).toBe(leaves ?? undefined);
+      });
+
       it('throws on invalid JSON position string', async () => {
         const io = createMockIo();
         const session = new GameSession('test-game-id', io, {} as any, new Map());

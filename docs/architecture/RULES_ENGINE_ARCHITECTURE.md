@@ -600,7 +600,7 @@ The shared `territoryDetection` implementation is the normative algorithm for de
 
 ### 5.2 Q23: Self-Elimination Prerequisite
 
-> In a standard game a claim must also **leave** the player a stack, so two stacks outside the region are needed (RR-CANON-R143). The text below describes what a classic or sudden death game needs.
+> Each game limits claims in its own way (`rulesOptions.territoryClaim`, RR-CANON-R143). In a Simple game and on the large boards a claim must also **leave** the player a stack, so two stacks outside the region are needed. The text below describes what every game needs at least.
 
 **Intent (FAQ Q23):**
 

@@ -12,6 +12,7 @@
  */
 
 import type { GameState, BoardState } from '../types/game';
+import { hasAnyPlacementOption } from './aggregates/PlacementAggregate';
 import { countRingsInPlayForPlayer } from './core';
 
 /**
@@ -201,6 +202,14 @@ export function countBuriedRings(board: BoardState, playerNumber: number): numbe
   return count;
 }
 
+/** Whether one of the player's rings lies below the top of any stack, an own one included. */
+export function hasBuriedRing(board: BoardState, playerNumber: number): boolean {
+  for (const stack of board.stacks.values()) {
+    if (stack.rings.lastIndexOf(playerNumber) > 0) return true; // rings[0] is the top ring
+  }
+  return false;
+}
+
 /**
  * Check if a player is eligible for recovery action.
  *
@@ -209,9 +218,9 @@ export function countBuriedRings(board: BoardState, playerNumber: number): numbe
  * - They own at least one marker
  * - They have at least one buried ring
  *
- * Note: Recovery eligibility is independent of rings in hand.
- * Players with rings in hand may reach recovery by voluntarily recording
- * skip_placement in ring_placement and then using recovery in movement.
+ * Without `rulesOptions.recovery` the rings in hand do not matter: such a player may record
+ * skip_placement in ring_placement and then use recovery in movement. With it, see `RulesOptions`:
+ * some games also need that no ring can be placed, and some allow recovery with stacks.
  *
  * @param state - Current game state
  * @param playerNumber - Player to check
@@ -219,29 +228,23 @@ export function countBuriedRings(board: BoardState, playerNumber: number): numbe
  */
 export function isEligibleForRecovery(state: GameState, playerNumber: number): boolean {
   const player = state.players.find((p) => p.playerNumber === playerNumber);
-  if (!player) {
+  if (
+    !player ||
+    !playerHasMarkers(state.board, playerNumber) ||
+    !hasBuriedRing(state.board, playerNumber)
+  ) {
     return false;
   }
 
-  // Must control no stacks
+  const rule = state.rulesOptions?.recovery;
   if (playerControlsAnyStack(state.board, playerNumber)) {
-    return false;
+    // A ring placed in this turn has to move, so the hand was not empty when the turn began.
+    return (
+      !!rule &&
+      rule !== 'no-placement' &&
+      player.ringsInHand === 0 &&
+      state.mustMoveFromStackKey === undefined
+    );
   }
-
-  // Must own at least one marker
-  if (!playerHasMarkers(state.board, playerNumber)) {
-    return false;
-  }
-
-  // Must have at least one buried ring (short-circuit on first match)
-  for (const stack of state.board.stacks.values()) {
-    if (stack.controllingPlayer === playerNumber) continue;
-    for (let i = 1; i < stack.rings.length; i++) {
-      if (stack.rings[i] === playerNumber) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+  return !rule || rule === 'empty-hand-or-no-stack' || !hasAnyPlacementOption(state, playerNumber);
 }

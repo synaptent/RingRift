@@ -243,12 +243,13 @@ def validate_move_for_phase(
 
     # R075 (21 Dec 2026): SKIP_RECOVERY declines a choice, so a legal recovery
     # slide must exist. With no slide the player records NO_MOVEMENT_ACTION.
+    # Some games let a player slide but not pass (rulesOptions.recovery).
     # Mirrors the SKIP_RECOVERY guard in TS TurnStateMachine.ts.
     if move.type == MoveType.SKIP_RECOVERY and game_state is not None:
         from app.rules.recovery import get_expanded_recovery_moves
 
         if not any(
-            m.type == MoveType.RECOVERY_SLIDE
+            m.type == MoveType.SKIP_RECOVERY
             for m in get_expanded_recovery_moves(game_state, move.player)
         ):
             return FSMValidationResult(

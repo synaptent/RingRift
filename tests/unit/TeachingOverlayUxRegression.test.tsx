@@ -1,6 +1,6 @@
 import { getTeachingContent, TEACHING_TOPICS } from '../../src/client/components/TeachingOverlay';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
-import { rulesForNewGame } from '../../src/shared/engine/standardRules';
+import { RULES_LEVELS, rulesForNewGame } from '../../src/shared/engine/standardRules';
 import type { BoardType, Player } from '../../src/shared/types/game';
 import curated from '../../src/client/public/scenarios/curated.json';
 
@@ -24,7 +24,10 @@ const newGame = (boardType: BoardType) =>
       eliminatedRings: 0,
       territorySpaces: 0,
     })) as Player[],
-    { initialTime: 600, increment: 0, type: 'rapid' }
+    { initialTime: 600, increment: 0, type: 'rapid' },
+    false,
+    undefined,
+    rulesForNewGame(boardType, 2)
   );
 
 /** Facts the help cards must keep right, whatever words they use (RULES_CANONICAL_SPEC.md). */
@@ -73,9 +76,12 @@ describe('help cards tell the rules correctly', () => {
     expect(text('forced_elimination')).not.toMatch(/more rings than allowed/);
   });
 
-  it('asks who can play, not who did, for the last one moving (R172)', () => {
+  it('asks who really plays for the last one moving (R172, R174)', () => {
     expect(text('victory_stalemate')).toMatch(/only player who can place, move or jump/);
-    expect(text('victory_stalemate')).toMatch(/not whether you do/);
+    expect(text('victory_stalemate')).toMatch(/You have to do it, not only be able to/);
+    expect(text('victory_stalemate')).toMatch(
+      /Classic games and games on joined corners go by whether/
+    );
     expect(text('victory_stalemate')).toMatch(/because you are stuck does not count/);
   });
 
@@ -86,8 +92,12 @@ describe('help cards tell the rules correctly', () => {
   it('states the targets the game really uses', () => {
     const square = newGame('square8');
     const hex = newGame('hex8');
-    const { pointsTarget } = rulesForNewGame('square8', 2);
-    expect(text('victory_elimination')).toContain(`it is ${pointsTarget}.`);
+    const [simple, skilled, expert] = RULES_LEVELS.map(
+      (level) => rulesForNewGame('square8', 2, { level }).pointsTarget
+    );
+    expect(text('victory_elimination')).toContain(
+      `it is ${simple} in a Simple game, ${skilled} in a Skilled one and ${expert} in an Expert one.`
+    );
     expect(text('victory_territory')).toContain(
       `${square.territoryVictoryMinimum} spaces on the small square board and ${hex.territoryVictoryMinimum} on the small hex board`
     );

@@ -185,6 +185,7 @@ class TestTournamentParity:
         state = MagicMock()
         state.game_status = GameStatus.COMPLETED
         state.winner = 2
+        state.rules_options = None
         state.victory_threshold = 10
         state.territory_victory_threshold = 30
         state.territory_victory_minimum = None
@@ -212,6 +213,7 @@ class TestTournamentParity:
                 done = MagicMock()
                 done.game_status = GameStatus.COMPLETED
                 done.winner = 1
+                done.rules_options = None
                 done.victory_threshold = 10
                 done.territory_victory_threshold = 30
                 done.territory_victory_minimum = None

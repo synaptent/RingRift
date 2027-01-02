@@ -173,6 +173,7 @@ function guidedSetup() {
 const introChoices = [
   { board: 'hex8', count: 2, rules: {} },
   { board: 'hex8', count: 3, rules: {} },
+  { board: 'hex8', count: 2, rules: { level: 'expert' } },
   { board: 'square8', count: 2, rules: { classic: true } },
   { board: 'square8', count: 2, rules: { edges: 'sides' } },
 ] as const;
@@ -180,6 +181,8 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
   const { board, count, rules } = choice;
   const read = guidedSetup();
   act(() => read().setConfig((c) => ({ ...c, boardType: board, numPlayers: count, rules })));
+  // The offer names the rules and the target that this game then has.
+  const offer = screen.getByText(/This game:/).textContent;
   fireEvent.click(screen.getByRole('button', { name: 'See the rules first' }));
   const intro = within(screen.getByRole('dialog', { name: 'RingRift onboarding' }));
   const next = () => fireEvent.click(intro.getByRole('button', { name: 'Next' }));
@@ -190,7 +193,7 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
     expect(intro.queryByText('Points')).toBeNull();
   }
   if (count > 2) {
-    expect(intro.getByText(/more territory than all your opponents/)).toBeVisible();
+    expect(intro.getByText('23 spaces win, whatever the others hold.')).toBeVisible();
   }
   next();
   fireEvent.click(intro.getByRole('button', { name: 'Start the guided game' }));
@@ -201,7 +204,17 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
   const state = current.sandboxEngine!.getGameState();
   expect(state.boardType).toBe(board);
   expect(state.players.map((p) => p.type)).toEqual(['human', ...Array(count - 1).fill('ai')]);
-  expect(state.rulesOptions).toEqual(rulesForNewGame(board, count, rules));
+  // The guided game has the simple rules unless others were chosen.
+  expect(state.rulesOptions).toEqual(rulesForNewGame(board, count, { level: 'simple', ...rules }));
+  expect(offer).toMatch(
+    'classic' in rules
+      ? /2 players, classic rules\.$/
+      : 'edges' in rules
+        ? /2 players, joined edges, 54 points win\.$/
+        : 'level' in rules
+          ? /2 players, expert rules, 120 points win\.$/
+          : new RegExp(`simple rules, ${state.rulesOptions?.pointsTarget} points win\\.$`)
+  );
   expect(checkOpponents).not.toHaveBeenCalled();
   expect(gameApi.createGame).not.toHaveBeenCalled();
 });

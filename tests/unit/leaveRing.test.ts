@@ -20,7 +20,8 @@ import {
 } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { moveMatchKey } from '../../src/shared/engine/serviceMove';
 import {
-  canLeaveRings,
+  RULES_LEVELS,
+  type RulesChoice,
   hasTrialRules,
   rulesForNewGame,
   staysOnDevice,
@@ -80,7 +81,7 @@ const play = (state: GameState, move: Move) => {
 describe('action engine and ring choices', () => {
   it.each([
     ['standard', {}, [1, 2], 'top'],
-    ['joined sides', { ...EITHER, boardEdges: 'joined' }, [1, 2], 'top'],
+    ['joined sides, single ring', { ...EITHER, boardEdges: 'joined' }, [1], 'top'],
     [
       'joined corners',
       { ...EITHER, boardEdges: 'joined', territoryJoins: 'corners' },
@@ -226,22 +227,22 @@ describe('leaving a ring', () => {
     });
   });
 
-  it.each([{ scoring: 'multiplier' as const }, { ...EITHER, boardEdges: 'joined' as const }])(
-    'does not exist with %j',
-    (rules) => {
-      const state = position(
-        [
-          [0, 0, 1, 2],
-          [3, 7, 2],
-        ],
-        { rules }
-      );
-      expect(getValidMoves(state).some((m) => m.leaves)).toBe(false);
-      const move = step(state, '0,0', '0,3');
-      expect(validateMove(state, move).valid).toBe(true);
-      expect(validateMove(state, { ...move, leaves: 'top' }).valid).toBe(false);
-    }
-  );
+  it.each([
+    { scoring: 'multiplier' as const },
+    { ...EITHER, boardEdges: 'joined' as const, territoryJoins: 'corners' as const },
+  ])('does not exist with %j', (rules) => {
+    const state = position(
+      [
+        [0, 0, 1, 2],
+        [3, 7, 2],
+      ],
+      { rules }
+    );
+    expect(getValidMoves(state).some((m) => m.leaves)).toBe(false);
+    const move = step(state, '0,0', '0,3');
+    expect(validateMove(state, move).valid).toBe(true);
+    expect(validateMove(state, { ...move, leaves: 'top' }).valid).toBe(false);
+  });
 
   it.each([{ scoring: 'multiplier' as const }, EITHER])(
     'reads null, which Python writes for a step without a ring, as a marker with %j',
@@ -369,7 +370,7 @@ describe('leaving a ring', () => {
   });
 
   it('comes back from a written game', () => {
-    const rulesOptions = rulesForNewGame('square8', 2, { leaveRing: true });
+    const rulesOptions = rulesForNewGame('square8', 2, { level: 'expert' });
     const players = [1, 2].map(
       (n) => ({ id: `p${n}`, username: `P${n}`, type: 'human', playerNumber: n }) as Player
     );
@@ -420,28 +421,95 @@ describe('leaving a ring', () => {
 });
 
 describe('the option in a new game', () => {
-  it('is off, and only for two on the plain 8x8 board, with its own target', () => {
-    const plain = rulesForNewGame('square8', 2);
-    expect(plain).not.toHaveProperty('leaveRing');
-    const rules = rulesForNewGame('square8', 2, { leaveRing: true });
-    expect(rules).toEqual({ ...plain, leaveRing: 'either', pointsTarget: 72 });
-    expect(hasTrialRules(rules) && staysOnDevice('square8', rules)).toBe(true);
-    for (const [board, players] of [
-      ['square8', 3],
-      ['square10', 2],
-      ['square19', 2],
-      ['hex8', 2],
-    ] as const) {
-      expect(canLeaveRings(board, players)).toBe(false);
-      expect(rulesForNewGame(board, players, { leaveRing: true })).toEqual(
-        rulesForNewGame(board, players)
+  it.each(['square8', 'hex8'] as const)('comes with the level on %s', (board) => {
+    for (const players of [2, 3, 4]) {
+      const [simple, skilled, expert] = RULES_LEVELS.map((level) =>
+        rulesForNewGame(board, players, { level })
       );
+      expect(simple).not.toHaveProperty('leaveRing');
+      expect(simple).not.toHaveProperty('leftRings');
+      expect(skilled).toMatchObject({ leaveRing: 'jumps', leftRings: 'safe' });
+      expect(expert).toMatchObject({ leaveRing: 'either', leftRings: 'safe' });
+      // All are played online. Another mix stays on the practice board.
+      for (const rules of [simple, skilled, expert]) {
+        expect(staysOnDevice(board, rules)).toBe(false);
+        for (const change of [
+          { leaveRing: rules.leaveRing === 'either' ? 'jumps' : 'either' },
+          { leftRings: rules.leftRings ? undefined : 'safe' },
+          { realMoves: undefined },
+          { recovery: undefined },
+          { territoryClaim: undefined },
+          { scoring: undefined },
+        ] as const) {
+          expect(hasTrialRules(board, { ...rules, ...change } as RulesOptions)).toBe(true);
+        }
+      }
     }
-    expect(rulesForNewGame('square8', 2, { leaveRing: true, edges: 'sides' })).toEqual(
-      rulesForNewGame('square8', 2, { edges: 'sides' })
+  });
+
+  it('is on for joined sides, except in the starter rules and sudden death', () => {
+    const joined = (choice: RulesChoice) =>
+      rulesForNewGame('square8', 2, { edges: 'sides', ...choice });
+    expect(joined({})).toMatchObject({ leaveRing: 'either', leftRings: 'safe', pointsTarget: 54 });
+    for (const choice of [{ leaveRing: false }, { claim: 'last-stack' }] as const) {
+      expect(joined(choice)).toMatchObject({ realMoves: 'played', pointsTarget: 40 });
+      expect(joined(choice)).not.toHaveProperty('leaveRing');
+      expect(joined(choice)).not.toHaveProperty('leftRings');
+    }
+  });
+
+  it('is off in classic games and where it was not tested', () => {
+    for (const [board, players, edges] of [
+      ['square10', 2, undefined],
+      ['square19', 2, undefined],
+      ['hexagonal', 2, undefined],
+      ['square8', 2, 'corners'],
+    ] as const) {
+      const usual = rulesForNewGame(board, players, { edges });
+      expect(usual).not.toHaveProperty('leaveRing');
+      expect(rulesForNewGame(board, players, { leaveRing: true, edges })).toEqual(usual);
+      expect(rulesForNewGame(board, players, { level: 'expert', edges })).toEqual(usual);
+    }
+    expect(rulesForNewGame('square8', 2, { level: 'expert', classic: true })).toEqual({
+      swapRuleEnabled: false,
+    });
+  });
+});
+
+describe('the rules of a new game', () => {
+  const jumps = { ...EITHER, leaveRing: 'jumps' } as const;
+
+  it('let only a jump leave a ring where that is the rule', () => {
+    const state = position(
+      [
+        [0, 0, 1, 1],
+        [1, 1, 2],
+      ],
+      { rules: jumps }
     );
-    expect(rulesForNewGame('square8', 2, { leaveRing: true, classic: true })).toEqual(
-      rulesForNewGame('square8', 2, { classic: true })
-    );
+    const moves = getValidMoves(state);
+    const left = (type: Move['type']) =>
+      new Set(moves.filter((m) => m.type === type).map((m) => m.leaves));
+    expect(left('move_stack')).toEqual(new Set([undefined]));
+    expect(left('overtaking_capture')).toEqual(new Set([undefined, 'top']));
+    const slide = step(state, '0,0', '0,2');
+    expect(validateMove(state, { ...slide, leaves: 'top' }).valid).toBe(false);
+  });
+
+  it.each([EITHER, jumps])('protect a ring just left until the turn is over (%j)', (rules) => {
+    const stacks: Stack[] = [
+      [1, 0, 1, 1, 1],
+      [2, 0, 2],
+      [5, 1, 2],
+    ];
+    for (const leftRings of ['safe', undefined] as const) {
+      const state = position(stacks, { rules: { ...rules, leftRings } });
+      const { next } = play(state, step(state, '1,0', '4,0', 'top', '2,0'));
+      expect(next.currentPhase).toBe('chain_capture');
+      expect(next.board.leftRings).toEqual(leftRings && ['1,0']);
+      const over = getValidMoves(next).map((m) => at(m.captureTarget));
+      expect(over).toContain('5,1');
+      expect(over.includes('1,0')).toBe(!leftRings);
+    }
   });
 });
