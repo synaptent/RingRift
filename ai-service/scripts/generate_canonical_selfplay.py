@@ -68,7 +68,7 @@ from app.coordination.canonical_replay_check import NO_LIMIT, ReplayRound
 from app.coordination.pulled_databases import merge_pulled
 from app.db.game_replay import GameReplayDB
 from app.db.replay_batch_queries import validate_replay_limit
-from app.db.replay_serialization import UnreadableMovesError
+from app.db.replay_serialization import UnreadableInitialStateError, UnreadableMovesError
 from app.game_engine import GameEngine
 from app.rules.history_validation import validate_canonical_config_for_game
 from app.utils.file_utils import atomic_write
@@ -106,6 +106,42 @@ def _build_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
     if extra_env:
         env.update(extra_env)
     return env
+
+
+SOAK_ENGINE_MODES: tuple[str, ...] = (
+    "descent-only",
+    "mixed",
+    "random-only",
+    "heuristic-only",
+    "minimax-only",
+    "mcts-only",
+    "nn-only",
+    "best-vs-pool",
+    "diverse",
+    "diverse-cpu",
+    "gpu-minimax-only",
+    "maxn-only",
+    "brs-only",
+    "policy-only",
+    "gumbel-mcts-only",
+    "neural-demo-only",
+)
+
+
+def _normalize_board_type(board_type: str) -> str:
+    """Normalize board-type aliases (e.g. 'hex' -> 'hexagonal')."""
+    normalized = board_type.strip().lower()
+    return "hexagonal" if normalized == "hex" else normalized
+
+
+def _validate_engine_mode(engine_mode: str | None) -> str | None:
+    """Validate an optional engine mode against run_self_play_soak.py's exact spelling."""
+    if engine_mode is None:
+        return None
+    if not isinstance(engine_mode, str) or engine_mode not in SOAK_ENGINE_MODES:
+        allowed = ", ".join(SOAK_ENGINE_MODES)
+        raise ValueError(f"Unsupported engine_mode {engine_mode!r}; expected one of: {allowed}")
+    return engine_mode
 
 
 def _canonical_gate_env(board_type: str) -> dict[str, str]:
@@ -307,6 +343,8 @@ def run_selfplay_and_parity(
       - run TS↔Python parity on the resulting DB.
     """
     validate_replay_limit(parity_limit_games_per_db, "parity_limit_games_per_db")
+    board_type = _normalize_board_type(board_type)
+    engine_mode = _validate_engine_mode(engine_mode)
     summary_path = db_path.with_suffix(db_path.suffix + ".parity_gate.json")
     gate_env = _canonical_gate_env(board_type)
 
@@ -400,6 +438,8 @@ def run_selfplay_and_parity(
 
     # Never read a previous run's report, even if this child times out before
     # writing anything. Keep the final rename on the same filesystem.
+    if num_games > 0:
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=summary_path.parent, prefix=".parity-") as tmp:
         attempt_path = Path(tmp).resolve() / summary_path.name
         cmd += ["--summary-json" if num_games <= 0 else "--summary", str(attempt_path)]
@@ -532,7 +572,19 @@ def _run_canonical_history_check(
                     flush=True,
                 )
             games_checked += 1
-            state = db.get_initial_state(gid)
+            try:
+                state = db.get_initial_state(gid)
+            except UnreadableInitialStateError as exc:
+                issues_by_game[gid] = [
+                    {
+                        "move_number": -1,
+                        "phase_before": None,
+                        "move_type": None,
+                        "player": None,
+                        "reason": f"unreadable_initial_state: {exc}",
+                    }
+                ]
+                continue
             if state is None:
                 issues_by_game[gid] = [
                     {
@@ -632,7 +684,17 @@ def _run_canonical_config_check(
                 )
 
             games_checked += 1
-            report = validate_canonical_config_for_game(db, gid)
+            try:
+                report = validate_canonical_config_for_game(db, gid)
+            except UnreadableInitialStateError as exc:
+                issues_by_game[gid] = [
+                    {
+                        "reason": f"unreadable_initial_state: {exc}",
+                        "observed": None,
+                        "expected": "valid initial state",
+                    }
+                ]
+                continue
             if report.is_canonical:
                 continue
 
@@ -1043,6 +1105,16 @@ def main(argv: list[str] | None = None) -> int:
             include_gpu=False,
             include_ramdrive=False,
         )
+        # Keep run_self_play_soak.py's exact engine-mode choices and preserve the
+        # parity-gate default when --engine-mode is not explicitly passed.
+        for action in parser._actions:
+            if action.dest == "engine_mode":
+                action.choices = list(SOAK_ENGINE_MODES)
+                action.default = None
+                action.help = (
+                    "Optional selfplay engine mode supported by run_self_play_soak.py "
+                    "(defaults to parity gate default: mixed)."
+                )
     else:
         parser = argparse.ArgumentParser(
             description=(
@@ -1081,8 +1153,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument(
             "--engine-mode",
             type=str,
-            default="mixed",
-            help="Selfplay engine mode (default: mixed).",
+            choices=list(SOAK_ENGINE_MODES),
+            default=None,
+            help=(
+                "Optional selfplay engine mode supported by run_self_play_soak.py "
+                "(defaults to parity gate default: mixed)."
+            ),
         )
         parser.add_argument(
             "--hosts",
@@ -1186,9 +1262,16 @@ def main(argv: list[str] | None = None) -> int:
         "min_recorded_games": parsed.min_recorded_games,
         "max_soak_attempts": parsed.max_soak_attempts,
     }
+    normalized_board = _normalize_board_type(parsed.board)
+    try:
+        effective_engine_mode = _validate_engine_mode(getattr(parsed, "engine_mode", None))
+    except ValueError as exc:
+        parser.error(str(exc))
     if selfplay_cli is not None:
+        # Keep run_self_play_soak.py's exact spelling out of SelfplayConfig,
+        # which renames aliases (e.g. mcts-only -> mcts) and lacks soak-only modes.
         selfplay_config = selfplay_cli.SelfplayConfig(
-            board_type=parsed.board,
+            board_type=normalized_board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             difficulty_band=parsed.difficulty_band,
@@ -1198,7 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         selfplay_config = SimpleNamespace(
-            board_type=parsed.board,
+            board_type=normalized_board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             difficulty_band=parsed.difficulty_band,
@@ -1208,10 +1291,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # Create backward-compatible args object (uses board_type for legacy code)
     args = type("Args", (), {
-        "board_type": selfplay_config.board_type,  # Map from --board to board_type
+        "board_type": _normalize_board_type(selfplay_config.board_type),  # Map from --board to board_type
         "num_games": selfplay_config.num_games,
         "num_players": selfplay_config.num_players,
         "difficulty_band": selfplay_config.difficulty_band,
+        "engine_mode": effective_engine_mode,
         "hosts": selfplay_config.hosts,
         "db": selfplay_config.extra_options["db"],
         "summary": selfplay_config.extra_options["summary"],
