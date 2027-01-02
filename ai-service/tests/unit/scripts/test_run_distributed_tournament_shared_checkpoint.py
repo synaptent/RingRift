@@ -69,6 +69,8 @@ def games(monkeypatch):
 
     monkeypatch.setattr(tournament, "run_single_game", play)
     monkeypatch.setattr(tournament, "persist_match_to_unified_elo", lambda **result: games.rated.append(result))
+    # pytest before 9.2 reuses the folder of a passed test, and a path in here counts as locked already
+    monkeypatch.setattr(tournament, "_checkpoint_locks", {})
     return games
 
 
