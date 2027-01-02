@@ -645,49 +645,50 @@ class TestEventEmitters:
 
     @pytest.mark.asyncio
     async def test_emit_backpressure_activated_without_bus(self):
-        """Test emit_backpressure_activated handles missing bus gracefully."""
+        """Test emit_backpressure_activated returns False when data events are unavailable."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
-            from app.coordination.event_emitters import emit_backpressure_activated
+            from app.coordination import event_emitters
 
-        # Should not raise even without event bus
-        result = await emit_backpressure_activated(
-            node_id="test-node",
-            level="high",
-            reason="test",
-        )
+        with patch.object(event_emitters, "HAS_DATA_EVENTS", False):
+            result = await event_emitters.emit_backpressure_activated(
+                node_id="test-node",
+                level="high",
+                reason="test",
+            )
 
-        # Returns False when bus unavailable
-        assert result in (True, False)
+        assert result is False
 
     @pytest.mark.asyncio
     async def test_emit_plateau_detected_without_bus(self):
-        """Test emit_plateau_detected handles missing bus gracefully."""
+        """Test emit_plateau_detected returns False when data events are unavailable."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
-            from app.coordination.event_emitters import emit_plateau_detected
+            from app.coordination import event_emitters
 
-        result = await emit_plateau_detected(
-            metric_name="val_loss",
-            current_value=0.5,
-            best_value=0.4,
-            epochs_since_improvement=10,
-        )
+        with patch.object(event_emitters, "HAS_DATA_EVENTS", False):
+            result = await event_emitters.emit_plateau_detected(
+                metric_name="val_loss",
+                current_value=0.5,
+                best_value=0.4,
+                epochs_since_improvement=10,
+            )
 
-        assert result in (True, False)
+        assert result is False
 
     @pytest.mark.asyncio
     async def test_emit_regression_detected_without_bus(self):
-        """Test emit_regression_detected handles missing bus gracefully."""
+        """Test emit_regression_detected returns False when data events are unavailable."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
-            from app.coordination.event_emitters import emit_regression_detected
+            from app.coordination import event_emitters
 
-        result = await emit_regression_detected(
-            metric_name="elo",
-            current_value=1400,
-            previous_value=1550,
-            severity="severe",
-        )
+        with patch.object(event_emitters, "HAS_DATA_EVENTS", False):
+            result = await event_emitters.emit_regression_detected(
+                metric_name="elo",
+                current_value=1400,
+                previous_value=1550,
+                severity="severe",
+            )
 
-        assert result in (True, False)
+        assert result is False

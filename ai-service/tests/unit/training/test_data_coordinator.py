@@ -757,19 +757,17 @@ class TestEventSubscription:
         assert result is True
 
     def test_subscribe_to_promotion_events_no_router(self, coordinator):
-        """Test subscription when router is unavailable."""
+        """Test subscription returns False cleanly when event_router is unavailable."""
         # Mock imports to raise ImportError without forcing a duplicate
         # event_router module object into sys.modules for later tests.
         with patch.dict("sys.modules", {
             "app.coordination.event_router": None  # Force ImportError
         }):
-            # Since the module uses try/except ImportError internally,
-            # we test that it handles the case gracefully
             result = coordinator.subscribe_to_promotion_events()
 
-            # Result depends on whether other subscriptions succeed
-            # The main thing is it doesn't crash
-            assert result in (True, False)
+            assert result is False
+            assert coordinator._event_bus_subscription is None
+            assert coordinator._quality_event_subscription is None
 
 
 # =============================================================================
@@ -861,13 +859,16 @@ class TestMetricsCollection:
     """Tests for metrics collection."""
 
     def test_collect_metrics_no_bridge(self, coordinator):
-        """Test metrics collection without quality bridge."""
+        """Test metrics collection succeeds without calling the bridge collector when bridge is None."""
         coordinator._quality_bridge = None
+        mock_orchestrator = MagicMock()
+        mock_orchestrator.collect_quality_metrics_from_bridge = MagicMock()
 
-        result = coordinator.collect_metrics()
+        with patch.dict("sys.modules", {"app.metrics.orchestrator": mock_orchestrator}):
+            result = coordinator.collect_metrics()
 
-        # Should return False if collection failed (ImportError)
-        assert result in (True, False)
+            assert result is True
+            mock_orchestrator.collect_quality_metrics_from_bridge.assert_not_called()
 
     def test_collect_metrics_with_bridge(self, coordinator):
         """Test metrics collection with quality bridge."""
