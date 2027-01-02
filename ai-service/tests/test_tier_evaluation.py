@@ -34,6 +34,12 @@ from app.training.tier_eval_runner import run_tier_evaluation
 from scripts import run_tier_gate
 
 
+@pytest.fixture(autouse=True)
+def no_recorded_games(monkeypatch) -> None:
+    """Keep test games out of data/games, where some scripts read every database."""
+    monkeypatch.setenv("RINGRIFT_RECORD_SELFPLAY_GAMES", "false")
+
+
 class TestTierEvaluationRunner:
     """Tests for the tier evaluation runner and config wiring."""
 
