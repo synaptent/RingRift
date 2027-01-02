@@ -70,7 +70,8 @@ maybeDescribe(
     // without the original 100 * 10_000 move bound per scenario.
     const RUNS_PER_SCENARIO = 10; // Reduced from 20 to prevent timeout
     // At least twice the longest game of these seeds (587 moves on square19, 946 on
-    // hexagonal) and about three times the slowest on GitHub or more (1 and 5 seconds).
+    // hexagonal) and about three times the slowest on GitHub or more (an estimated 1
+    // and 5 seconds: GitHub shows only the time of a whole test).
     const LIMITS = {
       square8: { maxMoves: 500, maxTimeMs: 5_000 },
       square19: { maxMoves: 2000, maxTimeMs: 5_000 },
@@ -124,9 +125,13 @@ maybeDescribe(
 
     /**
      * Seed and position for the failure output. deserializeGameState loads the
-     * position again. Only the last two moves are kept: without them the engine
-     * offers no moves in the middle of a capture or an elimination. The exact game
-     * needs the seed. recordedMoves also counts the moves that the server adds by itself.
+     * position again. Only the last two moves are kept. In the middle of a capture or
+     * an elimination the engine needs the last one to offer moves. After a recovery
+     * slide it looks back through the whole turn to choose the kind of elimination, so
+     * there it needs at least two (recovery_slide, no_line_action). Later in such a
+     * turn two aren't always enough, and the engine may still offer no moves. The seed
+     * always brings back the exact game. recordedMoves also counts the moves that the
+     * server adds by itself.
      */
     function describeGame(seed: number, steps: number, state: GameState): string {
       const serialized = serializeGameState(state);

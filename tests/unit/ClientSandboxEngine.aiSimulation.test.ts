@@ -56,8 +56,8 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
   const RUNS_PER_SCENARIO = 20;
   // square8 keeps the canonical budget of the shared aiSimulationPolicy helper. The
   // others get about twice the longest game of these seeds: 381 actions on square19,
-  // 678 on hexagonal. Their time is about three times the slowest on GitHub: about 3
-  // and 10 seconds.
+  // 678 on hexagonal. Their time is about three times the slowest on GitHub: an
+  // estimated 3 and 10 seconds, because GitHub shows only the time of a whole test.
   const LIMITS = {
     square8: { maxActions: MAX_AI_ACTIONS_PER_GAME, maxTimeMs: 5_000 },
     square19: { maxActions: 800, maxTimeMs: 10_000 },
@@ -135,7 +135,9 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
 
   /**
    * Seed and position for the failure output. deserializeGameState loads the
-   * position again. Only the last two moves are kept; the exact game needs the seed.
+   * position again. Only the last two moves are kept. Later in a turn with a recovery
+   * slide that isn't always enough, and the engine may offer no moves. The seed always
+   * brings back the exact game.
    */
   function describeGame(seed: number, actions: number, state: GameState): string {
     const serialized = serializeGameState(state);
