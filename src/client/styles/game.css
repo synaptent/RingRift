@@ -375,9 +375,9 @@
           .game-table-guide
           [data-phase='ring_placement']:has([data-clear-selection])
           h2:first-child {
-          padding-block: 0 4px;
+          padding-block: 0 2px;
           text-wrap: pretty;
-          margin-inline: -0.625rem 0;
+          margin-inline: -0.875rem 0;
           font-family: var(--font-sans);
 
           &::before {
