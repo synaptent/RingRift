@@ -434,6 +434,14 @@ def _is_ts_replay_available() -> bool:
     return ts_script.exists()
 
 
+def _canonicalize_status(status: str | None) -> str:
+    """Normalize legacy TS 'finished' status to canonical 'completed'."""
+    if status is None:
+        return "active"
+    s = str(status)
+    return "completed" if s == "finished" else s
+
+
 def _parse_board_type(board_type_str: str) -> BoardType:
     """Parse a board type string into a BoardType enum value."""
     mapping = {
@@ -441,6 +449,7 @@ def _parse_board_type(board_type_str: str) -> BoardType:
         "square19": BoardType.SQUARE19,
         "hex8": BoardType.HEX8,
         "hexagonal": BoardType.HEXAGONAL,
+        "hex": BoardType.HEXAGONAL,
     }
     return mapping.get(board_type_str.lower(), BoardType.SQUARE8)
 
@@ -456,9 +465,11 @@ def _summarize_python_state(db: GameReplayDB, game_id: str, move_index: int) -> 
         current_phase=state.current_phase.value
         if hasattr(state.current_phase, "value")
         else str(state.current_phase),
-        game_status=state.game_status.value
-        if hasattr(state.game_status, "value")
-        else str(state.game_status),
+        game_status=_canonicalize_status(
+            state.game_status.value
+            if hasattr(state.game_status, "value")
+            else str(state.game_status)
+        ),
         state_hash=_compute_state_hash(state),
     )
 
@@ -472,9 +483,11 @@ def _summarize_python_initial_state(db: GameReplayDB, game_id: str) -> StateSumm
         current_phase=state.current_phase.value
         if hasattr(state.current_phase, "value")
         else str(state.current_phase),
-        game_status=state.game_status.value
-        if hasattr(state.game_status, "value")
-        else str(state.game_status),
+        game_status=_canonicalize_status(
+            state.game_status.value
+            if hasattr(state.game_status, "value")
+            else str(state.game_status)
+        ),
         state_hash=_compute_state_hash(state),
     )
 
@@ -558,7 +571,7 @@ def _run_ts_replay(db_path: Path, game_id: str) -> tuple[int, dict[int, StateSum
                 move_index=0,
                 current_player=summary.get("currentPlayer"),
                 current_phase=summary.get("currentPhase"),
-                game_status=summary.get("gameStatus"),
+                game_status=_canonicalize_status(summary.get("gameStatus")),
                 state_hash=summary.get("stateHash"),
             )
         elif kind == "ts-replay-step":
@@ -568,9 +581,23 @@ def _run_ts_replay(db_path: Path, game_id: str) -> tuple[int, dict[int, StateSum
                 move_index=k,
                 current_player=summary.get("currentPlayer"),
                 current_phase=summary.get("currentPhase"),
-                game_status=summary.get("gameStatus"),
+                game_status=_canonicalize_status(summary.get("gameStatus")),
                 state_hash=summary.get("stateHash"),
             )
+        elif kind == "ts-replay-game-ended":
+            applied_moves = payload.get("appliedMoves")
+            if applied_moves is not None:
+                total_ts_moves = int(applied_moves)
+            summary = payload.get("summary") or {}
+            k = total_ts_moves
+            if k > 0 and k not in summaries:
+                summaries[k] = StateSummary(
+                    move_index=k,
+                    current_player=summary.get("currentPlayer"),
+                    current_phase=summary.get("currentPhase"),
+                    game_status=_canonicalize_status(summary.get("gameStatus")),
+                    state_hash=summary.get("stateHash"),
+                )
 
     return total_ts_moves, summaries
 
@@ -762,8 +789,10 @@ def _find_divergence(
             init_mismatches.append("current_player")
         if py_initial.current_phase != ts_initial.current_phase:
             init_mismatches.append("current_phase")
-        if py_initial.game_status != ts_initial.game_status:
+        if _canonicalize_status(py_initial.game_status) != _canonicalize_status(ts_initial.game_status):
             init_mismatches.append("game_status")
+        if ts_initial.state_hash is not None and py_initial.state_hash != ts_initial.state_hash:
+            init_mismatches.append("state_hash")
 
         if init_mismatches:
             divergence = ParityDivergence(
@@ -847,7 +876,7 @@ def _find_divergence(
                 step_mismatches.append("current_player")
             if py_summary.current_phase != ts_summary.current_phase:
                 step_mismatches.append("current_phase")
-            if py_summary.game_status != ts_summary.game_status:
+            if _canonicalize_status(py_summary.game_status) != _canonicalize_status(ts_summary.game_status):
                 step_mismatches.append("game_status")
             if py_summary.state_hash != ts_summary.state_hash:
                 step_mismatches.append("state_hash")

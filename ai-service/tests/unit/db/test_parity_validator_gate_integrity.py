@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 from app.db import parity_validator
 from app.db.game_replay import GameReplayDB, _compute_state_hash
 from app.game_engine import GameEngine
-from app.models import BoardType
+from app.models import BoardType, GameStatus
 from app.training.initial_state import create_initial_state
 
 
@@ -173,3 +174,132 @@ def test_store_ts_hashes_returns_zero_on_rollback_and_populate_does_not_mark_pas
             "SELECT parity_status FROM games WHERE game_id = 'g1'"
         ).fetchone()[0]
     assert status != "passed"
+
+
+def test_find_divergence_detects_initial_state_hash_mismatch(tmp_path: Path) -> None:
+    """_find_divergence must catch a board state_hash mismatch at k=0 even when player/phase/status match."""
+    states, moves = _play_short_game()
+    summaries = _make_summaries(states)
+    mismatched = dict(summaries)
+    mismatched[0] = parity_validator.StateSummary(
+        move_index=0,
+        current_player=summaries[0].current_player,
+        current_phase=summaries[0].current_phase,
+        game_status=summaries[0].game_status,
+        state_hash="different_initial_board_hash",
+    )
+
+    db_path = tmp_path / "initial_hash.db"
+    with GameReplayDB(str(db_path), enforce_canonical_history=False) as db:
+        db.store_game("g1", states[0], states[-1], moves)
+        # Negative control: matching initial hash passes cleanly.
+        assert parity_validator._find_divergence(db, db_path, "g1", moves, len(moves), summaries) is None
+        # Mismatched initial hash must report a k=0 state_hash divergence.
+        div = parity_validator._find_divergence(db, db_path, "g1", moves, len(moves), mismatched)
+
+    assert div is not None
+    assert div.diverged_at == 0
+    assert div.mismatch_context == "initial_state"
+    assert "state_hash" in div.mismatch_kinds
+
+
+def test_run_ts_replay_handles_ts_replay_game_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_run_ts_replay must update total_ts_moves and capture the final summary on ts-replay-game-ended."""
+    stdout = "\n".join(
+        [
+            json.dumps(
+                {
+                    "kind": "ts-replay-initial",
+                    "totalRecordedMoves": 5,
+                    "summary": {
+                        "currentPlayer": 1,
+                        "currentPhase": "ring_placement",
+                        "gameStatus": "active",
+                        "stateHash": "h0",
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "kind": "ts-replay-step",
+                    "k": 1,
+                    "summary": {
+                        "currentPlayer": 2,
+                        "currentPhase": "ring_placement",
+                        "gameStatus": "active",
+                        "stateHash": "h1",
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "kind": "ts-replay-game-ended",
+                    "appliedMoves": 2,
+                    "summary": {
+                        "currentPlayer": 1,
+                        "currentPhase": "game_over",
+                        "gameStatus": "finished",
+                        "stateHash": "h2",
+                    },
+                }
+            ),
+        ]
+    )
+
+    class _FakePopen:
+        returncode = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def communicate(self, timeout=None):
+            return stdout, ""
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(parity_validator, "_find_npx", lambda: "npx")
+    monkeypatch.setattr(parity_validator.subprocess, "Popen", lambda *a, **kw: _FakePopen())
+
+    total_ts_moves, summaries = parity_validator._run_ts_replay(tmp_path / "games.db", "g1")
+    assert total_ts_moves == 2
+    assert 2 in summaries
+    assert summaries[2].state_hash == "h2"
+    assert summaries[2].game_status == "completed"
+
+
+def test_find_divergence_canonicalizes_finished_status_and_parses_hex_alias(
+    tmp_path: Path,
+) -> None:
+    """Legacy TS 'finished' status must match Python 'completed', and 'hex' must parse as BoardType.HEXAGONAL."""
+    assert parity_validator._parse_board_type("hex") == BoardType.HEXAGONAL
+    assert parity_validator._parse_board_type("HEX") == BoardType.HEXAGONAL
+
+    completed_init = create_initial_state(board_type=BoardType.SQUARE8, num_players=2).model_copy(
+        update={"game_status": GameStatus.COMPLETED}
+    )
+
+    class _CompletedStubDB:
+        def get_initial_state(self, game_id: str):
+            return completed_init
+
+    ts_finished = {
+        0: parity_validator.StateSummary(
+            move_index=0,
+            current_player=completed_init.current_player,
+            current_phase=completed_init.current_phase.value,
+            game_status="finished",
+            state_hash=_compute_state_hash(completed_init),
+        )
+    }
+    assert (
+        parity_validator._find_divergence(
+            _CompletedStubDB(), tmp_path / "finished.db", "g_fin", [], 0, ts_finished  # type: ignore[arg-type]
+        )
+        is None
+    )
