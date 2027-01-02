@@ -65,10 +65,38 @@ THEORETICAL_MAX_MOVES: dict[BoardType, dict[int, int]] = {
 }
 
 
+SOAK_ENGINE_MODES: tuple[str, ...] = (
+    "descent-only",
+    "mixed",
+    "random-only",
+    "heuristic-only",
+    "minimax-only",
+    "mcts-only",
+    "nn-only",
+    "best-vs-pool",
+    "diverse",
+    "diverse-cpu",
+    "gpu-minimax-only",
+    "maxn-only",
+    "brs-only",
+    "policy-only",
+    "gumbel-mcts-only",
+    "neural-demo-only",
+)
+
+
 def _normalize_board_type(board_type: str) -> str:
     """Normalize board-type aliases (e.g. 'hex' -> 'hexagonal')."""
     normalized = board_type.strip().lower()
     return "hexagonal" if normalized == "hex" else normalized
+
+
+def _validate_engine_mode(engine_mode: str) -> str:
+    """Validate an engine mode against run_self_play_soak.py's exact spelling."""
+    if not isinstance(engine_mode, str) or engine_mode not in SOAK_ENGINE_MODES:
+        allowed = ", ".join(SOAK_ENGINE_MODES)
+        raise ValueError(f"Unsupported engine_mode {engine_mode!r}; expected one of: {allowed}")
+    return engine_mode
 
 
 def get_theoretical_max_moves(board_type: BoardType, num_players: int) -> int:
@@ -271,6 +299,7 @@ def run_selfplay_soak(
 ) -> dict[str, Any]:
     """Run a small Python self-play soak and record games to db_path."""
     board_type = _normalize_board_type(board_type)
+    engine_mode = _validate_engine_mode(engine_mode)
     logs_dir = AI_SERVICE_ROOT / "logs" / "selfplay"
     logs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -505,6 +534,12 @@ def main() -> None:
             include_gpu=False,
             include_ramdrive=False,
         )
+        # Keep run_self_play_soak.py's exact engine-mode choices and "mixed" default.
+        for action in parser._actions:
+            if action.dest == "engine_mode":
+                action.choices = list(SOAK_ENGINE_MODES)
+                action.default = "mixed"
+                action.help = "Selfplay engine mode supported by run_self_play_soak.py (default: mixed)"
     else:
         parser = argparse.ArgumentParser(
             description="Run canonical Python self-play for a board type and gate the resulting GameReplayDB on TS↔Python parity.",
@@ -540,8 +575,9 @@ def main() -> None:
         parser.add_argument(
             "--engine-mode",
             type=str,
+            choices=list(SOAK_ENGINE_MODES),
             default="mixed",
-            help="Selfplay engine mode (default: mixed)",
+            help="Selfplay engine mode supported by run_self_play_soak.py (default: mixed)",
         )
         parser.add_argument(
             "--hosts",
@@ -642,15 +678,19 @@ def main() -> None:
         "heartbeat_seconds": parsed.heartbeat_seconds,
     }
     normalized_board = _normalize_board_type(parsed.board)
-    parsed_engine_mode = getattr(parsed, "engine_mode", "mixed") or "mixed"
+    try:
+        effective_engine_mode = _validate_engine_mode(getattr(parsed, "engine_mode", "mixed"))
+    except ValueError as exc:
+        parser.error(str(exc))
     if HAS_SELFPLAY_CONFIG and SelfplayConfig is not None:
+        # Keep run_self_play_soak.py's exact spelling out of SelfplayConfig,
+        # which renames aliases (e.g. mcts-only -> mcts) and lacks soak-only modes.
         selfplay_config = SelfplayConfig(
             board_type=normalized_board,
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             seed=parsed.seed,
             difficulty_band=parsed.difficulty_band,
-            engine_mode=parsed_engine_mode,
             hosts=parsed.hosts,
             source="run_canonical_selfplay_parity_gate.py",
             extra_options=extra_options,
@@ -662,12 +702,9 @@ def main() -> None:
             num_games=parsed.num_games,
             seed=parsed.seed,
             difficulty_band=parsed.difficulty_band,
-            engine_mode=parsed_engine_mode,
             hosts=parsed.hosts,
             extra_options=extra_options,
         )
-
-    effective_engine_mode = getattr(selfplay_config.engine_mode, "value", selfplay_config.engine_mode)
 
     # Create backward-compatible args object (uses board_type for legacy code)
     args = type("Args", (), {
