@@ -93,6 +93,32 @@ CHECKS = [
 ]
 
 
+def _is_sqlite_cantopen(err: sqlite3.OperationalError) -> bool:
+    """Return True when err represents SQLITE_CANTOPEN (including Python 3.10)."""
+    cantopen = getattr(sqlite3, "SQLITE_CANTOPEN", None)
+    code = getattr(err, "sqlite_errorcode", None)
+    if cantopen is not None and code is not None:
+        return (code & 0xFF) == cantopen
+    return "unable to open database file" in str(err).lower()
+
+
+def _has_sqlite_sidecar(path: Path) -> bool:
+    """Return True if a -wal or -journal sidecar exists beside path or its symlink target."""
+    bases = [path]
+    if os.path.islink(path):
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = None
+        if resolved is not None and resolved != path:
+            bases.append(resolved)
+    return any(
+        os.path.lexists(f"{base}{suffix}")
+        for base in bases
+        for suffix in ("-wal", "-journal")
+    )
+
+
 def check_database_integrity(db_path: str) -> IntegrityReport:
     """Run all integrity checks on a database.
 
@@ -127,10 +153,7 @@ def check_database_integrity(db_path: str) -> IntegrityReport:
             connection.execute("PRAGMA schema_version").fetchone()
         except sqlite3.OperationalError as err:
             connection.close()
-            if (
-                getattr(err, "sqlite_errorcode", None) != sqlite3.SQLITE_CANTOPEN
-                or os.path.lexists(f"{path}-wal")
-            ):
+            if not _is_sqlite_cantopen(err) or _has_sqlite_sidecar(path):
                 raise
             # Closed WAL-mode DBs without -wal raise SQLITE_CANTOPEN under mode=ro on macOS.
             connection = sqlite3.connect(uri + "?mode=rw", uri=True)
@@ -182,7 +205,7 @@ def find_all_databases(base_dir: str = "data/games") -> list[str]:
     base = Path(base_dir)
     if not base.exists():
         return []
-    return sorted(str(p) for p in base.glob("**/*.db"))
+    return sorted(str(p) for p in base.glob("**/*.db") if not p.is_dir())
 
 
 def print_report(report: IntegrityReport, verbose: bool = False) -> None:
@@ -249,14 +272,32 @@ def main():
             # Path.glob requires a relative pattern. Keep an unmatched request
             # in the report even when other inputs were found and passed.
             base = Path(path.anchor)
-            matches = sorted(str(p) for p in base.glob(str(path.relative_to(base))))
+            matches = sorted(
+                str(p) for p in base.glob(str(path.relative_to(base))) if not p.is_dir()
+            )
             db_paths.extend(matches or [pattern])
     else:
         parser.print_help()
         sys.exit(1)
 
     if not db_paths:
-        print("No databases found to check")
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "databases": [],
+                        "summary": {
+                            "total_databases": 0,
+                            "clean": 0,
+                            "with_issues": 0,
+                            "total_issues": 0,
+                        },
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print("No databases found to check")
         sys.exit(1)
 
     # Check each database
