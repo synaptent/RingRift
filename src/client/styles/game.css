@@ -367,23 +367,25 @@
       }
     }
 
-    /* With large text on short phones, a separate clock row can push
-       Clear below the screen even with the board against the top edge. */
-    @container local-table (11rem < width <= 12.5rem) {
-      .game-table:has(.player-panel [role='timer'])
-        .game-table-guide
-        [data-phase='ring_placement']:has([data-clear-selection])
-        h2:first-child {
-        padding-block: 0 4px;
-        text-wrap: pretty;
-        margin-inline: -0.625rem 0;
-        font-family: var(--font-sans);
+    /* Follow the guide's separate clock row, which can persist beyond
+       12.5rem of table width. The smallest tables have their own layout. */
+    @container local-table (width > 11rem) {
+      @container local-guide (width < 13rem) {
+        .game-table:has(.player-panel [role='timer'])
+          .game-table-guide
+          [data-phase='ring_placement']:has([data-clear-selection])
+          h2:first-child {
+          padding-block: 0 4px;
+          text-wrap: pretty;
+          margin-inline: -0.625rem 0;
+          font-family: var(--font-sans);
 
-        &::before {
-          content: '';
-          float: right;
-          width: 3.5rem;
-          height: 1em;
+          &::before {
+            content: '';
+            float: right;
+            width: 3.5rem;
+            height: 1em;
+          }
         }
       }
     }

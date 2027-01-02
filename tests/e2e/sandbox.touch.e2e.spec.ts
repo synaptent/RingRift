@@ -1085,6 +1085,8 @@ test.describe('Keeping the opening cell under a finger', () => {
       { width: 320, height: 480 },
       { width: 360, height: 455 },
       { width: 375, height: 430 },
+      { width: 401, height: 455 },
+      { width: 417, height: 462 },
     ]) {
       await page.setViewportSize(viewport);
       await board.evaluate((el) => {
