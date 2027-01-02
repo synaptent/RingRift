@@ -1082,24 +1082,53 @@ class TestEphemeralPushTargetSafety:
         daemon._emit_sync_stalled = AsyncMock()
         monkeypatch.setattr("app.config.thresholds.RSYNC_TIMEOUT", 30 if still_running else 0.1)
         transfers: list[MagicMock] = []
+        first_rsync_started: asyncio.Event | None = None
+        real_sleep = asyncio.sleep
+        real_wait_for = asyncio.wait_for
 
         async def run(*command: str, **_kwargs) -> MagicMock:
             proc = MagicMock(returncode=0, finished=False)
+            attempt_index = len(transfers) if command[0] == "rsync" else -1
+            if command[0] == "rsync":
+                transfers.append(proc)
 
             async def communicate() -> tuple[bytes, bytes]:
-                if command[0] == "rsync":
-                    await asyncio.sleep(0.3)
+                if attempt_index == 0:
+                    assert first_rsync_started is not None
+                    first_rsync_started.set()
+                    await asyncio.Event().wait()
+                elif attempt_index > 0:
+                    if not still_running:
+                        await asyncio.Event().wait()
+                    await real_sleep(0)
                 proc.finished = True
                 return b"", b""
 
             proc.communicate = communicate
-            if command[0] == "rsync":
-                transfers.append(proc)
             return proc
+
+        async def gated_wait_for(awaitable, timeout):
+            # Cancel the write-through wait only once the first rsync is in flight,
+            # so slow pre-transfer setup cannot time out before rsync spawns and
+            # the outer write-through timeout cannot race RSYNC_TIMEOUT=0.1s.
+            if timeout == daemon.config.ephemeral_write_through_timeout and first_rsync_started is not None:
+                task = asyncio.ensure_future(awaitable)
+                started = asyncio.create_task(first_rsync_started.wait())
+                try:
+                    await asyncio.wait({task, started}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    started.cancel()
+                return await real_wait_for(task, timeout=0)
+            return await real_wait_for(awaitable, timeout=timeout)
 
         node = MagicMock(best_ip="192.0.2.50", ssh_user="tester", ssh_key="key")
         node.get_storage_path.return_value = "/games"
-        real_sleep = asyncio.sleep
+
+        async def exercise() -> bool:
+            nonlocal first_rsync_started
+            first_rsync_started = asyncio.Event()
+            return await daemon.on_game_complete({"game_id": "1"}, db_path)
+
         with (
             patch("app.config.cluster_config.get_cluster_nodes", return_value={"node-b": node}),
             patch("app.config.cluster_config.get_node_bandwidth_kbs", return_value=0),
@@ -1109,10 +1138,11 @@ class TestEphemeralPushTargetSafety:
                 "app.coordination.sync_integrity.verify_pushed_copy",
                 new=AsyncMock(return_value=ChecksumVerificationResult(True, "")),
             ),
-            patch("asyncio.sleep", new=lambda seconds: real_sleep(min(seconds, 0.3))),
+            patch("asyncio.sleep", new=lambda _seconds: real_sleep(0)),
+            patch("asyncio.wait_for", side_effect=gated_wait_for),
             patch("asyncio.create_subprocess_exec", side_effect=run),
         ):
-            arrived = asyncio.run(daemon.on_game_complete({"game_id": "1"}, db_path))
+            arrived = asyncio.run(exercise())
 
         assert arrived is still_running
         assert transfers[0].kill.called  # By the write-through limit

@@ -1,5 +1,7 @@
 """Exercise rank-local failures with a tiny CPU model and no data files."""
 
+import contextlib
+import gc
 import sys
 from datetime import timedelta
 from unittest.mock import MagicMock
@@ -32,9 +34,14 @@ class _Model(nn.Module):
 
 def _worker(rank, url):
     torch.set_num_threads(1)
+    with contextlib.suppress(RuntimeError):
+        torch.set_num_interop_threads(1)
     dist.init_process_group(
         "gloo", init_method=url, rank=rank, world_size=2, timeout=timedelta(seconds=12)
     )
+    model = None
+    context = None
+    completed = False
     try:
         model = DistributedDataParallel(_Model())
         breaker = MagicMock()
@@ -104,7 +111,15 @@ def _worker(rank, url):
             # One new sample at half scale, with no contribution from the aborted pair.
             assert model.module.weight.item() == pytest.approx(before + 0.1 * (1 - before))
             assert model.module.weight.grad is None
+        completed = True
     finally:
+        # Synchronize before teardown and drop DDP/Reducer references so
+        # ProcessGroupGloo shuts down here rather than during Py_Finalize().
+        if completed:
+            dist.barrier()
+        context = None
+        model = None
+        gc.collect()
         dist.destroy_process_group()
 
 
