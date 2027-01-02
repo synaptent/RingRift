@@ -81,3 +81,42 @@ def test_legacy_table_is_summary_only_by_default(reports, tmp_path, capsys):
     assert seen == []
     assert cli.main([str(path), "--replay", "1"]) == 0
     assert len(seen) == 1 and seen[0] in {"old-1", "old-2"}
+
+
+@pytest.mark.parametrize("limit", [True, False])
+def test_report_rejects_boolean_replay_limit(reports, limit):
+    paths, seen = reports
+    with pytest.raises(ValueError, match="replay"):
+        cli.report(paths[0], replay=limit)
+    assert seen == []
+
+
+def test_main_continues_past_cyclic_symlink_and_directory_paths(reports, tmp_path, capsys):
+    paths, _ = reports
+    loop_a = tmp_path / "loop_a.db"
+    loop_b = tmp_path / "loop_b.db"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    dir_db = tmp_path / "dir.db"
+    dir_db.mkdir()
+
+    rc = cli.main([str(loop_a), str(dir_db), str(paths[0])])
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert "loop_a.db" in captured.err
+    assert "dir.db" in captured.err
+    assert "first.db: 1 games passed" in captured.out
+
+
+def test_default_glob_skips_directories_named_canonical_db(tmp_path, monkeypatch, capsys):
+    games_dir = tmp_path / "data" / "games"
+    games_dir.mkdir(parents=True)
+    (games_dir / "canonical_dir.db").mkdir()
+    valid = games_dir / "canonical_good.db"
+    with closing(sqlite3.connect(valid)) as conn, conn:
+        conn.execute("CREATE TABLE games (game_id TEXT, replay_filter_version INTEGER)")
+        conn.execute("INSERT INTO games VALUES ('g1', ?)", (cli.REPLAY_FILTER_VERSION,))
+
+    monkeypatch.chdir(tmp_path)
+    assert cli.main([]) == 0
+    assert "canonical_good.db: 1 games passed" in capsys.readouterr().out

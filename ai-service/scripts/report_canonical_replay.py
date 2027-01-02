@@ -31,7 +31,7 @@ _MAX_REPLAY_LIMIT = (1 << 63) - 1
 
 def _check_replay_limit(limit: int) -> None:
     # SQLite treats a negative LIMIT as unlimited and binds signed 64-bit integers.
-    if not isinstance(limit, int) or not 0 <= limit <= _MAX_REPLAY_LIMIT:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= _MAX_REPLAY_LIMIT:
         raise ValueError(f"--replay must be an integer between 0 and {_MAX_REPLAY_LIMIT}")
 
 
@@ -69,6 +69,13 @@ def report(db_path: Path, show_failed: bool = False, replay: int = 0) -> None:
             print(f"  replayed {len(ids)} games: {len(ids) - failing} pass, {failing} fail")
 
 
+def _is_directory(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("databases", nargs="*", type=Path)
@@ -81,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
         _check_replay_limit(args.replay)
     except ValueError as exc:
         parser.error(str(exc))
-    databases = args.databases or sorted(Path("data/games").glob("canonical_*.db"))
+    databases = args.databases or sorted(
+        p for p in Path("data/games").glob("canonical_*.db") if not _is_directory(p)
+    )
     if not databases:
         print("No canonical database found", file=sys.stderr)
         return 1
@@ -89,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     for db_path in databases:
         try:
             report(db_path, args.failed, args.replay)
-        except sqlite3.Error as e:
+        except (sqlite3.Error, OSError, RuntimeError) as e:
             print(f"{db_path} can't be read: {e}", file=sys.stderr)
             unreadable = True
     return int(unreadable)
