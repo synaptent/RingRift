@@ -334,3 +334,61 @@ def test_v3_and_v4_shared_cached_network_unchanged_and_identical_moves(
     assert not warm.neural_net.model.training
     for key, orig in before_params.items():
         assert torch.equal(warm.neural_net.model.state_dict()[key], orig)
+
+
+@pytest.mark.parametrize("version", ["v3", "v4"])
+@pytest.mark.parametrize("modes", [("blank", "copies"), ("copies", "blank"), (None, None)])
+def test_same_weights_preserve_each_search_input(
+    tmp_path, isolated_model_cache, small_v3_v4_architectures, version, modes
+):
+    from collections import deque
+    from concurrent.futures import Future
+
+    from app.ai.async_nn_eval import _EvalRequest, _GlobalNNMicroBatcher
+
+    _, flat, v4 = small_v3_v4_architectures
+    path = tmp_path / f"hex8_{version}.pth"
+    if version == "v3":
+        _save_v3_checkpoint(path, flat, flat=True)
+    else:
+        _save_v4_checkpoint(path, v4)
+
+    def network(mode):
+        cfg = AIConfig(difficulty=8, num_players=2, nn_model_id=str(path),
+                       nn_model_version=version, network_history=mode, allow_fresh_weights=False)
+        return NeuralNetAI(1, cfg, board_type=BoardType.HEX8, num_players=2)
+
+    a, b = map(network, modes)
+    assert a.model is b.model
+    state = create_initial_state(BoardType.HEX8, 2)
+    seen = []
+    def capture(module, inputs):
+        seen.extend(frame.clone() for frame in inputs[0])
+    handle = a.model.register_forward_pre_hook(capture)
+    try:
+        a.evaluate_batch([state])
+        values, policy = b.evaluate_batch([state])
+        requests = [_EvalRequest(net, [state], Future()) for net in (a, b)]
+        # Hold both submissions before draining, with no queue timing assumptions.
+        worker = object.__new__(_GlobalNNMicroBatcher)
+        worker._max_batch_states = 256
+        pending = deque(requests)
+        worker._process_one_group(pending)
+        batches = 1
+        if pending:
+            worker._process_one_group(pending)
+            batches += 1
+        assert not pending
+        requests[0].future.result(timeout=1)
+        actual, probs = requests[1].future.result(timeout=1)
+        print(version, modes, "batches", batches, "input mismatches",
+              int((seen[1] != seen[3]).sum()), "value delta", abs(values[0]-actual[0]),
+              "max policy delta", float(np.max(np.abs(policy-probs))))
+        assert torch.equal(seen[0], seen[2])
+        assert torch.equal(seen[1], seen[3])
+        assert np.allclose(actual, values, atol=1e-6)
+        assert np.allclose(probs, policy, atol=1e-6)
+        if modes == (None, None):
+            assert batches == 1
+    finally:
+        handle.remove()
