@@ -1,6 +1,7 @@
 """Exercise the training prefix check with synthetic replays only."""
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -228,3 +229,109 @@ def test_bad_file_reports_an_input_error_without_creating_or_replacing_it(tmp_pa
         assert path.is_dir()
     else:
         assert path.read_bytes() == before
+
+
+def test_standalone_cli_help_works_without_pythonpath() -> None:
+    script = Path(checker.__file__).resolve()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=script.parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "--replay-moves" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--replay-moves", "0"],
+        ["--replay-moves", "-3"],
+        ["--max-failures", "-1"],
+        ["--fix", "--fix-status", ""],
+        ["--fix", "--fix-status", "   "],
+    ],
+)
+def test_cli_rejects_invalid_args_with_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra_args: list[str]
+) -> None:
+    db = tmp_path / "unused.db"
+    with pytest.raises(SystemExit) as exc:
+        checker.main([str(db), *extra_args])
+    assert exc.value.code == 2
+    assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"replay_moves": 0},
+        {"replay_moves": -2},
+        {"replay_moves": True},
+        {"max_failures": -1},
+        {"max_failures": True},
+        {"fix": True, "fix_status": ""},
+        {"fix": True, "fix_status": "   "},
+    ],
+)
+def test_validate_training_db_rejects_invalid_parameters(
+    tmp_path: Path, kwargs: dict
+) -> None:
+    with pytest.raises(ValueError):
+        checker.validate_training_db(str(tmp_path / "unused.db"), **kwargs)
+
+
+def test_fix_reports_sqlite_write_error_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = seed(tmp_path / "experimental_fix_error.db")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            """
+            CREATE TRIGGER block_parity_update
+            BEFORE UPDATE OF parity_status ON games
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated write failure');
+            END
+            """
+        )
+
+    rc = checker.main([str(path), "--fix", "--json"])
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False
+    assert report["fix_applied"] is False
+    assert report["fixed_count"] == 0
+    assert report["failure_reasons"].get("fix_write_error") == 1
+
+
+def test_fix_updates_parity_status_even_without_parity_checked_at_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = seed(tmp_path / "experimental_legacy_columns.db")
+    real_fetch = checker._fetch_game_rows
+
+    def _fetch_without_checked_at(db_path: str):
+        rows, cols = real_fetch(db_path)
+        return rows, cols - {"parity_checked_at"}
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            """
+            CREATE TRIGGER forbid_checked_at_update
+            BEFORE UPDATE OF parity_checked_at ON games
+            BEGIN
+                SELECT RAISE(ABORT, 'parity_checked_at should not be touched');
+            END
+            """
+        )
+
+    monkeypatch.setattr(checker, "_fetch_game_rows", _fetch_without_checked_at)
+    report = checker.validate_training_db(str(path), fix=True)
+    assert report["ok"] is True
+    assert report["fix_applied"] is True
+    assert report["fixed_count"] == 3

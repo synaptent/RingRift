@@ -15,11 +15,16 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
+import sys
 import zlib
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_AI_SERVICE_ROOT = str(Path(__file__).resolve().parents[1])
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
 
 from app.db import GameReplayDB
 from app.db.replay_serialization import UnreadableMovesError
@@ -149,6 +154,13 @@ def validate_training_db(
     fix_status: str = "canonical_history_ok",
     max_failures: int = 50,
 ) -> dict[str, Any]:
+    if isinstance(replay_moves, bool) or not isinstance(replay_moves, int) or replay_moves < 1:
+        raise ValueError(f"replay_moves must be an integer >= 1, got {replay_moves!r}")
+    if isinstance(max_failures, bool) or not isinstance(max_failures, int) or max_failures < 0:
+        raise ValueError(f"max_failures must be an integer >= 0, got {max_failures!r}")
+    if fix and (not isinstance(fix_status, str) or not fix_status.strip()):
+        raise ValueError("fix_status must be a non-empty string when fix=True")
+
     rows: list[dict[str, Any]] = []
     try:
         rows, columns = _fetch_game_rows(db_path)
@@ -218,23 +230,47 @@ def validate_training_db(
                         }
                     )
 
+    fix_failed = False
     if fix and fixed_ids:
         now = datetime.now(timezone.utc).isoformat()
         conn = sqlite3.connect(db_path)
         try:
-            conn.executemany(
-                """
-                UPDATE games
-                SET parity_status = ?, parity_checked_at = ?
-                WHERE game_id = ?
-                """,
-                [(fix_status, now, game_id) for game_id in fixed_ids],
-            )
+            if "parity_checked_at" in columns:
+                conn.executemany(
+                    """
+                    UPDATE games
+                    SET parity_status = ?, parity_checked_at = ?
+                    WHERE game_id = ?
+                    """,
+                    [(fix_status, now, game_id) for game_id in fixed_ids],
+                )
+            else:
+                conn.executemany(
+                    """
+                    UPDATE games
+                    SET parity_status = ?
+                    WHERE game_id = ?
+                    """,
+                    [(fix_status, game_id) for game_id in fixed_ids],
+                )
             conn.commit()
             fixed_count = len(fixed_ids)
+        except sqlite3.Error as exc:
+            conn.rollback()
+            fix_failed = True
+            failure_reasons["fix_write_error"] += 1
+            if len(failures) < max_failures:
+                failures.append(
+                    {
+                        "game_id": None,
+                        "parity_status": None,
+                        "reason": f"fix_write_error: {type(exc).__name__}: {exc}",
+                    }
+                )
         finally:
             conn.close()
 
+    fix_applied = fix and not fix_failed
     return {
         "db_path": db_path,
         "total_games": len(rows),
@@ -244,11 +280,11 @@ def validate_training_db(
         "quarantine_count": quarantine_count,
         "failure_reasons": dict(sorted(failure_reasons.items())),
         "failures_sample": failures,
-        "fix_applied": fix,
-        "fix_status": fix_status if fix else None,
+        "fix_applied": fix_applied,
+        "fix_status": fix_status if fix_applied else None,
         "fixed_count": fixed_count,
         "replay_moves_checked": replay_moves,
-        "ok": fail_count == 0,
+        "ok": fail_count == 0 and not fix_failed,
     }
 
 
@@ -269,13 +305,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     parser.add_argument("--max-failures", type=int, default=50, help="Maximum failures to include.")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.replay_moves < 1:
+        parser.error("--replay-moves must be >= 1")
+    if args.max_failures < 0:
+        parser.error("--max-failures must be >= 0")
+    if args.fix and not args.fix_status.strip():
+        parser.error("--fix-status must be non-empty when --fix is enabled")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if args.replay_moves < 1:
-        raise ValueError("--replay-moves must be >= 1")
     report = validate_training_db(
         args.db_path,
         replay_moves=args.replay_moves,
