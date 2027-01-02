@@ -415,12 +415,15 @@ describe('useBoardPlayback', () => {
   );
 
   it.each([
-    ['a repeat on a paying stack', true, true, 21, 2, false],
-    ['a fresh press on that stack', true, true, 310, 0, true],
-    ['a different paying stack', true, true, 21, 30, true],
-    ['an ordinary non-payment tap', true, false, 21, 0, true],
-    ['a hosted game', false, true, 21, 0, true],
-  ] as const)('distinguishes %s after a skip', (_, practice, payment, gap, offset, accepts) => {
+    ['a repeat on a paying stack', true, 'ring_elimination', 21, 2, false],
+    ['a fresh press on that stack', true, 'ring_elimination', 310, 0, true],
+    ['a different paying stack', true, 'ring_elimination', 21, 30, true],
+    ['a repeat on an optional area', true, 'territory_region_order', 20, 0, false],
+    ['a fresh press on that area', true, 'territory_region_order', 310, 0, true],
+    ['a different area', true, 'territory_region_order', 20, 30, true],
+    ['an ordinary tap', true, null, 21, 0, true],
+    ['a hosted game', false, 'ring_elimination', 21, 0, true],
+  ] as const)('distinguishes %s after a skip', (_, practice, choice, gap, offset, accepts) => {
     const space = document.createElement('button');
     const art = document.createElement('span');
     space.append(art);
@@ -441,11 +444,11 @@ describe('useBoardPlayback', () => {
     };
     press('pointerdown', 10);
     expect(result.current.playing).toBe(false);
-    if (payment) space.dataset.ringPayment = 'true';
+    if (choice) space.dataset.scoringChoice = choice;
     press('click', 50);
     expect(choose).not.toHaveBeenCalled();
     press('pointerdown', 50 + gap, offset);
-    // A slow release should not convert a repeated touch into a payment.
+    // A slow release should not convert a repeated touch into a choice.
     press('click', 500, offset);
     expect(choose).toHaveBeenCalledTimes(accepts ? 1 : 0);
     fireEvent.keyDown(art, { key: 'Enter' });

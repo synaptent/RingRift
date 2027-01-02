@@ -283,7 +283,7 @@ describe('BoardView', () => {
 
       const cell = container.querySelector('button[data-x="3"][data-y="3"]');
       expect(cell).toHaveClass('decision-pulse-elimination');
-      expect(cell).toHaveAttribute('data-ring-payment');
+      expect(cell).toHaveAttribute('data-scoring-choice', 'ring_elimination');
 
       // Stack within the cell should also receive the stack-level pulse.
       const stackPulse = cell?.querySelector('.decision-elimination-stack-pulse');
@@ -320,13 +320,14 @@ describe('BoardView', () => {
       );
       const captureCell = captureContainer.querySelector('button[data-x="2"][data-y="2"]');
       expect(captureCell).toHaveClass('decision-pulse-capture');
+      expect(captureCell).not.toHaveAttribute('data-scoring-choice');
 
       const { container: territoryContainer } = render(
         <BoardView boardType="square8" board={board} viewModel={territoryVM} />
       );
       const territoryCell = territoryContainer.querySelector('button[data-x="4"][data-y="4"]');
       expect(territoryCell).toHaveClass('decision-pulse-territory');
-      expect(territoryCell).not.toHaveAttribute('data-ring-payment');
+      expect(territoryCell).toHaveAttribute('data-scoring-choice', 'territory_region_order');
     });
 
     it('applies elimination and territory decision pulses on hex boards', () => {
@@ -370,7 +371,7 @@ describe('BoardView', () => {
         'button[data-x="0"][data-y="0"][data-z="0"]'
       ) as HTMLElement;
       expect(elimCell).toHaveClass('decision-pulse-elimination');
-      expect(elimCell).toHaveAttribute('data-ring-payment');
+      expect(elimCell).toHaveAttribute('data-scoring-choice', 'ring_elimination');
       const elimStackPulse = elimCell.querySelector('.decision-elimination-stack-pulse');
       expect(elimStackPulse).toBeInTheDocument();
 
@@ -381,7 +382,7 @@ describe('BoardView', () => {
         'button[data-x="0"][data-y="0"][data-z="0"]'
       ) as HTMLElement;
       expect(territoryCell).toHaveClass('decision-pulse-territory');
-      expect(territoryCell).not.toHaveAttribute('data-ring-payment');
+      expect(territoryCell).toHaveAttribute('data-scoring-choice', 'territory_region_order');
     });
 
     it('applies capture decision pulses on hex boards', () => {
@@ -407,6 +408,7 @@ describe('BoardView', () => {
         'button[data-x="0"][data-y="0"][data-z="0"]'
       ) as HTMLElement;
       expect(captureCell).toHaveClass('decision-pulse-capture');
+      expect(captureCell).not.toHaveAttribute('data-scoring-choice');
     });
   });
 
