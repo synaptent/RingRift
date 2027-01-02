@@ -5,6 +5,7 @@
 import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { isKeptOutOfSaves } from '../../shared/engine/standardRules';
 import type { BoardType, GameState } from '../../shared/types/game';
+import { isAILevel } from '../../shared/utils/aiLevels';
 import { BEST_OF_TWO } from '../utils/aiLevels';
 import { getSerializedState } from './sandboxStateManager';
 import { scenarioPositionError } from './scenarioValidation';
@@ -126,9 +127,7 @@ function isSeat(value: unknown): value is UnfinishedSeat {
   if (!value || typeof value !== 'object') return false;
   const { type, aiDifficulty } = value as Partial<UnfinishedSeat>;
   return (
-    (type === 'human' || type === 'ai') &&
-    (aiDifficulty === undefined ||
-      (Number.isInteger(aiDifficulty) && aiDifficulty >= 1 && aiDifficulty <= 10))
+    (type === 'human' || type === 'ai') && (aiDifficulty === undefined || isAILevel(aiDifficulty))
   );
 }
 

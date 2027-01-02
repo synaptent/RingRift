@@ -13,13 +13,13 @@ import type { BoardType, GameState } from '../../../src/shared/types/game';
 const KEY = 'ringrift:unfinished-game';
 const handler = { requestChoice: jest.fn() };
 
-async function startedGame(boardType: BoardType = 'square8') {
+async function startedGame(boardType: BoardType = 'square8', level = 3) {
   const engine = new ClientSandboxEngine({
     config: {
       boardType,
       numPlayers: 2,
       playerKinds: ['human', 'ai'],
-      aiDifficulties: [4, 3],
+      aiDifficulties: [4, level],
       rulesOptions: rulesForNewGame(boardType, 2, undefined),
     },
     interactionHandler: handler as never,
@@ -32,6 +32,25 @@ async function startedGame(boardType: BoardType = 'square8') {
 beforeEach(() => localStorage.clear());
 
 describe('the unfinished local game', () => {
+  it.each([
+    ['square8', 17],
+    ['hex8', 11],
+    ['square8', 20],
+  ] as const)('can reopen a %s game at level %i', async (board, level) => {
+    const { engine, opening, state } = await startedGame(board, level);
+    expect(keepUnfinishedGame(state, opening, { board: engine, accountId: null })).toBe(true);
+    expect(readUnfinishedGame(null)?.seats[1]).toEqual({ type: 'ai', aiDifficulty: level });
+  });
+
+  it.each([0, 11.5, 21, '17'])('rejects a malformed saved level %p', async (level) => {
+    const { engine, opening, state } = await startedGame();
+    expect(keepUnfinishedGame(state, opening, { board: engine, accountId: null })).toBe(true);
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    saved.game.seats[1].aiDifficulty = level;
+    localStorage.setItem(KEY, JSON.stringify(saved));
+    expect(readUnfinishedGame(null)).toBeNull();
+  });
+
   it.each(['square8', 'hex8'] as const)('comes back with moves and Undo on %s', async (board) => {
     const { engine, opening, state } = await startedGame(board);
     expect(state.moveHistory.length).toBeGreaterThan(0);
