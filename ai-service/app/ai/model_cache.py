@@ -66,15 +66,19 @@ def set_tournament_mode(enabled: bool, max_models: int = 50) -> None:
     """
     global MODEL_CACHE_MAX_SIZE
     if enabled:
-        if max_models < 1:
-            raise ValueError(f"max_models must be >= 1, got {max_models}")
+        if isinstance(max_models, bool) or not isinstance(max_models, int) or max_models < 1:
+            raise ValueError(f"max_models must be >= 1, got {max_models!r}")
         with _MODEL_CACHE_LOCK:
             MODEL_CACHE_MAX_SIZE = max_models
+            needs_evict = len(_MODEL_CACHE) > MODEL_CACHE_MAX_SIZE
         logger.info(f"Tournament mode enabled: cache size increased to {max_models}")
     else:
         with _MODEL_CACHE_LOCK:
             MODEL_CACHE_MAX_SIZE = 10  # Restore default
+            needs_evict = len(_MODEL_CACHE) > MODEL_CACHE_MAX_SIZE
         logger.info("Tournament mode disabled: cache size restored to default")
+    if needs_evict:
+        evict_stale_models()
 
 
 def _clear_gpu_caches() -> None:
@@ -88,7 +92,10 @@ def _clear_gpu_caches() -> None:
             torch.mps.empty_cache()
 
 
-def evict_stale_models() -> int:
+def evict_stale_models(
+    *,
+    keep_key: tuple[str, str, str, Any, str] | None = None,
+) -> int:
     """Evict models older than TTL or when cache exceeds max size.
 
     Returns the number of models evicted.
@@ -117,9 +124,15 @@ def evict_stale_models() -> int:
         max_size = max(0, MODEL_CACHE_MAX_SIZE)
         excess = len(_MODEL_CACHE) - max_size
         if excess > 0:
-            # Sort by last_access timestamp (oldest first)
+            # Sort by last_access timestamp (oldest first), keeping a just-inserted
+            # entry when max_size >= 1 even on identical timestamps.
+            candidates = [
+                item
+                for item in _MODEL_CACHE.items()
+                if not (max_size >= 1 and item[0] == keep_key)
+            ]
             sorted_items = sorted(
-                _MODEL_CACHE.items(),
+                candidates,
                 key=lambda x: x[1][2],  # last_access timestamp
             )
             for key, _entry in sorted_items[:excess]:
@@ -174,11 +187,16 @@ def put_cached_model(
     cache_key: tuple[str, str, str, Any, str],
     model: nn.Module,
 ) -> int:
-    """Store a model in the shared cache under the cache lock and return cache size."""
+    """Store a model in the shared cache, evict if over cap, and return cache size."""
     now = time.time()
     with _MODEL_CACHE_LOCK:
         _MODEL_CACHE[cache_key] = (model, now, now)
-        return len(_MODEL_CACHE)
+        size = len(_MODEL_CACHE)
+        needs_evict = size > max(0, MODEL_CACHE_MAX_SIZE)
+    if needs_evict:
+        evict_stale_models(keep_key=cache_key)
+        return get_cached_model_count()
+    return size
 
 
 def get_cached_model_count() -> int:
