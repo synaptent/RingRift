@@ -108,10 +108,40 @@ def _build_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+SOAK_ENGINE_MODES: tuple[str, ...] = (
+    "descent-only",
+    "mixed",
+    "random-only",
+    "heuristic-only",
+    "minimax-only",
+    "mcts-only",
+    "nn-only",
+    "best-vs-pool",
+    "diverse",
+    "diverse-cpu",
+    "gpu-minimax-only",
+    "maxn-only",
+    "brs-only",
+    "policy-only",
+    "gumbel-mcts-only",
+    "neural-demo-only",
+)
+
+
 def _normalize_board_type(board_type: str) -> str:
     """Normalize board-type aliases (e.g. 'hex' -> 'hexagonal')."""
     normalized = board_type.strip().lower()
     return "hexagonal" if normalized == "hex" else normalized
+
+
+def _validate_engine_mode(engine_mode: str | None) -> str | None:
+    """Validate an optional engine mode against run_self_play_soak.py's exact spelling."""
+    if engine_mode is None:
+        return None
+    if not isinstance(engine_mode, str) or engine_mode not in SOAK_ENGINE_MODES:
+        allowed = ", ".join(SOAK_ENGINE_MODES)
+        raise ValueError(f"Unsupported engine_mode {engine_mode!r}; expected one of: {allowed}")
+    return engine_mode
 
 
 def _canonical_gate_env(board_type: str) -> dict[str, str]:
@@ -314,6 +344,7 @@ def run_selfplay_and_parity(
     """
     validate_replay_limit(parity_limit_games_per_db, "parity_limit_games_per_db")
     board_type = _normalize_board_type(board_type)
+    engine_mode = _validate_engine_mode(engine_mode)
     summary_path = db_path.with_suffix(db_path.suffix + ".parity_gate.json")
     gate_env = _canonical_gate_env(board_type)
 
@@ -1074,8 +1105,16 @@ def main(argv: list[str] | None = None) -> int:
             include_gpu=False,
             include_ramdrive=False,
         )
-        # Preserve parity-gate default when --engine-mode is not explicitly passed.
-        parser.set_defaults(engine_mode=None)
+        # Keep run_self_play_soak.py's exact engine-mode choices and preserve the
+        # parity-gate default when --engine-mode is not explicitly passed.
+        for action in parser._actions:
+            if action.dest == "engine_mode":
+                action.choices = list(SOAK_ENGINE_MODES)
+                action.default = None
+                action.help = (
+                    "Optional selfplay engine mode supported by run_self_play_soak.py "
+                    "(defaults to parity gate default: mixed)."
+                )
     else:
         parser = argparse.ArgumentParser(
             description=(
@@ -1114,8 +1153,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument(
             "--engine-mode",
             type=str,
+            choices=list(SOAK_ENGINE_MODES),
             default=None,
-            help="Optional selfplay engine mode override (defaults to parity gate default: mixed).",
+            help=(
+                "Optional selfplay engine mode supported by run_self_play_soak.py "
+                "(defaults to parity gate default: mixed)."
+            ),
         )
         parser.add_argument(
             "--hosts",
@@ -1220,24 +1263,21 @@ def main(argv: list[str] | None = None) -> int:
         "max_soak_attempts": parsed.max_soak_attempts,
     }
     normalized_board = _normalize_board_type(parsed.board)
-    explicit_engine_mode = getattr(parsed, "engine_mode", None)
+    try:
+        effective_engine_mode = _validate_engine_mode(getattr(parsed, "engine_mode", None))
+    except ValueError as exc:
+        parser.error(str(exc))
     if selfplay_cli is not None:
-        config_kwargs: dict[str, Any] = {
-            "board_type": normalized_board,
-            "num_players": parsed.num_players,
-            "num_games": parsed.num_games,
-            "difficulty_band": parsed.difficulty_band,
-            "hosts": parsed.hosts,
-            "source": "generate_canonical_selfplay.py",
-            "extra_options": extra_options,
-        }
-        if explicit_engine_mode is not None:
-            config_kwargs["engine_mode"] = explicit_engine_mode
-        selfplay_config = selfplay_cli.SelfplayConfig(**config_kwargs)
-        effective_engine_mode = (
-            getattr(selfplay_config.engine_mode, "value", selfplay_config.engine_mode)
-            if explicit_engine_mode is not None
-            else None
+        # Keep run_self_play_soak.py's exact spelling out of SelfplayConfig,
+        # which renames aliases (e.g. mcts-only -> mcts) and lacks soak-only modes.
+        selfplay_config = selfplay_cli.SelfplayConfig(
+            board_type=normalized_board,
+            num_players=parsed.num_players,
+            num_games=parsed.num_games,
+            difficulty_band=parsed.difficulty_band,
+            hosts=parsed.hosts,
+            source="generate_canonical_selfplay.py",
+            extra_options=extra_options,
         )
     else:
         selfplay_config = SimpleNamespace(
@@ -1245,11 +1285,9 @@ def main(argv: list[str] | None = None) -> int:
             num_players=parsed.num_players,
             num_games=parsed.num_games,
             difficulty_band=parsed.difficulty_band,
-            engine_mode=explicit_engine_mode,
             hosts=parsed.hosts,
             extra_options=extra_options,
         )
-        effective_engine_mode = explicit_engine_mode
 
     # Create backward-compatible args object (uses board_type for legacy code)
     args = type("Args", (), {

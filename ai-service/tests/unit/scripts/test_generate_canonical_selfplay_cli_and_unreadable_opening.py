@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import sqlite3
 import subprocess
@@ -14,13 +15,42 @@ from app.db.replay_serialization import UnreadableInitialStateError
 from scripts import generate_canonical_selfplay as gcs
 
 
+def _load_soak_engine_modes() -> list[str]:
+    """Read run_self_play_soak.py's own --engine-mode choices list directly from source."""
+    soak_path = Path(gcs.AI_SERVICE_ROOT) / "scripts" / "run_self_play_soak.py"
+    tree = ast.parse(soak_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument"
+            and any(isinstance(arg, ast.Constant) and arg.value == "--engine-mode" for arg in node.args)
+        ):
+            for kw in node.keywords:
+                if kw.arg == "choices":
+                    value = ast.literal_eval(kw.value)
+                    assert isinstance(value, list) and all(isinstance(v, str) for v in value)
+                    return value
+    raise AssertionError("Could not locate --engine-mode choices in scripts/run_self_play_soak.py")
+
+
+SOAK_MODES = _load_soak_engine_modes()
+
+
+def test_soak_engine_modes_match_run_self_play_soak_choices() -> None:
+    """Generator's supported engine-mode list must match run_self_play_soak.py's own --engine-mode choices."""
+    assert list(gcs.SOAK_ENGINE_MODES) == SOAK_MODES
+
+
 @pytest.mark.parametrize("skip_selfplay_config", ["0", "1"])
-def test_main_forwards_engine_mode_and_normalizes_hex_alias(
+@pytest.mark.parametrize("mode", SOAK_MODES)
+def test_main_forwards_every_soak_engine_mode_verbatim_and_normalizes_hex_alias(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     skip_selfplay_config: str,
+    mode: str,
 ) -> None:
-    """main() must forward --engine-mode and normalize --board hex -> hexagonal in both CLI modes."""
+    """main() must forward every run_self_play_soak.py --engine-mode verbatim and normalize --board hex."""
     monkeypatch.setenv("RINGRIFT_SKIP_SELFPLAY_CONFIG", skip_selfplay_config)
     monkeypatch.setenv("RINGRIFT_SKIP_RESOURCE_GUARD", "1")
     db_path = tmp_path / "canonical_hexagonal_2p.db"
@@ -59,7 +89,7 @@ def test_main_forwards_engine_mode_and_normalizes_hex_alias(
             "--num-players",
             "2",
             "--engine-mode",
-            "heuristic-only",
+            mode,
             "--db",
             str(db_path),
             "--summary",
@@ -69,7 +99,7 @@ def test_main_forwards_engine_mode_and_normalizes_hex_alias(
     )
     assert rc == 1
     assert captured["board_type"] == "hexagonal"
-    assert captured["engine_mode"] == "heuristic-only"
+    assert captured["engine_mode"] == mode
 
 
 @pytest.mark.parametrize("skip_selfplay_config", ["0", "1"])
@@ -126,6 +156,63 @@ def test_main_preserves_none_engine_mode_when_omitted(
     assert rc == 1
     assert captured["board_type"] == "square8"
     assert captured["engine_mode"] is None
+
+
+@pytest.mark.parametrize("skip_selfplay_config", ["0", "1"])
+@pytest.mark.parametrize("bad_mode", ["mcts", "random", "nnue-guided", "not-a-mode"])
+def test_main_refuses_unsupported_engine_mode_before_writing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    skip_selfplay_config: str,
+    bad_mode: str,
+) -> None:
+    """Modes unknown to run_self_play_soak.py must be rejected upfront before creating dirs or archiving."""
+    monkeypatch.setenv("RINGRIFT_SKIP_SELFPLAY_CONFIG", skip_selfplay_config)
+    monkeypatch.setenv("RINGRIFT_SKIP_RESOURCE_GUARD", "1")
+    db_path = tmp_path / "never_created" / "canonical_square8_2p.db"
+    summary_path = tmp_path / "never_created" / "summary.json"
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("run_selfplay_and_parity must not be called for an unsupported mode")
+
+    monkeypatch.setattr(gcs, "run_selfplay_and_parity", fail_if_called)
+
+    with pytest.raises(SystemExit) as exc_info:
+        gcs.main(
+            [
+                "--board",
+                "square8",
+                "--num-games",
+                "1",
+                "--num-players",
+                "2",
+                "--engine-mode",
+                bad_mode,
+                "--db",
+                str(db_path),
+                "--summary",
+                str(summary_path),
+                "--reset-db",
+                "--skip-analyses",
+            ]
+        )
+    assert exc_info.value.code == 2
+    assert not called
+    assert not db_path.parent.exists()
+    assert not summary_path.exists()
+
+
+def test_run_selfplay_and_parity_refuses_unsupported_engine_mode_before_creating_dirs(
+    tmp_path: Path,
+) -> None:
+    """Direct run_selfplay_and_parity() calls must reject unsupported modes before creating parent dirs."""
+    db_path = tmp_path / "never_created" / "canonical_square8_2p.db"
+    with pytest.raises(ValueError, match="Unsupported engine_mode"):
+        gcs.run_selfplay_and_parity("square8", 1, db_path, 2, engine_mode="mcts")
+    assert not db_path.parent.exists()
 
 
 def test_canonical_history_and_config_checks_record_unreadable_initial_state(
@@ -192,7 +279,7 @@ def test_run_selfplay_and_parity_creates_missing_db_parent_dir(
 
     monkeypatch.setattr(gcs, "_run_cmd", fake_run)
 
-    result = gcs.run_selfplay_and_parity("square8", 1, db_path, 2)
+    result = gcs.run_selfplay_and_parity("square8", 1, db_path, 2, engine_mode="random-only")
     assert result["returncode"] == 0
     assert result["passed_canonical_parity_gate"] is True
     assert db_path.with_suffix(db_path.suffix + ".parity_gate.json").exists()
