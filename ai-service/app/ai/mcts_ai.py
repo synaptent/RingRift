@@ -37,7 +37,7 @@ from .legal_priors import (
     project_policy,
 )
 from .mcts_work import current_work
-from .turn_budget import active_deadline, decision_expired
+from .turn_budget import active_deadline, check_search_cancelled, decision_expired, search_cancelled
 from ..models import AIConfig, BoardType, GameState, Move, MoveType
 from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.multiplier_scoring import uses_multiplier_scoring
@@ -677,6 +677,22 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         """Release both search implementations for older callers."""
         self.clear_search_tree()
 
+    def _disable_neural_net(self) -> None:
+        self.neural_net = None
+        batcher, self.nn_batcher = self.nn_batcher, None
+        if batcher is not None:
+            try:
+                batcher.shutdown()
+            except Exception:  # noqa: BLE001
+                logger.debug("MCTSAI failed to shut down nn_batcher", exc_info=True)
+
+    @staticmethod
+    def _abort_if_cancelled(pending_future: Future | None) -> None:
+        if search_cancelled():
+            if pending_future is not None:
+                pending_future.cancel()
+            check_search_cancelled()
+
     @staticmethod
     def _session_key(state: GameState) -> tuple:
         """A swap exchanges seat identities while leaving material untouched."""
@@ -948,6 +964,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             leaf_ids: set[int] = set()
 
             for _ in range(batch_size):
+                check_search_cancelled()
                 node = root
                 # CRITICAL: Use current game_state, NOT the stale state stored in tree.
                 # Phase transitions occur atomically during apply_move, so a reused
@@ -1032,6 +1049,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                 # Synchronous evaluation Phase
                 self._evaluate_leaves_legacy(leaves, root)
 
+        self._abort_if_cancelled(pending_future)
         # Ensure any pending eval is incorporated before selecting best move.
         if pending_future is not None and pending_batch is not None:
             self._finish_leaf_evaluation_legacy(pending_batch, pending_future)
@@ -1440,14 +1458,12 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                         exc_info=True,
                     )
                     raise
-                logger.warning(
-                    "MCTS neural evaluation failed; falling back to heuristic rollouts",
-                    exc_info=True,
-                )
-                self.neural_net = None
+                logger.warning("MCTS neural evaluation failed; falling back to heuristic rollouts", exc_info=True)
+                self._disable_neural_net()
 
         # Fallback to Heuristic Rollout
         for node, state, played_moves in leaves:
+            check_search_cancelled()
             self._init_leaf_moves_legacy(node, state)
             result = self._heuristic_rollout_legacy(state)
             players_by_depth = [m.player for m in played_moves]
@@ -1628,12 +1644,10 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     exc_info=True,
                 )
                 raise
-            logger.warning(
-                "Async MCTS neural evaluation failed; falling back to heuristic rollouts",
-                exc_info=True,
-            )
-            self.neural_net = None
+            logger.warning("Async MCTS neural evaluation failed; falling back to heuristic rollouts", exc_info=True)
+            self._disable_neural_net()
             for node, state, played_moves in batch.leaves:
+                check_search_cancelled()
                 self._init_leaf_moves_legacy(node, state)
                 result = self._heuristic_rollout_legacy(state)
                 players_by_depth = [m.player for m in played_moves]
@@ -1818,12 +1832,10 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     exc_info=True,
                 )
                 raise
-            logger.warning(
-                "Async MCTS neural evaluation failed; falling back to heuristic rollouts",
-                exc_info=True,
-            )
-            self.neural_net = None
+            logger.warning("Async MCTS neural evaluation failed; falling back to heuristic rollouts", exc_info=True)
+            self._disable_neural_net()
             for node, path_undos, played_moves in batch.leaves:
+                check_search_cancelled()
                 for undo in path_undos:
                     mutable_state.make_move(undo.move)
                 state = mutable_state.to_immutable()
@@ -2052,6 +2064,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         rollout_state = state
 
         for _ in range(rollout_depth):
+            check_search_cancelled()
             if rollout_state.game_status == "completed":
                 break
 
@@ -2352,6 +2365,7 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
             leaves: list[tuple[MCTSNodeLite, list[MoveUndo], list[Move]]] = []
 
             for _ in range(batch_size):
+                check_search_cancelled()
                 # Selection phase with make_move tracking
                 node, path_undos, played_moves = self._select_with_mutable(
                     root, mutable_state
@@ -2417,11 +2431,10 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     leaves, mutable_state, root
                 )
 
+        self._abort_if_cancelled(pending_future)
         # Ensure any pending eval is incorporated before final stats/policy.
         if pending_future is not None and pending_batch is not None:
-            self._finish_leaf_evaluation_incremental(
-                pending_batch, pending_future, mutable_state
-            )
+            self._finish_leaf_evaluation_incremental(pending_batch, pending_future, mutable_state)
             pending_batch = None
             pending_future = None
 
@@ -2610,32 +2623,24 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
 
             except RuntimeError:
                 record_fallback()
-                logger.warning(
-                    "MCTS neural evaluation failed; falling back to heuristic rollouts",
-                    exc_info=True,
-                )
+                logger.warning("MCTS neural evaluation failed; falling back to heuristic rollouts", exc_info=True)
                 if self.require_neural_net:
-                    logger.error(
-                        "RINGRIFT_REQUIRE_NEURAL_NET=1 set; raising instead of falling back",
-                        exc_info=True,
-                    )
+                    logger.error("RINGRIFT_REQUIRE_NEURAL_NET=1 set; raising instead of falling back", exc_info=True)
                     raise
-                self.neural_net = None
+                self._disable_neural_net()
 
         # Fallback to Heuristic Rollout with make/unmake
         for node, path_undos, played_moves in leaves:
+            check_search_cancelled()
             # Replay path to reach this leaf
             for undo in path_undos:
                 mutable_state.make_move(undo.move)
-
-            leaf_player = mutable_state.current_player
-
-            # Perform rollout
-            result = self._heuristic_rollout_mutable(mutable_state)
-
-            # Unmake to return to root
-            for undo in reversed(path_undos):
-                mutable_state.unmake_move(undo)
+            try:
+                leaf_player = mutable_state.current_player
+                result = self._heuristic_rollout_mutable(mutable_state)
+            finally:
+                for undo in reversed(path_undos):
+                    mutable_state.unmake_move(undo)
 
             # Convert the resulting root-perspective rollout value into the
             # leaf side-to-move (root vs coalition) perspective.
@@ -2675,32 +2680,22 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
         """
         rollout_depth = 3
         rollout_undos: list[MoveUndo] = []
-
-        for _ in range(rollout_depth):
-            if mutable_state.is_game_over():
-                break
-
-            # Get valid moves from immutable conversion
-            immutable = mutable_state.to_immutable()
-            moves = self.rules_engine.get_valid_moves(
-                immutable,
-                mutable_state.current_player,
-            )
-            if not moves:
-                break
-
-            weights = self._compute_move_weights_mutable(moves, mutable_state)
-            selected_move = self.rng.choices(moves, weights=weights, k=1)[0]
-            undo = mutable_state.make_move(selected_move)
-            rollout_undos.append(undo)
-
-        # Evaluate at rollout end
-        result = self._evaluate_mutable(mutable_state)
-
-        # Unmake all rollout moves
-        for undo in reversed(rollout_undos):
-            mutable_state.unmake_move(undo)
-
+        try:
+            for _ in range(rollout_depth):
+                check_search_cancelled()
+                if mutable_state.is_game_over():
+                    break
+                immutable = mutable_state.to_immutable()
+                moves = self.rules_engine.get_valid_moves(immutable, mutable_state.current_player)
+                if not moves:
+                    break
+                weights = self._compute_move_weights_mutable(moves, mutable_state)
+                selected_move = self.rng.choices(moves, weights=weights, k=1)[0]
+                rollout_undos.append(mutable_state.make_move(selected_move))
+            result = self._evaluate_mutable(mutable_state)
+        finally:
+            for undo in reversed(rollout_undos):
+                mutable_state.unmake_move(undo)
         # Same [-1, 1] scale as _heuristic_rollout_legacy.
         return self._squashed(result)
 
@@ -2815,6 +2810,8 @@ class MCTSAI(MCTSSearchSupportMixin, HeuristicAI):
                     gpu_state, self.player_number
                 )
                 return float(scores_tensor[0].cpu().item())
+            except TimeoutError:
+                raise
             except Exception as e:
                 # Fall back to CPU on GPU error
                 logger.debug(f"MCTSAI: GPU eval failed, using CPU: {e}")
