@@ -136,18 +136,12 @@ class TestRecoverCorruptedDatabase:
 
         result = recover_corrupted_database(db_path, log_prefix="[TEST]")
 
-        # Either:
-        # 1. Recovery succeeded (file at original path, result=True)
-        # 2. Recovery failed and file was archived (result=False)
+        assert result is False
         corrupted_dir = tmp_path / "corrupted"
-        if result:
-            # Recovery succeeded, file should exist at original path
-            pass  # Test passed
-        else:
-            # Recovery failed, check for archive
-            assert corrupted_dir.exists()
-            corrupted_files = list(corrupted_dir.glob("*.corrupted"))
-            assert len(corrupted_files) >= 1 or not db_path.exists()
+        assert corrupted_dir.is_dir()
+        corrupted_files = list(corrupted_dir.glob("*.corrupted"))
+        assert len(corrupted_files) == 1
+        assert not db_path.exists()
 
     @patch("subprocess.run")
     def test_successful_recovery(self, mock_run, tmp_path):

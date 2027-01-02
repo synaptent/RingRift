@@ -182,10 +182,16 @@ class TestGameWriter:
 class TestGameReplayDBMaintenance:
     """Tests for database maintenance operations."""
 
-    def test_vacuum(self, db: GameReplayDB) -> None:
-        """Test VACUUM operation runs without error."""
-        # VACUUM should run without error on empty DB
+    def test_vacuum(self, db: GameReplayDB, temp_db_path: Path) -> None:
+        """Test VACUUM preserves schema integrity and recorded game count."""
+        before = db.get_game_count()
         db.vacuum()
+        assert db.get_game_count() == before
+        conn = sqlite3.connect(str(temp_db_path))
+        try:
+            assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        finally:
+            conn.close()
 
     def test_checkpoint_wal(self, db: GameReplayDB) -> None:
         """Test WAL checkpoint operation."""
@@ -215,10 +221,12 @@ class TestEdgeCases:
                 assert db2.get_game_count() == 0
 
     def test_close_is_idempotent(self, temp_db_path: Path) -> None:
-        """Test that close() can be called multiple times."""
+        """Test that close() can be called multiple times and leaves DB readable."""
         db = GameReplayDB(str(temp_db_path))
         db.close()
         db.close()  # Should not raise
+        with GameReplayDB(str(temp_db_path)) as reopened:
+            assert reopened.get_game_count() == 0
 
     def test_default_snapshot_interval(self) -> None:
         """Test default snapshot interval constant."""
