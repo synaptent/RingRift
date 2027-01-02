@@ -172,3 +172,84 @@ def test_inconsistent_reports_cannot_release_a_pending_game(tmp_path, monkeypatc
         build(tmp_path, path)
     for name in ("output", "holdout", "quarantine"):
         assert not members(tmp_path, name)
+
+
+def test_report_json_collision_with_any_db_is_rejected_without_overwriting_db(
+    tmp_path: Path, harness
+) -> None:
+    """--report-json colliding with an input or output DB must fail upfront without overwriting SQLite."""
+    src_db = source(tmp_path / "source.db", "game-1")
+    src_bytes = src_db.read_bytes()
+    out_db = tmp_path / "pool_output.db"
+    holdout_db = tmp_path / "pool_holdout.db"
+    quarantine_db = tmp_path / "pool_quarantine.db"
+
+    for colliding_report in (src_db, out_db, holdout_db, quarantine_db):
+        with pytest.raises(SystemExit):
+            pool.build_pool(
+                input_dbs=[src_db],
+                output_db=out_db,
+                holdout_db=holdout_db,
+                quarantine_db=quarantine_db,
+                board_type=None,
+                num_players=None,
+                require_completed=False,
+                holdout_source_substrings=(),
+                report_json=colliding_report,
+                recheck_existing=False,
+            )
+
+    assert src_db.read_bytes() == src_bytes
+    assert not out_db.exists()
+    assert not holdout_db.exists()
+    assert not quarantine_db.exists()
+    assert not harness
+
+
+def test_duplicate_output_db_paths_fail_before_initializing_files(tmp_path: Path) -> None:
+    """Colliding --output-db/--holdout-db/--quarantine-db must fail before creating DB files on disk."""
+    src_db = source(tmp_path / "source.db", "game-1")
+    out_db = tmp_path / "same.db"
+    other_db = tmp_path / "other.db"
+
+    with pytest.raises(SystemExit):
+        pool.build_pool(
+            input_dbs=[src_db],
+            output_db=out_db,
+            holdout_db=out_db,
+            quarantine_db=other_db,
+            board_type=None,
+            num_players=None,
+            require_completed=False,
+            holdout_source_substrings=(),
+            report_json=None,
+            recheck_existing=False,
+        )
+    assert not out_db.exists()
+    assert not other_db.exists()
+
+
+def test_main_rejects_directory_paths_and_non_positive_parallel_workers(tmp_path: Path) -> None:
+    """CLI must reject directory paths and --parallel-workers <= 0 upfront without creating outputs."""
+    src_db = source(tmp_path / "source.db", "game-1")
+    out_db = tmp_path / "pool_out.db"
+    a_dir = tmp_path / "not_a_file"
+    a_dir.mkdir()
+
+    # Non-positive parallel workers
+    for bad_workers in ("0", "-2"):
+        with pytest.raises(SystemExit) as exc:
+            pool.main(["--input-db", str(src_db), "--output-db", str(out_db), "--parallel-workers", bad_workers])
+        assert exc.value.code == 2
+
+    # Directory passed as --input-db, --output-db, --report-json
+    for argv in (
+        ["--input-db", str(a_dir), "--output-db", str(out_db)],
+        ["--input-db", str(src_db), "--output-db", str(a_dir)],
+        ["--input-db", str(src_db), "--output-db", str(out_db), "--report-json", str(a_dir)],
+    ):
+        with pytest.raises(SystemExit):
+            pool.main(argv)
+
+    assert not out_db.exists()
+
