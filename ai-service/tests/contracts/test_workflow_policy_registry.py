@@ -208,7 +208,7 @@ def test_python_core_processes_share_out_every_file(tmp_path: Path) -> None:
     [
         ("def test_a(): assert False\n", "1 failed"),
         ("import os\ndef test_a(): os._exit(0)\n", "ended before its summary"),
-        ("import os, signal\ndef test_a(): os.kill(os.getpid(), signal.SIGSEGV)\n", "(exit code 139)"),
+        ("import os, signal\ndef test_a(): os.kill(os.getpid(), signal.SIGKILL)\n", "(exit code 137)"),
         (
             "import pytest\ndef test_a(): pass\ndef test_b(): pytest.exit('x', returncode=0)\ndef test_c(): assert False\n",
             "stopped before the last test",
