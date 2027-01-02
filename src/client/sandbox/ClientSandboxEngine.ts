@@ -2061,11 +2061,7 @@ export class ClientSandboxEngine {
     this.maybeAutoAdvanceHumanWithNoRings();
   }
 
-  /**
-   * Auto-advance to movement phase for human players with 0 rings.
-   * Called at the start of a turn to handle the case where a human player
-   * has no rings in hand but needs to move from existing stacks.
-   */
+  /** Record the empty placement step before a human moves a stack with no rings in hand. */
   private maybeAutoAdvanceHumanWithNoRings(): void {
     if (this.gameState.gameStatus !== 'active') {
       return;
@@ -2143,11 +2139,12 @@ export class ClientSandboxEngine {
     await this.applyCanonicalMove({
       type: 'no_placement_action',
       player: playerNumber,
+      to: { x: 0, y: 0 }, // Same bookkeeping target as the turn orchestrator.
       id: `no-placement-action-human-0rings-${moveNumber}`,
       moveNumber,
       timestamp: new Date(),
       thinkTime: 0,
-    } as Move);
+    });
   }
 
   // === Internal helpers ===

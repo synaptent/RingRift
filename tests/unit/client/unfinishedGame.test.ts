@@ -7,6 +7,7 @@ import {
   readUnfinishedGame,
 } from '../../../src/client/sandbox/unfinishedGame';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { getSerializedState } from '../../../src/client/sandbox/sandboxStateManager';
 import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 import type { BoardType, GameState } from '../../../src/shared/types/game';
 
@@ -97,6 +98,56 @@ describe('the unfinished local game', () => {
     expect(back.rulesOptions).toEqual(state.rulesOptions);
     expect(next.getUndoIndex()).toBe(engine.getUndoIndex());
   });
+
+  it.each(['square8', 'hex8'] as const)(
+    'keeps an empty-hand turn and reopens earlier saves on %s',
+    async (board) => {
+      const { engine, opening, state } = await startedGame(board);
+      opening.players[0].ringsInHand = 0;
+      opening.board.stacks = state.board.stacks;
+      engine.initFromSerializedState(
+        getSerializedState(opening),
+        ['human', 'ai'],
+        handler as never
+      );
+      // Pick the existing two-ring stack, then move it before the automatic step fires.
+      const hex = board === 'hex8';
+      await engine.handleHumanCellClick({ x: 0, y: 0, ...(hex && { z: 0 }) });
+      await engine.handleHumanCellClick({ x: 2, y: 0, ...(hex && { z: -2 }) });
+      const after = engine.getGameState();
+      expect(after.moveHistory.slice(0, 2).map((move) => move.type)).toEqual([
+        'no_placement_action',
+        'move_stack',
+      ]);
+      expect(keepUnfinishedGame(after, opening, { board: engine, accountId: null })).toBe(true);
+      const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+      const [empty, movement] = saved.game.state.moveHistory;
+      expect(empty.to).toEqual({ x: 0, y: 0 });
+      const current = readUnfinishedGame(null);
+      expect(current).not.toBeNull();
+
+      // The previous writer omitted the non-spatial target on this step alone.
+      delete empty.to;
+      const old = JSON.stringify(saved);
+      localStorage.setItem(KEY, old);
+      expect(readUnfinishedGame(null)).toEqual(current);
+      expect(localStorage.getItem(KEY)).toBe(old);
+      expect(readUnfinishedGame('another player')).toBeNull();
+
+      const originalId = empty.id;
+      empty.id = 'another-writer';
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      expect(readUnfinishedGame(null)).toBeNull();
+      empty.id = originalId;
+      empty.to = null;
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      expect(readUnfinishedGame(null)).toBeNull();
+      delete empty.to;
+      delete movement.to;
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      expect(readUnfinishedGame(null)).toBeNull();
+    }
+  );
 
   it.each([0, 500])(
     'keeps the playable step and current times during a decision (after %i ms)',

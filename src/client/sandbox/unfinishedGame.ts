@@ -131,6 +131,21 @@ function isSeat(value: unknown): value is UnfinishedSeat {
   );
 }
 
+// Old local games omitted the required placeholder when a person ran out
+// of rings. Repair only that writer's step in the parsed copy, before validation.
+function restoreEmptyHandTargets(state: SerializedGameState): void {
+  if (!Array.isArray(state?.moveHistory)) return;
+  for (const move of state.moveHistory) {
+    if (
+      move?.type === 'no_placement_action' &&
+      move.to === undefined &&
+      move.id === `no-placement-action-human-0rings-${move.moveNumber}`
+    ) {
+      move.to = { x: 0, y: 0 };
+    }
+  }
+}
+
 function read(): UnfinishedGame | null {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as {
@@ -139,6 +154,8 @@ function read(): UnfinishedGame | null {
     } | null;
     const game = saved?.version === VERSION ? saved.game : undefined;
     if (!game || typeof game.gameId !== 'string' || !Array.isArray(game.seats)) return null;
+    restoreEmptyHandTargets(game.state);
+    restoreEmptyHandTargets(game.opening);
     const count = game.seats.length;
     if (
       !(game.accountId === null || typeof game.accountId === 'string') ||
