@@ -263,6 +263,19 @@ class ConcreteLoop(BaseLoop):
         self.on_error_calls.append(error)
 
 
+async def _wait_until_running(loop: BaseLoop, timeout: float = 1.0) -> None:
+    """Yield until run_forever() sets _running=True so stop_async() stops gracefully."""
+    deadline = time.monotonic() + timeout
+    while not loop.running:
+        assert loop._task is None or not loop._task.done(), (
+            f"Loop {loop.name!r} exited before entering running state"
+        )
+        assert time.monotonic() < deadline, (
+            f"Loop {loop.name!r} did not enter running state"
+        )
+        await asyncio.sleep(0)
+
+
 class TestBaseLoop:
     """Tests for BaseLoop abstract class."""
 
@@ -449,6 +462,7 @@ class TestBaseLoop:
 
         assert result is True
         assert loop.running is False
+        await task
 
     @pytest.mark.asyncio
     async def test_start_background(self):
@@ -460,6 +474,10 @@ class TestBaseLoop:
         assert isinstance(task, asyncio.Task)
         assert not task.done()
 
+        # Wait for run_forever() to enter its running state so stop_async()
+        # triggers graceful stop() rather than waiting for the 1s cancel timeout.
+        await _wait_until_running(loop)
+
         # Cleanup
         assert await loop.stop_async(timeout=1.0) is True
 
@@ -469,7 +487,7 @@ class TestBaseLoop:
         loop = ConcreteLoop(interval=0.1)
 
         task1 = loop.start_background()
-        await asyncio.sleep(0.05)  # Let task start
+        await _wait_until_running(loop)
         task2 = loop.start_background()
 
         assert task1 is task2
@@ -809,6 +827,10 @@ class TestLoopManager:
 
         assert result is True
 
+        # Wait for run_forever() to set _running=True so stop_async() stops
+        # gracefully instead of hitting wait_for() timeout cancellation.
+        await _wait_until_running(loop)
+
         # Cleanup
         assert await loop.stop_async(timeout=1.0) is True
 
@@ -858,6 +880,7 @@ class TestLoopManager:
         assert "loop2" not in results
 
         # Cleanup
+        await _wait_until_running(loop1)
         assert await loop1.stop_async(timeout=1.0) is True
         loop2.stop()
 
