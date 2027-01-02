@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import sqlite3
 import stat
@@ -50,7 +51,15 @@ class DatabaseIntegrityError(Exception):
 
 def _has_rollback_journal(db_path: Path) -> bool:
     """Return True when a SQLite rollback -journal sidecar is present."""
-    return os.path.lexists(f"{db_path}-journal")
+    if os.path.lexists(f"{db_path}-journal"):
+        return True
+    if os.path.islink(db_path):
+        try:
+            resolved = db_path.resolve()
+        except OSError:
+            return False
+        return resolved != db_path and os.path.lexists(f"{resolved}-journal")
+    return False
 
 
 def _open_for_integrity_check(
@@ -95,6 +104,14 @@ def check_database_integrity(
     """
     if timeout_seconds is None:
         timeout_seconds = DEFAULT_INTEGRITY_CHECK_TIMEOUT
+    elif (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+    ):
+        raise ValueError(
+            f"timeout_seconds must be a finite number, got {timeout_seconds!r}"
+        )
 
     db_path = Path(db_path)
     try:
@@ -568,11 +585,12 @@ def check_and_repair_databases(
     db_files = data_dir.rglob("*.db") if recursive else data_dir.glob("*.db")
 
     for db_path in db_files:
-        # Skip small files (likely empty/test DBs)
+        # Skip non-regular files (e.g., *.db directories) and small files
         try:
-            if db_path.stat().st_size < min_size_bytes:
-                continue
+            file_stat = db_path.stat()
         except OSError:
+            continue
+        if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size < min_size_bytes:
             continue
 
         # Skip files in corrupted subdirectories under data_dir
