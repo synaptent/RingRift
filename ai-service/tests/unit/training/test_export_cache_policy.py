@@ -125,8 +125,17 @@ def test_no_serial_samples_do_not_certify_previous_output():
     path = Path(__file__).resolve().parents[3] / "scripts/export_replay_dataset.py"
     functions = {fn.name: fn for fn in ast.parse(path.read_text()).body if isinstance(fn, ast.FunctionDef)}
     library = path.parents[1] / "app/training/replay_export.py"
-    multi = next(node for node in ast.parse(library.read_text()).body
-                 if isinstance(node, ast.FunctionDef) and node.name == "export_replay_dataset_multi")
+    library_body = ast.parse(library.read_text()).body
+    wrapper = next(node for node in library_body
+                   if isinstance(node, ast.FunctionDef) and node.name == "export_replay_dataset_multi")
+    assert any(
+        isinstance(n, ast.Return)
+        and isinstance(n.value, ast.Call)
+        and ast.unparse(n.value.func) == "_export_replay_dataset_multi"
+        for n in ast.walk(wrapper)
+    )
+    multi = next(node for node in library_body
+                 if isinstance(node, ast.FunctionDef) and node.name == "_export_replay_dataset_multi")
     (empty,) = [n for n in multi.body if isinstance(n, ast.If) and ast.unparse(n.test) == "not features_list"]
     main = functions["main"]
     start = next(
