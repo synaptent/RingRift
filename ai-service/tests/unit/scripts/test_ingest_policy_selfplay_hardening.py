@@ -54,13 +54,29 @@ def test_iter_input_files_skips_jsonl_named_directories(tmp_path: Path) -> None:
     assert found == [real_file]
 
 
-def test_iter_input_files_raises_on_missing_input_broken_symlink_and_cyclic_symlink(
-    tmp_path: Path,
+def test_iter_input_files_warns_on_missing_path_when_another_exists_and_fails_when_none_exist(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    missing = tmp_path / "does_not_exist.jsonl"
-    with pytest.raises(FileNotFoundError, match=r"does_not_exist\.jsonl"):
+    missing = tmp_path / "missing_default_selfplay"
+    real_dir = tmp_path / "extra_input"
+    real_dir.mkdir()
+    real_file = real_dir / "games.jsonl"
+    real_file.write_text(json.dumps(_valid_record()) + "\n", encoding="utf-8")
+
+    # Mirrors ingest_p2p_selfplay.sh passing data/selfplay alongside --input X.
+    with caplog.at_level("WARNING"):
+        found = ingest._iter_input_files([missing, real_dir])
+    assert found == [real_file]
+    assert "missing_default_selfplay" in caplog.text
+
+    # When no given path exists, fail clearly instead of silently returning empty.
+    with pytest.raises(FileNotFoundError, match=r"missing_default_selfplay"):
         ingest._iter_input_files([missing])
 
+
+def test_iter_input_files_raises_on_broken_symlink_and_cyclic_symlink(
+    tmp_path: Path,
+) -> None:
     # Broken symlink inside a scanned directory must raise (not be silently dropped).
     scan_dir = tmp_path / "scan"
     scan_dir.mkdir()
@@ -117,16 +133,36 @@ def test_ingest_rejects_nonfinite_or_out_of_range_quality_limits(
         )
 
 
-def test_ingest_skips_malformed_or_boolean_num_players_without_crashing(
+@pytest.mark.parametrize("bad_num_players", ["two", [2], True, 2.5])
+def test_ingest_raises_on_unreadable_num_players_for_wanted_board(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_num_players: object
+) -> None:
+    _patch_fast_conversion(monkeypatch)
+    jsonl_path = tmp_path / "bad_np.jsonl"
+    record = {
+        **_valid_record("bad-np-1"),
+        "num_players": bad_num_players,
+    }
+    jsonl_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"Invalid num_players in bad_np\.jsonl"):
+        ingest.ingest_policy_selfplay_files(
+            input_paths=[jsonl_path],
+            output_dir=tmp_path / "out",
+            state_dir=tmp_path / "state",
+            board_type="hex8",
+            num_players=2,
+        )
+
+
+def test_ingest_accepts_whole_float_num_players_and_ignores_other_boards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_fast_conversion(monkeypatch)
     jsonl_path = tmp_path / "mixed.jsonl"
     records = [
-        {"game_id": "bad-str", "board_type": "hex8", "num_players": "two", "moves": []},
-        {"game_id": "bad-list", "board_type": "hex8", "num_players": [2], "moves": []},
-        {"game_id": "bad-bool", "board_type": "hex8", "num_players": True, "moves": []},
-        _valid_record("good-1"),
+        {"game_id": "other-board", "board_type": "square8", "num_players": "two", "moves": []},
+        {**_valid_record("whole-float-1"), "num_players": 2.0},
     ]
     jsonl_path.write_text(
         "".join(json.dumps(r) + "\n" for r in records),
@@ -140,7 +176,7 @@ def test_ingest_skips_malformed_or_boolean_num_players_without_crashing(
         board_type="hex8",
         num_players=2,
     )
-    assert summary.games_seen == 4
+    assert summary.games_seen == 2
     assert summary.games_kept == 1
 
 

@@ -114,14 +114,30 @@ def _resolve_input_file(path: Path) -> Path:
 
 def _iter_input_files(inputs: list[Path]) -> list[Path]:
     candidates: list[Path] = []
+    existing_inputs = 0
+    missing_inputs: list[Path] = []
     for input_path in inputs:
         if _is_directory_checked(input_path):
+            existing_inputs += 1
             for entry in sorted(input_path.rglob("*.jsonl")):
                 if _is_directory_checked(entry):
                     continue
                 candidates.append(entry)
-        else:
+        elif input_path.is_symlink():
+            # Broken or cyclic explicit symlinks fail loudly in _resolve_input_file.
+            existing_inputs += 1
             candidates.append(input_path)
+        elif not input_path.exists():
+            logger.warning("Input path does not exist, skipping: %s", input_path)
+            missing_inputs.append(input_path)
+        else:
+            existing_inputs += 1
+            candidates.append(input_path)
+
+    if inputs and existing_inputs == 0:
+        missing_list = ", ".join(str(p) for p in missing_inputs)
+        raise FileNotFoundError(f"None of the input JSONL paths exist: {missing_list}")
+
     seen: set[Path] = set()
     ordered: list[Path] = []
     for path in candidates:
@@ -133,18 +149,27 @@ def _iter_input_files(inputs: list[Path]) -> list[Path]:
     return ordered
 
 
-def _record_num_players(record: dict[str, Any]) -> int | None:
+def _parse_record_num_players(record: dict[str, Any], source_name: str) -> int:
     raw = record.get("num_players")
-    if raw is None or isinstance(raw, bool):
-        return None
+    if raw is None:
+        return 0
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid num_players in {source_name}: {raw!r}")
     if isinstance(raw, int):
         return raw
+    if isinstance(raw, float):
+        if math.isfinite(raw) and raw.is_integer():
+            return int(raw)
+        raise ValueError(f"Invalid num_players in {source_name}: {raw!r}")
     if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return 0
         try:
-            return int(raw.strip())
-        except ValueError:
-            return None
-    return None
+            return int(stripped)
+        except ValueError as exc:
+            raise ValueError(f"Invalid num_players in {source_name}: {raw!r}") from exc
+    raise ValueError(f"Invalid num_players in {source_name}: {raw!r}")
 
 
 def _validate_quality_limits(
@@ -299,7 +324,9 @@ def ingest_policy_selfplay_files(
                     raise ValueError(f"Malformed JSONL input in {file_path.name}") from exc
                 if not isinstance(record, dict):
                     raise ValueError(f"Invalid JSONL record in {file_path.name}")
-                if record.get("board_type") != board_type or _record_num_players(record) != num_players:
+                if record.get("board_type") != board_type:
+                    continue
+                if _parse_record_num_players(record, file_path.name) != num_players:
                     continue
                 moves = record.get("moves", [])
                 if not isinstance(moves, list) or not moves:
