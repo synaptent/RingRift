@@ -192,3 +192,36 @@ def test_an_unreadable_database_is_not_counted_as_valid(
 
     assert failing == [str(damaged)]
     assert "Valid databases: 0" in capsys.readouterr().out
+
+
+def test_missing_path_fails_instead_of_exiting_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "does_not_exist"
+    with pytest.raises(FileNotFoundError):
+        validate_databases.scan_directory(str(missing))
+
+    monkeypatch.setattr(sys, "argv", ["validate_databases.py", str(missing)])
+    with pytest.raises(SystemExit) as exc_info:
+        validate_databases.main()
+    assert exc_info.value.code == 2
+    assert "not found" in capsys.readouterr().err.lower()
+
+
+def test_rglob_skips_directories_named_dot_db(tmp_path: Path) -> None:
+    (tmp_path / "subdir.db").mkdir()
+    valid_db = tmp_path / "valid.db"
+    _create_valid_db(valid_db, ["v1"])
+
+    results, failing = validate_databases.scan_directory(str(tmp_path))
+
+    assert [path for path, _, _ in results] == [str(valid_db)]
+    assert failing == []
+
+
+@pytest.mark.parametrize("bad_size", [-1, True, False, 1.5])
+def test_validate_db_structure_rejects_invalid_sample_size(tmp_path: Path, bad_size) -> None:
+    valid_db = tmp_path / "valid.db"
+    _create_valid_db(valid_db, ["v1"])
+    with pytest.raises(ValueError, match="sample_size"):
+        validate_databases.validate_db_structure(str(valid_db), sample_size=bad_size)
