@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from datetime import date
@@ -13,6 +14,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = ROOT / "docs" / "data" / "ai_surface_manifest.json"
 MAX_MANIFEST_AGE_DAYS = 45
+RENEW = (
+    "A maintainer must review the list and then renew the date. "
+    'Steps: docs/REVIEWER_GUIDE.md, "Renew the published dates".'
+)
 SUPPORTED_KEYS = (
     "supported_ai_surfaces",
     "experimental_or_diagnostic_surfaces",
@@ -51,7 +56,7 @@ def _path_exists(path: str) -> bool:
     return _repo_path(path).exists()
 
 
-def _check_manifest_age(manifest: dict[str, Any], errors: list[str]) -> None:
+def _check_manifest_age(manifest: dict[str, Any], errors: list[str], stale: list[str]) -> None:
     raw = manifest.get("as_of")
     if not isinstance(raw, str):
         errors.append("AI surface manifest must include string as_of date")
@@ -65,7 +70,7 @@ def _check_manifest_age(manifest: dict[str, Any], errors: list[str]) -> None:
     if age_days < 0:
         errors.append(f"AI surface manifest as_of is in the future: {raw}")
     elif age_days > MAX_MANIFEST_AGE_DAYS:
-        errors.append(
+        stale.append(
             f"AI surface manifest is stale: {raw} is {age_days} days old "
             f"(max {MAX_MANIFEST_AGE_DAYS})"
         )
@@ -125,13 +130,27 @@ def _check_discoverability(errors: list[str]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--freshness-only",
+        action="store_true",
+        help="check only the date, and fail instead of warn if it is too old",
+    )
+    args = parser.parse_args()
     if not MANIFEST_PATH.exists():
         print(f"Missing {MANIFEST_PATH.relative_to(ROOT)}", file=sys.stderr)
         return 1
 
     errors: list[str] = []
+    stale: list[str] = []
     manifest = _load_json(MANIFEST_PATH)
-    _check_manifest_age(manifest, errors)
+    _check_manifest_age(manifest, errors, stale)
+    if args.freshness_only:
+        for error in errors + stale:
+            print(f"::error::{error}. {RENEW}")
+        return 1 if errors or stale else 0
+    for message in stale:
+        print(f"::warning::{message}. {RENEW}")
     _check_surface_items(manifest, errors)
     _check_discoverability(errors)
 

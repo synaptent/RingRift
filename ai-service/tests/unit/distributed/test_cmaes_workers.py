@@ -5,6 +5,7 @@ Everything here runs over real sockets. Only the games themselves are replaced.
 
 from __future__ import annotations
 
+import argparse
 import http.client
 import json
 import logging
@@ -117,12 +118,38 @@ def start(work):
     """Start a worker the way its command does."""
 
     def run(name: str, port: int, *options: str) -> None:
-        def cluster():
-            with patch.object(sys, "argv", ["cluster_worker.py", "--port", str(port), *options]):
-                cluster_worker.main()
+        if name == "cluster":
+            # Only patch sys.argv until cluster_worker.main() finishes parsing
+            # CLI arguments; holding patch.object across the daemon thread's
+            # lifetime lets an exiting worker restore pytest's sys.argv over a
+            # later worker thread.
+            parsed = threading.Event()
+            real_parse_args = argparse.ArgumentParser.parse_args
+
+            def cluster():
+                try:
+                    cluster_worker.main()
+                finally:
+                    parsed.set()
+
+            worker_thread = threading.Thread(target=cluster, daemon=True)
+
+            def parse_and_signal(self, args=None, namespace=None):
+                try:
+                    return real_parse_args(self, args, namespace)
+                finally:
+                    if threading.current_thread() is worker_thread:
+                        parsed.set()
+
+            with (
+                patch.object(sys, "argv", ["cluster_worker.py", "--port", str(port), *options]),
+                patch.object(argparse.ArgumentParser, "parse_args", parse_and_signal),
+            ):
+                worker_thread.start()
+                assert parsed.wait(timeout=20), "cluster worker did not parse arguments"
+            return
 
         target = {
-            "cluster": cluster,
             "gpu": lambda: gpu_cmaes.run_worker_server(port, 8, 2),
             "unified": lambda: unified_cmaes.run_http_worker(
                 unified_cmaes.CMAESConfig(worker_port=port)

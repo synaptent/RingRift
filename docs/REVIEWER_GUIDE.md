@@ -143,7 +143,8 @@ support infrastructure with the proof path."
 ## Local evidence review
 
 Run `npm run results:check` to verify the published claims, charts and replay
-date. The 30-day limit applies to the replay check. The training results cover
+date. The 30-day limit applies to the replay check, see
+[Renew the published dates](#renew-the-published-dates). The training results cover
 the period through 12 May 2026. The reviewer packet includes the checked-in
 evidence. See [Results](RESULTS.md) for the local import procedure.
 
@@ -159,6 +160,47 @@ This queries every selection separately and plays a legal opening for each
 available priority tier. It fails if a two-player hex8 or square8 tier is
 unavailable. Keep experiments in qualify_search.py separate from ordinary
 play. An opening test cannot establish a difficulty ranking.
+
+## Renew the published dates
+
+The results and the two lists below carry the date of their last review. On pull
+requests and in the merge queue, a date that is too old gives a warning and
+blocks nothing. The daily workflow
+[Results freshness](/.github/workflows/results-freshness.yml) then fails until a
+maintainer has done the review and merged the new date. A missing, unreadable or
+future date fails everywhere.
+
+GitHub notifies only the person who created that workflow or last changed its
+schedule. Everyone else sees a failed run on the Actions tab.
+
+No command sets a date for you, because the review comes first. Run the commands
+from the repository root after `npm ci`.
+
+**Results, every 30 days**
+
+1. Replay the recorded games:
+   `node_modules/.bin/jest tests/unit/verifySearchPair.test.ts --runInBand`.
+2. If the test passes, set that day in `as_of` and in `date` under `replay_check`, in both
+   [results_snapshot.json](/docs/data/results_snapshot.json) and
+   [results_evidence_manifest.json](/docs/data/results_evidence_manifest.json).
+   Set it in the "Replay check" heading of [Results](RESULTS.md) too.
+3. Run `npm run results:check`.
+
+If the replay fails, leave the date as it is and find the cause first.
+
+**List for reviewers, every 45 days**
+
+1. Read [reviewer_surface_manifest.json](/docs/data/reviewer_surface_manifest.json)
+   and correct what is no longer true.
+2. Set that day in `as_of`.
+3. Run `npm run reviewer:check`.
+
+**List of supported AI code, every 45 days**
+
+1. Read [ai_surface_manifest.json](/docs/data/ai_surface_manifest.json) and
+   correct what is no longer true.
+2. Set that day in `as_of`.
+3. Run `npm run ai:surface:check`.
 
 ## Current Reviewer Risks
 
