@@ -327,30 +327,41 @@ class ConfigValidator:
                 if not info.get("ssh_user"):
                     warnings.append(f"Host '{name}' missing ssh_user (defaulting to 'ubuntu')")
 
-                if ssh_host and not self._is_valid_host(ssh_host):
+                if ssh_host and (not isinstance(ssh_host, str) or not self._is_valid_host(ssh_host)):
                     warnings.append(f"Host '{name}' has invalid ssh_host: {ssh_host}")
 
                 # Validate tailscale_ip format (Dec 30, 2025)
                 tailscale_ip = info.get("tailscale_ip")
-                if tailscale_ip and not self._is_valid_ip(tailscale_ip):
+                if tailscale_ip and (not isinstance(tailscale_ip, str) or not self._is_valid_ip(tailscale_ip)):
                     warnings.append(f"Host '{name}' has invalid tailscale_ip format: {tailscale_ip}")
 
-                memory_gb = info.get("memory_gb", 0)
-                if memory_gb and memory_gb < 16 and not proxy_only:
-                    warnings.append(f"Host '{name}' has low memory: {memory_gb}GB")
+                memory_gb = info.get("memory_gb")
+                if memory_gb is not None:
+                    if not _is_finite_number(memory_gb) or memory_gb < 0:
+                        errors.append(
+                            f"Host '{name}' has invalid memory_gb: {memory_gb!r}"
+                        )
+                    elif memory_gb and memory_gb < 16 and not proxy_only:
+                        warnings.append(f"Host '{name}' has low memory: {memory_gb}GB")
 
                 # Validate GPU VRAM bounds (Dec 30, 2025)
                 gpu = info.get("gpu", {})
                 if isinstance(gpu, dict):
-                    vram_gb = gpu.get("vram_gb", 0)
-                    if vram_gb:
-                        if vram_gb < 8:
-                            warnings.append(f"Host '{name}' has unusually low GPU VRAM: {vram_gb}GB")
-                        elif vram_gb > 200:
-                            warnings.append(f"Host '{name}' has unusually high GPU VRAM: {vram_gb}GB (check for typo)")
+                    vram_gb = gpu.get("vram_gb")
+                    if vram_gb is not None:
+                        if not _is_finite_number(vram_gb) or vram_gb < 0:
+                            errors.append(
+                                f"Host '{name}' has invalid gpu.vram_gb: {vram_gb!r}"
+                            )
+                        elif vram_gb:
+                            if vram_gb < 8:
+                                warnings.append(f"Host '{name}' has unusually low GPU VRAM: {vram_gb}GB")
+                            elif vram_gb > 200:
+                                warnings.append(f"Host '{name}' has unusually high GPU VRAM: {vram_gb}GB (check for typo)")
 
                 # Provider-specific validation (Dec 30, 2025)
-                provider = info.get("provider", "").lower()
+                raw_provider = info.get("provider")
+                provider = raw_provider.lower() if isinstance(raw_provider, str) else ""
                 if provider in ("vast", "vast.ai"):
                     # Vast.ai hosts should have instance_id for API operations
                     if not info.get("instance_id") and not info.get("vast_instance_id"):
@@ -636,14 +647,24 @@ class ConfigValidator:
                     safety = {}
 
                 # Memory limit check (should not exceed 80% of available)
-                min_mem = safety.get("min_memory_gb", 0)
-                if min_mem > 0 and min_mem < 16:
-                    warnings.append(f"safety.min_memory_gb={min_mem}GB is low - consider 32GB+ for production")
+                min_mem = safety.get("min_memory_gb")
+                if min_mem is not None:
+                    if not _is_finite_number(min_mem) or min_mem < 0:
+                        errors.append(
+                            f"safety.min_memory_gb must be a finite non-negative number, got {min_mem!r}"
+                        )
+                    elif min_mem > 0 and min_mem < 16:
+                        warnings.append(f"safety.min_memory_gb={min_mem}GB is low - consider 32GB+ for production")
 
                 # Overfitting threshold (should be reasonable)
-                overfit = safety.get("overfit_threshold", 0.15)
-                if overfit > 0.3:
-                    warnings.append(f"safety.overfit_threshold={overfit} is high - may allow overfitted models")
+                overfit = safety.get("overfit_threshold")
+                if overfit is not None:
+                    if not _is_finite_number(overfit) or overfit < 0:
+                        errors.append(
+                            f"safety.overfit_threshold must be a finite non-negative number, got {overfit!r}"
+                        )
+                    elif overfit > 0.3:
+                        warnings.append(f"safety.overfit_threshold={overfit} is high - may allow overfitted models")
 
                 # Check safeguards section for process limits
                 safeguards = config_map.get("safeguards") or {}
@@ -653,13 +674,23 @@ class ConfigValidator:
                     )
                     safeguards = {}
 
-                max_python = safeguards.get("max_python_processes_per_host", 0)
-                if max_python > 100:
-                    warnings.append(f"safeguards.max_python_processes_per_host={max_python} is high - may cause resource exhaustion")
+                max_python = safeguards.get("max_python_processes_per_host")
+                if max_python is not None:
+                    if not _is_int_value(max_python) or max_python < 0:
+                        errors.append(
+                            f"safeguards.max_python_processes_per_host must be a non-negative integer, got {max_python!r}"
+                        )
+                    elif max_python > 100:
+                        warnings.append(f"safeguards.max_python_processes_per_host={max_python} is high - may cause resource exhaustion")
 
-                max_selfplay = safeguards.get("max_selfplay_processes", 0)
-                if max_selfplay > 100:
-                    warnings.append(f"safeguards.max_selfplay_processes={max_selfplay} is high")
+                max_selfplay = safeguards.get("max_selfplay_processes")
+                if max_selfplay is not None:
+                    if not _is_int_value(max_selfplay) or max_selfplay < 0:
+                        errors.append(
+                            f"safeguards.max_selfplay_processes must be a non-negative integer, got {max_selfplay!r}"
+                        )
+                    elif max_selfplay > 100:
+                        warnings.append(f"safeguards.max_selfplay_processes={max_selfplay} is high")
 
                 # Check resource limit consistency with resource_guard
                 # Keep thresholds aligned with the canonical resource_guard limits.

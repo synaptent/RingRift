@@ -508,3 +508,99 @@ def test_get_all_runtime_overrides_returns_defensive_copies(monkeypatch) -> None
     snapshot = ladder_config_mod.get_all_runtime_overrides()
     snapshot["D6_square8_2p"]["model_id"] = "mutated_by_caller"
     assert get_effective_ladder_config(6, BoardType.SQUARE8, 2).model_id == "original_model"
+
+
+def test_update_tier_model_without_profile_drops_prior_heuristic_override(
+    tmp_path, monkeypatch
+) -> None:
+    """Promoting a model without heuristic_profile_id keeps today's behavior of dropping the prior heuristic override."""
+    overrides_path = tmp_path / "ladder_runtime_overrides.json"
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES_PATH", overrides_path)
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+
+    base_profile = get_ladder_tier_config(6, BoardType.HEX8, 2).heuristic_profile_id
+
+    assert ladder_config_mod.update_tier_heuristic_profile(
+        6, BoardType.HEX8, 2, "heuristic_v2_hex8"
+    )
+    assert get_effective_ladder_config(6, BoardType.HEX8, 2).heuristic_profile_id == "heuristic_v2_hex8"
+
+    assert ladder_config_mod.update_tier_model(
+        6, BoardType.HEX8, 2, "promoted_hex8_v2"
+    )
+
+    cfg = get_effective_ladder_config(6, BoardType.HEX8, 2)
+    assert cfg.model_id == "promoted_hex8_v2"
+    assert cfg.heuristic_profile_id == base_profile
+
+    # Reload from disk to confirm persistence matches in-memory state.
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+    ladder_config_mod.load_runtime_overrides()
+    reloaded = get_effective_ladder_config(6, BoardType.HEX8, 2)
+    assert reloaded.model_id == "promoted_hex8_v2"
+    assert reloaded.heuristic_profile_id == base_profile
+
+
+def test_concurrent_runtime_override_updates_are_serialized(
+    tmp_path, monkeypatch
+) -> None:
+    """Concurrent runtime override updates serialize under _RUNTIME_OVERRIDES_LOCK without losing writes."""
+    import threading
+
+    overrides_path = tmp_path / "ladder_runtime_overrides.json"
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES_PATH", overrides_path)
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+
+    first_save_entered = threading.Event()
+    allow_first_save_finish = threading.Event()
+    second_thread_done = threading.Event()
+    orig_save = ladder_config_mod.save_runtime_overrides
+    save_calls = 0
+
+    def slow_first_save() -> None:
+        nonlocal save_calls
+        save_calls += 1
+        if save_calls == 1:
+            first_save_entered.set()
+            assert allow_first_save_finish.wait(timeout=5.0)
+        orig_save()
+
+    monkeypatch.setattr(ladder_config_mod, "save_runtime_overrides", slow_first_save)
+
+    errors: list[BaseException] = []
+
+    def promote_first_tier() -> None:
+        try:
+            ladder_config_mod.update_tier_model(6, BoardType.SQUARE8, 2, "concurrent_sq8_model")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def promote_second_tier() -> None:
+        try:
+            assert first_save_entered.wait(timeout=5.0)
+            ladder_config_mod.update_tier_model(7, BoardType.HEX8, 2, "concurrent_hex8_model")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            second_thread_done.set()
+
+    t1 = threading.Thread(target=promote_first_tier)
+    t2 = threading.Thread(target=promote_second_tier)
+    t1.start()
+    t2.start()
+    assert first_save_entered.wait(timeout=5.0)
+    finished_while_locked = second_thread_done.wait(timeout=0.15)
+    allow_first_save_finish.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert not errors, f"Concurrent runtime override updates raised: {errors!r}"
+    assert finished_while_locked is False
+    assert get_effective_ladder_config(6, BoardType.SQUARE8, 2).model_id == "concurrent_sq8_model"
+    assert get_effective_ladder_config(7, BoardType.HEX8, 2).model_id == "concurrent_hex8_model"
+
+    # Reload from disk to confirm serialized saves kept both tiers.
+    monkeypatch.setattr(ladder_config_mod, "_RUNTIME_OVERRIDES", {})
+    ladder_config_mod.load_runtime_overrides()
+    assert get_effective_ladder_config(6, BoardType.SQUARE8, 2).model_id == "concurrent_sq8_model"
+    assert get_effective_ladder_config(7, BoardType.HEX8, 2).model_id == "concurrent_hex8_model"
