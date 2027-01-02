@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { formatPosition } from '../../shared/engine/notation';
 import {
   positionsEqual,
@@ -29,6 +29,36 @@ export function RecoveryLineChoiceDialog({
 }: RecoveryLineChoiceDialogProps) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const { revision, firstRef } = useMoveChoiceControls(choices);
+  const initialFocus = useRef<HTMLElement | null>(null);
+
+  // Dialog focuses its initial target after layout. Keep the free shortcut
+  // only when focusing it won't scroll the question and price out of view.
+  useLayoutEffect(() => {
+    initialFocus.current = titleRef.current;
+    const first = firstRef.current;
+    if (!first || !choices?.some((choice) => choice.recoveryOption === 2)) return;
+    const dialog = first.closest('[role="dialog"]');
+    if (!dialog) return;
+    const frame = dialog.getBoundingClientRect();
+    const button = first.getBoundingClientRect();
+    if (button.top >= frame.top && button.bottom <= frame.bottom) initialFocus.current = first;
+  }, [choices, firstRef]);
+
+  useEffect(() => {
+    const dialog = titleRef.current?.closest('[role="dialog"]');
+    if (!dialog || typeof ResizeObserver === 'undefined') return;
+    // The dialog can finish resizing after the window does. Keep the
+    // keyboard choice in sight without moving someone reading by touch.
+    const size = new ResizeObserver(() => {
+      const button = document.activeElement;
+      if (button?.matches('button:focus-visible') && dialog.contains(button)) {
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+    });
+    size.observe(dialog);
+    return () => size.disconnect();
+  }, [choices?.length]);
+
   if (!choices?.length) return null;
   const coord = (pos: Position) => formatPosition(pos, { boardType, squareRankFromBottom: true });
   const ordered = [...choices].sort(
@@ -44,8 +74,6 @@ export function RecoveryLineChoiceDialog({
     onChoose(move);
   }
 
-  // Keep a free option first. Focusing a payment can scroll the entire question off a phone.
-  const initialFocus = ordered[0].recoveryOption === 2 ? firstRef : titleRef;
   return (
     <Dialog
       openingGuard={openingGuard}

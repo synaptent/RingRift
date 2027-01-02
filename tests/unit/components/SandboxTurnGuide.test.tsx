@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
 import { render, screen } from '@testing-library/react';
+import { getTurnGuide } from '../../../src/client/components/game/turnGuide';
 import { SandboxTurnGuide } from '../../../src/client/components/sandbox/SandboxTurnGuide';
 import {
   lastTurnScore,
@@ -260,4 +261,102 @@ it('waits for the previous move to finish before inviting the next player to pla
   expect(guide).toHaveTextContent('Player 2: place a ring');
   expect(guide).toHaveTextContent('Press any marked space.');
   expect(guide).not.toHaveTextContent('skips the animation');
+});
+
+it.each([
+  ['You can claim an area', 'Press a marked area.', true],
+  ['Pay with a buried ring', 'Press a marked stack.', false],
+] as const)('waits for board targets before showing “%s”', (title, text, optional) => {
+  const state = createTestGameState({ currentPlayer: 1, currentPhase: 'territory_processing' });
+  const props = {
+    state,
+    engine: null,
+    nameOf: (seat: number) => `Player ${seat}`,
+    guide: { title, text, topic: 'territory' as const },
+    paused: false,
+    playing: true,
+    showLastTurn: true,
+    beginner: false,
+    actions: optional && <button>Leave it for now</button>,
+    onHelp: jest.fn(),
+  };
+  const { rerender } = render(<SandboxTurnGuide {...props} />);
+  const panel = screen.getByTestId('turn-guide');
+  expect(panel).toHaveTextContent('skips the animation');
+  expect(panel).not.toHaveTextContent(text);
+  expect(panel).not.toHaveTextContent('Leave it for now');
+  expect(panel).not.toHaveTextContent('How this works');
+
+  rerender(<SandboxTurnGuide {...props} playing={false} />);
+  expect(panel).toHaveTextContent(title);
+  expect(panel).toHaveTextContent(text);
+  expect(panel).not.toHaveTextContent('skips the animation');
+  expect(panel).toHaveTextContent('How this works');
+  if (optional) expect(panel).toHaveTextContent('Leave it for now');
+});
+
+it('keeps the line reward available but waits for the paying stack to be marked', () => {
+  const state = createTestGameState({ currentPlayer: 1, currentPhase: 'line_processing' });
+  const props = {
+    state,
+    engine: null,
+    nameOf: (seat: number) => `Player ${seat}`,
+    paused: false,
+    playing: true,
+    showLastTurn: true,
+    beginner: true,
+    onHelp: jest.fn(),
+  };
+  const input = {
+    phase: state.currentPhase,
+    actor: { name: 'Player 1', kind: 'you' as const },
+    canPlace: false,
+    canMoveNow: false,
+    mustSlide: false,
+  };
+  const choice = { gameId: state.id, id: 'line', playerNumber: 1, prompt: '' };
+  const reward = getTurnGuide({
+    ...input,
+    choice: {
+      ...choice,
+      type: 'line_reward_option',
+      options: ['option_1_collapse_all_and_eliminate', 'option_2_min_collapse_no_elimination'],
+    },
+  });
+  const payment = getTurnGuide({
+    ...input,
+    choice: {
+      ...choice,
+      type: 'ring_elimination',
+      eliminationContext: 'line',
+      options: [
+        {
+          stackPosition: { x: 4, y: 3 },
+          capHeight: 2,
+          totalHeight: 2,
+          ringsToEliminate: 1,
+          moveId: 'line-payment',
+        },
+      ],
+    },
+  });
+  const { rerender } = render(
+    <SandboxTurnGuide {...props} guide={reward}>
+      <button>Take all</button>
+    </SandboxTurnGuide>
+  );
+  const panel = screen.getByTestId('turn-guide');
+  expect(panel).toHaveTextContent('Take all or part?');
+  expect(screen.getByRole('button', { name: 'Take all' })).toBeEnabled();
+  expect(panel).toHaveTextContent('How this works');
+
+  rerender(<SandboxTurnGuide {...props} guide={payment} />);
+  expect(panel).toHaveTextContent('skips the animation');
+  expect(panel).not.toHaveTextContent('Pay for your line');
+  expect(panel).not.toHaveTextContent('How this works');
+
+  rerender(<SandboxTurnGuide {...props} guide={payment} playing={false} />);
+  expect(panel).toHaveTextContent('Pay for your line');
+  expect(panel).toHaveTextContent('Only the marked stack can pay');
+  expect(panel).toHaveTextContent('How this works');
 });

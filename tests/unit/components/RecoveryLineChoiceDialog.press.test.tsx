@@ -164,3 +164,74 @@ describe('repeated taps across the payment dialog', () => {
     }
   );
 });
+
+it.each([420, 800])(
+  'keeps the question in view if a free claim starts at %i in a short dialog',
+  async (top) => {
+    const user = userEvent.setup();
+    const onChoose = jest.fn();
+    const free: Move = {
+      ...payments[0],
+      id: 'free',
+      recoveryOption: 2,
+      extractionStacks: [],
+      collapsePositions: [1, 2, 3, 4].map((x) => ({ x, y: 3 })),
+    };
+    const rect = jest
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'BUTTON') return { top, bottom: top + 80 } as DOMRect;
+        return { top: 20, bottom: 460 } as DOMRect;
+      });
+    try {
+      render(
+        <RecoveryLineChoiceDialog
+          boardType="square8"
+          choices={[...payments, free]}
+          onChoose={onChoose}
+        />
+      );
+      expect(screen.getByRole('heading', { name: 'How do you want to pay?' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(onChoose).not.toHaveBeenCalled();
+      await user.tab();
+      expect(screen.getByRole('button', { name: /for free/ })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(onChoose.mock.calls).toEqual([[free]]);
+    } finally {
+      rect.mockRestore();
+    }
+  }
+);
+
+it('keeps the payment under keyboard focus in view when the phone turns', async () => {
+  let resize = () => {};
+  const observer = { observe: jest.fn(), unobserve: jest.fn(), disconnect: jest.fn() };
+  jest.spyOn(window, 'ResizeObserver').mockImplementation((report) => {
+    resize = () => report([], observer);
+    return observer;
+  });
+  const user = userEvent.setup();
+  const onChoose = jest.fn();
+  const view = render(
+    <RecoveryLineChoiceDialog boardType="square8" choices={payments} onChoose={onChoose} />
+  );
+  const [first, last] = screen.getAllByRole('button', { name: /Pay one buried ring/ });
+  first.scrollIntoView = jest.fn();
+  last.scrollIntoView = jest.fn();
+  resize();
+  expect(screen.getByRole('heading')).toHaveFocus();
+  await user.tab();
+  await user.tab();
+  expect(last).toHaveFocus();
+  resize();
+  expect(last.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+  expect(first.scrollIntoView).not.toHaveBeenCalled();
+  expect(observer.observe).toHaveBeenCalledWith(screen.getByRole('dialog'));
+  expect(last).toHaveFocus();
+  expect(onChoose).not.toHaveBeenCalled();
+  await user.keyboard('{Enter}');
+  expect(onChoose.mock.calls).toEqual([[payments[1]]]);
+  view.unmount();
+  expect(observer.disconnect).toHaveBeenCalled();
+});
