@@ -1766,6 +1766,7 @@ export const SandboxGameHost: React.FC = () => {
 
   // Before a player picks anything, show where a ring may go, as online games do.
   const isPersonsTurn = sandboxCurrentPlayer?.type === 'human';
+  const reply = !onlyComputers && shownComputer;
   const placementTargets = React.useMemo(
     () =>
       isPersonsTurn && displayGameState === sandboxGameState
@@ -2037,12 +2038,12 @@ export const SandboxGameHost: React.FC = () => {
     };
     sandboxHudVM = { ...sandboxHudVM, players: namePlayers(sandboxHudVM.players, humanSeat) };
     if (playback.playing) sandboxHudVM = withShownTotals(sandboxHudVM, playback.shown);
-    if (shownComputer && isPersonsTurn) {
+    if (reply) {
       sandboxHudVM = {
         ...sandboxHudVM,
         players: sandboxHudVM.players.map((player) => ({
           ...player,
-          isCurrentPlayer: player.playerNumber === shownComputer.playerNumber,
+          isCurrentPlayer: player.playerNumber === reply.playerNumber,
           clockRunning: false,
         })),
       };
@@ -2344,13 +2345,12 @@ export const SandboxGameHost: React.FC = () => {
     const turn = { state: sandboxGameState, engine: sandboxEngine, nameOf, playing, helpOpen };
     // Keep the guide mounted to restore the next instruction beside the board.
     const beforeJump = playing && (phase === 'capture' || phase === 'chain_capture');
-    if (isPersonsTurn && (shownComputer || beforeJump)) {
-      const title = shownComputer
-        ? `${nameOf(shownComputer.playerNumber)} is moving`
-        : 'Stack moving';
-      const text = shownComputer
-        ? 'Your turn follows. Click the board to skip ahead.'
-        : 'Press the board to skip ahead.';
+    if (reply || (isPersonsTurn && beforeJump)) {
+      const title = reply ? `${nameOf(reply.playerNumber)} is moving` : 'Stack moving';
+      const text =
+        reply && isPersonsTurn
+          ? 'Your turn follows. Click the board to skip ahead.'
+          : 'Press the board to skip ahead.';
       const motion = { ...turn, paused: false, showLastTurn: false, beginner: false };
       return <SandboxTurnGuide {...motion} guide={{ title, text, topic: null }} />;
     }

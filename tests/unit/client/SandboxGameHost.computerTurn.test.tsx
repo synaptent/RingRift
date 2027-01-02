@@ -34,7 +34,7 @@ jest.mock('../../../src/shared/utils/rng', () => ({
 
 const FULL = '15:00';
 
-async function open(choice: string) {
+async function open(choice: string, players = 2) {
   const surface = jest
     .spyOn(board, 'SandboxBoardSection')
     .mockReturnValue(<div data-testid="board-view" />);
@@ -57,8 +57,13 @@ async function open(choice: string) {
     </ThemeProvider>
   );
   fireEvent.click(screen.getByLabelText(new RegExp(`^${choice}`)));
+  if (players > 2) {
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('button', { name: players + ' players' }));
+  }
   await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+    const name = players > 2 ? 'Start the guided game' : 'Start game';
+    fireEvent.click(screen.getByRole('button', { name }));
   });
   const wait = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
   return {
@@ -113,6 +118,27 @@ describe('the turn after the computer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save latest position' }));
     const dialog = screen.getByRole('dialog', { name: 'Save Game State' });
     expect(dialog).toHaveAccessibleDescription('Your live game clock is running.');
+  });
+
+  it('shows the computer still moving before the next computer takes over', async () => {
+    mockSeed = PLAIN_MOVE;
+    const { wait, game, guide, press } = await open('You and the computer', 3);
+    await press(4, 3);
+    await press(4, 0);
+    for (let i = 0; i < 160 && game().currentPlayer !== 3; i++) await wait(50);
+    expect(game().currentPlayer).toBe(3);
+    const current = (seat: number) =>
+      screen.getByTestId('player-panel-' + seat).getAttribute('aria-current');
+    expect(guide()).toContain('Computer 2 is moving');
+    expect(guide()).not.toContain('Your turn');
+    expect(current(2)).toBe('true');
+    expect(current(3)).toBeNull();
+
+    const moves = game().moveHistory.length;
+    fireEvent.pointerDown(screen.getByTestId('board-view'));
+    expect(game().moveHistory).toHaveLength(moves);
+    expect(guide()).toContain('Computer 3');
+    expect(current(3)).toBe('true');
   });
 
   it('begins, with its clock, once the move has been shown', async () => {
