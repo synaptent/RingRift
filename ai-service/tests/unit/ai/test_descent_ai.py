@@ -88,23 +88,28 @@ class TestDescentAIConfig:
         """Test neural network usage with default config."""
         config = AIConfig(difficulty=5)
         ai = DescentAI(player_number=0, config=config)
-        # Should not crash regardless of NN availability
-        assert ai is not None
+        assert isinstance(ai.use_neural_net, bool)
+        if not ai.use_neural_net:
+            assert ai.neural_net is None
 
     def test_use_neural_net_disabled_by_env(self):
         """Test neural network disabled via environment variable."""
         with patch.dict("os.environ", {"RINGRIFT_DISABLE_NEURAL_NET": "1"}):
             config = AIConfig(difficulty=5, use_neural_net=True)
             ai = DescentAI(player_number=0, config=config)
-            # Should fallback gracefully to heuristic
-            assert ai is not None
+            assert ai.use_neural_net is False
+            assert ai.neural_net is None
 
     def test_incremental_search_default(self):
-        """Test incremental search is enabled by default."""
-        config = AIConfig(difficulty=5)
-        ai = DescentAI(player_number=0, config=config)
-        # use_incremental_search defaults to True in AIConfig
-        assert ai is not None
+        """Test incremental search defaults to False and respects explicit True."""
+        default_ai = DescentAI(player_number=0, config=AIConfig(difficulty=5))
+        assert default_ai.use_incremental_search is False
+
+        enabled_ai = DescentAI(
+            player_number=0,
+            config=AIConfig(difficulty=5, use_incremental_search=True),
+        )
+        assert enabled_ai.use_incremental_search is True
 
 
 class TestDescentAIConstants:
@@ -189,18 +194,22 @@ class TestDescentAITranspositionTable:
         assert ai.transposition_table is not None
 
     def test_table_size_from_memory_config(self):
-        """Test transposition table size respects memory config."""
+        """Test transposition table size scales with memory config."""
         from app.utils.memory_config import MemoryConfig
 
         config = AIConfig(difficulty=5)
-        memory_config = MemoryConfig(max_memory_gb=4.0)
-        ai = DescentAI(
+        small_ai = DescentAI(
             player_number=0,
             config=config,
-            memory_config=memory_config,
+            memory_config=MemoryConfig(max_memory_gb=2.0),
         )
-        # Should initialize without error
-        assert ai is not None
+        large_ai = DescentAI(
+            player_number=0,
+            config=config,
+            memory_config=MemoryConfig(max_memory_gb=16.0),
+        )
+        assert small_ai.transposition_table.max_entries > 0
+        assert small_ai.transposition_table.max_entries < large_ai.transposition_table.max_entries
 
 
 class TestDescentAILogging:
@@ -229,25 +238,26 @@ class TestDescentAIRobustness:
         """Test handling of minimum difficulty."""
         config = AIConfig(difficulty=1)
         ai = DescentAI(player_number=0, config=config)
-        assert ai is not None
+        assert ai.config.difficulty == 1
 
     def test_handles_high_difficulty(self):
         """Test handling of maximum difficulty."""
         config = AIConfig(difficulty=10)
         ai = DescentAI(player_number=0, config=config)
-        assert ai is not None
+        assert ai.config.difficulty == 10
 
     def test_handles_zero_think_time(self):
-        """Test handling of zero think time (instant move)."""
+        """Test handling of zero think time falls back to difficulty-based budget."""
         config = AIConfig(difficulty=5, think_time=0)
         ai = DescentAI(player_number=0, config=config)
-        assert ai is not None
+        assert ai.config.think_time == 0
+        assert ai._think_time_seconds() == pytest.approx(1.1)
 
     def test_handles_large_think_time(self):
         """Test handling of large think time."""
         config = AIConfig(difficulty=5, think_time=60000)  # 60 seconds
         ai = DescentAI(player_number=0, config=config)
-        assert ai is not None
+        assert ai._think_time_seconds() == pytest.approx(60.0)
 
 
 if __name__ == "__main__":

@@ -416,10 +416,13 @@ class TestGridTerritoryScenarios:
 
         regions = get_cpu_disconnected_regions(board, player=1)
 
-        print(f"\nRegions found: {len(regions)}")
-
-        # With collapsed lines, cells are physically separated
-        # But intersection markers of different colors prevent single-color borders
+        # Collapsed grid lines physically separate all 9 grid cells (4x36 corners,
+        # 4x30 edges, 1x25 center) plus the 4 isolated intersection cells.
+        assert len(regions) == 13
+        assert sorted(len(r.spaces) for r in regions) == [
+            1, 1, 1, 1, 25, 30, 30, 30, 30, 36, 36, 36, 36,
+        ]
+        assert all(r.is_disconnected for r in regions)
 
     def test_scenario_3_analysis(self):
         """
@@ -433,42 +436,42 @@ class TestGridTerritoryScenarios:
         """
         scenario = SCENARIOS[2]
         board = create_grid_board(scenario)
-
-        print("\n=== Scenario 3 Detailed Analysis ===")
-        print("All lines: Collapsed spaces")
-        print("Intersections: All P1 markers")
+        scenario_2_board = create_grid_board(SCENARIOS[1])
 
         regions = get_cpu_disconnected_regions(board, player=1)
+        scenario_2_regions = get_cpu_disconnected_regions(scenario_2_board, player=1)
 
-        print(f"\nRegions found: {len(regions)}")
-
-        # With all collapsed lines and same-color intersection markers,
-        # regions should be detected as bounded by "collapsed only"
-        # The intersection markers don't affect the collapsed-only path
+        # With all collapsed lines, the same 13 regions are isolated regardless of
+        # intersection marker colors.
+        assert len(regions) == 13
+        assert {frozenset(p.to_key() for p in r.spaces) for r in regions} == {
+            frozenset(p.to_key() for p in r.spaces) for r in scenario_2_regions
+        }
 
     def test_board_visualization(self):
-        """Print a visual representation of each scenario's board."""
+        """Verify each scenario constructs a complete 19x19 grid with borders and stacks."""
         for scenario in SCENARIOS:
             board = create_grid_board(scenario)
+            assert board.size == 19
+            assert len(board.stacks) > 0
+            assert len(board.collapsed_spaces) + len(board.markers) > 0
 
-            print(f"\n=== {scenario.name} Board ===")
-            print(scenario.description)
-
+            rendered_rows = []
             for y in range(board.size):
-                row = ""
+                row = []
                 for x in range(board.size):
-                    pos = Position(x=x, y=y)
-                    key = pos.to_key()
-
+                    key = Position(x=x, y=y).to_key()
                     if key in board.collapsed_spaces:
-                        row += "X "
+                        row.append("X")
                     elif key in board.markers:
-                        row += f"{board.markers[key].player} "
+                        row.append(str(board.markers[key].player))
                     elif key in board.stacks:
-                        row += f"S{board.stacks[key].controlling_player}"
+                        row.append(f"S{board.stacks[key].controlling_player}")
                     else:
-                        row += ". "
-                print(row)
+                        row.append(".")
+                rendered_rows.append(row)
+            assert len(rendered_rows) == 19
+            assert all(len(row) == 19 for row in rendered_rows)
 
 
 class TestTerritoryRulesCompliance:
@@ -538,12 +541,9 @@ class TestTerritoryRulesCompliance:
 
         regions = get_cpu_disconnected_regions(board, player=1)
 
-        print("\n=== R141 Test: Mixed-color boundary ===")
-        print("Cell surrounded by P1 (top/bottom) and P2 (left/right)")
-        print(f"Regions found: {len(regions)}")
-
-        # Per R141, this should NOT create a disconnected region
-        # because the boundary uses two different marker colors
+        # Per R141, this must NOT create a disconnected region
+        # because the boundary uses two different marker colors.
+        assert regions == []
 
     def test_r142_color_disconnection(self):
         """
@@ -588,12 +588,9 @@ class TestTerritoryRulesCompliance:
 
         regions = get_cpu_disconnected_regions(board, player=1)
 
-        print("\n=== R142 Test: All players represented ===")
-        print("Both sides have P1 and P2 stacks")
-        print(f"Regions found: {len(regions)}")
-
         # Per R142, neither side qualifies as disconnected because
-        # both P1 and P2 are represented in each region
+        # both P1 and P2 are represented in each region.
+        assert regions == []
 
 
 if __name__ == "__main__":
