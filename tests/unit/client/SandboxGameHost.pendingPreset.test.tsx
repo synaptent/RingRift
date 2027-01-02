@@ -190,7 +190,7 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
     expect(intro.queryByText('Points')).toBeNull();
   }
   if (count > 2) {
-    expect(intro.getByText(/more territory than all your opponents/)).toBeVisible();
+    expect(intro.getByText('23 spaces win, whatever the others hold.')).toBeVisible();
   }
   next();
   fireEvent.click(intro.getByRole('button', { name: 'Start the guided game' }));
@@ -201,7 +201,8 @@ it.each(introChoices)('keeps $board, $count seats and $rules after the intro', a
   const state = current.sandboxEngine!.getGameState();
   expect(state.boardType).toBe(board);
   expect(state.players.map((p) => p.type)).toEqual(['human', ...Array(count - 1).fill('ai')]);
-  expect(state.rulesOptions).toEqual(rulesForNewGame(board, count, rules));
+  // In the guided game stacks leave only markers.
+  expect(state.rulesOptions).toEqual(rulesForNewGame(board, count, { leaveRing: false, ...rules }));
   expect(checkOpponents).not.toHaveBeenCalled();
   expect(gameApi.createGame).not.toHaveBeenCalled();
 });
