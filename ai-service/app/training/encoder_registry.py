@@ -21,6 +21,7 @@ Channel configurations:
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -82,6 +83,7 @@ def _get_policy_sizes() -> dict[str, int]:
 # Key: (board_type_name, model_version)
 # Value: EncoderConfig
 _ENCODER_REGISTRY: dict[tuple[str, str], EncoderConfig] = {}
+_REGISTRY_LOCK = threading.RLock()
 
 
 def _build_registry():
@@ -91,173 +93,181 @@ def _build_registry():
     if _ENCODER_REGISTRY:
         return  # Already built
 
-    sizes = _get_policy_sizes()
+    with _REGISTRY_LOCK:
+        if _ENCODER_REGISTRY:
+            return
 
-    # Hex V2 encoder (10 base channels)
-    hex_v2_config = EncoderConfig(
-        encoder_type="hex_v2",
-        encoder_class_name="HexStateEncoder",
-        base_channels=10,
-        history_length=3,
-        in_channels=40,  # 10 × 4
-        spatial_size=25,
-        policy_size=sizes["P_HEX"],
-        board_types=["HEXAGONAL"],
-    )
+        sizes = _get_policy_sizes()
 
-    hex8_v2_config = EncoderConfig(
-        encoder_type="hex_v2",
-        encoder_class_name="HexStateEncoder",
-        base_channels=10,
-        history_length=3,
-        in_channels=40,  # 10 × 4
-        spatial_size=9,
-        policy_size=sizes["POLICY_SIZE_HEX8"],
-        board_types=["HEX8"],
-    )
+        # Hex V2 encoder (10 base channels)
+        hex_v2_config = EncoderConfig(
+            encoder_type="hex_v2",
+            encoder_class_name="HexStateEncoder",
+            base_channels=10,
+            history_length=3,
+            in_channels=40,  # 10 × 4
+            spatial_size=25,
+            policy_size=sizes["P_HEX"],
+            board_types=["HEXAGONAL"],
+        )
 
-    # Hex V3 encoder (16 base channels)
-    hex_v3_config = EncoderConfig(
-        encoder_type="hex_v3",
-        encoder_class_name="HexStateEncoderV3",
-        base_channels=16,
-        history_length=3,
-        in_channels=64,  # 16 × 4
-        spatial_size=25,
-        policy_size=sizes["P_HEX"],
-        board_types=["HEXAGONAL"],
-    )
+        hex8_v2_config = EncoderConfig(
+            encoder_type="hex_v2",
+            encoder_class_name="HexStateEncoder",
+            base_channels=10,
+            history_length=3,
+            in_channels=40,  # 10 × 4
+            spatial_size=9,
+            policy_size=sizes["POLICY_SIZE_HEX8"],
+            board_types=["HEX8"],
+        )
 
-    hex8_v3_config = EncoderConfig(
-        encoder_type="hex_v3",
-        encoder_class_name="HexStateEncoderV3",
-        base_channels=16,
-        history_length=3,
-        in_channels=64,  # 16 × 4
-        spatial_size=9,
-        policy_size=sizes["POLICY_SIZE_HEX8"],
-        board_types=["HEX8"],
-    )
+        # Hex V3 encoder (16 base channels)
+        hex_v3_config = EncoderConfig(
+            encoder_type="hex_v3",
+            encoder_class_name="HexStateEncoderV3",
+            base_channels=16,
+            history_length=3,
+            in_channels=64,  # 16 × 4
+            spatial_size=25,
+            policy_size=sizes["P_HEX"],
+            board_types=["HEXAGONAL"],
+        )
 
-    # Square encoder (14 base channels)
-    square8_config = EncoderConfig(
-        encoder_type="square",
-        encoder_class_name="NeuralNetAI",
-        base_channels=14,
-        history_length=3,
-        in_channels=56,  # 14 × 4
-        spatial_size=8,
-        policy_size=sizes["POLICY_SIZE_8x8"],
-        board_types=["SQUARE8"],
-    )
+        hex8_v3_config = EncoderConfig(
+            encoder_type="hex_v3",
+            encoder_class_name="HexStateEncoderV3",
+            base_channels=16,
+            history_length=3,
+            in_channels=64,  # 16 × 4
+            spatial_size=9,
+            policy_size=sizes["POLICY_SIZE_HEX8"],
+            board_types=["HEX8"],
+        )
 
-    square19_config = EncoderConfig(
-        encoder_type="square",
-        encoder_class_name="NeuralNetAI",
-        base_channels=14,
-        history_length=3,
-        in_channels=56,  # 14 × 4
-        spatial_size=19,
-        policy_size=0,  # Not typically used
-        board_types=["SQUARE19"],
-    )
+        # Square encoder (14 base channels)
+        square8_config = EncoderConfig(
+            encoder_type="square",
+            encoder_class_name="NeuralNetAI",
+            base_channels=14,
+            history_length=3,
+            in_channels=56,  # 14 × 4
+            spatial_size=8,
+            policy_size=sizes["POLICY_SIZE_8x8"],
+            board_types=["SQUARE8"],
+        )
 
-    # Hex V5-Heavy encoder (16 base channels + 21 heuristic features required)
-    hex_v5_heavy_config = EncoderConfig(
-        encoder_type="hex_v5_heavy",
-        encoder_class_name="HexNeuralNet_v5_Heavy",
-        base_channels=16,
-        history_length=3,
-        in_channels=64,  # 16 × 4
-        spatial_size=25,
-        policy_size=sizes["P_HEX"],
-        board_types=["HEXAGONAL"],
-        requires_heuristics=True,
-        min_heuristic_features=21,  # Fast heuristics minimum
-        encoder_version="5.0",
-    )
+        square19_config = EncoderConfig(
+            encoder_type="square",
+            encoder_class_name="NeuralNetAI",
+            base_channels=14,
+            history_length=3,
+            in_channels=56,  # 14 × 4
+            spatial_size=19,
+            policy_size=0,  # Not typically used
+            board_types=["SQUARE19"],
+        )
 
-    hex8_v5_heavy_config = EncoderConfig(
-        encoder_type="hex_v5_heavy",
-        encoder_class_name="HexNeuralNet_v5_Heavy",
-        base_channels=16,
-        history_length=3,
-        in_channels=64,  # 16 × 4
-        spatial_size=9,
-        policy_size=sizes["POLICY_SIZE_HEX8"],
-        board_types=["HEX8"],
-        requires_heuristics=True,
-        min_heuristic_features=21,
-        encoder_version="5.0",
-    )
+        # Hex V5-Heavy encoder (16 base channels + 21 heuristic features required)
+        hex_v5_heavy_config = EncoderConfig(
+            encoder_type="hex_v5_heavy",
+            encoder_class_name="HexNeuralNet_v5_Heavy",
+            base_channels=16,
+            history_length=3,
+            in_channels=64,  # 16 × 4
+            spatial_size=25,
+            policy_size=sizes["P_HEX"],
+            board_types=["HEXAGONAL"],
+            requires_heuristics=True,
+            min_heuristic_features=21,  # Fast heuristics minimum
+            encoder_version="5.0",
+        )
 
-    # Hex V5 Heavy Large encoder (16 base channels + 49 full heuristic features required)
-    # Note: "v6" is a deprecated alias for v5-heavy-large
-    hex_v5_heavy_large_config = EncoderConfig(
-        encoder_type="hex_v5_heavy_large",
-        encoder_class_name="HexNeuralNet_v5_Heavy",  # Uses same architecture as V5 Heavy
-        base_channels=16,
-        history_length=3,
-        in_channels=64,  # 16 × 4
-        spatial_size=25,
-        policy_size=sizes["P_HEX"],
-        board_types=["HEXAGONAL"],
-        requires_heuristics=True,
-        min_heuristic_features=49,  # Full heuristics required
-        encoder_version="5.2",
-    )
+        hex8_v5_heavy_config = EncoderConfig(
+            encoder_type="hex_v5_heavy",
+            encoder_class_name="HexNeuralNet_v5_Heavy",
+            base_channels=16,
+            history_length=3,
+            in_channels=64,  # 16 × 4
+            spatial_size=9,
+            policy_size=sizes["POLICY_SIZE_HEX8"],
+            board_types=["HEX8"],
+            requires_heuristics=True,
+            min_heuristic_features=21,
+            encoder_version="5.0",
+        )
 
-    hex8_v5_heavy_large_config = EncoderConfig(
-        encoder_type="hex_v5_heavy_large",
-        encoder_class_name="HexNeuralNet_v5_Heavy",
-        base_channels=16,
-        history_length=3,
-        in_channels=64,  # 16 × 4
-        spatial_size=9,
-        policy_size=sizes["POLICY_SIZE_HEX8"],
-        board_types=["HEX8"],
-        requires_heuristics=True,
-        min_heuristic_features=49,
-        encoder_version="5.2",
-    )
+        # Hex V5 Heavy Large encoder (16 base channels + 49 full heuristic features required)
+        # Note: "v6" is a deprecated alias for v5-heavy-large
+        hex_v5_heavy_large_config = EncoderConfig(
+            encoder_type="hex_v5_heavy_large",
+            encoder_class_name="HexNeuralNet_v5_Heavy",  # Uses same architecture as V5 Heavy
+            base_channels=16,
+            history_length=3,
+            in_channels=64,  # 16 × 4
+            spatial_size=25,
+            policy_size=sizes["P_HEX"],
+            board_types=["HEXAGONAL"],
+            requires_heuristics=True,
+            min_heuristic_features=49,  # Full heuristics required
+            encoder_version="5.2",
+        )
 
-    # Square V5-Heavy encoder (14 base channels + 21 heuristic features required)
-    square8_v5_heavy_config = EncoderConfig(
-        encoder_type="square_v5_heavy",
-        encoder_class_name="RingRiftCNN_v5_Heavy",
-        base_channels=14,
-        history_length=3,
-        in_channels=56,  # 14 × 4
-        spatial_size=8,
-        policy_size=sizes["POLICY_SIZE_8x8"],
-        board_types=["SQUARE8"],
-        requires_heuristics=True,
-        min_heuristic_features=21,
-        encoder_version="5.0",
-    )
+        hex8_v5_heavy_large_config = EncoderConfig(
+            encoder_type="hex_v5_heavy_large",
+            encoder_class_name="HexNeuralNet_v5_Heavy",
+            base_channels=16,
+            history_length=3,
+            in_channels=64,  # 16 × 4
+            spatial_size=9,
+            policy_size=sizes["POLICY_SIZE_HEX8"],
+            board_types=["HEX8"],
+            requires_heuristics=True,
+            min_heuristic_features=49,
+            encoder_version="5.2",
+        )
 
-    # Register all configurations
-    _ENCODER_REGISTRY[("HEXAGONAL", "v2")] = hex_v2_config
-    _ENCODER_REGISTRY[("HEXAGONAL", "v3")] = hex_v3_config
-    _ENCODER_REGISTRY[("HEXAGONAL", "v4")] = hex_v3_config  # v4 uses same encoding as v3
-    _ENCODER_REGISTRY[("HEXAGONAL", "v5-heavy")] = hex_v5_heavy_config
-    _ENCODER_REGISTRY[("HEXAGONAL", "v5-heavy-large")] = hex_v5_heavy_large_config
-    _ENCODER_REGISTRY[("HEXAGONAL", "v5-heavy-xl")] = hex_v5_heavy_large_config  # Same encoder
-    _ENCODER_REGISTRY[("HEXAGONAL", "v6")] = hex_v5_heavy_large_config  # Deprecated alias
-    _ENCODER_REGISTRY[("HEXAGONAL", "v6-xl")] = hex_v5_heavy_large_config  # Deprecated alias
-    _ENCODER_REGISTRY[("HEX8", "v2")] = hex8_v2_config
-    _ENCODER_REGISTRY[("HEX8", "v3")] = hex8_v3_config
-    _ENCODER_REGISTRY[("HEX8", "v4")] = hex8_v3_config  # v4 uses same encoding as v3
-    _ENCODER_REGISTRY[("HEX8", "v5-heavy")] = hex8_v5_heavy_config
-    _ENCODER_REGISTRY[("HEX8", "v5-heavy-large")] = hex8_v5_heavy_large_config
-    _ENCODER_REGISTRY[("HEX8", "v5-heavy-xl")] = hex8_v5_heavy_large_config  # Same encoder
-    _ENCODER_REGISTRY[("HEX8", "v6")] = hex8_v5_heavy_large_config  # Deprecated alias
-    _ENCODER_REGISTRY[("HEX8", "v6-xl")] = hex8_v5_heavy_large_config  # Deprecated alias
-    _ENCODER_REGISTRY[("SQUARE8", "v2")] = square8_config
-    _ENCODER_REGISTRY[("SQUARE8", "v3")] = square8_config  # Same encoding for square
-    _ENCODER_REGISTRY[("SQUARE8", "v5-heavy")] = square8_v5_heavy_config
-    _ENCODER_REGISTRY[("SQUARE19", "v2")] = square19_config
-    _ENCODER_REGISTRY[("SQUARE19", "v3")] = square19_config
+        # Square V5-Heavy encoder (14 base channels + 21 heuristic features required)
+        square8_v5_heavy_config = EncoderConfig(
+            encoder_type="square_v5_heavy",
+            encoder_class_name="RingRiftCNN_v5_Heavy",
+            base_channels=14,
+            history_length=3,
+            in_channels=56,  # 14 × 4
+            spatial_size=8,
+            policy_size=sizes["POLICY_SIZE_8x8"],
+            board_types=["SQUARE8"],
+            requires_heuristics=True,
+            min_heuristic_features=21,
+            encoder_version="5.0",
+        )
+
+        # Populate into a local dict before publishing so concurrent readers
+        # never observe a partially initialized registry.
+        built: dict[tuple[str, str], EncoderConfig] = {
+            ("HEXAGONAL", "v2"): hex_v2_config,
+            ("HEXAGONAL", "v3"): hex_v3_config,
+            ("HEXAGONAL", "v4"): hex_v3_config,  # v4 uses same encoding as v3
+            ("HEXAGONAL", "v5-heavy"): hex_v5_heavy_config,
+            ("HEXAGONAL", "v5-heavy-large"): hex_v5_heavy_large_config,
+            ("HEXAGONAL", "v5-heavy-xl"): hex_v5_heavy_large_config,  # Same encoder
+            ("HEXAGONAL", "v6"): hex_v5_heavy_large_config,  # Deprecated alias
+            ("HEXAGONAL", "v6-xl"): hex_v5_heavy_large_config,  # Deprecated alias
+            ("HEX8", "v2"): hex8_v2_config,
+            ("HEX8", "v3"): hex8_v3_config,
+            ("HEX8", "v4"): hex8_v3_config,  # v4 uses same encoding as v3
+            ("HEX8", "v5-heavy"): hex8_v5_heavy_config,
+            ("HEX8", "v5-heavy-large"): hex8_v5_heavy_large_config,
+            ("HEX8", "v5-heavy-xl"): hex8_v5_heavy_large_config,  # Same encoder
+            ("HEX8", "v6"): hex8_v5_heavy_large_config,  # Deprecated alias
+            ("HEX8", "v6-xl"): hex8_v5_heavy_large_config,  # Deprecated alias
+            ("SQUARE8", "v2"): square8_config,
+            ("SQUARE8", "v3"): square8_config,  # Same encoding for square
+            ("SQUARE8", "v5-heavy"): square8_v5_heavy_config,
+            ("SQUARE19", "v2"): square19_config,
+            ("SQUARE19", "v3"): square19_config,
+        }
+        _ENCODER_REGISTRY = built
 
 
 def get_encoder_config(
@@ -516,14 +526,17 @@ def get_encoder_for_model(
         >>> encoder = get_encoder_for_model('models/hex8_2p_gen3.pth')
         >>> features = encoder.encode_state(game_state)
     """
-    import torch
-
     # Lazy imports to avoid circular dependencies
     from app.models import BoardType
     from app.training.encoding import get_encoder_for_board_type
+    from app.utils.torch_utils import safe_load_checkpoint
 
     checkpoint_path = Path(checkpoint_path)
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    checkpoint = safe_load_checkpoint(
+        checkpoint_path,
+        map_location="cpu",
+        warn_on_unsafe=False,
+    )
     if not isinstance(checkpoint, dict):
         raise EncoderVersionError(
             f"Checkpoint at {checkpoint_path} must be a mapping/dict, got {type(checkpoint).__name__}"
@@ -593,10 +606,16 @@ def get_encoder_for_model(
             or "v2"
         )
     else:
-        # Fallback: check conv1 weight shape
-        state_dict = checkpoint.get("model_state_dict", checkpoint)
-        if isinstance(state_dict, dict) and "conv1.weight" in state_dict:
-            in_channels = state_dict["conv1.weight"].shape[1]
+        # Fallback: check conv1 weight shape across model_state_dict / state_dict / top-level
+        state_dict = (
+            checkpoint.get("model_state_dict")
+            or checkpoint.get("state_dict")
+            or checkpoint
+        )
+        conv1_weight = state_dict.get("conv1.weight") if isinstance(state_dict, dict) else None
+        conv1_shape = getattr(conv1_weight, "shape", None)
+        if conv1_shape is not None and len(conv1_shape) >= 2:
+            in_channels = conv1_shape[1]
             version = (
                 detect_model_version_from_channels(
                     in_channels,
@@ -608,7 +627,14 @@ def get_encoder_for_model(
         else:
             version = "v2"  # Default
 
-    encoder = get_encoder_for_board_type(resolved_board_type, version, feature_version)
+    # get_encoder_for_board_type expects encoder version ("v2" or "v3"), whereas
+    # detect_model_version_from_channels returns model version ("v2", "v4", "v5-heavy").
+    encoder_version = (
+        "v3"
+        if version in ("v3", "v4", "v5-heavy", "v5-heavy-large", "v5-heavy-xl", "v6", "v6-xl")
+        else version
+    )
+    encoder = get_encoder_for_board_type(resolved_board_type, encoder_version, feature_version)
     if encoder is None:
         raise EncoderVersionError(
             f"No encoder for board_type={resolved_board_type}, version={version}. "

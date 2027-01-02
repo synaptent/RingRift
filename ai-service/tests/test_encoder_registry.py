@@ -222,3 +222,102 @@ class TestEncoderRegistryConsistency:
             hex8_config = get_encoder_config(BoardType.HEX8, version)
             assert hex_config.in_channels == hex8_config.in_channels
             assert hex_config.base_channels == hex8_config.base_channels
+
+
+def test_build_registry_publishes_atomically_for_concurrent_lookups(monkeypatch) -> None:
+    """Concurrent cold-start lookups must serialize and never see a partially built registry."""
+    import threading
+
+    from app.training import encoder_registry as er
+
+    saved = dict(er._ENCODER_REGISTRY)
+    entered_build = threading.Event()
+    allow_finish = threading.Event()
+    second_done = threading.Event()
+    orig_get_policy_sizes = er._get_policy_sizes
+    build_calls = 0
+
+    def slow_policy_sizes() -> dict[str, int]:
+        nonlocal build_calls
+        build_calls += 1
+        if build_calls == 1:
+            entered_build.set()
+            assert allow_finish.wait(timeout=5.0)
+        return orig_get_policy_sizes()
+
+    er._ENCODER_REGISTRY.clear()
+    monkeypatch.setattr(er, "_get_policy_sizes", slow_policy_sizes)
+
+    errors: list[BaseException] = []
+    results: list[EncoderConfig] = []
+
+    def first_lookup() -> None:
+        try:
+            results.append(er.get_encoder_config(BoardType.HEX8, "v2"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def second_lookup() -> None:
+        try:
+            assert entered_build.wait(timeout=5.0)
+            results.append(er.get_encoder_config(BoardType.SQUARE8, "v2"))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            second_done.set()
+
+    try:
+        t1 = threading.Thread(target=first_lookup)
+        t2 = threading.Thread(target=second_lookup)
+        t1.start()
+        t2.start()
+        assert entered_build.wait(timeout=5.0)
+        returned_early = second_done.wait(timeout=0.15)
+        allow_finish.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+    finally:
+        allow_finish.set()
+        er._ENCODER_REGISTRY.clear()
+        er._ENCODER_REGISTRY.update(saved)
+
+    assert not errors, f"Concurrent encoder registry init raised: {errors!r}"
+    assert returned_early is False
+    assert build_calls == 1
+    assert len(results) == 2
+
+
+def test_get_encoder_for_model_uses_safe_load_and_reads_state_dict_conv1(
+    tmp_path, monkeypatch
+) -> None:
+    """get_encoder_for_model must use safe_load_checkpoint, read state_dict conv1, and return HexStateEncoderV3 for 64ch hex."""
+    import torch
+
+    from app.training import encoder_registry as er
+    from app.training.encoding import HexStateEncoderV3
+
+    ckpt = tmp_path / "canonical_hex8_2p.pth"
+    torch.save(
+        {
+            "model_state_dict": None,
+            "state_dict": {"conv1.weight": torch.zeros(32, 64, 3, 3)},
+        },
+        ckpt,
+    )
+
+    # Verify safe_load_checkpoint is invoked (and enforces sidecar checksum).
+    safe_calls: list[str] = []
+    from app.utils import torch_utils
+
+    orig_safe_load = torch_utils.safe_load_checkpoint
+
+    def spy_safe_load(path, *args, **kwargs):
+        safe_calls.append(str(path))
+        return orig_safe_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(torch_utils, "safe_load_checkpoint", spy_safe_load)
+
+    enc = er.get_encoder_for_model(ckpt)
+    assert isinstance(enc, HexStateEncoderV3)
+    assert enc.board_size == 9
+    assert safe_calls == [str(ckpt)]
