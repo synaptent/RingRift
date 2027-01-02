@@ -122,6 +122,7 @@ export interface SandboxGameToolsProps {
   onHistoryIndexChange: (index: number) => void;
   onExitHistoryView: () => void;
   onPointerReturn?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  historyControl?: HTMLElement | null;
   onPointerPlay?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onEnterHistoryView: () => void;
 
@@ -202,6 +203,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
   onHistoryIndexChange,
   onExitHistoryView,
   onPointerReturn,
+  historyControl,
   onPointerPlay,
   onEnterHistoryView,
   onToggleMovementGrid,
@@ -413,6 +415,7 @@ export const SandboxGameTools: React.FC<SandboxGameToolsProps> = ({
               onManualNavigation={onReviewRequest}
               onExitHistoryView={onExitHistoryView}
               onPointerReturn={onPointerReturn}
+              historyControl={historyControl}
               onPointerPlay={onPointerPlay}
               onEnterHistoryView={onEnterHistoryView}
               hasSnapshots={hasHistorySnapshots}

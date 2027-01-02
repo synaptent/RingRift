@@ -108,10 +108,16 @@ export function useHistoryReturn(
         const board = getBoard();
         if (!board || !isInTopDialog(board)) return;
         const { top, bottom } = board.getBoundingClientRect();
-        if (top >= 0 && bottom <= window.innerHeight) return;
-        // At high speed the last frame can return to live play before a second tap.
+        // At high speed a second tap can reach Undo or the live board.
         remember(press);
-        board.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+        if (top >= 0 && bottom <= window.innerHeight) return;
+        // Keep the top bar's playback button in reach if the board fits below it.
+        const start = table.current?.getBoundingClientRect().top;
+        if (start !== undefined && window.scrollY + start + bottom - top <= window.innerHeight) {
+          if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+        } else {
+          board.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+        }
       },
       onPointerReturn(press: MouseEvent<HTMLButtonElement>) {
         // On phones the live board can be several screens above Game tools.

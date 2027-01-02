@@ -68,6 +68,7 @@ import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { boardSkip, turnAction } from '../components/sandbox/turnAction';
 import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
+import { UndoButton } from '../components/sandbox/UndoButton';
 import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
@@ -135,7 +136,6 @@ import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
 import { usePositionCheck, type PositionCheckOptions } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
-import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
@@ -955,6 +955,7 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
+  const [historyControl, setHistoryControl] = useState<HTMLSpanElement | null>(null);
   const canUndo = !reviewing && (sandboxEngine?.getUndoIndex?.() ?? null) !== null;
 
   /** Back to the person's last step. The old engine keeps its game, so nothing is half undone. */
@@ -1416,6 +1417,9 @@ export const SandboxGameHost: React.FC = () => {
   }, [canShareReplay, initialGameStateRef, reviewWinner, sandboxEngine, sandboxGameState]);
 
   function exitHistory() {
+    // If the disappearing Play button still owns focus, leave Home and the
+    // arrow keys with the live board instead of rewinding the timeline.
+    if (historyControl) toBoard(historyControl, null);
     setIsViewingHistory(false);
     if (sandboxGameState) setHistoryViewIndex(sandboxGameState.moveHistory.length);
   }
@@ -2624,17 +2628,12 @@ export const SandboxGameHost: React.FC = () => {
           </Button>
         )}
         {!onlyComputers && !isInReplayMode && (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
-            title="Take back your last move (Ctrl+Z or ⌘Z)"
+          <UndoButton
             disabled={!canUndo}
             onClick={undoLastStep}
-            onKeyDown={preventHeldEnter}
-          >
-            Undo
-          </Button>
+            reviewing={isViewingHistory && showAdvancedSidebarPanels && hasHistorySnapshots}
+            historyRef={setHistoryControl}
+          />
         )}
         <Button
           variant="secondary"
@@ -2823,6 +2822,7 @@ export const SandboxGameHost: React.FC = () => {
                       setIsViewingHistory(false);
                     }
                   }}
+                  historyControl={historyControl}
                   {...navigation.timeline(rematch.rememberDismiss)}
                   onEnterHistoryView={() => setIsViewingHistory(true)}
                   onToggleMovementGrid={setShowMovementGrid}
