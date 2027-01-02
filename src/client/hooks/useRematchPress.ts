@@ -1,22 +1,6 @@
 import { useEffect, useRef, type MouseEvent, type PointerEvent, type TouchEvent } from 'react';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
-
-type Press = Pick<MouseEvent, 'clientX' | 'clientY' | 'timeStamp'>;
-
-function remember(event: Press & { detail: number }, radius = 6) {
-  const { clientX, clientY, timeStamp } = event;
-  return event.detail ? { clientX, clientY, timeStamp, radius } : null;
-}
-
-// Match the board's double-tap interval and drag tolerance. Decide at press
-// time so a slow release cannot turn a repeat into a fresh action.
-function repeats(tap: ReturnType<typeof remember>, event: Press) {
-  return (
-    !!tap &&
-    event.timeStamp - tap.timeStamp < 300 &&
-    Math.hypot(event.clientX - tap.clientX, event.clientY - tap.clientY) < tap.radius
-  );
-}
+import { remember, repeats } from '../utils/repeatPress';
 
 /** A repeated press can land on a choice or on a newly exposed board. */
 export function useRematchPress(start: () => void, playing: boolean) {

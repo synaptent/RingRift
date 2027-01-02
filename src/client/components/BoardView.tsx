@@ -1267,6 +1267,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
             ? 'true'
             : undefined
         }
+        data-board-choice={
+          isEliminationTarget || isTerritoryOption || isCaptureLanding
+            ? decisionChoiceKind
+            : undefined
+        }
         data-decision-highlight={intensity}
         data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
         data-line-overlay-player={lineOverlayPlayer}

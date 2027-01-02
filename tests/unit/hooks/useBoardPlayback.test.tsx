@@ -414,6 +414,53 @@ describe('useBoardPlayback', () => {
     }
   );
 
+  it.each([
+    ['a repeat on a paying stack', true, 'ring_elimination', 21, 2, false],
+    ['a fresh press on that stack', true, 'ring_elimination', 310, 0, true],
+    ['a different paying stack', true, 'ring_elimination', 21, 30, true],
+    ['a repeat on an optional area', true, 'territory_region_order', 20, 0, false],
+    ['a fresh press on that area', true, 'territory_region_order', 310, 0, true],
+    ['a different area', true, 'territory_region_order', 20, 30, true],
+    ['a repeat on a jump landing', true, 'capture_direction', 29, 2, false],
+    ['a fresh press on that landing', true, 'capture_direction', 310, 0, true],
+    ['a different landing', true, 'capture_direction', 29, 30, true],
+    ['a hosted jump', false, 'capture_direction', 29, 2, true],
+    ['an ordinary tap', true, null, 21, 0, true],
+    ['a hosted game', false, 'ring_elimination', 21, 0, true],
+  ] as const)('distinguishes %s after a skip', (_, practice, choice, gap, offset, accepts) => {
+    const space = document.createElement('button');
+    const art = document.createElement('span');
+    space.append(art);
+    board.replaceChildren(space);
+    const choose = jest.fn();
+    space.addEventListener('click', choose);
+    const { result, rerender } = play({ game: start, practice });
+    rerender({ game: slid, practice });
+    const press = (type: string, time: number, dx = 0) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX: 40 + dx,
+        clientY: 70,
+      });
+      fireEvent(art, Object.defineProperty(event, 'timeStamp', { value: time }));
+    };
+    press('pointerdown', 10);
+    expect(result.current.playing).toBe(false);
+    if (choice) space.dataset.boardChoice = choice;
+    press('click', 50);
+    expect(choose).not.toHaveBeenCalled();
+    press('pointerdown', 50 + gap, offset);
+    // A slow release should not convert a repeated touch into a choice.
+    press('click', 500, offset);
+    expect(choose).toHaveBeenCalledTimes(accepts ? 1 : 0);
+    fireEvent.keyDown(art, { key: 'Enter' });
+    fireEvent.click(art, { detail: 0 });
+    expect(choose).toHaveBeenCalledTimes(accepts ? 2 : 1);
+    board.replaceChildren();
+  });
+
   it('allows a fresh keyboard press after skipping with a context menu', () => {
     const space = document.createElement('button');
     space.className = 'valid-move-cell';
