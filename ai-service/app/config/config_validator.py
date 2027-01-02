@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -42,6 +43,14 @@ if _AI_SERVICE_ROOT not in sys.path:
     sys.path.insert(0, _AI_SERVICE_ROOT)
 
 from app.utils.paths import AI_SERVICE_ROOT
+
+
+def _is_finite_number(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _is_int_value(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @dataclass
@@ -164,39 +173,79 @@ class ConfigValidator:
             # Validate data_ingestion
             if "data_ingestion" in config:
                 di = config["data_ingestion"]
-                if di.get("poll_interval_seconds", 0) < 10:
-                    warnings.append("data_ingestion.poll_interval_seconds < 10 may cause high load")
-                if di.get("poll_interval_seconds", 0) > 3600:
-                    warnings.append("data_ingestion.poll_interval_seconds > 3600 may cause stale data")
+                if not isinstance(di, dict):
+                    errors.append(
+                        f"Expected YAML mapping under 'data_ingestion', got {type(di).__name__}"
+                    )
+                else:
+                    poll_interval = di.get("poll_interval_seconds", 0)
+                    if not _is_finite_number(poll_interval) or poll_interval < 0:
+                        errors.append(
+                            f"data_ingestion.poll_interval_seconds must be a finite non-negative number, got {poll_interval!r}"
+                        )
+                    elif poll_interval < 10:
+                        warnings.append("data_ingestion.poll_interval_seconds < 10 may cause high load")
+                    elif poll_interval > 3600:
+                        warnings.append("data_ingestion.poll_interval_seconds > 3600 may cause stale data")
 
             # Validate evaluation
             if "evaluation" in config:
                 ev = config["evaluation"]
-                if ev.get("shadow_interval_seconds", 0) < 60:
-                    warnings.append("evaluation.shadow_interval_seconds < 60 may cause excessive evaluations")
-                games_per_match = ev.get("games_per_shadow_match", 4)
-                if games_per_match < 2:
-                    errors.append("evaluation.games_per_shadow_match must be >= 2")
-                if games_per_match > 50:
-                    warnings.append("evaluation.games_per_shadow_match > 50 may cause slow evaluations")
+                if not isinstance(ev, dict):
+                    errors.append(
+                        f"Expected YAML mapping under 'evaluation', got {type(ev).__name__}"
+                    )
+                else:
+                    shadow_interval = ev.get("shadow_interval_seconds", 0)
+                    if not _is_finite_number(shadow_interval) or shadow_interval < 0:
+                        errors.append(
+                            f"evaluation.shadow_interval_seconds must be a finite non-negative number, got {shadow_interval!r}"
+                        )
+                    elif shadow_interval < 60:
+                        warnings.append("evaluation.shadow_interval_seconds < 60 may cause excessive evaluations")
+                    games_per_match = ev.get("games_per_shadow_match", 4)
+                    if not _is_int_value(games_per_match) or games_per_match < 2:
+                        errors.append(
+                            f"evaluation.games_per_shadow_match must be >= 2, got {games_per_match!r}"
+                        )
+                    elif games_per_match > 50:
+                        warnings.append("evaluation.games_per_shadow_match > 50 may cause slow evaluations")
 
             # Validate training
             if "training" in config:
                 tr = config["training"]
-                min_games = tr.get("min_games_for_training", 0)
-                if min_games < 100:
-                    warnings.append("training.min_games_for_training < 100 may lead to poor models")
-                if min_games > 100000:
-                    warnings.append("training.min_games_for_training > 100000 may delay training too much")
+                if not isinstance(tr, dict):
+                    errors.append(
+                        f"Expected YAML mapping under 'training', got {type(tr).__name__}"
+                    )
+                else:
+                    min_games = tr.get("min_games_for_training", 0)
+                    if not _is_int_value(min_games) or min_games < 0:
+                        errors.append(
+                            f"training.min_games_for_training must be a non-negative integer, got {min_games!r}"
+                        )
+                    elif min_games < 100:
+                        warnings.append("training.min_games_for_training < 100 may lead to poor models")
+                    elif min_games > 100000:
+                        warnings.append("training.min_games_for_training > 100000 may delay training too much")
 
             # Validate promotion
             if "promotion" in config:
                 pr = config["promotion"]
-                elo_threshold = pr.get("elo_threshold", 0)
-                if elo_threshold < 10:
-                    warnings.append("promotion.elo_threshold < 10 may promote weak models")
-                if elo_threshold > 200:
-                    warnings.append("promotion.elo_threshold > 200 may be too conservative")
+                if not isinstance(pr, dict):
+                    errors.append(
+                        f"Expected YAML mapping under 'promotion', got {type(pr).__name__}"
+                    )
+                else:
+                    elo_threshold = pr.get("elo_threshold", 0)
+                    if not _is_finite_number(elo_threshold) or elo_threshold < 0:
+                        errors.append(
+                            f"promotion.elo_threshold must be a finite non-negative number, got {elo_threshold!r}"
+                        )
+                    elif elo_threshold < 10:
+                        warnings.append("promotion.elo_threshold < 10 may promote weak models")
+                    elif elo_threshold > 200:
+                        warnings.append("promotion.elo_threshold > 200 may be too conservative")
 
         except yaml.YAMLError as e:
             errors.append(f"YAML parse error: {e}")
@@ -396,29 +445,54 @@ class ConfigValidator:
                 if not re.match(r"^[a-z]+\d*_\d+p$", config_key):
                     warnings.append(f"Config key '{config_key}' doesn't match expected format (e.g., 'square8_2p')")
 
+                if "hyperparameters" in params:
+                    hp = params["hyperparameters"]
+                    if not isinstance(hp, dict):
+                        errors.append(
+                            f"Config '{config_key}' hyperparameters must be a JSON object"
+                        )
+                        continue
+                else:
+                    hp = params
+
                 # Validate learning rate
-                lr = params.get("learning_rate", 0)
-                if lr > 0:
-                    if lr < 1e-6:
-                        warnings.append(f"{config_key}: learning_rate {lr} is very low")
-                    if lr > 1e-2:
-                        warnings.append(f"{config_key}: learning_rate {lr} is very high")
+                if "learning_rate" in hp and hp["learning_rate"] is not None:
+                    lr = hp["learning_rate"]
+                    if not _is_finite_number(lr) or lr < 0:
+                        errors.append(
+                            f"{config_key}: learning_rate must be a finite non-negative number, got {lr!r}"
+                        )
+                    elif lr > 0:
+                        if lr < 1e-6:
+                            warnings.append(f"{config_key}: learning_rate {lr} is very low")
+                        if lr > 1e-2:
+                            warnings.append(f"{config_key}: learning_rate {lr} is very high")
 
                 # Validate batch size
-                batch_size = params.get("batch_size", 0)
-                if batch_size > 0:
-                    if batch_size < 32:
-                        warnings.append(f"{config_key}: batch_size {batch_size} is small")
-                    if batch_size > 4096:
-                        warnings.append(f"{config_key}: batch_size {batch_size} may cause OOM")
+                if "batch_size" in hp and hp["batch_size"] is not None:
+                    batch_size = hp["batch_size"]
+                    if not _is_int_value(batch_size) or batch_size < 0:
+                        errors.append(
+                            f"{config_key}: batch_size must be a non-negative integer, got {batch_size!r}"
+                        )
+                    elif batch_size > 0:
+                        if batch_size < 32:
+                            warnings.append(f"{config_key}: batch_size {batch_size} is small")
+                        if batch_size > 4096:
+                            warnings.append(f"{config_key}: batch_size {batch_size} may cause OOM")
 
                 # Validate exploration parameters
-                cpuct = params.get("c_puct", 0)
-                if cpuct > 0:
-                    if cpuct < 0.5:
-                        warnings.append(f"{config_key}: c_puct {cpuct} may underexplore")
-                    if cpuct > 5.0:
-                        warnings.append(f"{config_key}: c_puct {cpuct} may overexplore")
+                if "c_puct" in hp and hp["c_puct"] is not None:
+                    cpuct = hp["c_puct"]
+                    if not _is_finite_number(cpuct) or cpuct < 0:
+                        errors.append(
+                            f"{config_key}: c_puct must be a finite non-negative number, got {cpuct!r}"
+                        )
+                    elif cpuct > 0:
+                        if cpuct < 0.5:
+                            warnings.append(f"{config_key}: c_puct {cpuct} may underexplore")
+                        if cpuct > 5.0:
+                            warnings.append(f"{config_key}: c_puct {cpuct} may overexplore")
 
         except json.JSONDecodeError as e:
             errors.append(f"JSON parse error: {e}")
@@ -475,7 +549,11 @@ class ConfigValidator:
                             )
                         else:
                             for name, value in thresholds.items():
-                                if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
+                                if not _is_finite_number(value):
+                                    errors.append(
+                                        f"Threshold '{name}' must be a finite number, got {value!r}"
+                                    )
+                                elif value < 0:
                                     errors.append(f"Threshold '{name}' cannot be negative: {value}")
 
         except yaml.YAMLError as e:
@@ -507,8 +585,10 @@ class ConfigValidator:
                 try:
                     db_path.mkdir(parents=True, exist_ok=True)
                     warnings.append(f"Created missing directory: {db_path}")
-                except PermissionError:
-                    errors.append(f"Cannot create directory: {db_path}")
+                except OSError as e:
+                    errors.append(f"Cannot create directory {db_path}: {e}")
+            elif not db_path.is_dir():
+                errors.append(f"Path is not a directory: {db_path}")
             elif not os.access(db_path, os.W_OK):
                 errors.append(f"Directory not writable: {db_path}")
 

@@ -546,3 +546,113 @@ class TestConfigValidatorHardening:
         )
         assert "ModuleNotFoundError" not in proc.stderr
         assert "=== Configuration Validation ===" in proc.stdout
+
+    def test_validate_hyperparameters_inspects_nested_hyperparameters_block(
+        self, tmp_path: Path
+    ) -> None:
+        """Real hyperparameters.json nests learning_rate/batch_size under 'hyperparameters'."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "hyperparameters.json").write_text(
+            '{"configs": {'
+            '"square8_2p": {"hyperparameters": {"learning_rate": 0.5, "batch_size": 16}},'
+            '"hex8_2p": {"hyperparameters": "bad"}'
+            "}}",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_hyperparameters()
+        assert result.valid is False
+        assert any("square8_2p" in w and "learning_rate" in w for w in result.warnings)
+        assert any("square8_2p" in w and "batch_size" in w for w in result.warnings)
+        assert any("hex8_2p" in e and "hyperparameters" in e for e in result.errors)
+
+    def test_validate_hyperparameters_rejects_negative_nan_bool_and_non_numeric(
+        self, tmp_path: Path
+    ) -> None:
+        """Negative, NaN, Inf, bool, and non-numeric hyperparameters must fail per config."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "hyperparameters.json").write_text(
+            '{"configs": {'
+            '"square8_2p": {"hyperparameters": {"learning_rate": -0.001, "batch_size": true}},'
+            '"square8_3p": {"hyperparameters": {"learning_rate": NaN, "c_puct": Infinity}},'
+            '"square8_4p": {"learning_rate": "0.001", "batch_size": -16},'
+            '"hex8_2p": {"hyperparameters": {"learning_rate": 0.0001, "batch_size": 256}}'
+            "}}",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_hyperparameters()
+        assert result.valid is False
+        assert any("square8_2p" in e and "learning_rate" in e for e in result.errors)
+        assert any("square8_2p" in e and "batch_size" in e for e in result.errors)
+        assert any("square8_3p" in e and "learning_rate" in e for e in result.errors)
+        assert any("square8_3p" in e and "c_puct" in e for e in result.errors)
+        assert any("square8_4p" in e and "learning_rate" in e for e in result.errors)
+        assert any("square8_4p" in e and "batch_size" in e for e in result.errors)
+        assert all("hex8_2p" not in e for e in result.errors)
+
+    def test_validate_elo_alerts_rejects_non_finite_bool_and_string_thresholds(
+        self, tmp_path: Path
+    ) -> None:
+        """Alert thresholds must be finite non-boolean non-negative numbers."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "elo_alerts.yml").write_text(
+            "thresholds:\n"
+            "  nan_thresh: .nan\n"
+            "  inf_thresh: .inf\n"
+            "  bool_thresh: true\n"
+            "  str_thresh: '10'\n"
+            "  ok_thresh: 25\n",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_elo_alerts()
+        assert result.valid is False
+        assert any("nan_thresh" in e for e in result.errors)
+        assert any("inf_thresh" in e for e in result.errors)
+        assert any("bool_thresh" in e for e in result.errors)
+        assert any("str_thresh" in e for e in result.errors)
+        assert all("ok_thresh" not in e for e in result.errors)
+
+    def test_validate_unified_loop_handles_non_mapping_sections_and_bad_games(
+        self, tmp_path: Path
+    ) -> None:
+        """Non-mapping sections and NaN/bool games_per_shadow_match must record explicit errors."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "unified_loop.yaml").write_text(
+            "data_ingestion: null\n"
+            "evaluation:\n"
+            "  games_per_shadow_match: .nan\n"
+            "training: []\n"
+            "promotion:\n"
+            "  elo_threshold: 50\n",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_unified_loop_config()
+        assert result.valid is False
+        assert any("data_ingestion" in e and "mapping" in e.lower() for e in result.errors)
+        assert any("games_per_shadow_match" in e for e in result.errors)
+        assert any("training" in e and "mapping" in e.lower() for e in result.errors)
+
+    def test_validate_database_paths_rejects_regular_file_at_dir_path(
+        self, tmp_path: Path
+    ) -> None:
+        """A regular file where a required database directory belongs must fail validation."""
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "games").write_text("not a directory", encoding="utf-8")
+
+        result = ConfigValidator(base_path=tmp_path).validate_database_paths()
+        assert result.valid is False
+        assert any("games" in e and "directory" in e.lower() for e in result.errors)
+
+    def test_repo_hyperparameters_json_validates_cleanly(self) -> None:
+        """Checked-in config/hyperparameters.json must pass validation with nested checks active."""
+        result = ConfigValidator().validate_hyperparameters()
+        assert result.valid is True
+        assert result.errors == []
+        assert result.warnings == []
