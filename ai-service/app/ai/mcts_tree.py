@@ -33,77 +33,16 @@ _HEURISTIC_VALUE_SCALE = float(
     os.environ.get("RINGRIFT_MCTS_HEURISTIC_VALUE_SCALE", "1000") or "1000"
 )
 
-# Module-level cache for NNUE policy models to avoid reloading per MCTSAI
-# instance. Key: (board_type.value, num_players) -> RingRiftNNUEWithPolicy model.
+# Retained for legacy test hooks; actual caching lives in app.ai.nnue._NNUE_POLICY_CACHE.
 _NNUE_POLICY_CACHE: dict[tuple[str, int], Any] = {}
 _NNUE_POLICY_CACHE_LOCK = threading.Lock()
 
 
 def _get_cached_nnue_policy(board_type: BoardType, num_players: int) -> Any | None:
-    """Get cached NNUE policy model or load and cache it."""
-    board_type_value = (
-        board_type.value if hasattr(board_type, "value") else str(board_type).lower()
-    )
-    cache_key = (board_type_value, num_players)
+    """Load and cache a verified NNUE policy model via the shared bounded NNUE cache."""
+    from . import nnue
 
-    if cache_key in _NNUE_POLICY_CACHE:
-        return _NNUE_POLICY_CACHE[cache_key]
-
-    with _NNUE_POLICY_CACHE_LOCK:
-        if cache_key in _NNUE_POLICY_CACHE:
-            return _NNUE_POLICY_CACHE[cache_key]
-
-        try:
-            from .nnue_policy import RingRiftNNUEWithPolicy, prepare_policy_checkpoint
-
-            model_path = os.path.join(
-                os.path.dirname(__file__),
-                "..",
-                "..",
-                "models",
-                "nnue",
-                f"nnue_policy_{board_type_value}_{num_players}p.pt",
-            )
-            model_path = os.path.normpath(model_path)
-
-            if os.path.exists(model_path):
-                from app.utils.torch_utils import safe_load_checkpoint
-
-                checkpoint = safe_load_checkpoint(
-                    model_path,
-                    map_location="cpu",
-                    warn_on_unsafe=False,
-                )
-                state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
-                    checkpoint,
-                    board_type,
-                )
-
-                model = RingRiftNNUEWithPolicy(
-                    board_type=board_type,
-                    hidden_dim=hidden_dim,
-                    num_hidden_layers=num_hidden_layers,
-                )
-                model.load_state_dict(state_dict)
-                model.eval()
-
-                _NNUE_POLICY_CACHE[cache_key] = model
-                logger.info(
-                    "NNUE Policy Cache: Loaded model for %s_%sp (hidden=%s, layers=%s)",
-                    board_type_value,
-                    num_players,
-                    hidden_dim,
-                    num_hidden_layers,
-                )
-                return model
-
-            _NNUE_POLICY_CACHE[cache_key] = None
-            logger.debug("NNUE Policy Cache: No model at %s", model_path)
-            return None
-        except Exception as exc:
-            logger.warning("NNUE Policy Cache: Failed to load model: %s", exc)
-            _NNUE_POLICY_CACHE[cache_key] = None
-            return None
+    return nnue.load_nnue_policy_model(board_type, num_players, device="cpu")
 
 
 def _pos_key(pos: Any | None) -> str | None:
