@@ -103,6 +103,23 @@ def test_exit_code_tells_whether_there_were_errors(tmp_path, rate, exit_code, mo
     assert ended.returncode == exit_code
 
 
+def test_model_that_cannot_be_stored_is_an_error(tmp_path, monkeypatch, capsys):
+    source, database = tmp_path / "results.json", tmp_path / "elo.db"
+    rates = {"vs_random": 0.9, "vs_heuristic": 0.5}
+    source.write_text(json.dumps({"results": [
+        {"model_path": "models/faulty_hex8_2p.pth", **rates, "games_played": "20"},
+        {"model_path": "models/good_hex8_2p.pth", **rates, "games_played": 20},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["gauntlet_to_elo.py", "--process", "--input", str(source), "--db", str(database)])
+
+    assert gauntlet_to_elo.main() == 1
+
+    assert "Processed: 1\nSkipped: 0\nErrors: 1\n" in capsys.readouterr().out
+    db = EloDatabase(database)
+    assert db.get_rating("model_faulty_hex8_2p", "hex8", 2).games_played == 0
+    assert db.get_rating("model_good_hex8_2p", "hex8", 2).games_played == 20
+
+
 def test_dry_run_shows_a_missing_win_rate_as_missing(tmp_path, monkeypatch, capsys):
     def saved(name, vs_mcts, games_played):
         return {
