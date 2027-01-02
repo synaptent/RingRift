@@ -497,3 +497,78 @@ class TestGetFeedbackStatusEndpoint:
         data = response.json()
         assert data["aggregate_momentum"] == "plateau"
         assert data["recommended_multiplier"] == 1.0  # Default
+
+
+class TestNonFiniteMetricsRejected:
+    """Non-finite floats must fail cleanly with sanitized HTTP 500, not 200 with null floats."""
+
+    @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize("field_kind", ["improvement_rate", "elo_trend", "current_elo"])
+    def test_velocity_rejects_nonfinite_metrics(
+        self, test_client, mock_momentum, field_kind: str, bad_value: float
+    ):
+        if field_kind == "improvement_rate":
+            mock_momentum.get_improvement_rate.return_value = bad_value
+        elif field_kind == "elo_trend":
+            mock_momentum.get_elo_trend.return_value = bad_value
+        else:
+            mock_momentum.current_elo = bad_value
+
+        response = test_client.get("/training/hex8_2p/velocity")
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to compute Elo velocity"
+
+    @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize("field_kind", ["current_elo", "elo_trend", "improvement_rate"])
+    def test_momentum_rejects_nonfinite_metrics(
+        self, test_client, mock_momentum, field_kind: str, bad_value: float
+    ):
+        if field_kind == "current_elo":
+            mock_momentum.current_elo = bad_value
+        elif field_kind == "elo_trend":
+            mock_momentum.get_elo_trend.return_value = bad_value
+        else:
+            mock_momentum.get_improvement_rate.return_value = bad_value
+
+        response = test_client.get("/training/hex8_2p/momentum")
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read momentum status"
+
+    @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+    def test_status_rejects_nonfinite_total_and_nested_config_metrics(
+        self, test_client, mock_accelerator, bad_value: float
+    ):
+        mock_accelerator.get_status_summary.return_value = {
+            "total_configs": 1,
+            "improving_configs": 0,
+            "plateau_configs": 0,
+            "total_improvement_rate_per_hour": bad_value,
+            "configs": {"hex8_2p": {"elo": 1500.0}},
+        }
+        resp_total = test_client.get("/training/status")
+        assert resp_total.status_code == 500
+        assert resp_total.json()["detail"] == "Failed to read training status"
+
+        mock_accelerator.get_status_summary.return_value = {
+            "total_configs": 1,
+            "improving_configs": 0,
+            "plateau_configs": 0,
+            "total_improvement_rate_per_hour": 1.0,
+            "configs": {"hex8_2p": {"elo": bad_value, "nested": [1.0, bad_value]}},
+        }
+        resp_nested = test_client.get("/training/status")
+        assert resp_nested.status_code == 500
+        assert resp_nested.json()["detail"] == "Failed to read training status"
+
+    @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+    def test_feedback_rejects_nonfinite_multiplier(
+        self, test_client, mock_accelerator, bad_value: float
+    ):
+        mock_accelerator.get_aggregate_selfplay_recommendation.return_value = {
+            "aggregate_momentum": "improving",
+            "recommended_multiplier": bad_value,
+        }
+        response = test_client.get("/training/feedback")
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Failed to read feedback status"
+

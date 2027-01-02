@@ -20,10 +20,11 @@ December 2025: Added for Phase 15 integration - exposing Elo velocity to operato
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.routes.running_parts import running_feedback_accelerator
 
@@ -34,6 +35,20 @@ router = APIRouter(prefix="/training", tags=["training"])
 __all__ = ["router"]
 
 
+def _reject_nonfinite_nested(value: Any) -> None:
+    """Reject NaN/Inf anywhere inside arbitrary status config mappings."""
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Non-finite float value is not allowed")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _reject_nonfinite_nested(k)
+            _reject_nonfinite_nested(v)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_nonfinite_nested(item)
+
+
 # =============================================================================
 # Response Models
 # =============================================================================
@@ -42,25 +57,31 @@ __all__ = ["router"]
 class EloVelocityResponse(BaseModel):
     """Elo velocity response."""
     config_key: str = Field(..., description="Configuration key (e.g., 'hex8_2p')")
-    elo_per_hour: float = Field(..., description="Elo points gained per hour")
-    elo_per_game: float = Field(0.0, description="Elo points gained per game")
+    elo_per_hour: float = Field(..., allow_inf_nan=False, description="Elo points gained per hour")
+    elo_per_game: float = Field(0.0, allow_inf_nan=False, description="Elo points gained per game")
     trend: str = Field(..., description="Trend: 'improving', 'stable', or 'declining'")
-    lookback_hours: float = Field(24.0, description="The requested value. Not used in the calculation")
+    lookback_hours: float = Field(
+        24.0,
+        allow_inf_nan=False,
+        description="The requested value. Not used in the calculation",
+    )
     games_in_period: int = Field(0, description="Games played over the Elo history that is kept")
-    current_elo: float = Field(1500.0, description="Current Elo rating")
+    current_elo: float = Field(1500.0, allow_inf_nan=False, description="Current Elo rating")
 
 
 class MomentumResponse(BaseModel):
     """Full momentum status response."""
     config_key: str = Field(..., description="Configuration key")
-    current_elo: float = Field(1500.0, description="Current Elo rating")
+    current_elo: float = Field(1500.0, allow_inf_nan=False, description="Current Elo rating")
     momentum_state: str = Field(..., description="Momentum state")
     intensity: str = Field(..., description="Training intensity")
     games_since_training: int = Field(0, description="Games since last training")
     consecutive_improvements: int = Field(0, description="Consecutive improvements")
     consecutive_plateaus: int = Field(0, description="Consecutive plateaus")
-    elo_trend: float = Field(0.0, description="Recent Elo trend")
-    improvement_rate_per_hour: float = Field(0.0, description="Improvement rate")
+    elo_trend: float = Field(0.0, allow_inf_nan=False, description="Recent Elo trend")
+    improvement_rate_per_hour: float = Field(
+        0.0, allow_inf_nan=False, description="Improvement rate"
+    )
 
 
 class TrainingStatusResponse(BaseModel):
@@ -68,8 +89,16 @@ class TrainingStatusResponse(BaseModel):
     total_configs: int = Field(0, description="Total tracked configurations")
     improving_configs: int = Field(0, description="Configs currently improving")
     plateau_configs: int = Field(0, description="Configs in plateau")
-    total_improvement_rate_per_hour: float = Field(0.0, description="Total improvement rate")
+    total_improvement_rate_per_hour: float = Field(
+        0.0, allow_inf_nan=False, description="Total improvement rate"
+    )
     configs: dict[str, Any] = Field(default_factory=dict, description="Per-config status")
+
+    @field_validator("configs")
+    @classmethod
+    def _validate_configs_finite(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _reject_nonfinite_nested(value)
+        return value
 
 
 class FeedbackStatusResponse(BaseModel):
@@ -77,7 +106,9 @@ class FeedbackStatusResponse(BaseModel):
     improving: list[str] = Field(default_factory=list, description="Improving config keys")
     plateau: list[str] = Field(default_factory=list, description="Plateau config keys")
     aggregate_momentum: str = Field("unknown", description="Aggregate momentum state")
-    recommended_multiplier: float = Field(1.0, description="Recommended selfplay multiplier")
+    recommended_multiplier: float = Field(
+        1.0, allow_inf_nan=False, description="Recommended selfplay multiplier"
+    )
 
 
 # =============================================================================
