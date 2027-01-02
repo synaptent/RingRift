@@ -612,8 +612,12 @@ export function TeachingOverlay({
         const selected = board.querySelector<HTMLButtonElement>(
           'button[data-x][data-y][aria-pressed="true"]'
         );
-        const jump = help.closest('[data-phase="capture"], [data-phase="chain_capture"]');
-        const target = selected ?? (jump && board.querySelector<HTMLElement>('.board-container'));
+        // Before the first placement, as with a jump, no stack may be selected.
+        const boardChoice = help.closest(
+          '[data-phase="ring_placement"], [data-phase="capture"], [data-phase="chain_capture"]'
+        );
+        const target =
+          selected ?? (boardChoice && board.querySelector<HTMLElement>('.board-container'));
         if (target) {
           target.focus({ preventScroll: true });
           restoreLocalBoard(board);

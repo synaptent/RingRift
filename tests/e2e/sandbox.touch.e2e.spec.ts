@@ -507,6 +507,18 @@ test.describe('First turn on a landscape phone', () => {
       await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
     });
 
+    test(`${preset} returns to the first placement on Escape with no stack selected`, async ({
+      page,
+    }) => {
+      const board = await startWithLargeText(page);
+      await escapeHelpUpright(page);
+      await expect(board).toBeFocused();
+      const start = board.locator('button[data-x="0"][data-y="0"]');
+      await expect(start).toBeInViewport({ ratio: 1 });
+      await start.tap();
+      await expect(start).toHaveAttribute('aria-pressed', 'true');
+    });
+
     test(`${preset} returns to the selected stack on Escape after turning upright in Help`, async ({
       page,
     }) => {
