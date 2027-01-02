@@ -93,14 +93,14 @@ export function usePressGuard(playing = true) {
   const repeated = useRef(false);
   const touched = useRef<Element | null>(null);
 
-  // A scroll between touchend and click can exchange a landing with Undo
-  // or a ring count. The top bar and table share this guard.
+  // After a scroll between touchend and click, a request for help can
+  // land on a legal move. The top bar and table share this guard.
   function shifted(event: MouseEvent) {
     const from = touched.current;
     if (!from) return false;
     const to = pressTarget(event.target);
     if (!to || from === to) return false;
-    const controls = '.game-top-bar, [data-ring-count]';
+    const controls = '.game-top-bar, [data-ring-count], [data-turn-help]';
     return !!(from.closest(controls) || to.closest(controls));
   }
 
