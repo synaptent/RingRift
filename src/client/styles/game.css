@@ -89,6 +89,26 @@
     }
   }
 
+  /* A points win can take six lines beside the board. Share the next
+     row so Play again stays in sight with the scoring calculation. */
+  @media (orientation: landscape) and (height < 22rem) {
+    @container local-guide (width < 10rem) {
+      .game-table-guide div:has(> [data-rematch-choice] + [data-rematch-choice]) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: stretch;
+        column-gap: 8px;
+        justify-self: stretch;
+
+        & [data-rematch-choice] {
+          padding-inline: 4px;
+          font-size: max(16px, 0.8rem);
+          line-height: 1;
+        }
+      }
+    }
+  }
+
   @container local-guide (width < 10rem) {
     .game-table:has([data-turn-clock]) .game-table-guide h2 {
       margin-inline-end: 0;
