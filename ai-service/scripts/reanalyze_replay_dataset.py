@@ -11,11 +11,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
 
 from app.ai.neural_net import INVALID_MOVE_INDEX, NeuralNetAI, encode_move_for_board
 from app.db import GameReplayDB
@@ -243,14 +250,18 @@ def reanalyze_replay_dataset(
                 if not name.endswith(".json"):
                     continue
                 path = os.path.join(fixtures_path, name)
+                if not os.path.isfile(path):
+                    continue
                 try:
                     with open(path, encoding="utf-8") as f:
                         fixture = json.load(f)
-                except (OSError, json.JSONDecodeError):
+                except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(fixture, dict):
                     continue
                 game_id = fixture.get("game_id")
                 diverged_at = fixture.get("diverged_at")
-                if not isinstance(game_id, str) or not isinstance(diverged_at, int) or diverged_at <= 0:
+                if not isinstance(game_id, str) or type(diverged_at) is not int or diverged_at <= 0:
                     continue
                 safe_max_move = diverged_at - 1
                 prev = parity_cutoffs.get(game_id)
@@ -294,7 +305,10 @@ def reanalyze_replay_dataset(
             else:
                 values_vec = np.zeros(4, dtype=np.float32)
                 for p in final_state.players:
-                    values_vec[p.number - 1] = float(value_from_final_winner(final_state, p.number))
+                    if 1 <= p.player_number <= 4:
+                        values_vec[p.player_number - 1] = float(
+                            value_from_final_winner(final_state, p.player_number)
+                        )
 
             history_frames: list[np.ndarray] = []
             for move_index, move in enumerate(moves):
@@ -406,7 +420,7 @@ def reanalyze_replay_dataset(
     )
 
 
-def _parse_args() -> argparse.Namespace:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--db", required=True)
     p.add_argument("--board-type", choices=["square8", "square19", "hex8", "hexagonal"], required=True)
@@ -444,11 +458,26 @@ def _parse_args() -> argparse.Namespace:
             "Recommended for v3 training on square boards."
         ),
     )
-    return p.parse_args()
+    args = p.parse_args(argv)
+    if args.history_length < 0:
+        p.error("--history-length must be >= 0")
+    if args.sample_every < 1:
+        p.error("--sample-every must be >= 1")
+    if args.max_games is not None and args.max_games < 1:
+        p.error("--max-games must be >= 1")
+    if args.policy_search_think_time_ms < 1:
+        p.error("--policy-search-think-time-ms must be >= 1")
+    if not math.isfinite(args.policy_temperature) or args.policy_temperature <= 0:
+        p.error("--policy-temperature must be a finite positive number")
+    if Path(args.db).exists() and Path(args.db).is_dir():
+        p.error(f"--db must be a file path, not a directory: {args.db}")
+    if Path(args.output).exists() and Path(args.output).is_dir():
+        p.error(f"--output must be a file path, not a directory: {args.output}")
+    return args
 
 
-def main() -> None:
-    args = _parse_args()
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
     board_type = BOARD_TYPE_MAP[args.board_type]
     reanalyze_replay_dataset(
         db_path=args.db,
