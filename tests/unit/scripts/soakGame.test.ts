@@ -306,7 +306,9 @@ describe('a game from a contract vector', () => {
       'utf8'
     )
   );
-  const vector = bundle.vectors[0];
+  const vector = bundle.vectors.find(
+    (v: { input: { state: { players: unknown[] } } }) => v.input.state.players.length === 2
+  );
   const game: SoakGame = {
     ...GAME,
     boardType: vector.input.state.board.type,

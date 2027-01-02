@@ -157,7 +157,10 @@ export function createBackendHost(gameId: string, boardType: BoardType, seed: nu
   return engine;
 }
 
-/** A game that goes on from the position of a contract vector. */
+/**
+ * A game that goes on from the position of a contract vector. The soak seats two
+ * players, so a vector for more players goes on without the others.
+ */
 export function createBackendHostFromVectorState(
   gameId: string,
   vectorState: SerializedGameState,
