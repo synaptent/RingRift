@@ -56,7 +56,7 @@ await bus.publish(DataEvent(
 ### 1.2 singleton_mixin Location
 
 **Status**: FIXED (Dec 28, 2025)
-**Details**: 2 files updated from `app.core.singleton_mixin` to `app.coordination.singleton_mixin`
+**Details**: 2 files updated from `app.core.singleton_mixin` to `app.coordination.singleton_mixin`. Since January 2027 the code is in `app.utils.singleton_mixin`, and the coordination path gives the same objects.
 
 ---
 

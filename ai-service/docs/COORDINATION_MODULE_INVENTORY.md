@@ -207,7 +207,7 @@ Small utility modules.
 | `helpers.py`               | ~150 | Active     | Helper functions                                   |
 | `handler_base.py`          | ~550 | Active     | Canonical handler base (HandlerBase, HandlerStats) |
 | `base_handler.py`          | ~450 | Deprecated | Legacy helpers (superseded by handler_base.py)     |
-| `singleton_mixin.py`       | ~500 | Active     | Singleton patterns (5 variants)                    |
+| `singleton_mixin.py`       | ~30  | Active     | Same objects as `app/utils/singleton_mixin.py`     |
 | `distributed_lock.py`      | ~200 | Active     | Distributed locking                                |
 | `tracing.py`               | ~150 | Active     | Distributed tracing context                        |
 | `npz_validation.py`        | ~100 | Active     | NPZ file validation                                |
