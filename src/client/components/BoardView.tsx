@@ -758,18 +758,10 @@ export const BoardView: React.FC<BoardViewProps> = ({
             // The board region is a separate tab stop. Only activate the focused cell.
             const cell = cellRefs.current.get(positionToString(focusedPosition));
             if (cell !== e.currentTarget.ownerDocument.activeElement) return;
+            // The host may accept a pick, finish a move, open a menu or ignore it.
+            // Only the resulting selection tells us what to announce.
+            setKeyAnnouncement(null);
             onCellClick(focusedPosition);
-            const stack = board.stacks.get(positionToString(focusedPosition));
-            if (decisionChoiceKind === 'line_reward') {
-              // The focused menu announces itself. No empty cell was selected.
-              setKeyAnnouncement('');
-            } else if (stack) {
-              setKeyAnnouncement(
-                `Selected stack at position. Height ${stack.stackHeight}, controlled by player ${stack.controllingPlayer}`
-              );
-            } else {
-              setKeyAnnouncement('Selected empty cell');
-            }
           }
           break;
         case 'Escape':
@@ -827,8 +819,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
       focusedPosition,
       onCellClick,
       isSpectator,
-      decisionChoiceKind,
-      board.stacks,
       moveFocus,
       cancelTouchGesture,
       onClearSelection,
@@ -837,11 +827,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
     ]
   );
 
+  const validTargetKeys = useMemo(
+    () => new Set(validTargets.map(positionToString)),
+    [validTargets]
+  );
   // Undo and pointer input can clear a selection without pressing Escape.
+  const selectedStack = selectedPosition && board.stacks.get(positionToString(selectedPosition));
   const selectionAnnouncement =
-    selectedPosition && validTargets.length > 0
-      ? `Piece selected. ${validTargets.length} valid move${validTargets.length === 1 ? '' : 's'} available`
-      : '';
+    selectedPosition && validTargetKeys.size > 0
+      ? `Piece selected. ${validTargetKeys.size} valid move target${validTargetKeys.size === 1 ? '' : 's'}`
+      : selectedStack
+        ? `Selected stack. Height ${selectedStack.stackHeight}, controlled by player ${selectedStack.controllingPlayer}`
+        : '';
   useEffect(() => {
     if (selectionAnnouncement) setKeyAnnouncement(null);
   }, [selectedPosition, selectionAnnouncement]);
@@ -1056,10 +1053,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
     !chainCapturePath?.length &&
     board.stacks.has(positionToString(lastMoveEnd));
 
-  const validTargetKeys = useMemo(
-    () => new Set(validTargets.map(positionToString)),
-    [validTargets]
-  );
   // A picked stack that cannot move leaves the places for a new ring marked.
   const landingKeys = stackDrag ? new Set(stackDrag.targets.map(positionToString)) : null;
   const animatedKeys = new Set(
