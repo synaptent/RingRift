@@ -475,8 +475,8 @@ npx ts-node tests/scripts/dump_seed5_trace.ts
 
 ### 9.3 Seed 17 Resolved When:
 
-- [ ] `Seed17Move16And33Parity` unskipped and passing
-- [ ] `TraceParity.seed17.firstDivergence` unskipped and passing
+- [x] `Seed17Move16And33Parity` unskipped and passing
+- [x] `TraceParity.seed17.firstDivergence` unskipped and passing
 - [ ] Chain capture phase transitions aligned
 
 ### 9.4 Full Parity Achieved When:
