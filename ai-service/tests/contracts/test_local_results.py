@@ -159,7 +159,7 @@ def test_missing_or_tampered_sources_and_redating_fail(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("age", "warn", "fail"),
+    ("age", "warn", "too_old"),
     [
         (20, False, False),
         (21, True, False),
@@ -167,12 +167,13 @@ def test_missing_or_tampered_sources_and_redating_fail(tmp_path):
         (31, False, True),
     ],
 )
-def test_replay_freshness_boundaries(age, warn, fail, capsys, monkeypatch):
+def test_replay_freshness_boundaries(age, warn, too_old, capsys, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     from check_results_evidence import _check_snapshot_age
 
     evidence = {"as_of": (datetime.today().date() - timedelta(days=age)).isoformat()}
-    errors = []
-    _check_snapshot_age(evidence, evidence, errors)
-    assert bool(errors) == fail
+    errors, stale = [], []
+    _check_snapshot_age(evidence, evidence, errors, stale)
+    assert not errors
+    assert bool(stale) == too_old
     assert ("::warning::" in capsys.readouterr().out) == warn

@@ -9,8 +9,15 @@ permissions:
   contents: read
 
 jobs:
-  warn:
+  dates:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: python3 scripts/check_results_evidence.py --freshness-only
+      - name: Published results
+        run: python3 scripts/check_results_evidence.py --freshness-only
+      - name: List for reviewers
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_reviewer_surface.py --freshness-only
+      - name: List of supported AI code
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_ai_surface.py --freshness-only
