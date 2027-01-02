@@ -24,6 +24,7 @@ export PYTHONPATH=. RINGRIFT_FORCE_CPU=1 OMP_NUM_THREADS=1
 KNOWN=tests/known_failures.txt
 SLOW=tests/slow_files.txt
 LOGS=$(mktemp -d)
+echo "logs=$LOGS" >> "${GITHUB_OUTPUT:-/dev/null}"
 export KNOWN LOGS
 
 run_pytest() {
@@ -49,7 +50,7 @@ run_unlisted() {
     [ "$id" != "$file" ] || return 0 # The whole file is listed.
     skip+=("--deselect=$id")
   done < "$KNOWN"
-  run_pytest "$file" -m "not slow and not integration and not gpu and not mcts" \
+  run_pytest -rfEs "$file" -m "not slow and not integration and not gpu and not mcts" \
     ${skip[@]+"${skip[@]}"} > "$log" 2>&1 || status=$?
   finished "$log" "$status"
 }

@@ -118,6 +118,7 @@ The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **
 - **General Jest tests & coverage**
   - `test` (**"Run Tests" job**) – `npm run test:ci` over the Jest suite with coverage enabled, split into five parts with Jest's `--shard` (see `tests/README.md`, `tests/TEST_LAYERS.md`, and `tests/TEST_SUITE_PARITY_PLAN.md` for the core vs diagnostics split and rules/trace/integration taxonomy). The full test is gating.
   - `test-coverage` (**"Merge Test Coverage" job**) – adds up the coverage of the five parts with `scripts/merge_lcov.py` and fails if a part is missing. The upload to Codecov is non-gating reporting, with no separate LCOV comment action.
+  - `skipped-tests` (**"Skipped Tests Summary" job**) – writes a table of passed, failed and skipped tests, with the reasons that pytest gives, to the run's summary page (`scripts/skipped_tests_summary.py`). It reports only; no number in it fails a run.
 - **Rules-level Jest focus**
   - `ts-rules-engine` (**"TS Rules Engine (rules-level)" job**) – `npm run test:ts-rules-engine` targeting the shared‑engine / rules‑level suites (helpers → aggregates → orchestrator → contracts). This job is the primary TS rules semantics signal for CI.
 - **Orchestrator & parity-focused Jest jobs**

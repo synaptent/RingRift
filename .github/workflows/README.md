@@ -337,6 +337,11 @@ for every other job.
   that adds a line gets a warning naming the test. A file whose tests were not all
   reached, or a part without files, fails the job. Tests marked `slow`,
   `integration`, `gpu` or `mcts`, and `tests/benchmarks`, are not run.
+- `skipped-tests` writes one table on the run's summary page: how many tests passed,
+  failed and were skipped, with pytest's reasons, and for Jest, which keeps no reasons,
+  the names of the tests. It covers `test`, `ts-parity`, `ts-integration`, `python-core`
+  and `python-unit`. The same Jest test can run in more than one of them. It only
+  reports (`scripts/skipped_tests_summary.py`).
 - `all-checks` waits for every other job in `ci.yml` and fails if any of them did
   not succeed. Add each new job to its `needs` list; a contract test checks this.
 - A newer push to a pull request cancels that pull request's older run. Runs on
