@@ -24,6 +24,7 @@ import {
   isSidebarPlaybackBlocked,
   shouldHandlePlaybackKey,
 } from '../utils/playbackShortcuts';
+import { usePlaybackPress } from '../hooks/usePositionAction';
 import { schedulePlaybackStep } from '../utils/playbackTimer';
 import { Button } from './ui/Button';
 import { captureFocusReturn, isInTopDialog } from './ui/Dialog';
@@ -41,6 +42,8 @@ export interface HistoryPlaybackPanelProps {
   onManualNavigation?: (() => void) | undefined;
   /** Callback to exit history view and return to live game */
   onExitHistoryView: () => void;
+  /** A tap can return to the board while a keyboard user stays at the scrubber. */
+  onPointerReturn?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
   /** Callback to enter history view mode */
   onEnterHistoryView: () => void;
   /** Whether the panel should be visible (show when there's history) */
@@ -55,6 +58,8 @@ export interface HistoryPlaybackPanelProps {
   reviewOnly?: boolean;
   /** Show the board for a pointer jump to an endpoint or a tap on Play. */
   onPointerJump?: () => void;
+  /** A local game can show the board for Play without moving the controls on a single step. */
+  onPointerPlay?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
   /** A finished sidebar replay must still yield keyboard shortcuts to dialogs. */
   shortcutScope?: 'sidebar' | 'review';
   /** The adjacent move list can pause even when selecting the already highlighted row. */
@@ -78,11 +83,13 @@ export function HistoryPlaybackPanel({
   onMoveIndexChange: seek,
   onManualNavigation,
   onExitHistoryView: exitHistory,
+  onPointerReturn,
   onEnterHistoryView,
   visible = true,
   hasSnapshots = true,
   reviewOnly = false,
   onPointerJump,
+  onPointerPlay = onPointerJump,
   shortcutScope = reviewOnly ? 'review' : 'sidebar',
   pauseRef,
   historyRegionRef,
@@ -237,6 +244,18 @@ export function HistoryPlaybackPanel({
     onMoveIndexChange,
   ]);
 
+  const playToggle = usePlaybackPress(
+    showTimeline && hasSnapshots ? isPlaying : null,
+    () => {
+      if (isPlaying) handlePlayPause();
+    },
+    (event) => {
+      // Only a deliberate Play should scroll back to the board.
+      if (event.detail && !isPlaying) onPointerPlay?.(event);
+      handlePlayPause();
+    }
+  );
+
   const atStart = currentMoveIndex === 0 && isViewingHistory;
   const handleJumpToStart = useCallback(
     (event?: MouseEvent) => {
@@ -357,7 +376,14 @@ export function HistoryPlaybackPanel({
         <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl">Look back</h2>
           {!reviewOnly && isViewingHistory && hasSnapshots && (
-            <Button size="sm" variant="secondary" onClick={onExitHistoryView}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={(event) => {
+                if (event.detail && onPointerReturn) onPointerReturn(event);
+                else onExitHistoryView();
+              }}
+            >
               Back to the game
             </Button>
           )}
@@ -381,12 +407,7 @@ export function HistoryPlaybackPanel({
         />
         <button
           type="button"
-          onClick={(event) => {
-            // The player may have scrolled past the board to reach Play.
-            // Reveal it once, leaving scrolling during playback to the player.
-            if (event.detail && !isPlaying) onPointerJump?.();
-            handlePlayPause();
-          }}
+          {...playToggle}
           disabled={!hasSnapshots || (!reviewOnly && atEnd && isViewingHistory)}
           className="mx-1 grid h-12 w-12 place-items-center rounded-full bg-accent text-on-accent hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}

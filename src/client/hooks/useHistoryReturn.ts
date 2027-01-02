@@ -71,17 +71,21 @@ export function useHistoryReturn(
 
   // Dismissing the result restores its opener, which may be below the board.
   // Wait for that focus change before scrolling on an explicit board request.
-  const revealBoard = useRef(false);
+  const reveal = useRef<'board' | 'table' | null>(null);
   function showBoard(event: MouseEvent<HTMLButtonElement>) {
-    revealBoard.current = true;
+    reveal.current = 'board';
     if (view.history || view.replay) backToGame(event);
   }
   useEffect(() => {
-    if (!revealBoard.current) return;
-    revealBoard.current = false;
-    const board = getBoard();
-    if (board && isInTopDialog(board)) {
-      board.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    const request = reveal.current;
+    if (!request) return;
+    reveal.current = null;
+    // In landscape the sticky board can still be visible while the turn
+    // instruction has scrolled away. Return to the top of the whole table.
+    const target = request === 'table' ? table.current : getBoard();
+    if (target && isInTopDialog(target)) {
+      if (request === 'table') target.scrollIntoView?.({ block: 'start', behavior: 'instant' });
+      else target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
   });
 
@@ -98,6 +102,25 @@ export function useHistoryReturn(
 
   return {
     table: { ref: table, onKeyDown },
+    timeline: (remember: (press: MouseEvent<HTMLButtonElement>) => void) => ({
+      onExitHistoryView: exitHistory,
+      onPointerPlay(press: MouseEvent<HTMLButtonElement>) {
+        const board = getBoard();
+        if (!board || !isInTopDialog(board)) return;
+        const { top, bottom } = board.getBoundingClientRect();
+        if (top >= 0 && bottom <= window.innerHeight) return;
+        // At high speed the last frame can return to live play before a second tap.
+        remember(press);
+        board.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+      },
+      onPointerReturn(press: MouseEvent<HTMLButtonElement>) {
+        // On phones the live board can be several screens above Game tools.
+        // A second tap in the same place must not play on the revealed board.
+        remember(press);
+        reveal.current = 'table';
+        backToGame(press);
+      },
+    }),
     backToGame,
     showBoard,
     toBoard,

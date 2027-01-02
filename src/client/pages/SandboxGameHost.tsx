@@ -2823,7 +2823,7 @@ export const SandboxGameHost: React.FC = () => {
                       setIsViewingHistory(false);
                     }
                   }}
-                  onExitHistoryView={exitHistory}
+                  {...navigation.timeline(rematch.rememberDismiss)}
                   onEnterHistoryView={() => setIsViewingHistory(true)}
                   onToggleMovementGrid={setShowMovementGrid}
                   onToggleValidTargets={setShowValidTargets}

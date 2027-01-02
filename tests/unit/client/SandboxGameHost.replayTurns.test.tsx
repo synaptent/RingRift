@@ -26,9 +26,10 @@ jest.mock('../../../src/client/hooks/useSandboxAIServiceStatus', () => ({
   useSandboxAIServiceStatus: () => ({ state: {}, actions: { resetForNewGame: jest.fn() } }),
 }));
 
-async function open(choice: string) {
+async function open(choice: string, { renderTools = false } = {}) {
   const surface = jest.spyOn(board, 'SandboxBoardSection').mockReturnValue(null);
-  const panel = jest.spyOn(tools, 'SandboxGameTools').mockReturnValue(null);
+  const panel = jest.spyOn(tools, 'SandboxGameTools');
+  if (!renderTools) panel.mockReturnValue(null);
   let state!: ReturnType<typeof useSandbox>;
   function Host() {
     state = useSandbox();
@@ -101,6 +102,33 @@ afterEach(() => {
 describe('playing on from a replay', () => {
   const turn = ['place_ring', 'move_stack', 'no_line_action', 'no_territory_action'];
 
+  it.each([0, 1])(
+    'returns from Game tools to the table on a tap only (detail %i)',
+    async (detail) => {
+      const game = await open('You and a friend', { renderTools: true });
+      await game.press(3, 4);
+      await game.press(3, 2);
+      await game.lookBack(1);
+      const panel = screen.getByTestId('sandbox-advanced-sidebar-panels') as HTMLDetailsElement;
+      panel.open = true;
+      fireEvent(panel, new Event('toggle'));
+      const table = screen.getByRole('main');
+      table.scrollIntoView = jest.fn();
+      const back = within(panel).getByRole('button', { name: 'Back to the game' });
+      back.focus();
+      fireEvent.click(back, { detail });
+
+      expect(screen.queryByText('Looking back')).not.toBeInTheDocument();
+      expect(game.moves()).toEqual(turn);
+      expect(table.scrollIntoView).toHaveBeenCalledTimes(detail);
+      if (detail) {
+        expect(table.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' });
+      } else {
+        expect(within(panel).getByRole('slider', { name: 'Move scrubber' })).toHaveFocus();
+      }
+    }
+  );
+
   it.each([5, 15])(
     'preserves the live result if the clock expires before the fork reply (%i seconds left)',
     async (seconds) => {
@@ -171,7 +199,12 @@ describe('playing on from a replay', () => {
           forkInitializations: init.mock.calls.length,
           aborted,
           offeredRematch,
-        }).toEqual({ sameEngine: true, forkInitializations: 0, aborted: true, offeredRematch: true });
+        }).toEqual({
+          sameEngine: true,
+          forkInitializations: 0,
+          aborted: true,
+          offeredRematch: true,
+        });
         expect(game.engine().getVictoryResult()).toEqual(result);
         expect(screen.getByTestId('victory-modal')).toBeVisible();
       } else {
