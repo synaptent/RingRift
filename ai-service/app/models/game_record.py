@@ -277,8 +277,8 @@ class RRNCoordinate(BaseModel):
         notation = notation.strip()
 
         if board_type in (BoardType.HEXAGONAL, BoardType.HEX8):
-            # Hex notation: (x,y) or (x,y,z)
-            if notation.startswith("(") and notation.endswith(")"):
+            # Hex notation: (x,y) or (x,y,z) with ASCII integers, matching TS rrnToPosition
+            if re.fullmatch(r"\(-?[0-9]+,-?[0-9]+(,-?[0-9]+)?\)", notation):
                 parts = notation[1:-1].split(",")
                 if len(parts) == 2:
                     return Position(x=int(parts[0]), y=int(parts[1]))
@@ -287,11 +287,11 @@ class RRNCoordinate(BaseModel):
             raise ValueError(f"Invalid hex coordinate: {notation}")
         else:
             # Square notation: ASCII letter + positive 1-indexed row (e.g., a1, h8, s19)
-            if len(notation) < 2:
+            if len(notation) < 2 or not notation.isascii():
                 raise ValueError(f"Invalid square coordinate: {notation}")
             col_char = notation[0].lower()
             row_part = notation[1:]
-            if not ("a" <= col_char <= "z") or not row_part.isascii() or not row_part.isdigit():
+            if not ("a" <= col_char <= "z") or not row_part.isdigit():
                 raise ValueError(f"Invalid square coordinate: {notation}")
             row_num = int(row_part)
             if row_num < 1:
