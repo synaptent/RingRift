@@ -20,7 +20,14 @@ Test approach:
 - Heuristic-guided games should have lower draw rates (decisive play)
 - Victory types should reflect strategic play (more territory, fewer stalemates)
 
+It can't generate the games, because run_hybrid_selfplay.py was removed. It only
+compares statistics that already exist.
+
 Usage:
+    # Compare existing statistics
+    python scripts/ab_test_gpu_training_quality.py --skip-generation
+
+These only say that the generator is missing:
     # Quick test (fewer games, for CI)
     python scripts/ab_test_gpu_training_quality.py --quick
 
@@ -59,6 +66,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("ab_test_gpu_training_quality")
+
+NO_GENERATION = """\
+ab_test_gpu_training_quality.py can't generate games: run_hybrid_selfplay.py was removed.
+No other program writes the statistics it needs, because they must say how each game was won.
+
+To compare statistics that already exist (random_baseline/stats.json and hybrid_gpu/stats.json):
+    python scripts/ab_test_gpu_training_quality.py --skip-generation --data-dir data/ab_test"""
 
 
 # =============================================================================
@@ -167,6 +181,10 @@ class ComparisonResult:
 # Selfplay Generation
 # =============================================================================
 
+# Kept on purpose, but main() stops before it: scripts/run_hybrid_selfplay.py was removed.
+# To repair it, start a generator here that takes these options and writes a stats.json with
+# victory_type_counts. run_gpu_selfplay.py stores how each game was won, but its stats.json
+# doesn't count it. Then remove the stop in main().
 def run_selfplay(
     output_dir: Path,
     num_games: int,
@@ -382,7 +400,8 @@ def print_comparison_report(result: ComparisonResult) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="A/B test: Validate Hybrid GPU selfplay training quality"
+        description="A/B test: Validate Hybrid GPU selfplay training quality. "
+        "Only --skip-generation works today."
     )
 
     parser.add_argument(
@@ -422,6 +441,10 @@ def main() -> int:
 
     args = parser.parse_args()
 
+    if not args.skip_generation:
+        print(NO_GENERATION, file=sys.stderr)
+        return 2
+
     # Build config
     config = ABTestConfig(
         num_games=100 if args.quick else args.num_games,
@@ -444,6 +467,7 @@ def main() -> int:
     logger.info(f"  Data dir: {data_dir}")
 
     # Phase 1: Generate selfplay data
+    # Kept on purpose, see run_selfplay. Nothing reaches it while the stop above is there.
     if not config.skip_generation:
         logger.info("\n=== Phase 1: Generating Selfplay Data ===")
 
@@ -481,8 +505,9 @@ def main() -> int:
         random_stats_file = random_dir / "stats.json"
         hybrid_stats_file = hybrid_dir / "stats.json"
 
-        if not random_stats_file.exists() or not hybrid_stats_file.exists():
-            logger.error("Stats files not found. Run without --skip-generation first.")
+        missing = [str(path) for path in (random_stats_file, hybrid_stats_file) if not path.exists()]
+        if missing:
+            logger.error(f"Statistics not found: {', '.join(missing)}")
             return 1
 
         with open(random_stats_file) as f:
