@@ -242,53 +242,18 @@ class MinimaxAI(HeuristicAI):
             from . import nnue
 
             model_path = nnue.get_nnue_policy_model_path(board_type, num_players)
-            path_str = os.path.normpath(str(model_path))
-
-            if os.path.exists(path_str):
-                if model_path.exists():
-                    loaded = nnue.load_nnue_policy_model(
-                        board_type,
-                        num_players,
-                        model_path=model_path,
-                        device="cpu",
-                    )
-                else:
-                    # Fallback for unit tests that mock os.path.exists + safe_load_checkpoint
-                    # without an on-disk artifact.
-                    from app.utils.torch_utils import safe_load_checkpoint
-
-                    from .nnue_policy import (
-                        RingRiftNNUEWithPolicy,
-                        prepare_policy_checkpoint,
-                    )
-
-                    checkpoint = safe_load_checkpoint(
-                        path_str, map_location="cpu", warn_on_unsafe=False
-                    )
-                    state_dict, hidden_dim, num_hidden_layers = prepare_policy_checkpoint(
-                        checkpoint,
-                        board_type,
-                    )
-                    loaded = RingRiftNNUEWithPolicy(
-                        board_type=board_type,
-                        hidden_dim=hidden_dim,
-                        num_hidden_layers=num_hidden_layers,
-                    )
-                    loaded.load_state_dict(state_dict)
-                    loaded.eval()
-
-                if loaded is not None:
-                    self.policy_model = loaded
-                    self.use_policy_ordering = True
-                    logger.info(f"MinimaxAI: Loaded policy model from {path_str}")
+            loaded = nnue.load_nnue_policy_model(
+                board_type,
+                num_players,
+                model_path=model_path,
+                device="cpu",
+            )
+            if loaded is not None:
+                self.policy_model = loaded
+                self.use_policy_ordering = True
+                logger.info(f"MinimaxAI: Loaded policy model from {model_path}")
             else:
-                nnue.load_nnue_policy_model(
-                    board_type,
-                    num_players,
-                    model_path=model_path,
-                    device="cpu",
-                )
-                logger.debug(f"MinimaxAI: No policy model found at {path_str}")
+                logger.debug(f"MinimaxAI: No policy model found at {model_path}")
         except Exception as e:
             logger.warning(f"Failed to load policy model: {e}")
         if not self.use_policy_ordering:
