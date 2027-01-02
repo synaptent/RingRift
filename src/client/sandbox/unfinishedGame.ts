@@ -48,8 +48,21 @@ interface Extras {
   levelOf?: (playerNumber: number) => number | undefined;
 }
 
-// What this tab wrote last for each board: the game without its clock, and the whole entry.
-const written = new WeakMap<object, { game: string; entry: string }>();
+// Last attempted position per board, and the entry this tab can still update.
+const written = new WeakMap<object, { game: string; entry: string | null; failed?: true }>();
+
+/** Only refill an empty slot without a move if this board removed its own entry. */
+export function pauseUnfinishedGame(board: object): void {
+  const last = written.get(board);
+  if (!last?.entry) return;
+  try {
+    if (localStorage.getItem(STORAGE_KEY) !== last.entry) return;
+    localStorage.removeItem(STORAGE_KEY);
+    last.entry = null;
+  } catch {
+    // The browser may have disabled storage since the last move.
+  }
+}
 
 /** A game worth keeping: under way, with a move by a person, on a board that saves know. */
 function isWorthKeeping(state: GameState): boolean {
@@ -64,15 +77,19 @@ function isWorthKeeping(state: GameState): boolean {
 }
 
 /**
- * Replace the kept game with this position. Returns whether it was written. Without a
+ * Replace the kept game with this position. Without a
  * step since the last time, this tab only brings its own entry up to date: another tab
  * may have gone on with this game, ended it or started a newer one.
  */
-export function keepUnfinishedGame(state: GameState, opening: GameState, extras: Extras): boolean {
+export function writeUnfinishedGame(
+  state: GameState,
+  opening: GameState,
+  extras: Extras
+): 'saved' | 'skipped' | 'failed' {
   if (!isWorthKeeping(state)) {
     // Undo can go back to the start of the game that was kept.
     dropUnfinishedGame(state.id);
-    return false;
+    return 'skipped';
   }
   const computers = state.players.filter((player) => player.type === 'ai');
   const practice =
@@ -96,17 +113,32 @@ export function keepUnfinishedGame(state: GameState, opening: GameState, extras:
   const last = written.get(extras.board);
   const steps = JSON.stringify([game.accountId, game.state]);
   try {
-    if (last?.game === steps && localStorage.getItem(STORAGE_KEY) !== last.entry) return false;
+    if (last?.game === steps && localStorage.getItem(STORAGE_KEY) !== last.entry) {
+      // Respect the other tab without clearing a warning for a turn we still haven't saved.
+      return last.failed ? 'failed' : 'skipped';
+    }
     const entry = JSON.stringify({ version: VERSION, game });
     localStorage.setItem(STORAGE_KEY, entry);
     written.set(extras.board, { game: steps, entry });
-    return true;
+    return 'saved';
   } catch {
-    // Storage can be full or switched off. An older position of the same game
-    // would bring back moves the player has since changed.
-    dropUnfinishedGame(state.id);
-    return false;
+    // When only the clock changed, remember that we cleared our own entry.
+    // The next page exit can then save this turn if storage is available again.
+    if (last?.game === steps) {
+      pauseUnfinishedGame(extras.board);
+      last.failed = true;
+    } else {
+      dropUnfinishedGame(state.id);
+      // A later page exit retries this position. It may fill an empty slot,
+      // but it must not replace a game played in another tab since the failure.
+      written.set(extras.board, { game: steps, entry: null, failed: true });
+    }
+    return 'failed';
   }
+}
+
+export function keepUnfinishedGame(state: GameState, opening: GameState, extras: Extras): boolean {
+  return writeUnfinishedGame(state, opening, extras) === 'saved';
 }
 
 function isClock(value: unknown, players: number): value is UnfinishedClock {

@@ -109,6 +109,8 @@ export interface UseSandboxClockReturn {
   setTimeControl: React.Dispatch<React.SetStateAction<SandboxTimeControl>>;
   /** Per-player time remaining in milliseconds (playerNumber → ms) */
   playerTimes: Record<number, number>;
+  /** Read the balances when leaving, even if the browser delayed a display tick. */
+  readClock: (() => SandboxTimeControl & { times: Record<number, number> }) | undefined;
   /** Reset all player times (e.g., when starting a new game) */
   resetPlayerTimes: () => void;
   /** The player to move whose clock has reached zero, or null. */
@@ -404,40 +406,39 @@ export function useSandboxClock(
       ? gameState.currentPlayer
       : null;
 
-  // Compute display times on-the-fly (don't mutate playerTimes during turn)
-  // Start with initial times for all players, then overlay stored times
-  let flaggedPlayer: number | null = null;
-  const displayPlayerTimes: Record<number, number> = {};
-  if (clockEnabled && gameState) {
-    // Initialize all players with initial time
-    for (const player of gameState.players) {
-      displayPlayerTimes[player.playerNumber] = isNewGame
-        ? timeControl.initialTimeMs
-        : (earlierTimes[player.playerNumber] ?? timeControl.initialTimeMs);
-    }
+  // The display and a saved position use the same calculation. On a phone
+  // the last render can be much earlier than the visibility or pagehide event.
+  const balances = () => {
+    let flaggedPlayer: number | null = null;
+    const times: Record<number, number> = {};
+    if (clockEnabled && gameState) {
+      // Initialize all players with initial time
+      for (const player of gameState.players) {
+        times[player.playerNumber] = isNewGame
+          ? timeControl.initialTimeMs
+          : (earlierTimes[player.playerNumber] ?? timeControl.initialTimeMs);
+      }
 
-    if (lastMover !== null && finalTime !== null) displayPlayerTimes[lastMover] = finalTime;
+      if (lastMover !== null && finalTime !== null) times[lastMover] = finalTime;
 
-    // For the current player during active game, compute elapsed time.
-    // playerTimes holds each player's time at the start of their current
-    // turn (it is only written when the turn passes), so the display is that
-    // value minus the time since the turn started. A separate cached "turn
-    // base" was never cleared (its reset effect ran after the turn-change
-    // effect had already updated the previous-player ref) and made the
-    // display jump between moves.
-    if (
-      !isNewGame &&
-      !isTakenBack &&
-      runningPlayer !== null &&
-      turnStartTimeRef.current !== null &&
-      prevCurrentPlayerRef.current === runningPlayer
-    ) {
-      const baseTime = playerTimes[runningPlayer] ?? timeControl.initialTimeMs;
-      const elapsed = Date.now() - turnStartTimeRef.current;
-      displayPlayerTimes[runningPlayer] = Math.max(0, baseTime - elapsed);
-      if (displayPlayerTimes[runningPlayer] === 0) flaggedPlayer = runningPlayer;
+      // Always deduct from the turn's starting balance. Reading twice must
+      // not charge the same time twice, or charge a move still being shown.
+      if (
+        !isNewGame &&
+        !isTakenBack &&
+        runningPlayer !== null &&
+        turnStartTimeRef.current !== null &&
+        prevCurrentPlayerRef.current === runningPlayer
+      ) {
+        const baseTime = playerTimes[runningPlayer] ?? timeControl.initialTimeMs;
+        const elapsed = Date.now() - turnStartTimeRef.current;
+        times[runningPlayer] = Math.max(0, baseTime - elapsed);
+        if (times[runningPlayer] === 0) flaggedPlayer = runningPlayer;
+      }
     }
-  }
+    return { times, flaggedPlayer };
+  };
+  const { times: displayPlayerTimes, flaggedPlayer } = balances();
 
   // A new turn or a resumed clock can start between display ticks.
   // Read the start after the turn effects, then wake at most one second later
@@ -458,6 +459,7 @@ export function useSandboxClock(
     timeControl,
     setTimeControl,
     playerTimes: displayPlayerTimes,
+    readClock: clockEnabled ? () => ({ ...timeControl, times: balances().times }) : undefined,
     resetPlayerTimes,
     flaggedPlayer,
   };

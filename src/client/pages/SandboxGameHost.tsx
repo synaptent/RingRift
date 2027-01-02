@@ -67,7 +67,7 @@ import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { boardSkip, turnAction } from '../components/sandbox/turnAction';
-import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
+import { SandboxTurnGuide, withSaveWarning } from '../components/sandbox/SandboxTurnGuide';
 import { UndoButton } from '../components/sandbox/UndoButton';
 import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
@@ -777,12 +777,12 @@ export const SandboxGameHost: React.FC = () => {
     (p) => p.playerNumber === playback.mover && p.type === 'ai'
   );
 
-  // Sandbox clock: time control state via extracted hook
   const {
     clockEnabled: sandboxClockEnabled,
     setClockEnabled: setSandboxClockEnabled,
     timeControl: sandboxTimeControl,
     playerTimes: sandboxPlayerTimes,
+    readClock,
     resetPlayerTimes: resetSandboxPlayerTimes,
     flaggedPlayer: sandboxFlaggedPlayer,
   } = useSandboxClock(
@@ -1034,10 +1034,10 @@ export const SandboxGameHost: React.FC = () => {
     version: _sandboxStateVersion,
     position: sandboxGameState,
     account,
-    clock: sandboxClockEnabled ? { ...sandboxTimeControl, times: sandboxPlayerTimes } : undefined,
+    autoSaveGames,
+    readClock,
     choosing: !!sandboxPendingChoice,
-    check: (board, count, levels) =>
-      runPosition((signal) => checkLoad(board, count, levels, signal)),
+    check: (board, count, levels) => runPosition((s) => checkLoad(board, count, levels, s)),
     setConfig,
     createHandler: createSandboxInteractionHandler,
     createEngine: initLocalSandboxEngine,
@@ -2615,7 +2615,6 @@ export const SandboxGameHost: React.FC = () => {
       </GameTopBar>
       <div className="grid grid-cols-1 gap-2 px-3 empty:hidden lg:px-[max(1rem,4vw)]">
         {!resultOpen && launchProgress && <div className="sticky top-2 z-40">{launchProgress}</div>}
-        {/* Screen reader live region for game announcements (accessibility parity with BackendGameHost) */}
         <ScreenReaderAnnouncer
           queue={announcementQueue}
           onAnnouncementSpoken={removeAnnouncement}
@@ -2660,6 +2659,7 @@ export const SandboxGameHost: React.FC = () => {
           }}
           onCancelRematchCheck={launchStage === 'checking' ? launch.cancel : undefined}
           onReturnToLobby={changeSetup}
+          onRetryGuestSave={retryGuestSave}
           onRematch={rematch.playAgain}
           onSubmitForTraining={handleSubmitForTraining}
           trainingSubmission={trainingSubmissionState}
@@ -2742,7 +2742,7 @@ export const SandboxGameHost: React.FC = () => {
                 />
               )
             }
-            guide={renderGuide()}
+            guide={withSaveWarning(renderGuide(), unfinished.saveFailed)}
             tools={
               <>
                 {byScores && opponentNotice}

@@ -131,7 +131,7 @@ test('guest can reopen an offline save without uploading or exposing the sync qu
     await speed.evaluate(async (button) => {
       // Chrome can still be scrolling to the control. Judge where it comes to rest.
       let box = button.getBoundingClientRect();
-      for (let still = 0; still < 10; ) {
+      for (let still = 0; still < 10;) {
         await new Promise((next) => requestAnimationFrame(next));
         const now = button.getBoundingClientRect();
         still = now.top === box.top ? still + 1 : 0;
@@ -166,3 +166,47 @@ test('guest can reopen an offline save without uploading or exposing the sync qu
   await expect(saved).toHaveCount(2);
   expect(requests).toEqual([]);
 });
+
+for (const [preset, x, y] of [
+  ['learn-basics', 3, 4],
+  ['learn-basics-hex8', 0, 0],
+] as const) {
+  test(`${preset} can be saved again from the result after a failed write`, async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.addInitScript(() => {
+      const add = IDBObjectStore.prototype.add;
+      let failed = false;
+      IDBObjectStore.prototype.add = function (...record) {
+        if (this.name === 'pendingGames' && !failed) {
+          failed = true;
+          throw new DOMException('full', 'QuotaExceededError');
+        }
+        return add.apply(this, record);
+      };
+    });
+    await page.clock.install();
+    await page.goto(`/sandbox?preset=${preset}`);
+    const guide = page.getByTestId('turn-guide');
+    await expect(guide).toContainText('Your turn');
+    await page.getByTestId('board-view').locator(`button[data-x="${x}"][data-y="${y}"]`).click();
+    await expect(guide).toContainText('Now move');
+    await page.clock.fastForward('16:00');
+
+    const result = page.getByTestId('victory-modal');
+    const retry = result.getByRole('button', { name: 'Try saving this game again' });
+    await expect(result).toContainText('This game was not saved on this device.');
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+    await expect(result.getByRole('heading', { level: 1 })).toBeFocused();
+
+    await result.getByRole('button', { name: 'Change the game' }).click();
+    await page.getByRole('button', { name: 'Saved on this device' }).click();
+    const saved = page.getByRole('dialog', { name: 'Saved on this device' });
+    await saved.getByRole('listitem').getByRole('button').click();
+    const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+    await review.getByRole('button', { name: 'Jump to end' }).click();
+    await expect(review.getByTestId('review-step')).toContainText('ran out of time');
+  });
+}

@@ -17,12 +17,14 @@ async function expectNoOffer(page: Page) {
 const position = (page: Page) =>
   board(page)
     .locator('button[data-x]')
-    .evaluateAll((cells) => cells.map((e) => e.getAttribute('aria-label')?.replace(/\..*/s, '')));
+    .evaluateAll((cells) => cells.map((e) => e.getAttribute('aria-label')));
+
+type Cell = [x: number, y: number];
 
 for (const [preset, first, landing, second] of [
   ['sq8-2h', [4, 3], [4, 0], [2, 3]],
   ['hex8-2h', [0, -2], [0, 0], [-2, 2]],
-] as const) {
+] satisfies [string, Cell, Cell, Cell][]) {
   test(`${preset} goes on after a reload in the middle of a turn`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -37,6 +39,7 @@ for (const [preset, first, landing, second] of [
     await cell(page, ...second).click();
     await expect(heading).toContainText('Player 2: move');
     const before = await position(page);
+    expect(before).toContainEqual(expect.stringContaining('Stack height 1, cap 1, player 2'));
     const clock = page.getByTestId('player-clock-1');
     const time = await clock.textContent();
 
@@ -125,6 +128,7 @@ test('a reload during the computer’s turn lets it play on', async ({ page }) =
 test('a reload while a line waits for its payment goes back one step, not a turn', async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.clock.install();
   await goToSandbox(page, '/sandbox?preset=sq8-2h');
@@ -158,13 +162,58 @@ test('a reload while a line waits for its payment goes back one step, not a turn
   await expect(heading).toHaveText('Pay for your line');
   await page.clock.fastForward(9000);
   const clock = page.getByTestId('player-clock-1');
-  const time = await clock.textContent();
+  const leaving = await clock.innerText();
+  await page.getByRole('link', { name: 'RingRift home' }).click();
+  const nav = page.getByRole('navigation', { name: 'Main' });
+  await nav.getByRole('button', { name: 'Open menu' }).click();
+  await nav.getByRole('link', { name: 'Learn', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'How to play' })).toBeVisible();
+  await nav.getByRole('button', { name: 'Open menu' }).click();
+  await nav.getByRole('link', { name: 'Play', exact: true }).click();
+  await expect(heading).toHaveText('Pay for your line');
+  // Stop the clock so an older save cannot pass by counting down to the right time.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 9000);
+  const time = await clock.innerText();
+  expect(time).not.toBe(leaving);
 
   await page.goto('/sandbox');
+  // Opening the page can need a timer. The setup page costs the player no time.
+  await expect(async () => {
+    await page.clock.runFor(500);
+    await expect(resume(page)).toBeVisible({ timeout: 500 });
+  }).toPass();
   await resume(page).click();
   await expect(heading).toContainText('Player 1: move');
   expect(await position(page)).toEqual(before);
-  await expect(clock).toHaveText(time!);
+  await expect(clock).toHaveText(time);
+});
+
+test('warns on a phone while the browser cannot save, until it can again', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'ringrift:unfinished-game' && !('canSave' in window)) {
+        throw new DOMException('full', 'QuotaExceededError');
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  await goToSandbox(page, '/sandbox?preset=sq8-2h');
+  const warning = page.getByText('Keep this tab open. Your progress couldn’t be saved.');
+  await cell(page, 4, 3).click();
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  await cell(page, 4, 0).click();
+  await expect(cell(page, 2, 3)).toHaveClass(/valid-move-cell/);
+  await expect(warning).toBeVisible();
+
+  await page.evaluate(() => Object.assign(window, { canSave: true }));
+  await cell(page, 2, 3).click();
+  await expect(warning).toHaveCount(0);
+  await page.goto('/sandbox');
+  await resume(page).click();
+  await expect(page.getByTestId('turn-guide')).toContainText('Player 2: move');
 });
 
 test.describe('With the same browser open twice', () => {
