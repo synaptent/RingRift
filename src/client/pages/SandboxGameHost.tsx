@@ -2346,7 +2346,17 @@ export const SandboxGameHost: React.FC = () => {
             topic: null,
           }}
           liveTimeMs={running && !positionDialogOpen ? timeLeft : undefined}
-          actions={<Button onClick={backToGame}>Back to the game</Button>}
+          actions={
+            <Button
+              onClick={(event) => {
+                // The returning board or a jump choice can land under the same finger.
+                rematch.rememberDismiss(event);
+                backToGame(event);
+              }}
+            >
+              Back to the game
+            </Button>
+          }
         />
       );
     }
