@@ -311,3 +311,64 @@ def test_audited_runtime_pins_and_ci_entrypoint_are_aligned() -> None:
     assert "starlette==1.11.2" not in worker_dockerfile
     assert "python scripts/check_python_dependency_audit.py" in ci_workflow
     assert "pip-audit -r requirements.txt" not in ci_workflow
+
+
+def test_bool_schema_version_is_rejected() -> None:
+    """Boolean true must not satisfy integer schema_version == 1."""
+    _, errors = CHECKER._parse_exception_ledger(
+        {"schema_version": True, "exceptions": []}, today=TODAY
+    )
+
+    assert any("schema_version must be 1" in error for error in errors), errors
+
+
+def test_read_json_handles_directory_and_invalid_utf8_cleanly(tmp_path: Path) -> None:
+    """Directory or non-UTF-8 exception ledger files must return clean errors without tracebacks."""
+    val_dir, dir_errors = CHECKER._read_json(tmp_path, "exception ledger")
+    assert val_dir is None
+    assert dir_errors
+
+    bad_utf8 = tmp_path / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe\x00")
+    val_utf8, utf8_errors = CHECKER._read_json(bad_utf8, "exception ledger")
+    assert val_utf8 is None
+    assert utf8_errors
+
+
+def test_main_missing_ledger_and_bad_requirements_fail_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Missing/directory --exceptions or --requirements fail cleanly without secondary schema noise."""
+    req = tmp_path / "requirements.txt"
+    req.write_text("pytest==8.0.0\n", encoding="utf-8")
+    ledger = tmp_path / "exceptions.json"
+    ledger.write_text(json.dumps(_ledger()), encoding="utf-8")
+
+    monkeypatch.setattr(
+        CHECKER.subprocess,
+        "run",
+        Mock(side_effect=AssertionError("pip-audit should not run on invalid paths")),
+    )
+
+    rc_missing = CHECKER.main(["--requirements", str(req), "--exceptions", str(tmp_path / "absent.json")])
+    err_missing = capsys.readouterr().err
+    assert rc_missing == 1
+    assert "is missing" in err_missing
+    assert "must be a JSON object" not in err_missing
+
+    rc_dir_ledger = CHECKER.main(["--requirements", str(req), "--exceptions", str(tmp_path)])
+    assert rc_dir_ledger == 1
+    assert capsys.readouterr().err
+
+    rc_missing_req = CHECKER.main(
+        ["--requirements", str(tmp_path / "absent_req.txt"), "--exceptions", str(ledger)]
+    )
+    assert rc_missing_req == 1
+    assert "requirements file" in capsys.readouterr().err
+
+    rc_dir_req = CHECKER.main(["--requirements", str(tmp_path), "--exceptions", str(ledger)])
+    assert rc_dir_req == 1
+    assert "requirements file" in capsys.readouterr().err
+

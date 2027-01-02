@@ -61,6 +61,8 @@ def _read_json(path: Path, label: str) -> tuple[Any, list[str]]:
         return json.loads(path.read_text(encoding="utf-8")), []
     except FileNotFoundError:
         return None, [f"{label} is missing: {path}"]
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, [f"{label} could not be read ({path}): {exc}"]
     except json.JSONDecodeError as exc:
         return None, [f"{label} has invalid JSON at line {exc.lineno}: {exc.msg}"]
 
@@ -72,7 +74,8 @@ def _parse_exception_ledger(ledger: Any, *, today: date) -> tuple[list[AuditExce
         return exceptions, ["exception ledger must be a JSON object"]
     if set(ledger) != LEDGER_KEYS:
         errors.append("exception ledger must contain exactly schema_version and exceptions")
-    if ledger.get("schema_version") != LEDGER_SCHEMA_VERSION:
+    schema_version = ledger.get("schema_version")
+    if type(schema_version) is not int or schema_version != LEDGER_SCHEMA_VERSION:
         errors.append(f"exception ledger schema_version must be {LEDGER_SCHEMA_VERSION}")
     entries = ledger.get("exceptions")
     if not isinstance(entries, list):
@@ -299,18 +302,28 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     ledger, errors = _read_json(args.exceptions, "exception ledger")
-    exceptions, ledger_errors = _parse_exception_ledger(ledger, today=date.today())
-    errors.extend(ledger_errors)
     if errors:
         _print_errors(errors)
         return 1
+    exceptions, ledger_errors = _parse_exception_ledger(ledger, today=date.today())
+    if ledger_errors:
+        _print_errors(ledger_errors)
+        return 1
+
+    if not args.requirements.exists():
+        _print_errors([f"requirements file is missing: {args.requirements}"])
+        return 1
+    if not args.requirements.is_file():
+        _print_errors([f"requirements file is not a regular file: {args.requirements}"])
+        return 1
 
     report, audit_errors = _run_pip_audit(args.requirements)
+    if audit_errors:
+        _print_errors(audit_errors)
+        return 1
     findings, report_errors = _parse_audit_report(report)
-    errors.extend(audit_errors)
-    errors.extend(report_errors)
-    if errors:
-        _print_errors(errors)
+    if report_errors:
+        _print_errors(report_errors)
         return 1
 
     excepted_count, evaluation_errors = _evaluate_findings(findings, exceptions)
