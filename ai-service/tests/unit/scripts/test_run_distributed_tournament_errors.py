@@ -24,6 +24,7 @@ from scripts import (
 CRASHES = ["choosing a move", "applying a move", "no move although there are some", "nobody plays the seat"]
 MAX_MOVES = 30
 RETRIES = 2
+FIXED_MATCHUP_SEED = 7  # Seeds 7, 8, 9 all reach MAX_MOVES=30 deterministically
 
 
 @pytest.fixture
@@ -97,6 +98,7 @@ def _runner(tmp_path, games=1, **options):
         output_dir=str(tmp_path),
         **options,
     )
+    runner.state.matchup_seeds.setdefault("D1_vs_D2", FIXED_MATCHUP_SEED)
     runner.record_training_data = True
     runner.training_output_path = tmp_path / "training.jsonl"
     return runner
