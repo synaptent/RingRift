@@ -339,11 +339,12 @@ function restoreLocalBoard(sideBoard: HTMLElement | null) {
   const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
   if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
 
+  const pinned = getComputedStyle(board).position === 'sticky';
   if (!sideBoard) {
-    // On an upright phone, reading Help can hide every legal cell, even
-    // before the first placement. Leave a line menu in the guide alone.
+    // Help can open upright and close with the board pinned beside a
+    // scrolled guide. Check the layout at dismissal as well as at opening.
     const turn =
-      window.matchMedia('(width < 35rem)').matches &&
+      (pinned || window.matchMedia('(width < 35rem)').matches) &&
       guide.querySelector('[data-phase="ring_placement"], [data-phase="movement"]');
     const marked = board.querySelector(
       '.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory'
@@ -351,7 +352,7 @@ function restoreLocalBoard(sideBoard: HTMLElement | null) {
     if (!turn && !marked) return;
   }
 
-  if (getComputedStyle(board).position === 'sticky') {
+  if (pinned) {
     // Even on the first placement, reading Help can leave the opponent's
     // score beside the board instead of the current player's instruction.
     if (window.matchMedia('(width < 64rem)').matches && guide.getBoundingClientRect().top < 0) {
@@ -592,6 +593,26 @@ export function TeachingOverlay({
         return;
       }
       e.preventDefault();
+      // A tap can leave focus on Help. After turning upright, Escape
+      // should return to play even if no cell is selected for a jump.
+      const board = sideBoard.current;
+      if (
+        board?.isConnected &&
+        e.target instanceof HTMLElement &&
+        e.target.hasAttribute('data-turn-help') &&
+        window.matchMedia('(width < 35rem)').matches &&
+        board.getBoundingClientRect().top < 0
+      ) {
+        const selected = board.querySelector<HTMLButtonElement>(
+          'button[data-x][data-y][aria-pressed="true"]'
+        );
+        const jump = e.target.closest('[data-phase="capture"], [data-phase="chain_capture"]');
+        const target = selected ?? (jump && board.querySelector<HTMLElement>('.board-container'));
+        if (target) {
+          target.focus({ preventScroll: true });
+          restoreLocalBoard(board);
+        }
+      }
       dismiss();
     };
 

@@ -336,6 +336,25 @@ test.describe('First turn on a landscape phone', () => {
     await expect(cell).toHaveAttribute('aria-pressed', 'true');
   });
 
+  async function escapeHelpUpright(page: Page) {
+    const board = page.getByTestId('board-view');
+    const guide = page.getByTestId('turn-guide');
+    const help = guide.getByTestId('turn-guide-help');
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await help.tap();
+    const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+    await expect(close).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 568 });
+    // Simulate a browser keeping focus on the tapped button as the guide moves down.
+    await help.focus();
+    await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(board).not.toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(close).toBeHidden();
+    await expect(board).toBeInViewport({ ratio: 1 });
+  }
+
   async function readTurnHelp(page: Page) {
     const help = page.getByTestId('turn-guide-help');
     await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
@@ -409,6 +428,45 @@ test.describe('First turn on a landscape phone', () => {
       await expect(heading).toHaveText('Looking back');
     });
 
+    test(`${preset} shows all three ring counts before a tap in Lattice`, async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem('ringrift:look', 'lattice'));
+      const board = await startWithLargeText(page);
+      await expect(page.locator('html')).toHaveAttribute('data-look', 'lattice');
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      // A locator tap can scroll a partially hidden count into view.
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      const three = counts.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
+    test(`${preset} can choose three rings with the landscape browser bar showing`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 568, height: 280 });
+      await page.addInitScript(() => localStorage.setItem('ringrift:look', 'tabletop'));
+      const board = await startWithLargeText(page);
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      const three = counts.getByRole('button', { name: '3', exact: true });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(three).toBeInViewport({ ratio: 1 });
+      const before = await board.boundingBox();
+      await three.tap();
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
     test(`${preset} restores the first instruction and ring choices after closing help`, async ({
       page,
     }) => {
@@ -421,6 +479,48 @@ test.describe('First turn on a landscape phone', () => {
       await readTurnHelp(page);
       await expect(counts).toBeInViewport({ ratio: 1 });
       await expect(two).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    test(`${preset} brings back the clock and the three-ring move after turning sideways in Help`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const board = await startWithLargeText(page);
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      const guide = page.getByTestId('turn-guide');
+      const three = guide.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await guide.getByTestId('turn-guide-help').tap();
+      const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+      await expect(close).toBeVisible();
+      await page.setViewportSize({ width: 568, height: 320 });
+      // Keep the selected count visible while the heading goes above the screen.
+      await three.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      await close.tap();
+      await expect(close).toBeHidden();
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await expect(three).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
+    test(`${preset} returns to the selected stack on Escape after turning upright in Help`, async ({
+      page,
+    }) => {
+      const board = await startWithLargeText(page);
+      const cell = board.locator('button[data-x="0"][data-y="0"]');
+      await cell.tap();
+      const guide = page.getByTestId('turn-guide');
+      const three = guide.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await escapeHelpUpright(page);
+      await expect(cell).toBeFocused();
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
     });
 
     test(`${preset} restores the landing cells after reading help upright`, async ({ page }) => {
@@ -529,6 +629,21 @@ test.describe('First turn on a landscape phone', () => {
       await expect(title).toBeInViewport({ ratio: 1 });
       await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
       expect(await board.boundingBox()).toEqual(before);
+    });
+
+    test(`${preset} returns to both jump options on Escape after rotating in Help`, async ({
+      page,
+    }) => {
+      const { board, guide } = await offerJump(page);
+      const decline = guide.getByRole('button', { name: "Don't jump" });
+      await expect(decline).toBeVisible();
+      await escapeHelpUpright(page);
+      await expect(board).toBeFocused();
+      await expect(decline).toBeInViewport({ ratio: 1 });
+      const target = board.getByRole('button', { name: /Capture landing/ }).first();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await target.tap();
+      await expect(guide.getByRole('heading')).toContainText('Player 1');
     });
 
     test(`${preset} brings both jump choices back after closing help`, async ({ page }) => {
