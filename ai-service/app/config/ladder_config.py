@@ -1707,14 +1707,13 @@ def update_tier_model(
     if key not in _LADDER_TIER_CONFIGS:
         return False
 
-    # Preserve existing runtime override fields (such as heuristic_profile_id)
-    # when promoting a new model without an explicit heuristic override.
-    with _RUNTIME_OVERRIDES_LOCK:
-        override = dict(_RUNTIME_OVERRIDES.get(key, {}))
-        override["model_id"] = model_id
-        if heuristic_profile_id:
-            override["heuristic_profile_id"] = heuristic_profile_id
-        _persist_runtime_override(key, override)
+    # Create or update override (without heuristic_profile_id, drop any prior
+    # heuristic override so promotion does not silently keep older weights).
+    override: dict[str, str] = {"model_id": model_id}
+    if heuristic_profile_id:
+        override["heuristic_profile_id"] = heuristic_profile_id
+
+    _persist_runtime_override(key, override)
 
     return True
 
