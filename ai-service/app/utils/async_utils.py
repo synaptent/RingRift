@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import signal
 import sqlite3
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import closing, suppress
@@ -166,12 +168,19 @@ _REAP_TIMEOUT_SECONDS = 2.0
 
 
 async def _kill_and_reap(proc: asyncio.subprocess.Process | None) -> None:
-    """Kill and reap a running subprocess, tolerating concurrent exit."""
+    """Kill and reap a running subprocess, tolerating concurrent exit.
+
+    A process started with start_new_session=True leads its own process group.
+    Then the commands that it started, such as a shell pipeline, end with it.
+    """
     if proc is None:
         return
     if proc.returncode is None:
         with suppress(ProcessLookupError):
-            proc.kill()
+            if os.getpgid(proc.pid) == proc.pid:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
     with suppress(asyncio.TimeoutError):
         await asyncio.wait_for(proc.wait(), timeout=_REAP_TIMEOUT_SECONDS)
 

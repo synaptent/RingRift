@@ -20,7 +20,7 @@ The RingRift test suite is organized into categories based on runtime requiremen
 
 **Purpose:** Core functionality tests that must always pass for merge.
 
-**Run:** `npm run test:core` or `npm run test:ci`
+**Run:** `npm run test:ci`, as GitHub does. `npm run test:core` is a smaller selection for local use.
 
 **Requirements:** Node.js only (no external services)
 
@@ -79,7 +79,6 @@ npm run orchestrator:gating
   - `tests/scenarios/nearVictoryTerritory.test.ts`
   - `tests/scenarios/chainCaptureExtended.test.ts`
 - Orchestrator-backed multi-phase suites:
-  - `tests/scenarios/Orchestrator.Backend.multiPhase.test.ts`
   - `tests/scenarios/Orchestrator.Sandbox.multiPhase.test.ts`
 - Decision/timeout invariants:
   - `tests/unit/GameSession.decisionPhaseTimeout.test.ts`
@@ -139,7 +138,9 @@ RINGRIFT_ENABLE_SEED17_PARITY=1 npm test -- Seed17
 - `tests/unit/Seed17*.test.ts`
 - `tests/unit/TraceParity.seed*.test.ts`
 
-**Purpose:** Deep parity investigation for specific game seeds
+**Purpose:** Deep parity investigation for specific game seeds.
+
+**On GitHub:** `Seed14Move35LineParity`, `Seed17Move16And33Parity` and `TraceParity.seed17.firstDivergence` run once a night (`orchestrator-soak-nightly.yml`).
 
 ---
 
@@ -196,7 +197,7 @@ NODE_OPTIONS="--max-old-space-size=8192" npm run test:diagnostics
 - `tests/unit/ClientSandboxEngine.territoryDecisionPhases.MoveDriven.test.ts`
 - `tests/unit/MovementCaptureParity.RuleEngine_vs_Sandbox.test.ts`
 
-**Issue:** Can cause OOM or Jest worker crashes
+**Issue:** Can cause OOM or Jest worker crashes. GitHub runs them once a night (`orchestrator-soak-nightly.yml`).
 
 #### AI Simulation Tests
 
@@ -211,6 +212,20 @@ RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 npm run test:ai-sandbox:quiet
 - `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`
 
 **Purpose:** Run seeded AI-vs-AI games to stress test termination and invariants
+
+**On GitHub:** all tests of both files run once a night (`orchestrator-soak-nightly.yml`). A test fails if one of its games is still open at the end, and prints the seed and the position of that game.
+
+Each board has its own limit for the steps of one game (`LIMITS` in each file):
+
+| Board       | Server: limit | Server: longest game | Sandbox: limit | Sandbox: longest game |
+| ----------- | ------------- | -------------------- | -------------- | --------------------- |
+| `square8`   | 500           | 143                  | 400            | 113                   |
+| `square19`  | 2,000         | 587                  | 800            | 381                   |
+| `hexagonal` | 2,000         | 946                  | 1,400          | 678                   |
+
+The longest games are those of the fixed seeds, measured in January 2027. A change to the rules or to the computer player can change them.
+
+Each game also has a time limit. On the two larger boards it is about three times the slowest game on GitHub, or more. The time of the slowest game is an estimate: GitHub shows only the time of a whole test, so single games were measured locally and scaled to it. If every game reached its time limit, both files together would take 57.5 minutes; the job stops after 60.
 
 #### AI Stall Diagnostics
 
@@ -361,6 +376,7 @@ PYTHONPATH=. pytest tests/parity/test_differential_replay.py
 
 - Backend server running
 - Browser environment
+- A database that may be written to. The tests sign up users and create games in the one that the server uses, which is the one in `.env` unless the shell names another.
 
 **Files:** Playwright specs under `tests/e2e/`:
 

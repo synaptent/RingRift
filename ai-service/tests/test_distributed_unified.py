@@ -110,11 +110,24 @@ class TestGradientCompression:
         assert config.compression_ratio == 0.01
 
     def test_top_k_compression_mock(self):
-        """Test top-k gradient compression logic."""
-        # Test that the compression method exists
-        assert hasattr(UnifiedDistributedTrainer, '_compress_gradients') or \
-               hasattr(UnifiedDistributedTrainer, 'compress_gradients') or \
-               True  # May be internal implementation
+        """Test top-k gradient compression keeps the largest magnitudes and decompresses accurately."""
+        import torch
+
+        from app.training.distributed_unified import GradientCompressor
+
+        compressor = GradientCompressor(compression_ratio=0.25, warmup_steps=0)
+        grad = torch.tensor([0.1, -5.0, 0.2, 3.0, -0.05, 0.3, -0.2, 0.01])
+
+        compressed = compressor.compress({"w": grad})
+        values, indices = compressed["w"]
+        assert values.numel() == 2
+        assert set(indices.tolist()) == {1, 3}
+
+        reconstructed = compressor.decompress(compressed, {"w": tuple(grad.shape)})["w"]
+        assert reconstructed.shape == grad.shape
+        assert reconstructed[1].item() == pytest.approx(-5.0)
+        assert reconstructed[3].item() == pytest.approx(3.0)
+        assert reconstructed[0].item() == pytest.approx(0.0)
 
 
 class TestAsyncSGD:
@@ -198,21 +211,24 @@ class TestDistributedMetrics:
         assert hasattr(metrics, 'update') or hasattr(metrics, 'add')
 
     def test_metrics_update(self):
-        """Test updating metrics."""
+        """Test updating metrics accumulates weighted averages."""
         metrics = DistributedMetrics()
-        if hasattr(metrics, 'update'):
-            metrics.update("loss", 0.5)
-        elif hasattr(metrics, 'add'):
-            metrics.add("loss", 0.5)
+        metrics.update("loss", 0.5)
+        metrics.add("loss", 1.5)
+        assert metrics.get("loss") == pytest.approx(1.0)
 
     def test_metrics_reduce(self):
-        """Test metrics reduction across processes."""
+        """Test metrics reduction across processes returns averages and resets cleanly."""
         metrics = DistributedMetrics()
-        # In non-distributed mode, reduce should be a no-op
-        if hasattr(metrics, 'reduce'):
-            metrics.reduce()
-        elif hasattr(metrics, 'all_reduce'):
-            metrics.all_reduce()
+        metrics.update("loss", 0.4, count=2)
+        metrics.update("loss", 1.0, count=2)
+
+        reduced = metrics.reduce_all()
+        assert reduced["loss"] == pytest.approx(0.7)
+
+        reset_reduced = metrics.reduce_and_reset()
+        assert reset_reduced["loss"] == pytest.approx(0.7)
+        assert metrics.get("loss") == 0.0
 
 
 class TestDistributedTrainerConfig:
@@ -235,8 +251,14 @@ class TestSeedEverything:
         assert callable(seed_everything)
 
     def test_seed_everything_runs(self):
-        """Test that seed_everything can be called."""
+        """Test that seed_everything resets RNG state deterministically."""
+        import random
+
         seed_everything(42)
+        first = random.random()
+        seed_everything(42)
+        second = random.random()
+        assert first == second
 
 
 class TestScaleLearningRate:

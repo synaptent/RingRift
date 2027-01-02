@@ -412,3 +412,247 @@ invalid: yaml: content:
             result = validator.validate_unified_loop_config()
             assert result.valid is False
             assert any("YAML" in e or "parse" in e.lower() for e in result.errors)
+
+
+class TestConfigValidatorHardening:
+    """Regression tests for inference-only startup, malformed roots, symlinks, and standalone CLI."""
+
+    def test_inference_only_skips_broken_unified_loop_in_resource_limits(
+        self, tmp_path: Path
+    ) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "distributed_hosts.yaml").write_text(
+            "hosts:\n  node-1:\n    tailscale_ip: 100.64.0.1\n    ssh_user: ubuntu\n",
+            encoding="utf-8",
+        )
+        (config_dir / "hyperparameters.json").write_text('{"configs": {}}', encoding="utf-8")
+        # Broken/empty unified_loop.yaml must not fail inference-only startup validation.
+        (config_dir / "unified_loop.yaml").write_text("{bad: yaml: [", encoding="utf-8")
+
+        validator = ConfigValidator(base_path=tmp_path)
+        result = validator.validate_all(
+            include_unified_loop=False,
+            include_deprecated_hosts=False,
+        )
+        assert result.valid is True
+        assert result.errors == []
+
+    def test_empty_distributed_hosts_records_error(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "distributed_hosts.yaml").write_text("", encoding="utf-8")
+
+        result = ConfigValidator(base_path=tmp_path).validate_distributed_hosts()
+        assert result.valid is False
+        assert any("empty" in e.lower() for e in result.errors)
+
+    def test_non_dict_roots_and_null_sections_handled_cleanly(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        validator = ConfigValidator(base_path=tmp_path)
+
+        # List YAML matching required section names must be rejected as non-mapping.
+        (config_dir / "unified_loop.yaml").write_text(
+            "- data_ingestion\n- evaluation\n- training\n- promotion\n",
+            encoding="utf-8",
+        )
+        ul = validator.validate_unified_loop_config()
+        assert ul.valid is False
+        assert any("mapping" in e.lower() for e in ul.errors)
+
+        # Empty unified_loop.yaml and null sections must not raise AttributeError in resource_limits.
+        (config_dir / "unified_loop.yaml").write_text("", encoding="utf-8")
+        rl_empty = validator.validate_resource_limits()
+        assert rl_empty.valid is True
+
+        (config_dir / "unified_loop.yaml").write_text(
+            "safety: null\nsafeguards: null\n",
+            encoding="utf-8",
+        )
+        rl_null = validator.validate_resource_limits()
+        assert rl_null.valid is True
+
+        # Null host entry must produce a host-specific error and still validate later hosts.
+        (config_dir / "distributed_hosts.yaml").write_text(
+            "hosts:\n  bad-node: null\n  missing-ip: {}\n",
+            encoding="utf-8",
+        )
+        dh = validator.validate_distributed_hosts()
+        assert dh.valid is False
+        assert any("bad-node" in e for e in dh.errors)
+        assert any("missing-ip" in e for e in dh.errors)
+
+        # JSON array root and null configs must be handled cleanly.
+        (config_dir / "hyperparameters.json").write_text("[]", encoding="utf-8")
+        hp_list = validator.validate_hyperparameters()
+        assert hp_list.valid is False
+        assert any("object" in e.lower() or "mapping" in e.lower() for e in hp_list.errors)
+
+        (config_dir / "hyperparameters.json").write_text('{"configs": null}', encoding="utf-8")
+        hp_null = validator.validate_hyperparameters()
+        assert hp_null.valid is True
+        assert any("no board" in w.lower() for w in hp_null.warnings)
+
+        # Null thresholds in elo_alerts.yml must not raise AttributeError; non-mapping must fail.
+        (config_dir / "elo_alerts.yml").write_text("thresholds: null\n", encoding="utf-8")
+        ea_null = validator.validate_elo_alerts()
+        assert ea_null.valid is True
+
+        (config_dir / "elo_alerts.yml").write_text("- bad\n", encoding="utf-8")
+        ea_list = validator.validate_elo_alerts()
+        assert ea_list.valid is False
+        assert any("mapping" in e.lower() for e in ea_list.errors)
+
+    def test_broken_symlink_elo_alerts_reports_error(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "distributed_hosts.yaml").write_text(
+            "hosts:\n  node-1:\n    tailscale_ip: 100.64.0.1\n    ssh_user: ubuntu\n",
+            encoding="utf-8",
+        )
+        (config_dir / "hyperparameters.json").write_text('{"configs": {}}', encoding="utf-8")
+        broken = config_dir / "elo_alerts.yml"
+        broken.symlink_to(config_dir / "missing_alerts.yml")
+
+        validator = ConfigValidator(base_path=tmp_path)
+        ea = validator.validate_elo_alerts()
+        assert ea.valid is False
+        assert ea.config_path == str(broken)
+        assert ea.errors
+
+        combined = validator.validate_all(
+            include_unified_loop=False,
+            include_deprecated_hosts=False,
+        )
+        assert combined.valid is False
+
+    def test_standalone_cli_runs_without_pythonpath(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        from app.config import config_validator
+
+        script = Path(config_validator.__file__).resolve()
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        proc = subprocess.run(
+            [sys.executable, str(script)],
+            cwd=script.parents[2],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert "ModuleNotFoundError" not in proc.stderr
+        assert "=== Configuration Validation ===" in proc.stdout
+
+    def test_validate_hyperparameters_inspects_nested_hyperparameters_block(
+        self, tmp_path: Path
+    ) -> None:
+        """Real hyperparameters.json nests learning_rate/batch_size under 'hyperparameters'."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "hyperparameters.json").write_text(
+            '{"configs": {'
+            '"square8_2p": {"hyperparameters": {"learning_rate": 0.5, "batch_size": 16}},'
+            '"hex8_2p": {"hyperparameters": "bad"}'
+            "}}",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_hyperparameters()
+        assert result.valid is False
+        assert any("square8_2p" in w and "learning_rate" in w for w in result.warnings)
+        assert any("square8_2p" in w and "batch_size" in w for w in result.warnings)
+        assert any("hex8_2p" in e and "hyperparameters" in e for e in result.errors)
+
+    def test_validate_hyperparameters_rejects_negative_nan_bool_and_non_numeric(
+        self, tmp_path: Path
+    ) -> None:
+        """Negative, NaN, Inf, bool, and non-numeric hyperparameters must fail per config."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "hyperparameters.json").write_text(
+            '{"configs": {'
+            '"square8_2p": {"hyperparameters": {"learning_rate": -0.001, "batch_size": true}},'
+            '"square8_3p": {"hyperparameters": {"learning_rate": NaN, "c_puct": Infinity}},'
+            '"square8_4p": {"learning_rate": "0.001", "batch_size": -16},'
+            '"hex8_2p": {"hyperparameters": {"learning_rate": 0.0001, "batch_size": 256}}'
+            "}}",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_hyperparameters()
+        assert result.valid is False
+        assert any("square8_2p" in e and "learning_rate" in e for e in result.errors)
+        assert any("square8_2p" in e and "batch_size" in e for e in result.errors)
+        assert any("square8_3p" in e and "learning_rate" in e for e in result.errors)
+        assert any("square8_3p" in e and "c_puct" in e for e in result.errors)
+        assert any("square8_4p" in e and "learning_rate" in e for e in result.errors)
+        assert any("square8_4p" in e and "batch_size" in e for e in result.errors)
+        assert all("hex8_2p" not in e for e in result.errors)
+
+    def test_validate_elo_alerts_rejects_non_finite_bool_and_string_thresholds(
+        self, tmp_path: Path
+    ) -> None:
+        """Alert thresholds must be finite non-boolean non-negative numbers."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "elo_alerts.yml").write_text(
+            "thresholds:\n"
+            "  nan_thresh: .nan\n"
+            "  inf_thresh: .inf\n"
+            "  bool_thresh: true\n"
+            "  str_thresh: '10'\n"
+            "  ok_thresh: 25\n",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_elo_alerts()
+        assert result.valid is False
+        assert any("nan_thresh" in e for e in result.errors)
+        assert any("inf_thresh" in e for e in result.errors)
+        assert any("bool_thresh" in e for e in result.errors)
+        assert any("str_thresh" in e for e in result.errors)
+        assert all("ok_thresh" not in e for e in result.errors)
+
+    def test_validate_unified_loop_handles_non_mapping_sections_and_bad_games(
+        self, tmp_path: Path
+    ) -> None:
+        """Non-mapping sections and NaN/bool games_per_shadow_match must record explicit errors."""
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "unified_loop.yaml").write_text(
+            "data_ingestion: null\n"
+            "evaluation:\n"
+            "  games_per_shadow_match: .nan\n"
+            "training: []\n"
+            "promotion:\n"
+            "  elo_threshold: 50\n",
+            encoding="utf-8",
+        )
+
+        result = ConfigValidator(base_path=tmp_path).validate_unified_loop_config()
+        assert result.valid is False
+        assert any("data_ingestion" in e and "mapping" in e.lower() for e in result.errors)
+        assert any("games_per_shadow_match" in e for e in result.errors)
+        assert any("training" in e and "mapping" in e.lower() for e in result.errors)
+
+    def test_validate_database_paths_rejects_regular_file_at_dir_path(
+        self, tmp_path: Path
+    ) -> None:
+        """A regular file where a required database directory belongs must fail validation."""
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "games").write_text("not a directory", encoding="utf-8")
+
+        result = ConfigValidator(base_path=tmp_path).validate_database_paths()
+        assert result.valid is False
+        assert any("games" in e and "directory" in e.lower() for e in result.errors)
+
+    def test_repo_hyperparameters_json_validates_cleanly(self) -> None:
+        """Checked-in config/hyperparameters.json must pass validation with nested checks active."""
+        result = ConfigValidator().validate_hyperparameters()
+        assert result.valid is True
+        assert result.errors == []
+        assert result.warnings == []

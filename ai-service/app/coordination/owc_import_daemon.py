@@ -31,13 +31,16 @@ December 2025: Created as part of the training data pipeline infrastructure.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -53,6 +56,10 @@ from app.coordination.sync_policy import (
 )
 from app.core.ssh import SSHClient, SSHConfig, SSHResult
 from app.config.coordination_defaults import build_ssh_options
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    write_sqlite_snapshot_file,
+)
 
 
 def _is_running_on_owc_host(owc_host: str) -> bool:
@@ -362,7 +369,7 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
         """
 
         success, output = await self._run_ssh_command(
-            f"sqlite3 '{full_path}' \"{query}\""
+            f"sqlite3 {shlex.quote(full_path)} {shlex.quote(query.strip())}"
         )
 
         if not success:
@@ -387,8 +394,6 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
         Dec 30, 2025: Added local mode support - uses shutil.copy when
         running on OWC host, rsync over SSH when remote.
         """
-        import shutil
-
         self.config.staging_dir.mkdir(parents=True, exist_ok=True)
 
         local_name = rel_path.replace("/", "_")
@@ -414,22 +419,36 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
             return None
 
         if self._is_local:
-            # Local mode: direct file copy
+            # Local mode: stage a WAL-safe snapshot into a sibling temp dir, validate,
+            # then atomically replace so bad imports never delete a prior valid DB.
             try:
                 if not source_path.exists():
                     logger.warning(f"[OWCImport] Source not found: {source_path}")
                     return None
 
-                await asyncio.to_thread(shutil.copy2, source_path, local_path)
+                def _copy_local_db(src: Path, dst: Path) -> None:
+                    if has_nonempty_sqlite_journal(src):
+                        write_sqlite_snapshot_file(src, dst)
+                        return
+                    shutil.copy2(src, dst)
 
-                # Validate synced database using ImportDaemonMixin
-                validation = await self._validate_import(local_path, expected_type="db")
-                if not validation.valid:
-                    logger.warning(
-                        f"[OWCImport] Synced file failed validation: {validation.error}"
-                    )
-                    local_path.unlink(missing_ok=True)
-                    return None
+                with tempfile.TemporaryDirectory(
+                    dir=self.config.staging_dir,
+                    prefix=f".{local_name}.",
+                ) as tmp_dir:
+                    staged_path = Path(tmp_dir) / local_name
+                    await asyncio.to_thread(_copy_local_db, source_path, staged_path)
+
+                    # Validate staged database BEFORE replacing local_path
+                    validation = await self._validate_import(staged_path, expected_type="db")
+                    if not validation.valid:
+                        logger.warning(
+                            f"[OWCImport] Synced file failed validation: {validation.error}"
+                        )
+                        return None
+
+                    if not await self._atomic_replace(staged_path, local_path):
+                        return None
 
                 logger.info(
                     f"[OWCImport] Copied {rel_path} "
@@ -440,7 +459,7 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
                 logger.warning(f"[OWCImport] Copy error for {rel_path}: {e}")
                 return None
 
-        # Remote mode: rsync over SSH
+        # Remote mode: rsync over SSH into a sibling staging dir before validating
         remote_path = f"{self.config.owc_user}@{self.config.owc_host}:{self.config.owc_base_path}/{rel_path}"
 
         # Dec 30, 2025: Use centralized SSH config for consistent timeouts
@@ -448,45 +467,62 @@ class OWCImportDaemon(HandlerBase, ImportDaemonMixin):
             key_path=self.config.owc_ssh_key,
             include_keepalive=False,  # rsync has its own timeout
         )
-        rsync_cmd = [
-            "rsync", "-avz",
-            "-e", ssh_opts,
-            remote_path,
-            str(local_path),
-        ]
 
+        proc: asyncio.subprocess.Process | None = None
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *rsync_cmd,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self.config.rsync_timeout,
-            )
-
-            if proc.returncode == 0 and local_path.exists():
-                # Validate synced database using ImportDaemonMixin
-                validation = await self._validate_import(local_path, expected_type="db")
-                if not validation.valid:
-                    logger.warning(
-                        f"[OWCImport] Synced file failed validation: {validation.error}"
+            with tempfile.TemporaryDirectory(
+                dir=self.config.staging_dir,
+                prefix=f".{local_name}.",
+            ) as tmp_dir:
+                staged_path = Path(tmp_dir) / local_name
+                rsync_cmd = [
+                    "rsync", "-avz",
+                    "-e", ssh_opts,
+                    remote_path,
+                    str(staged_path),
+                ]
+                proc = await asyncio.create_subprocess_exec(
+                    *rsync_cmd,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    await asyncio.wait_for(
+                        proc.communicate(),
+                        timeout=self.config.rsync_timeout,
                     )
-                    local_path.unlink(missing_ok=True)
+                except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+                    with suppress(ProcessLookupError, OSError):
+                        proc.kill()
+                    with suppress(OSError, ProcessLookupError, asyncio.CancelledError):
+                        wait_result = proc.wait()
+                        if inspect.isawaitable(wait_result):
+                            await wait_result
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    logger.warning(f"[OWCImport] Rsync timed out for {rel_path}")
                     return None
 
-                logger.info(
-                    f"[OWCImport] Synced {rel_path} "
-                    f"({local_path.stat().st_size / 1024 / 1024:.1f} MB, validated)"
-                )
-                return local_path
-            else:
-                return None
+                if proc.returncode == 0 and staged_path.exists():
+                    # Validate staged database BEFORE replacing local_path
+                    validation = await self._validate_import(staged_path, expected_type="db")
+                    if not validation.valid:
+                        logger.warning(
+                            f"[OWCImport] Synced file failed validation: {validation.error}"
+                        )
+                        return None
 
-        except asyncio.TimeoutError:
-            logger.warning(f"[OWCImport] Rsync timed out for {rel_path}")
-            return None
+                    if not await self._atomic_replace(staged_path, local_path):
+                        return None
+
+                    logger.info(
+                        f"[OWCImport] Synced {rel_path} "
+                        f"({local_path.stat().st_size / 1024 / 1024:.1f} MB, validated)"
+                    )
+                    return local_path
+                else:
+                    return None
+
         except Exception as e:
             logger.warning(f"[OWCImport] Rsync error for {rel_path}: {e}")
             return None

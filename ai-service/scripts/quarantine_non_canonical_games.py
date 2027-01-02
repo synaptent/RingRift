@@ -35,6 +35,7 @@ import argparse
 import logging
 import sqlite3
 import sys
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +44,11 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
 if str(AI_SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(AI_SERVICE_ROOT))
 
-from app.utils.sqlite_utils import open_readonly_sqlite, sqlite_cantopen_error
+from app.utils.sqlite_utils import (
+    has_sqlite_sidecar,
+    open_readonly_sqlite,
+    sqlite_cantopen_error,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -149,6 +154,7 @@ def quarantine_games(
     canonical_count = 0
     non_canonical_count = 0
     to_quarantine: list[str] = []
+    quarantine_sources: Counter[str | None] = Counter()
 
     for game_id, source, parity_status in rows:
         # Already processed
@@ -164,6 +170,7 @@ def quarantine_games(
         elif is_non_canonical_source(source):
             non_canonical_count += 1
             to_quarantine.append(game_id)
+            quarantine_sources[source] += 1
         else:
             # Unknown source, check phase diversity as heuristic
             try:
@@ -181,6 +188,7 @@ def quarantine_games(
                 if move_count == 0:
                     non_canonical_count += 1
                     to_quarantine.append(game_id)
+                    quarantine_sources[source] += 1
                 else:
                     # Can't determine, assume canonical for now
                     canonical_count += 1
@@ -191,6 +199,7 @@ def quarantine_games(
             if phase_count <= 1:
                 non_canonical_count += 1
                 to_quarantine.append(game_id)
+                quarantine_sources[source] += 1
             else:
                 canonical_count += 1
 
@@ -201,21 +210,22 @@ def quarantine_games(
     logger.info(f"Canonical games: {canonical_count}")
     logger.info(f"Non-canonical games to quarantine: {len(to_quarantine)}")
 
-    # Show source breakdown of games to quarantine
+    # Show source breakdown of games to quarantine (computed in-memory to stay
+    # well under SQLite's bind-variable limit on large databases).
     if to_quarantine:
-        cursor.execute("""
-            SELECT source, COUNT(*) FROM games
-            WHERE game_id IN ({})
-            GROUP BY source ORDER BY COUNT(*) DESC
-        """.format(','.join('?' * len(to_quarantine))), to_quarantine)
-        source_breakdown = cursor.fetchall()
         logger.info("Sources to quarantine:")
-        for source, count in source_breakdown:
+        for source, count in quarantine_sources.most_common():
             logger.info(f"  {source}: {count}")
 
     # Apply quarantine
     games_quarantined = 0
     if not dry_run and to_quarantine:
+        games_columns = {
+            row[1] for row in cursor.execute("PRAGMA table_info(games)").fetchall()
+        }
+        set_clause = "parity_status = 'non_canonical_history'"
+        if "parity_checked_at" in games_columns:
+            set_clause += ", parity_checked_at = datetime('now')"
         # Update in batches to avoid SQLite limits
         batch_size = 500
         for i in range(0, len(to_quarantine), batch_size):
@@ -223,8 +233,7 @@ def quarantine_games(
             placeholders = ','.join('?' * len(batch))
             cursor.execute(f"""
                 UPDATE games
-                SET parity_status = 'non_canonical_history',
-                    parity_checked_at = datetime('now')
+                SET {set_clause}
                 WHERE game_id IN ({placeholders})
             """, batch)
             games_quarantined += cursor.rowcount
@@ -242,7 +251,7 @@ def quarantine_games(
     )
 
 
-def main():
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Quarantine non-canonical games from training databases"
     )
@@ -269,7 +278,7 @@ def main():
         help="Enable verbose logging",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -277,6 +286,8 @@ def main():
     if not args.db.exists():
         logger.error(f"Database not found: {args.db}")
         sys.exit(1)
+    if not args.db.is_file():
+        parser.error(f"--db must be a regular SQLite file, not a directory: {args.db}")
 
     dry_run = not args.commit
 
@@ -288,10 +299,9 @@ def main():
     if dry_run:
         conn_cm = closing(open_readonly_sqlite(args.db, recover_hot_journal=True))
     else:
-        wal_path = Path(f"{args.db}-wal")
-        if args.db.stat().st_size == 0 and wal_path.exists() and wal_path.stat().st_size > 0:
+        if args.db.stat().st_size == 0 and has_sqlite_sidecar(args.db):
             raise sqlite_cantopen_error(
-                f"Refusing to open empty database {args.db} beside non-empty WAL file {wal_path}"
+                f"Refusing to open empty database {args.db} beside SQLite sidecar"
             )
         conn_cm = closing(sqlite3.connect(args.db))
 
@@ -325,6 +335,8 @@ def main():
         if result.games_without_moves > 0:
             logger.warning(f"\n{result.games_without_moves} games have no moves - these are unusable for training")
 
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -52,6 +52,7 @@ from app.models import (
 )
 from app.rules.default_engine import DefaultRulesEngine
 from app.training.generate_data import create_initial_state
+from app.utils.file_utils import atomic_write
 
 
 @dataclass
@@ -514,7 +515,7 @@ def save_results(results: list[BenchmarkResult], output_path: Path) -> None:
         "results": [asdict(r) for r in results],
     }
 
-    with open(output_path, "w") as f:
+    with atomic_write(output_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
     print(f"\nResults saved to: {output_path}")

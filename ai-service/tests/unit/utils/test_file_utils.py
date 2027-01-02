@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from app.utils import file_utils
 from app.utils.file_utils import (
+    atomic_copy_file,
+    atomic_output_path,
     atomic_write,
     backup_file,
     ensure_file_dir,
@@ -314,3 +317,144 @@ class TestGetFileMtime:
     def test_nonexistent_file(self, tmp_path):
         file_path = tmp_path / "nonexistent.txt"
         assert get_file_mtime(file_path) == 0.0
+
+
+class TestFileUtilsSafetyRegressions:
+    """Regressions for symlinks, unreadable parents, temp suffixes, and atomic backups."""
+
+    def test_atomic_write_replaces_cyclic_symlink_and_preserves_linked_target_mode(
+        self, tmp_path: Path
+    ) -> None:
+        loop_a = tmp_path / "loop_a.txt"
+        loop_b = tmp_path / "loop_b.txt"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+
+        write_atomic(loop_a, "fresh")
+        assert not loop_a.is_symlink()
+        assert loop_a.read_text() == "fresh"
+
+        secret = tmp_path / "secret_target.txt"
+        secret.write_text("keep")
+        os.chmod(secret, 0o600)
+        link = tmp_path / "target_link.txt"
+        link.symlink_to(secret)
+        old_umask = os.umask(0o022)
+        try:
+            write_atomic(link, "replaced")
+        finally:
+            os.umask(old_umask)
+        assert not link.is_symlink()
+        assert link.read_text() == "replaced"
+        assert stat.S_IMODE(link.stat().st_mode) == 0o600
+        assert secret.read_text() == "keep"
+
+    def test_atomic_copy_file_keeps_symlink_pointing_to_source_as_noop(
+        self, tmp_path: Path
+    ) -> None:
+        src = tmp_path / "src.txt"
+        src.write_text("v1")
+        dst_link = tmp_path / "alias.txt"
+        dst_link.symlink_to(src)
+
+        atomic_copy_file(src, dst_link, sync=False)
+        assert dst_link.is_symlink()
+        assert dst_link.resolve() == src.resolve()
+
+    def test_atomic_output_path_supports_empty_and_non_dot_suffix_and_rejects_separators(
+        self, tmp_path: Path
+    ) -> None:
+        empty_suffix_target = tmp_path / "model.pth"
+        with atomic_output_path(empty_suffix_target, temp_suffix="") as staged:
+            assert staged.name == "model.pth"
+            staged.write_text("weights")
+        assert empty_suffix_target.read_text() == "weights"
+
+        target = tmp_path / "README"
+        with atomic_output_path(target, temp_suffix="_tmp") as staged:
+            assert staged.name == "README_tmp"
+            staged.write_text("ok")
+        assert target.read_text() == "ok"
+
+        for bad_suffix in ("a/b", "../escape"):
+            with (
+                pytest.raises(ValueError, match="temp_suffix"),
+                atomic_output_path(target, temp_suffix=bad_suffix),
+            ):
+                pass
+
+    def test_read_safe_read_bytes_safe_and_file_exists_handle_permission_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = tmp_path / "secret.txt"
+        target.write_text("hidden")
+
+        # Portable check (works even if tests run as root): stat raising PermissionError.
+        def _deny_stat(self, *args, **kwargs):
+            raise PermissionError("permission denied")
+
+        def _deny_open(self, *args, **kwargs):
+            raise PermissionError("permission denied")
+
+        monkeypatch.setattr(Path, "stat", _deny_stat)
+        monkeypatch.setattr(Path, "open", _deny_open)
+        assert read_safe(target, default="fallback") == "fallback"
+        assert read_bytes_safe(target, default=b"fallback") == b"fallback"
+        assert file_exists(target) is False
+
+    def test_backup_file_is_atomic_symlink_safe_and_validates_suffix_and_dirs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        src = tmp_path / "data.txt"
+        src.write_text("fresh-content")
+        victim = tmp_path / "victim.txt"
+        victim.write_text("do-not-overwrite")
+        bak_link = tmp_path / "data.txt.bak"
+        bak_link.symlink_to(victim)
+
+        result = backup_file(src, overwrite=True)
+        assert result == bak_link
+        assert not bak_link.is_symlink()
+        assert bak_link.read_text() == "fresh-content"
+        assert victim.read_text() == "do-not-overwrite"
+
+        # Non-dot suffix on a file without an extension
+        no_ext = tmp_path / "README"
+        no_ext.write_text("readme-body")
+        no_ext_bak = backup_file(no_ext, suffix="_bak")
+        assert no_ext_bak == tmp_path / "README_bak"
+        assert no_ext_bak.read_text() == "readme-body"
+
+        # overwrite=False preserves an existing dangling symlink
+        dangling_src = tmp_path / "dangling.txt"
+        dangling_src.write_text("hello")
+        dangling_bak = tmp_path / "dangling.txt.bak"
+        dangling_bak.symlink_to(tmp_path / "missing_target.txt")
+        assert backup_file(dangling_src, overwrite=False) == dangling_bak
+        assert dangling_bak.is_symlink()
+
+        # Invalid suffixes and directory targets/sources
+        for bad_suffix in ("", "a/b", "../evil"):
+            with pytest.raises(ValueError, match="suffix"):
+                backup_file(src, suffix=bad_suffix)
+        with pytest.raises(IsADirectoryError):
+            backup_file(tmp_path)
+        dir_bak_src = tmp_path / "dirbak.txt"
+        dir_bak_src.write_text("body")
+        (tmp_path / "dirbak.txt.bak").mkdir()
+        with pytest.raises(IsADirectoryError):
+            backup_file(dir_bak_src)
+
+        # Atomic replace failure leaves prior backup untouched
+        atomic_src = tmp_path / "atomic.txt"
+        atomic_src.write_text("v2")
+        atomic_bak = tmp_path / "atomic.txt.bak"
+        atomic_bak.write_text("v1")
+        monkeypatch.setattr(
+            file_utils.os,
+            "replace",
+            lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")),
+        )
+        with pytest.raises(OSError, match="disk full"):
+            backup_file(atomic_src, overwrite=True)
+        assert atomic_bak.read_text() == "v1"

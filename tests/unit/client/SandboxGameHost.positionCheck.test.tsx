@@ -209,29 +209,66 @@ it('keeps the keyboard on the new board after Play again from the final position
   expect(within(board).getByRole('grid')).toContainElement(document.activeElement as HTMLElement);
 });
 
+async function setupReturn(path: string) {
+  jest.useFakeTimers();
+  let pending: Awaited<ReturnType<typeof pendingLoad>>;
+  try {
+    pending = await pendingLoad();
+    if (path !== 'checking') {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
+      await pending.finish();
+    }
+    if (path === 'result') {
+      jest.setSystemTime(Date.now() + 60 * 60 * 1000);
+      await act(async () => jest.advanceTimersByTimeAsync(2000));
+      await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
+    }
+  } finally {
+    jest.useRealTimers();
+  }
+  const change = screen.getByRole('button', {
+    name: path === 'result' ? 'Change the game' : /^Change setup$/i,
+  });
+  return { pending, change };
+}
+
+it.each(['board', 'result'])(
+  'keeps the opponent when a repeat tap from the %s lands on another seat option',
+  async (path) => {
+    jest.spyOn(local, 'storeGameLocally').mockResolvedValue({ success: true, id: 'saved' });
+    const { change } = await setupReturn(path);
+
+    function tap(target: Element, time: number) {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+          clientX: 206,
+          clientY: 690,
+        });
+        Object.defineProperty(event, 'timeStamp', { value: time });
+        fireEvent(target, event);
+      }
+    }
+
+    await act(async () => tap(change, 1000));
+    const watch = screen.getByText('Two computers');
+    const choice = screen.getByLabelText(/^Two computers/);
+    expect(choice).not.toBeChecked();
+    tap(watch, 1070);
+    tap(watch, 1180);
+    expect(choice).not.toBeChecked();
+    await act(async () => tap(watch, 1350));
+    expect(choice).toBeChecked();
+  }
+);
+
 it.each(['board', 'checking', 'result'])(
   'returns the keyboard to setup when the %s control disappears',
   async (path) => {
-    jest.useFakeTimers();
-    let pending: Awaited<ReturnType<typeof pendingLoad>>;
-    try {
-      pending = await pendingLoad();
-      if (path !== 'checking') {
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel check' }));
-        await pending.finish();
-      }
-      if (path === 'result') {
-        jest.setSystemTime(Date.now() + 60 * 60 * 1000);
-        await act(async () => jest.advanceTimersByTimeAsync(2000));
-        await screen.findByTestId('victory-modal', {}, { timeout: 5000 });
-      }
-    } finally {
-      jest.useRealTimers();
-    }
+    const { pending, change } = await setupReturn(path);
     const user = userEvent.setup();
-    const change = screen.getByRole('button', {
-      name: path === 'result' ? 'Change the game' : /^Change setup$/i,
-    });
     change.focus();
     await user.keyboard('{Enter}');
     const title = await screen.findByRole('heading', { level: 1, name: /start a game/i });

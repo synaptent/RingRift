@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import os
 import sys
 from datetime import datetime
@@ -40,8 +41,22 @@ from typing import Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.ai.heuristic_weights import BASE_V1_BALANCED_WEIGHTS
+from app.utils.file_utils import atomic_write
 
 HeuristicWeights = dict[str, float]
+_VALID_NUM_PLAYERS = (2, 3, 4)
+
+
+def _parse_valid_num_players(value: object) -> int | None:
+    if type(value) is int and value in _VALID_NUM_PLAYERS:
+        return value
+    return None
+
+
+def _require_finite_number(value: object, label: str, path: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{path}: {label} must be a finite number, got {value!r}")
+    return float(value)
 
 
 def get_num_players_from_path(path: str) -> int | None:
@@ -51,31 +66,22 @@ def get_num_players_from_path(path: str) -> int | None:
     1. run_meta.json in the same directory
     2. Pattern like '_2p', '_3p', '_4p' in the path
     """
-    # Try to read run_meta.json
+    # Try to read run_meta.json from run dir or its parent
     run_dir = os.path.dirname(path)
-    meta_path = os.path.join(run_dir, "run_meta.json")
-
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, encoding="utf-8") as f:
-                meta = json.load(f)
-                if "num_players" in meta:
-                    return meta["num_players"]
-        except (FileNotFoundError, OSError, json.JSONDecodeError):
-            pass
-
-    # Try parent directory's run_meta.json
-    parent_dir = os.path.dirname(run_dir)
-    parent_meta_path = os.path.join(parent_dir, "run_meta.json")
-
-    if os.path.exists(parent_meta_path):
-        try:
-            with open(parent_meta_path, encoding="utf-8") as f:
-                meta = json.load(f)
-                if "num_players" in meta:
-                    return meta["num_players"]
-        except (FileNotFoundError, OSError, json.JSONDecodeError):
-            pass
+    for meta_path in (
+        os.path.join(run_dir, "run_meta.json"),
+        os.path.join(os.path.dirname(run_dir), "run_meta.json"),
+    ):
+        if os.path.isfile(meta_path):
+            try:
+                with open(meta_path, encoding="utf-8") as f:
+                    meta = json.load(f)
+                if isinstance(meta, dict):
+                    parsed = _parse_valid_num_players(meta.get("num_players"))
+                    if parsed is not None:
+                        return parsed
+            except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
+                pass
 
     # Try to infer from path pattern
     path_lower = path.lower()
@@ -98,15 +104,33 @@ def load_weights_file(path: str) -> tuple[HeuristicWeights, float, int, dict]:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
 
-    weights = data.get("weights", data)
-    fitness = data.get("fitness", 0.5)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object, got {type(data).__name__}")
+
+    raw_weights = data.get("weights", data)
+    if not isinstance(raw_weights, dict) or not raw_weights:
+        raise ValueError(f"{path}: expected a non-empty weights mapping")
+
+    weights: HeuristicWeights = {}
+    for key, value in raw_weights.items():
+        if not isinstance(key, str):
+            raise ValueError(f"{path}: weight key must be a string, got {key!r}")
+        weights[key] = _require_finite_number(value, f"weight {key!r}", path)
+
+    fitness = _require_finite_number(data.get("fitness", 0.5), "fitness", path)
 
     # Get num_players from data or infer from path
-    num_players = data.get("num_players")
-    if num_players is None:
+    raw_num_players = data.get("num_players")
+    if raw_num_players is not None:
+        num_players = _parse_valid_num_players(raw_num_players)
+        if num_players is None:
+            raise ValueError(
+                f"{path}: num_players must be one of {_VALID_NUM_PLAYERS}, got {raw_num_players!r}"
+            )
+    else:
         num_players = get_num_players_from_path(path)
-    if num_players is None:
-        num_players = 2  # Default assumption
+        if num_players is None:
+            num_players = 2  # Default assumption
 
     return weights, fitness, num_players, data
 
@@ -115,7 +139,7 @@ def expand_glob_patterns(patterns: list[str]) -> list[str]:
     """Expand glob patterns to actual file paths."""
     paths = []
     for pattern in patterns:
-        expanded = glob.glob(pattern)
+        expanded = [p for p in glob.glob(pattern) if os.path.isfile(p)]
         if not expanded:
             print(f"Warning: No files match pattern '{pattern}'")
         paths.extend(expanded)
@@ -218,6 +242,8 @@ def create_player_specific_profiles(
     weights_2p: list[str] | None,
     weights_3p: list[str] | None,
     weights_4p: list[str] | None,
+    *,
+    mode: str = "fitness-weighted",
 ) -> tuple[dict[str, HeuristicWeights], dict]:
     """Create player-count-specific weight profiles.
 
@@ -228,6 +254,7 @@ def create_player_specific_profiles(
         weights_2p: List of weight files from 2-player training
         weights_3p: List of weight files from 3-player training
         weights_4p: List of weight files from 4-player training
+        mode: "equal" for simple average, "fitness-weighted" for weighted by fitness
 
     Returns:
         Tuple of (profiles dict, metadata)
@@ -242,7 +269,7 @@ def create_player_specific_profiles(
         print("\nMerging 2-player weights:")
         files = expand_glob_patterns(weights_2p)
         if files:
-            merged, _num_players, meta = merge_weights_average(files, mode="fitness-weighted", expected_num_players=2)
+            merged, _num_players, meta = merge_weights_average(files, mode=mode, expected_num_players=2)
             profiles["heuristic_v1_2p"] = merged
             metadata["profiles"]["heuristic_v1_2p"] = meta
 
@@ -250,7 +277,7 @@ def create_player_specific_profiles(
         print("\nMerging 3-player weights:")
         files = expand_glob_patterns(weights_3p)
         if files:
-            merged, _num_players, meta = merge_weights_average(files, mode="fitness-weighted", expected_num_players=3)
+            merged, _num_players, meta = merge_weights_average(files, mode=mode, expected_num_players=3)
             profiles["heuristic_v1_3p"] = merged
             metadata["profiles"]["heuristic_v1_3p"] = meta
 
@@ -258,14 +285,14 @@ def create_player_specific_profiles(
         print("\nMerging 4-player weights:")
         files = expand_glob_patterns(weights_4p)
         if files:
-            merged, _num_players, meta = merge_weights_average(files, mode="fitness-weighted", expected_num_players=4)
+            merged, _num_players, meta = merge_weights_average(files, mode=mode, expected_num_players=4)
             profiles["heuristic_v1_4p"] = merged
             metadata["profiles"]["heuristic_v1_4p"] = meta
 
     return profiles, metadata
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
         description="Merge weights from multiple CMA-ES training runs (same player count only)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -311,7 +338,7 @@ def main():
         help="Output path for merged weights JSON",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Validate inputs
     has_general = args.inputs is not None
@@ -327,16 +354,24 @@ def main():
             "--input-Np for player-specific profiles."
         )
 
+    if os.path.isdir(args.output):
+        parser.error(f"Output path is a directory: {args.output}")
+
     # Create output directory
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
 
     if has_player_specific:
         # Player-specific mode - each player count merged separately
-        profiles, metadata = create_player_specific_profiles(
-            args.inputs_2p,
-            args.inputs_3p,
-            args.inputs_4p,
-        )
+        try:
+            profiles, metadata = create_player_specific_profiles(
+                args.inputs_2p,
+                args.inputs_3p,
+                args.inputs_4p,
+                mode=args.mode,
+            )
+        except ValueError as e:
+            print(f"\nError: {e}")
+            sys.exit(1)
 
         if not profiles:
             print("Error: No profiles created")
@@ -375,8 +410,8 @@ def main():
         print(f"\nMerged {len(files)} files for {num_players}-player games")
 
     # Write output
-    with open(args.output, "w", encoding="utf-8") as f:
-        json.dump(output_data, f, indent=2)
+    with atomic_write(args.output, mode="w", encoding="utf-8") as f:
+        json.dump(output_data, f, indent=2, allow_nan=False)
 
     print(f"\nOutput written to: {args.output}")
 

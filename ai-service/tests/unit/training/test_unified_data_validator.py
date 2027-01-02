@@ -3,8 +3,6 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 
 class TestUnifiedDataValidatorImports:
     """Test that unified_data_validator provides correct imports."""
@@ -44,28 +42,22 @@ class TestUnifiedDataValidatorImports:
 
     def test_import_territory_reexports(self):
         """Test territory validation re-exports are callable."""
-        try:
-            from app.training.unified_data_validator import (
-                validate_territory_dataset_file,
-                validate_territory_example,
-            )
-        except ImportError:
-            pytest.skip("Territory validation not available")
+        from app.training.unified_data_validator import (
+            validate_territory_dataset_file,
+            validate_territory_example,
+        )
 
         assert callable(validate_territory_dataset_file)
         assert callable(validate_territory_example)
 
     def test_import_parity_reexports(self):
         """Test parity validation re-exports expose expected types and callable."""
-        try:
-            from app.training.unified_data_validator import (
-                ParityDivergence,
-                ParityMode,
-                ParityValidationError,
-                validate_parity,
-            )
-        except ImportError:
-            pytest.skip("Parity validation not available")
+        from app.training.unified_data_validator import (
+            ParityDivergence,
+            ParityMode,
+            ParityValidationError,
+            validate_parity,
+        )
 
         assert ParityDivergence is not None
         assert ParityMode is not None

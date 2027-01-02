@@ -132,6 +132,8 @@ export function useBoardDialogs(
   const { press, loss, cancel, confirm } = useLastStackWarning(options);
   const { guard: openingGuard, rememberDismiss: rememberLanding } = usePressGuard();
 
+  const moveChoice = { openingGuard, onDismissPress: table.rememberDismiss };
+
   // Only filter a repeated landing in the new dialog. Two taps on the board
   // itself can be a legal gesture.
   return {
@@ -145,11 +147,11 @@ export function useBoardDialogs(
         onClose: table.guardDismiss(() => setOpen(false)),
       },
     }),
+    moveChoice,
     areas: (prompt: { options: TerritoryRegionOption[] } | null) => ({
       isOpen: !!prompt,
       options: prompt?.options ?? [],
-      openingGuard,
-      onDismissPress: table.rememberDismiss,
+      ...moveChoice,
     }),
     lastStack: {
       state: options.state,

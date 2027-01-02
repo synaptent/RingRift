@@ -43,6 +43,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -51,6 +52,7 @@ from aiohttp import web
 
 from app.coordination.sync_integrity import compute_file_checksum
 from app.utils.remote_database import DatabaseReplacementRefusedError, replace_database_in_thread, uses_reserved_name
+from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
 from scripts.p2p.handlers.base import BaseP2PHandler
 from scripts.p2p.handlers.timeout_decorator import handler_timeout, HANDLER_TIMEOUT_DELIVERY
 from app.config.s3_switch import s3_enabled
@@ -73,6 +75,35 @@ OWC_MOUNT_PATHS = [
     Path("/Volumes/OWC-1"),
     Path("/mnt/owc"),
 ]
+
+_SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+
+
+class _InsufficientSnapshotSpaceError(OSError):
+    """Raised when the system temp directory lacks space for a SQLite snapshot."""
+
+
+def _sidecar_size(db_path: Path, suffix: str) -> int:
+    try:
+        return Path(f"{db_path}{suffix}").stat().st_size
+    except OSError:
+        return 0
+
+
+def _ensure_snapshot_temp_space(db_path: Path) -> None:
+    """Verify the system temp directory has room for a full SQLite snapshot."""
+    required_bytes = (
+        db_path.stat().st_size
+        + _sidecar_size(db_path, "-wal")
+        + _sidecar_size(db_path, "-journal")
+        + _SNAPSHOT_FREE_SPACE_MARGIN_BYTES
+    )
+    free_bytes = shutil.disk_usage(tempfile.gettempdir()).free
+    if free_bytes < required_bytes:
+        raise _InsufficientSnapshotSpaceError(
+            f"Insufficient temp space for snapshot of {db_path.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
 
 
 def _is_in_storage(path: Path, data_dir: Path) -> bool:
@@ -723,6 +754,56 @@ class SyncHandlersMixin(BaseP2PHandler):
                 return self.json_response({"error": "Not found"}, status=404)
 
             resolved = full_path.resolve()
+            has_pending_sidecar = False
+            if resolved.suffix.lower() == ".db":
+                for suffix in ("-wal", "-journal"):
+                    try:
+                        if Path(f"{resolved}{suffix}").stat().st_size > 0:
+                            has_pending_sidecar = True
+                            break
+                    except OSError:
+                        pass
+            is_sqlite_file = False
+            if resolved.suffix.lower() == ".db" and not has_pending_sidecar:
+                try:
+                    if resolved.stat().st_size >= 100:
+                        with open(resolved, "rb") as hdr_f:
+                            is_sqlite_file = hdr_f.read(16) == b"SQLite format 3\x00"
+                except OSError:
+                    is_sqlite_file = False
+
+            if has_pending_sidecar or is_sqlite_file:
+                _ensure_snapshot_temp_space(resolved)
+
+                def _build_snapshot(src: Path, dst: Path) -> None:
+                    dst.touch(mode=0o600)
+                    with (
+                        closing(open_readonly_sqlite(src, recover_hot_journal=True)) as src_conn,
+                        closing(sqlite3.connect(str(dst))) as dst_conn,
+                    ):
+                        write_sqlite_snapshot(src_conn, dst_conn)
+
+                with tempfile.TemporaryDirectory(prefix=f"ringrift_sync_{resolved.stem}_") as tmp_dir:
+                    staged = Path(tmp_dir) / resolved.name
+                    await asyncio.to_thread(_build_snapshot, resolved, staged)
+                    stat = staged.stat()
+                    resp = web.StreamResponse(
+                        status=200,
+                        headers={
+                            "Content-Type": "application/octet-stream",
+                            "Content-Length": str(stat.st_size),
+                        },
+                    )
+                    await resp.prepare(request)
+                    with open(staged, "rb") as f:
+                        while True:
+                            chunk = f.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            await resp.write(chunk)
+                    await resp.write_eof()
+                    return resp
+
             stat = resolved.stat()
             resp = web.StreamResponse(
                 status=200,
@@ -740,6 +821,8 @@ class SyncHandlersMixin(BaseP2PHandler):
                     await resp.write(chunk)
             await resp.write_eof()
             return resp
+        except _InsufficientSnapshotSpaceError as e:
+            return self.error_response(str(e), status=507)
         except Exception as e:  # noqa: BLE001
             return self.error_response(str(e), status=500)
 

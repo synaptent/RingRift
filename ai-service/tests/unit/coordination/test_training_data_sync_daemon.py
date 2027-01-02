@@ -13,6 +13,7 @@ Tests cover:
 
 import asyncio
 import os
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -275,15 +276,15 @@ class TestSyncFromOWC:
         """Test successful OWC sync."""
         local_path = tmp_path / "hex8_2p.npz"
 
-        # Mock subprocess for rsync
-        mock_process = AsyncMock()
-        mock_process.returncode = 0
-        mock_process.communicate = AsyncMock(return_value=(b"", b""))
+        async def fake_exec(*cmd, **_kwargs):
+            with zipfile.ZipFile(Path(cmd[-1]), "w") as zf:
+                zf.writestr("features.npy", b"fake npz data")
+            mock_process = AsyncMock()
+            mock_process.returncode = 0
+            mock_process.communicate = AsyncMock(return_value=(b"", b""))
+            return mock_process
 
-        # Create a fake file to simulate successful download
-        local_path.write_bytes(b"fake npz data")
-
-        with patch("asyncio.create_subprocess_exec", return_value=mock_process):
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
             result = await sync_from_owc(mock_training_entry, local_path, timeout=10)
 
         assert result.success is True
@@ -385,14 +386,15 @@ class TestSyncFromS3:
         """Test successful S3 sync."""
         local_path = tmp_path / "hex8_2p.npz"
 
-        mock_process = AsyncMock()
-        mock_process.returncode = 0
-        mock_process.communicate = AsyncMock(return_value=(b"", b""))
+        async def fake_exec(*cmd, **_kwargs):
+            with zipfile.ZipFile(Path(cmd[4]), "w") as zf:
+                zf.writestr("features.npy", b"fake npz data")
+            mock_process = AsyncMock()
+            mock_process.returncode = 0
+            mock_process.communicate = AsyncMock(return_value=(b"", b""))
+            return mock_process
 
-        # Create fake file
-        local_path.write_bytes(b"fake npz data")
-
-        with patch("asyncio.create_subprocess_exec", return_value=mock_process):
+        with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
             result = await sync_from_s3(s3_training_entry, local_path, timeout=10)
 
         assert result.success is True
@@ -807,8 +809,9 @@ class TestDaemonEventEmission:
         # The method catches all exceptions in the import, so we patch the import
         # to raise and verify it doesn't propagate
         with patch.dict("sys.modules", {"app.distributed.data_events": None}):
-            # Should not raise - method catches all exceptions
-            await daemon._emit_sync_event(result)
+            emit_result = await daemon._emit_sync_event(result)
+
+        assert emit_result is None
 
 
 # =============================================================================
@@ -875,22 +878,20 @@ class TestIntegration:
         mock_manifest = MagicMock(spec=TrainingDataManifest)
         mock_manifest.get_best_data.return_value = mock_entry
 
-        # Mock successful rsync
-        mock_process = AsyncMock()
-        mock_process.returncode = 0
-        mock_process.communicate = AsyncMock(return_value=(b"", b""))
-
-        # Create fake downloaded file
-        local_path = tmp_path / "hex8_2p.npz"
+        # Mock successful rsync writing a valid NPZ to the staged destination
+        async def fake_exec(*cmd, **_kwargs):
+            with zipfile.ZipFile(Path(cmd[-1]), "w") as zf:
+                zf.writestr("features.npy", b"fake npz content")
+            mock_process = AsyncMock()
+            mock_process.returncode = 0
+            mock_process.communicate = AsyncMock(return_value=(b"", b""))
+            return mock_process
 
         with patch(
             "app.coordination.training_data_sync_daemon.get_training_data_manifest",
             new=AsyncMock(return_value=mock_manifest),
         ):
-            with patch("asyncio.create_subprocess_exec", return_value=mock_process):
-                # Pre-create the file to simulate download
-                local_path.write_bytes(b"fake npz content")
-
+            with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
                 result = await sync_training_data_for_config(
                     "hex8_2p",
                     local_dir=tmp_path,

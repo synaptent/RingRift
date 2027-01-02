@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CHECKER_PATH = ROOT / "scripts" / "check_github_workflows.py"
 REGISTRY_PATH = ROOT / "docs" / "data" / "workflow_policy_registry.json"
 PYTHON_UNIT_SCRIPT = "scripts/run-python-unit-tests.sh"
+PYTHON_TEST_SCRIPTS = (PYTHON_UNIT_SCRIPT, "scripts/run-isolated.sh", "scripts/check-pytest-log.sh")
 
 
 def _load_checker() -> Any:
@@ -56,6 +58,11 @@ def _workflow(name: str) -> dict[str, Any]:
     return yaml.load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
+def _step(job: str, **wanted: str) -> dict[str, Any]:
+    (step,) = (step for step in _workflow("ci.yml")["jobs"][job]["steps"] if wanted.items() <= step.items())
+    return step
+
+
 def test_all_checks_job_waits_for_every_other_ci_job() -> None:
     jobs = _workflow("ci.yml")["jobs"]
     gate = jobs["all-checks"]
@@ -90,10 +97,213 @@ def test_python_unit_parts_cover_every_file() -> None:
     assert parts == [str(n) for n in range(1, len(parts) + 1)]
     # Another total would leave some files out of every part.
     command = f"scripts/run-python-unit-tests.sh ${{{{ matrix.part }}}} {len(parts)} HEAD^1\n"
-    assert job["steps"][-1]["run"].endswith(command)
+    assert _step("python-unit", id="unit")["run"].endswith(command)
     assert job["name"].endswith(f"of {len(parts)})")
     # Without the commit before, new lines in known_failures.txt cannot be found.
     assert job["steps"][0]["with"]["fetch-depth"] == "2"
+
+
+def test_jest_parts_cover_every_file_and_their_coverage_is_merged() -> None:
+    jobs = _workflow("ci.yml")["jobs"]
+    job = jobs["test"]
+    parts = job["strategy"]["matrix"]["part"]
+    count = len(parts)
+    assert parts == [str(n) for n in range(1, count + 1)]
+    assert job["name"].endswith(f"of {count})")
+    # Another total would leave some files out of every part.
+    runs = [step["run"] for step in job["steps"] if "test:ci" in step.get("run", "")]
+    assert len(runs) == 1 and f" --shard=${{{{ matrix.part }}}}/{count} " in runs[0]
+    # Jest fails a part without tests unless it is told not to.
+    package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    settings = runs[0] + package["scripts"]["test:ci"] + (ROOT / "jest.config.js").read_text(encoding="utf-8")
+    assert "passWithNoTests" not in settings
+    merge = jobs["test-coverage"]
+    assert merge["needs"] == "test"
+    inputs = f"coverage-parts/jest-coverage-part-{{{','.join(parts)}}}/lcov.info"
+    assert [step["run"] for step in merge["steps"] if "run" in step] == [
+        f"python3 scripts/merge_lcov.py coverage/lcov.info {inputs}"
+    ]
+
+
+def test_skipped_tests_table_names_every_part() -> None:
+    jobs = _workflow("ci.yml")["jobs"]
+    job = jobs["skipped-tests"]
+    expected = set()
+    for name in job["needs"]:
+        step = _step(name, name="Keep the results for the table of skipped tests")
+        # Without this a failed job would be missing from the table.
+        assert step["if"] == "${{ !cancelled() }}"
+        assert step["continue-on-error"] == "true"
+        assert int(step["timeout-minutes"]) <= 3
+        for part in jobs[name].get("strategy", {}).get("matrix", {}).get("part", [""]):
+            expected.add(f"results/{step['with']['name'].replace('${{ matrix.part }}', part)}")
+    # A problem with the table must not fail a run whose tests passed.
+    assert all(step["continue-on-error"] == "true" for step in job["steps"])
+    assert 2 * sum(int(step["timeout-minutes"]) for step in job["steps"]) <= int(job["timeout-minutes"])
+    command = _step("skipped-tests", name="Write the table")["run"]
+    command = command.replace("python3 scripts/skipped_tests_summary.py", "printf '%s\\n'")
+    command = command.replace('>> "$GITHUB_STEP_SUMMARY"', "")
+    shown = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=60, check=True).stdout
+    assert sorted(line.partition("=")[2] for line in shown.splitlines()) == sorted(expected)
+
+
+def _skipped_tests_table(*arguments: str) -> str:
+    command = [sys.executable, str(ROOT / "scripts" / "skipped_tests_summary.py"), *arguments]
+    return subprocess.run(command, capture_output=True, text=True, timeout=60, check=True).stdout
+
+
+def test_skipped_tests_table_adds_up_parts_and_shows_reasons(tmp_path: Path) -> None:
+    for name, text in {
+        "unit-1/tests__test_a.py": "SKIPPED [2] tests/test_a.py:3: no GPU | <cuda>\n1 passed, 2 skipped, 2 subtests passed in 0.1s\n",
+        "unit-1/files": "tests/test_a.py\n",
+        "unit-2/tests__test_b.py": "1 failed, 1 passed in 0.1s\n",
+        "unit-2/tests__test_b.py.alone": "SKIPPED [1] tests/test_b.py: no GPU | <cuda>\n===== 2 passed, 1 skipped in 61.0s (0:01:01) =====\n",
+        "unit-3/tests__test_c.py": "Killed\n",
+    }.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    table = _skipped_tests_table(*(f"Unit={tmp_path}/unit-{part}" for part in range(1, 5)))
+
+    assert "| Unit | 3 | 0 | 3 | tests\\_\\_test\\_c.py, unit-4 |" in table
+    assert "| 3 | no GPU \\| \\<cuda\\> | tests/test\\_a.py<br>tests/test\\_b.py |" in table
+
+
+def test_skipped_tests_table_names_skipped_jest_tests(tmp_path: Path) -> None:
+    tests = [{"status": "passed", "fullName": "runs"}, {"status": "pending", "fullName": "is left out"}]
+    results = {
+        "numPassedTests": 1,
+        "numFailedTests": 0,
+        "numPendingTests": 1,
+        "numRuntimeErrorTestSuites": 1,
+        "testResults": [{"name": "/elsewhere/a.test.ts", "assertionResults": tests}],
+    }
+    (tmp_path / "jest-results.json").write_text(json.dumps(results), encoding="utf-8")
+
+    table = _skipped_tests_table(f"Jest={tmp_path}")
+
+    assert "| Jest | 1 | 1 | 1 | none |" in table
+    assert "| 1 | /elsewhere/a.test.ts | is left out |" in table
+
+
+def _lcov(function: int, lines: tuple[int, int], branches: tuple[int, int], name: str = "src/a.ts") -> str:
+    def hit(counts: tuple[int, ...]) -> int:
+        return sum(count > 0 for count in counts)
+
+    return (
+        f"TN:\nSF:{name}\nFN:1,pick,one\nFNF:1\nFNH:{hit((function,))}\nFNDA:{function},pick,one\n"
+        f"DA:1,{lines[0]}\nDA:2,{lines[1]}\nLF:2\nLH:{hit(lines)}\n"
+        f"BRDA:2,0,0,{branches[0]}\nBRDA:2,0,1,{branches[1]}\nBRF:2\nBRH:{hit(branches)}\nend_of_record\n"
+    )
+
+
+def _merge_lcov(root: Path, *reports: str | None) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """None stands for a part that left no report."""
+    inputs = [root / f"part-{number}.info" for number in range(1, len(reports) + 1)]
+    for path, report in zip(inputs, reports, strict=True):
+        if report is not None:
+            path.write_text(report, encoding="utf-8")
+    output = root / "coverage" / "lcov.info"
+    command = [sys.executable, str(ROOT / "scripts" / "merge_lcov.py"), str(output), *map(str, inputs)]
+    return subprocess.run(command, capture_output=True, text=True, timeout=60, check=False), output
+
+
+def test_merged_coverage_counts_what_any_part_ran(tmp_path: Path) -> None:
+    unused = _lcov(0, (0, 0), (0, 0), "src/b.ts")
+    first = _lcov(2, (2, 0), (0, 0)) + unused
+    second = _lcov(1, (1, 3), (3, 0)) + unused
+    result, output = _merge_lcov(tmp_path, first, second, unused.replace("b.ts", "a.ts") + unused)
+    assert result.returncode == 0, result.stderr
+    assert output.read_text(encoding="utf-8") == _lcov(3, (3, 3), (3, 0)) + unused
+    assert "Lines        : 50.00% ( 2/4 )" in result.stdout
+    assert "Branches     : 25.00% ( 1/4 )" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        None,
+        "",
+        _lcov(1, (1, 1), (1, 1)),
+        _lcov(1, (1, 1), (1, 1)) * 2,
+        (_lcov(1, (1, 1), (1, 1)) + _lcov(1, (1, 1), (1, 1), "src/b.ts")).replace("DA:2,", "DA:3,"),
+    ],
+    ids=["missing", "empty", "one file short", "other file", "other line"],
+)
+def test_incomplete_or_different_coverage_is_not_merged(tmp_path: Path, second: str | None) -> None:
+    first = _lcov(1, (1, 1), (1, 1)) + _lcov(1, (1, 1), (1, 1), "src/b.ts")
+    result, output = _merge_lcov(tmp_path, first, second)
+    assert result.returncode == 1
+    assert "Cannot merge the coverage of 2 parts" in result.stderr
+    assert not output.exists()
+
+
+CORE_PROCESSES = {
+    "core-a-to-m": "tests/test_added.py",
+    "core-others": "tests/test_zadded.py",
+    "core-transfer": "tests/test_trusted.py",
+    "service-stop": "tests/integration/test_service_stop.py",
+    "turn-search": "tests/unit/ai/test_turn_guard.py",
+}
+
+
+def test_python_core_processes_share_out_every_file(tmp_path: Path) -> None:
+    step = _step("python-core", id="core")
+    names = {path.name for path in (ROOT / "ai-service" / "tests").glob("test_*.py")}
+    names |= {"test_t.py", "test_Upper.py", "test_1.py", "test__.py"}
+    _python_unit_tree(tmp_path, {})
+    for name in names:
+        (tmp_path / "ai-service/tests" / name).touch()
+    (tmp_path / "scripts/run-isolated.sh").write_text('#!/bin/sh\nprintf "ran %s\\n" "$@"\necho "1 passed"\n', encoding="utf-8")
+
+    result = _run_core_step(tmp_path, step)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(re.findall(r"^ran tests/(test_\S+)$", result.stdout, re.M)) == sorted(names)
+    groups = result.stdout.split("::endgroup::")[:-1]
+    assert sorted(re.search(r"::group::(\S+) ended", group)[1] for group in groups) == sorted(CORE_PROCESSES)
+    for group in groups:
+        if "::group::core-" in group:
+            assert "ran tests/test_" in group  # Without a file pytest would run the whole folder.
+            assert "ran -m\nran not slow and not integration and not gpu and not mcts\n" in group
+
+
+@pytest.mark.parametrize("process", CORE_PROCESSES)
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("def test_a(): assert False\n", "1 failed"),
+        ("import os\ndef test_a(): os._exit(0)\n", "ended before its summary"),
+        ("import os, signal\ndef test_a(): os.kill(os.getpid(), signal.SIGKILL)\n", "(exit code 137)"),
+        (
+            "import pytest\ndef test_a(): pass\ndef test_b(): pytest.exit('x', returncode=0)\ndef test_c(): assert False\n",
+            "stopped before the last test",
+        ),
+    ],
+    ids=["failing test", "process ended", "crash", "run stopped"],
+)
+def test_python_core_step_fails_when_one_process_does(tmp_path: Path, process: str, source: str, message: str) -> None:
+    step = _step("python-core", id="core")
+    good = (
+        *(f"tests/test_{name}.py" for name in ("a", "tr", "z")),
+        *(f"tests/unit/ai/test_{name}.py" for name in ("fast_turn_search", "search_move_lists", "turn_guard")),
+        "tests/integration/test_service_stop.py",
+    )
+    _python_unit_tree(tmp_path, {})
+    for folder in ("unit/ai", "integration"):
+        (tmp_path / "ai-service/tests" / folder).mkdir()
+    for name in good:
+        (tmp_path / "ai-service" / name).write_text("def test_a(): pass\n", encoding="utf-8")
+
+    result = _run_core_step(tmp_path, step)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    (tmp_path / "ai-service" / CORE_PROCESSES[process]).write_text(source, encoding="utf-8")
+    result = _run_core_step(tmp_path, step)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert message in result.stdout
+    assert f"The tests in {process} failed or did not finish" in result.stdout
+    assert ("ended before its summary" in result.stdout) == (message == "ended before its summary")
 
 
 def _python_unit_tree(root: Path, files: dict[str, str], known: str = "") -> None:
@@ -102,14 +312,24 @@ def _python_unit_tree(root: Path, files: dict[str, str], known: str = "") -> Non
     for name, text in files.items():
         (root / "ai-service" / name).write_text(text, encoding="utf-8")
     (root / "scripts").mkdir()
-    (root / PYTHON_UNIT_SCRIPT).write_bytes((ROOT / PYTHON_UNIT_SCRIPT).read_bytes())
+    for script in PYTHON_TEST_SCRIPTS:
+        shutil.copy(ROOT / script, root / script)
 
 
 def _run_python_unit_part(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS" and not k.startswith(("PYTEST_", "GIT_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "PYTEST_", "GIT_"))}
     env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
     command = ["bash", str(root / PYTHON_UNIT_SCRIPT), *arguments]
     return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=env)
+
+
+def _run_core_step(root: Path, step: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "PYTEST_", "GIT_"))}
+    env |= step["env"] | {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"}
+    command = ["bash", "-e", "-c", step["run"]]
+    return subprocess.run(
+        command, cwd=root / step["working-directory"], capture_output=True, text=True, timeout=120, check=False, env=env
+    )
 
 
 def test_python_unit_part_without_files_fails(tmp_path: Path) -> None:

@@ -331,8 +331,13 @@ class TestPFSPOpponentPool:
         assert len(pool._opponents) == 0
 
     def test_remove_nonexistent_opponent(self, pool):
-        """Test removing nonexistent opponent is safe."""
-        pool.remove_opponent("/models/nonexistent.pth")  # Should not raise
+        """Test removing nonexistent opponent preserves existing pool entries."""
+        pool.add_opponent("/models/keep.pth")
+
+        pool.remove_opponent("/models/nonexistent.pth")
+
+        assert len(pool._opponents) == 1
+        assert "/models/keep.pth" in pool._opponents
 
     def test_eviction_at_capacity(self, pool):
         """Test eviction when at capacity."""

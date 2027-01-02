@@ -12,25 +12,14 @@ Test Categories:
 import pytest
 import torch
 
-from app.models import BoardType, GamePhase, MoveType
-
-try:
-    from app.ai.gpu_batch_state import BatchGameState
-    from app.ai.gpu_game_types import (
-        GamePhase as GPUPhase,
-        GameStatus,
-    )
-    from app.ai.gpu_parallel_games import ParallelGameRunner
-    from app.rules.core import get_victory_threshold
-
-    GPU_AVAILABLE = True
-except ImportError:
-    GPU_AVAILABLE = False
-
-
-pytestmark = pytest.mark.skipif(
-    not GPU_AVAILABLE, reason="GPU modules not available"
+from app.ai.gpu_batch_state import BatchGameState
+from app.ai.gpu_game_types import (
+    GamePhase as GPUPhase,
+    GameStatus,
 )
+from app.ai.gpu_parallel_games import ParallelGameRunner
+from app.models import BoardType, GamePhase, MoveType
+from app.rules.core import get_victory_threshold
 
 
 class TestMoveApplicationParity:

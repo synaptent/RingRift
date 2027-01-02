@@ -20,11 +20,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import traceback
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+_AI_SERVICE_ROOT = Path(__file__).resolve().parents[1]
+if str(_AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_AI_SERVICE_ROOT))
 
 from app.game_engine import GameEngine
 from app.models import GameState, MoveType
@@ -35,6 +40,7 @@ from app.rules.core import (
     player_has_markers,
 )
 from app.training.generate_data import create_initial_state
+from app.utils.file_utils import atomic_write
 
 
 @dataclass
@@ -504,7 +510,7 @@ def main():
             'board_type_games': dict(board_type_games),
             'player_count_games': {str(k): v for k, v in player_count_games.items()},
         }
-        with open(args.output, 'w') as f:
+        with atomic_write(args.output, mode="w", encoding="utf-8") as f:
             json.dump(results, f, indent=2)
         print(f"\nResults saved to {args.output}")
 

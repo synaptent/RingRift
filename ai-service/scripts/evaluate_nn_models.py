@@ -40,6 +40,7 @@ from app.game_engine import GameEngine
 from app.models import AI_BOARDS, AIConfig, BoardType, GameStatus
 from app.rules.core import host_move_cap
 from app.training.train_gmo_selfplay import create_initial_state
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -392,7 +393,7 @@ def save_results(results: list[EvaluationResult], output_path: str) -> None:
         "results": [asdict(r) for r in results],
     }
 
-    with open(output_path, "w") as f:
+    with atomic_write(output_path, mode="w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
     logger.info(f"Results saved to {output_path}")

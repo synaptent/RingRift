@@ -11,18 +11,8 @@ game runner to verify:
 import pytest
 import torch
 
-try:
-    from app.ai.gpu_game_types import GameStatus
-    from app.ai.gpu_parallel_games import ParallelGameRunner
-
-    GPU_AVAILABLE = True
-except ImportError:
-    GPU_AVAILABLE = False
-
-
-pytestmark = pytest.mark.skipif(
-    not GPU_AVAILABLE, reason="GPU modules not available"
-)
+from app.ai.gpu_game_types import GameStatus
+from app.ai.gpu_parallel_games import ParallelGameRunner
 
 
 class TestFullGameSimulation:

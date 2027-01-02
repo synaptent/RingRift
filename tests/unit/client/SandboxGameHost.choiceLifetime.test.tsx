@@ -484,6 +484,25 @@ describe('sandbox choice lifetime across game boundaries', () => {
     expect(game.fromScenario()).toBe(false);
   });
 
+  it('shows a saved position name only with its own board', async () => {
+    const { open, finish } = heldReplay();
+    const game = setup(2, true);
+    await game.restore(false);
+    const title = 'Scenario: Territory';
+    expect(screen.getByText(title)).toBeVisible();
+    await open();
+    expect(screen.getByText(title)).toBeVisible();
+    await act(async () => finish());
+    expect(game.view().boardState.type).toBe('hex8');
+    expect(screen.queryByText(title)).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Exit Replay' }));
+    });
+    expect(game.view().boardState.type).toBe('square8');
+    expect(screen.getByText(title)).toBeVisible();
+  });
+
   it('keeps the practice lesson with its original board across replay', async () => {
     const { open, finish } = heldReplay();
     const lesson = 'Close the square along the top edge.';
@@ -1830,7 +1849,8 @@ describe('sandbox choice lifetime across game boundaries', () => {
     );
     fireEvent.click(screen.getByTestId('board-controls-close-button'));
     await tap(1);
-    expect(guide).toHaveTextContent('That stack cannot land there');
+    expect(guide).toHaveTextContent('Player 1: move 3 or more spaces');
+    expect(guide).toHaveTextContent('Too close. Try farther along the same line.');
     expect(guide).not.toHaveTextContent('marked space');
     expect(game.engine().getGameState().moveHistory).toHaveLength(1);
     await tap(3);
@@ -2144,13 +2164,14 @@ describe('sandbox choice lifetime across game boundaries', () => {
         );
       await choose('3');
       await click(getSquareCell(1, 0));
-      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      const warning = 'Too close. Try farther along the same line.';
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent(warning);
       expect(getSquareCell(1, 0)).toHaveClass('invalid-move-shake');
       await choose('3');
-      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent(warning);
       jest.spyOn(game.engine(), 'changePlacementCount').mockResolvedValueOnce(false);
       await choose('1');
-      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent('cannot land');
+      expect(screen.getByTestId('invalid-move-reason')).toHaveTextContent(warning);
 
       await choose('1');
       expect(game.engine().getGameState().moveHistory).toMatchObject([

@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import setup_script_logging
 from scripts.lib.process import (
     SingletonLock,
@@ -376,7 +377,8 @@ def _write_supervisor_file(managed_by: str, pid: int, force: bool = False) -> bo
             "started_at": datetime.utcnow().isoformat() + "Z",
             "last_health_check": datetime.utcnow().isoformat() + "Z",
         }
-        SUPERVISOR_FILE_PATH.write_text(json.dumps(state, indent=2))
+        with atomic_write(SUPERVISOR_FILE_PATH, encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
         logger.info(f"[P2P] Claimed supervisor role: {managed_by} (PID {pid})")
         return True
     except OSError as e:

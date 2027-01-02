@@ -29,18 +29,21 @@ See also:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
 import urllib.request
 from abc import abstractmethod
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +60,12 @@ from app.coordination.wal_sync_utils import (
 )
 from app.utils.remote_database import quote_remote_path
 from app.utils.retry import RetryConfig
+from app.utils.sqlite_utils import (
+    SQLITE_SIDECAR_SUFFIXES,
+    has_nonempty_sqlite_journal,
+    has_sqlite_sidecar,
+    write_sqlite_snapshot_file,
+)
 from app.config.coordination_defaults import build_ssh_options, build_ssh_options_list
 
 logger = logging.getLogger(__name__)
@@ -116,11 +125,23 @@ PUSH_RETRY_CONFIG = RetryConfig(
 # =============================================================================
 
 
+async def _kill_and_reap_process(proc: asyncio.subprocess.Process) -> None:
+    """Kill a child subprocess and await exit so timeouts/cancellations leave no zombies."""
+    with suppress(ProcessLookupError, OSError):
+        proc.kill()
+    with suppress(OSError, RuntimeError):
+        wait_result = proc.wait()
+        if inspect.isawaitable(wait_result):
+            await wait_result
+
+
 def atomic_copy(src: Path, dst: Path) -> None:
-    """Atomically copy a file using temp file + rename pattern.
+    """Atomically copy a file using sibling temp staging + fsync + rename.
 
     On POSIX systems, rename within the same filesystem is atomic.
-    This prevents corrupted destination files if the copy is interrupted.
+    For SQLite sources with pending WAL or rollback journals (or 0-byte DBs
+    beside pending sidecars), writes a standalone integrity-checked snapshot
+    instead of copying raw files.
 
     Args:
         src: Source file path
@@ -129,27 +150,36 @@ def atomic_copy(src: Path, dst: Path) -> None:
     Raises:
         OSError: If the copy or rename fails
     """
-    # Create temp file in the same directory as destination for atomic rename
     dst_dir = dst.parent
     dst_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.NamedTemporaryFile(
-        dir=dst_dir,
-        prefix=".tmp_atomic_",
-        suffix=dst.suffix,
-        delete=False,
-    ) as tmp:
-        tmp_path = Path(tmp.name)
+    with tempfile.TemporaryDirectory(dir=dst_dir, prefix=f".{dst.name}.") as tmp_dir:
+        tmp_path = Path(tmp_dir) / dst.name
+        needs_snapshot = has_nonempty_sqlite_journal(src) or (
+            src.exists() and src.stat().st_size == 0 and has_sqlite_sidecar(src)
+        )
+        if needs_snapshot:
+            write_sqlite_snapshot_file(src, tmp_path)
+        else:
+            shutil.copy2(src, tmp_path)
 
-    try:
-        # Copy to temp file
-        shutil.copy2(src, tmp_path)
-        # Atomic rename (POSIX guarantees atomicity for same-filesystem renames)
-        tmp_path.rename(dst)
-    except (OSError, shutil.Error):
-        # Clean up temp file on failure (file operations can raise OSError or shutil.Error)
-        tmp_path.unlink(missing_ok=True)
-        raise
+        with suppress(OSError), tmp_path.open("rb") as f:
+            os.fsync(f.fileno())
+        target_mode: int | None = None
+        with suppress(OSError):
+            target_mode = stat.S_IMODE(dst.stat().st_mode)
+        if target_mode is None and needs_snapshot:
+            with suppress(OSError):
+                target_mode = stat.S_IMODE(src.stat().st_mode)
+        if target_mode is not None:
+            with suppress(OSError):
+                os.chmod(tmp_path, target_mode)
+
+        os.replace(tmp_path, dst)
+        if dst.suffix.lower() == ".db":
+            for suffix in SQLITE_SIDECAR_SUFFIXES:
+                with suppress(OSError):
+                    Path(f"{dst}{suffix}").unlink(missing_ok=True)
 
 
 # =============================================================================
@@ -539,15 +569,30 @@ class DatabaseSyncManager(SyncManagerBase):
 
                         tmp_path = await asyncio.to_thread(_write_temp_file)
 
-                        # Merge or replace
-                        if self.enable_merge:
-                            result = await self._merge_databases(tmp_path)
-                        else:
-                            atomic_copy(tmp_path, self.db_path)
-                            result = True
+                        try:
+                            is_valid, errors = await asyncio.to_thread(
+                                validate_synced_database,
+                                tmp_path,
+                                check_integrity=True,
+                                require_move_data=self.require_move_data,
+                            )
+                            if not is_valid:
+                                logger.warning(
+                                    f"[{self.db_type}] HTTP synced database from {node.name} "
+                                    f"failed validation: {errors}"
+                                )
+                                return False
 
-                        tmp_path.unlink(missing_ok=True)  # A merge can have deleted it
-                        return result
+                            # Merge or replace
+                            if self.enable_merge:
+                                result = await self._merge_databases(tmp_path)
+                            else:
+                                atomic_copy(tmp_path, self.db_path)
+                                result = True
+
+                            return result
+                        finally:
+                            tmp_path.unlink(missing_ok=True)  # A merge can have deleted it
 
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
                 last_error = e
@@ -594,9 +639,6 @@ class DatabaseSyncManager(SyncManagerBase):
             pass
 
         try:
-            # Create temp directory for download (to hold DB and WAL files)
-            tmp_dir = Path(tempfile.mkdtemp(prefix="db_sync_"))
-
             # Dec 2025: use centralized timeout
             from app.config.thresholds import RSYNC_TIMEOUT
             from app.utils.env_config import get_str
@@ -612,44 +654,42 @@ class DatabaseSyncManager(SyncManagerBase):
 
             from app.coordination.backup_databases import fetch_with_wal
 
-            try:
-                tmp_path = await fetch_with_wal(
-                    f"{ssh_user}@{host}", remote_path, tmp_dir, ssh_cmd, RSYNC_TIMEOUT, limit=timeout
+            # Create temp directory for download (always cleaned up, even on CancelledError)
+            with tempfile.TemporaryDirectory(prefix="db_sync_") as tmp_dir_str:
+                tmp_dir = Path(tmp_dir_str)
+                try:
+                    tmp_path = await fetch_with_wal(
+                        f"{ssh_user}@{host}", remote_path, tmp_dir, ssh_cmd, RSYNC_TIMEOUT, limit=timeout
+                    )
+                except (OSError, asyncio.TimeoutError) as e:
+                    logger.warning(f"[{self.db_type}] Rsync from {host} failed: {e or type(e).__name__}")
+                    return False
+
+                # Dec 2025: Validate synced database integrity
+                # Jan 2026: Use require_move_data from instance (False for ELO/registry DBs)
+                is_valid, errors = validate_synced_database(
+                    tmp_path,
+                    check_integrity=True,
+                    require_move_data=self.require_move_data,
                 )
-            except (OSError, asyncio.TimeoutError) as e:
-                logger.warning(f"[{self.db_type}] Rsync from {host} failed: {e or type(e).__name__}")
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                return False
+                if not is_valid:
+                    # Jan 2026: Log at debug level for metadata-only skip, warning for real errors
+                    if any("metadata-only" in err for err in errors):
+                        logger.debug(
+                            f"[{self.db_type}] Skipping metadata-only database: {tmp_path.name}"
+                        )
+                    else:
+                        logger.warning(
+                            f"[{self.db_type}] Synced database failed validation: {errors}"
+                        )
+                    return False
 
-            # Dec 2025: Validate synced database integrity
-            # Jan 2026: Use require_move_data from instance (False for ELO/registry DBs)
-            is_valid, errors = validate_synced_database(
-                tmp_path,
-                check_integrity=True,
-                require_move_data=self.require_move_data,
-            )
-            if not is_valid:
-                # Jan 2026: Log at debug level for metadata-only skip, warning for real errors
-                if any("metadata-only" in err for err in errors):
-                    logger.debug(
-                        f"[{self.db_type}] Skipping metadata-only database: {tmp_path.name}"
-                    )
+                # Merge or replace
+                if self.enable_merge:
+                    result = await self._merge_databases(tmp_path)
                 else:
-                    logger.warning(
-                        f"[{self.db_type}] Synced database failed validation: {errors}"
-                    )
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                return False
-
-            # Merge or replace
-            if self.enable_merge:
-                result = await self._merge_databases(tmp_path)
-            else:
-                atomic_copy(tmp_path, self.db_path)
-                result = True
-
-            # Clean up temp directory (includes WAL files)
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+                    atomic_copy(tmp_path, self.db_path)
+                    result = True
 
             if result:
                 self._update_local_stats()
@@ -663,9 +703,6 @@ class DatabaseSyncManager(SyncManagerBase):
             # OSError: subprocess/file errors, TimeoutError: async timeout
             # sqlite3.Error: database validation, shutil.Error: cleanup operations
             logger.error(f"[{self.db_type}] Rsync pull error: {e}")
-            # Clean up on exception
-            if 'tmp_dir' in locals():
-                shutil.rmtree(tmp_dir, ignore_errors=True)
             return False
 
     async def _rsync_push(
@@ -747,9 +784,12 @@ class DatabaseSyncManager(SyncManagerBase):
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
-                proc.kill()
+                await _kill_and_reap_process(proc)
                 logger.warning(f"[{self.db_type}] Rsync push to {host} timed out")
                 return False
+            except asyncio.CancelledError:
+                await _kill_and_reap_process(proc)
+                raise
 
             if proc.returncode != 0:
                 logger.warning(
@@ -813,7 +853,15 @@ class DatabaseSyncManager(SyncManagerBase):
                 stderr=asyncio.subprocess.PIPE,
             )
 
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            except asyncio.TimeoutError:
+                await _kill_and_reap_process(proc)
+                logger.warning(f"[{self.db_type}] Remote checksum timed out for {host}")
+                return None
+            except asyncio.CancelledError:
+                await _kill_and_reap_process(proc)
+                raise
 
             if proc.returncode != 0:
                 logger.warning(
@@ -843,6 +891,7 @@ class DatabaseSyncManager(SyncManagerBase):
         host: str,
         remote_path: str,
         ssh_port: int = 22,
+        source: Path | None = None,
     ) -> bool:
         """Verify pushed file matches local file via checksum comparison.
 
@@ -852,14 +901,16 @@ class DatabaseSyncManager(SyncManagerBase):
             host: Remote hostname or IP
             remote_path: Path to database on remote host
             ssh_port: SSH port number
+            source: Local file that was pushed (defaults to self.db_path)
 
         Returns:
             True if checksums match
         """
+        local_path = source or self.db_path
         try:
             from app.coordination.sync_integrity import compute_file_checksum
 
-            local_checksum = compute_file_checksum(self.db_path)
+            local_checksum = compute_file_checksum(local_path)
             remote_checksum = await self._compute_remote_checksum(host, remote_path, ssh_port)
 
             if remote_checksum is None:
@@ -882,7 +933,7 @@ class DatabaseSyncManager(SyncManagerBase):
             return True
 
         except FileNotFoundError:
-            logger.error(f"[{self.db_type}] Local file not found for verification: {self.db_path}")
+            logger.error(f"[{self.db_type}] Local file not found for verification: {local_path}")
             return False
         except (OSError, ValueError) as e:
             logger.warning(f"[{self.db_type}] Verification error: {e}")
@@ -936,7 +987,9 @@ class DatabaseSyncManager(SyncManagerBase):
                 if success:
                     # Verify the transfer if requested
                     if verify:
-                        verified = await self._verify_push(host, remote_path, ssh_port)
+                        verified = await self._verify_push(
+                            host, remote_path, ssh_port, source=source
+                        )
                         if not verified:
                             logger.warning(
                                 f"[{self.db_type}] Push to {host} succeeded but verification failed, "

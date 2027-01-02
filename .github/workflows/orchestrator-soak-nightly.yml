@@ -35,3 +35,64 @@ jobs:
           name: orchestrator_soak_nightly_summary
           path: results/orchestrator_soak_nightly.json
           retention-days: 14
+
+  long-typescript-tests-nightly:
+    name: Long TypeScript Tests (nightly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RINGRIFT_RULES_MODE: ts
+      ORCHESTRATOR_ADAPTER_ENABLED: 'true'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node toolchain
+        uses: ./.github/actions/setup-node
+        with:
+          run-prisma-generate: 'true'
+
+      - name: Run the diagnostic suites
+        run: npm run test:diagnostics
+
+      # Jest also passes when a setting no longer turns the tests on. So this step and
+      # the last one count the tests that passed.
+      # --silent: the sandbox prints a message for every capture chain.
+      # --verbose: shows the time of each test.
+      - name: Play whole computer games on all boards, on the server and in the sandbox
+        if: ${{ !cancelled() }}
+        env:
+          RINGRIFT_ENABLE_BACKEND_AI_SIM: '1'
+          RINGRIFT_ENABLE_SANDBOX_AI_SIM: '1'
+        run: |
+          results="$RUNNER_TEMP/computer-games.json"
+          npx jest --runInBand --silent --verbose --json --outputFile="$results" \
+            tests/unit/GameEngine.aiSimulation.test.ts \
+            tests/unit/ClientSandboxEngine.aiSimulation.test.ts
+          jq -e '[.testResults[] | [.assertionResults[] | select(.status == "passed")] | length] == [9, 9]' "$results" ||
+            { echo '::error::Expected nine passed tests in each of the two files.'; exit 1; }
+
+      # A failed game names these files in its message.
+      - name: Keep the details of failed games
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: long_typescript_tests_nightly_logs
+          path: logs/ai/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Compare the server and the sandbox on two recorded games
+        if: ${{ !cancelled() }}
+        env:
+          RINGRIFT_ENABLE_SEED14_PARITY: '1'
+          RINGRIFT_ENABLE_SEED17_PARITY: '1'
+        run: |
+          results="$RUNNER_TEMP/recorded-games.json"
+          npx jest --runInBand --json --outputFile="$results" \
+            tests/unit/Seed14Move35LineParity.test.ts \
+            tests/unit/Seed17Move16And33Parity.GameEngine_vs_Sandbox.test.ts \
+            tests/unit/TraceParity.seed17.firstDivergence.test.ts
+          jq -e '.numPassedTests == 4' "$results" ||
+            { echo '::error::Expected four passed tests.'; exit 1; }

@@ -48,6 +48,39 @@ function tap(target: Element, time: number, x = 325) {
   }
 }
 
+it.each(['Continue the game', 'Play again'])(
+  'keeps a second tap on %s from placing a ring on the newly exposed board',
+  (label) => {
+    const place = jest.fn();
+    function Game() {
+      const [playing, start] = useState(false);
+      const { guard, playAgain } = useRematchPress(() => start(true), playing);
+      if (playing) {
+        return (
+          <main {...guard}>
+            <button onClick={place}>Place</button>
+          </main>
+        );
+      }
+      return label === 'Play again' ? (
+        <button onClick={playAgain}>{label}</button>
+      ) : (
+        <button data-game-start="" onClick={() => start(true)}>
+          {label}
+        </button>
+      );
+    }
+
+    render(<Game />);
+    tap(screen.getByText(label), 1000);
+    const cell = screen.getByText('Place');
+    tap(cell, 1076, 332);
+    expect(place).not.toHaveBeenCalled();
+    tap(cell, 1150, 333);
+    expect(place).toHaveBeenCalledTimes(1);
+  }
+);
+
 it.each(['lesson', 'controls', 'backdrop'])('protects a cell exposed by closing %s', (kind) => {
   const play = practice(kind === 'lesson');
   const close =
@@ -130,7 +163,7 @@ it('allows closing the new lesson right away at another spot or by keyboard', ()
 });
 
 it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
-  'keeps a second tap on Resign from activating %s',
+  'keeps rapid taps on Resign from activating %s',
   (target) => {
     const resign = jest.fn();
     render(<ResignButton onResign={resign} />);
@@ -139,8 +172,11 @@ it.each(['dialog-overlay', 'cancel-button', 'confirm-button'])(
     tap(exposed, 1080);
     expect(resign).not.toHaveBeenCalled();
     expect(exposed.isConnected).toBe(true);
+    tap(exposed, 1220);
+    expect(resign).not.toHaveBeenCalled();
+    expect(exposed.isConnected).toBe(true);
 
-    tap(exposed, 1420);
+    tap(exposed, 1300);
     expect(resign).toHaveBeenCalledTimes(target === 'confirm-button' ? 1 : 0);
     expect(screen.queryByRole('alertdialog')).toBeNull();
   }
@@ -208,16 +244,18 @@ it.each(['Keep playing', 'backdrop'])('does not place a ring by tapping %s twice
 it('does not divert Enter to Play again after a repeated tap on See the board', async () => {
   const start = jest.fn();
   function Result() {
-    const { playAgain } = useRematchPress(start, false);
+    const { playAgain, guard } = useRematchPress(start, false);
     const [open, setOpen] = useState(true);
     return open ? (
       <button key="board" data-rematch-choice="" onClick={() => setOpen(false)}>
         See the board
       </button>
     ) : (
-      <button key="play" data-rematch-choice="" onClick={playAgain}>
-        Play again
-      </button>
+      <main data-local-game="" {...guard}>
+        <button data-rematch-choice="" onClick={playAgain}>
+          Play again
+        </button>
+      </main>
     );
   }
 
@@ -230,9 +268,13 @@ it('does not divert Enter to Play again after a repeated tap on See the board', 
     const play = screen.getByText('Play again');
     await user.click(play);
     expect(start).not.toHaveBeenCalled();
+    clock.mockReturnValue(1299);
+    await user.click(play);
+    expect(start).not.toHaveBeenCalled();
+    expect(play).not.toHaveFocus();
     await user.keyboard('{Enter}');
     expect(start).not.toHaveBeenCalled();
-    clock.mockReturnValue(1500);
+    clock.mockReturnValue(1300);
     await user.click(play);
     expect(play).toHaveFocus();
     expect(start).toHaveBeenCalledTimes(1);
@@ -242,6 +284,18 @@ it('does not divert Enter to Play again after a repeated tap on See the board', 
 });
 
 it.each([
+  ['Place a ring', 'Land here'],
+  ['Place a ring', 'Three rings'],
+  ['Take all or part?', 'Pay a ring'],
+  ['Player 1', 'Undo'],
+  ['Clear selection', 'Picked stack'],
+  ['Picked stack', 'Clear selection'],
+  ['Take for free', 'Pay a ring'],
+  ['Pay a ring', 'Take for free'],
+  ['Jump here', 'Decline jump'],
+  ['Decline jump', 'Jump here'],
+  ['How this works', 'Land here'],
+  ['Land here', 'How this works'],
   ['Land here', 'Undo'],
   ['Undo', 'Land here'],
   ['Undo', 'Reset'],
@@ -258,7 +312,26 @@ it.each([
           <button onClick={act}>Reset</button>
         </header>
         <main {...guard}>
+          <p>Player 1</p>
           <button onClick={act}>Land here</button>
+          <button onClick={act}>Jump here</button>
+          <button onClick={act}>Picked stack</button>
+          <div className="game-table-guide">
+            <h2>Place a ring</h2>
+            <button data-ring-count={3} onClick={act}>
+              Three rings
+            </button>
+            <p>Take all or part?</p>
+            <button onClick={act}>Clear selection</button>
+            <button onClick={act}>Take for free</button>
+            <button onClick={act}>Pay a ring</button>
+            <button data-optional-step="capture" onClick={act}>
+              Decline jump
+            </button>
+            <button data-turn-help="" onClick={act}>
+              How this works
+            </button>
+          </div>
         </main>
       </>
     );
@@ -269,6 +342,8 @@ it.each([
   fireEvent.pointerDown(origin, { pointerType: 'touch' });
   fireEvent.touchStart(origin);
   fireEvent.touchEnd(origin);
+  // A jump offer can disappear as the game advances.
+  if (from === 'Decline jump') origin.remove();
   const canFocus = fireEvent.mouseDown(target, { button: 0 });
   fireEvent.click(target, { detail: 1 });
   expect(act).not.toHaveBeenCalled();
@@ -277,5 +352,59 @@ it.each([
   fireEvent.click(target, { detail: 0 });
   expect(act).toHaveBeenCalledTimes(1);
   tap(target, 2000);
+  expect(act).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['beside the button, page still', 0, 0, 1],
+  ['beside the button, page moved', 0, 40, 0],
+  ['far from the button, page still', 60, 0, 0],
+])('a touch on text %s', (_, distance, shift, presses) => {
+  const act = jest.fn();
+  function Game() {
+    const { guard } = usePressGuard();
+    return (
+      <main className="game-table-guide" {...guard}>
+        <h2>Place a ring</h2>
+        <button onClick={act}>Two rings</button>
+      </main>
+    );
+  }
+  render(<Game />);
+  const text = screen.getByText('Place a ring');
+  const button = screen.getByText('Two rings');
+  const place = (top: number) => {
+    const box = { left: 100, top, right: 144, bottom: top + 44 } as DOMRect;
+    jest.spyOn(button, 'getBoundingClientRect').mockReturnValue(box);
+  };
+  place(200);
+  fireEvent.pointerDown(text, { pointerType: 'touch' });
+  fireEvent.touchStart(text, { changedTouches: [{ clientX: 120, clientY: 190 - distance }] });
+  fireEvent.touchEnd(text);
+  place(200 - shift);
+  fireEvent.mouseDown(button, { button: 0 });
+  fireEvent.click(button, { detail: 1 });
+  expect(act).toHaveBeenCalledTimes(presses);
+});
+
+it('a click without a touch is not compared with the touch before it', () => {
+  const act = jest.fn();
+  function Game() {
+    const { guard } = usePressGuard();
+    return (
+      <main {...guard}>
+        <button onClick={act}>Land here</button>
+        <div className="game-table-guide">
+          <button onClick={act}>How this works</button>
+        </div>
+      </main>
+    );
+  }
+  render(<Game />);
+  tap(screen.getByText('Land here'), 1000);
+  expect(act).toHaveBeenCalledTimes(1);
+  const help = screen.getByText('How this works');
+  fireEvent.mouseDown(help, { button: 0 });
+  fireEvent.click(help, { detail: 1 });
   expect(act).toHaveBeenCalledTimes(2);
 });

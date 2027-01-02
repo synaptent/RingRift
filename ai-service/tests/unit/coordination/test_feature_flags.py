@@ -251,13 +251,12 @@ class TestRealFeatureIntegration:
         safe_load = get_feature("yaml", "safe_load")
         assert safe_load is not None
 
-    def test_circuit_breaker_feature_if_available(self):
-        """Test circuit_breaker feature if module is available."""
-        if not has_feature("circuit_breaker"):
-            pytest.skip("circuit_breaker not available")
+    def test_circuit_breaker_feature_available(self):
+        """Test circuit_breaker feature gives our own class."""
+        from app.distributed.circuit_breaker import CircuitBreaker
 
-        CircuitBreaker = get_feature("circuit_breaker", "CircuitBreaker")
-        assert CircuitBreaker is not None
+        assert has_feature("circuit_breaker") is True
+        assert get_feature("circuit_breaker", "CircuitBreaker") is CircuitBreaker
 
 
 # =============================================================================

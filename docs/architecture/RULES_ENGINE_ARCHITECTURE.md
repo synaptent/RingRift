@@ -1014,7 +1014,8 @@ ladder and detect stalls:
     - Enforces global S-invariant non-decrease.
     - Detects stalls via a `MAX_STAGNANT` window (unchanged hashes while
       active) and logs diagnostics with `logAiDiagnostic`.
-    - Requires each game to terminate within `MAX_AI_ACTIONS` AI actions.
+    - Requires each game to terminate within the AI actions and the time that
+      `LIMITS` allows for its board.
   - This harness is gated behind `RINGRIFT_ENABLE_SANDBOX_AI_SIM=1` due to
     its cost but is the primary long-run stall detector.
 

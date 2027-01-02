@@ -959,9 +959,11 @@ class TestEmitRollbackMetric:
     """Tests for _emit_rollback_metric method."""
 
     def test_emit_without_prometheus(self, rollback_manager):
-        """_emit_rollback_metric should not raise without prometheus."""
-        # Should not raise even if prometheus is not available
-        rollback_manager._emit_rollback_metric("hex8_2p", "manual")
+        """_emit_rollback_metric should return cleanly when prometheus is unavailable."""
+        with patch.dict("sys.modules", {"prometheus_client": None}):
+            result = rollback_manager._emit_rollback_metric("hex8_2p", "manual")
+
+        assert result is None
 
     @patch("prometheus_client.REGISTRY")
     def test_emit_with_prometheus(self, mock_registry_module, rollback_manager):

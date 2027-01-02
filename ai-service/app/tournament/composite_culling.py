@@ -592,6 +592,33 @@ class HierarchicalCullingController:
             return None
         return candidate
 
+    def _active_protected_symlink_targets(self) -> set[Path]:
+        """Return resolved targets of active canonical/best symlinks in model_dir."""
+        targets: set[Path] = set()
+        if not self.model_dir.exists():
+            return targets
+        for pattern in ("canonical_*.pth", "canonical_*.pt", "ringrift_best_*.pth", "ringrift_best_*.pt"):
+            for link in self.model_dir.glob(pattern):
+                if link.is_symlink():
+                    try:
+                        targets.add(link.resolve())
+                    except OSError:
+                        continue
+        return targets
+
+    @staticmethod
+    def _allocate_unique_archive_path(archive_dir: Path, base_stem: str, suffix: str) -> Path:
+        """Pick an unused destination path inside archive_dir without overwriting."""
+        candidate = archive_dir / f"{base_stem}{suffix}"
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+        counter = 1
+        while True:
+            numbered = archive_dir / f"{base_stem}_{counter}{suffix}"
+            if not numbered.exists() and not numbered.is_symlink():
+                return numbered
+            counter += 1
+
     def _execute_culling(
         self,
         participant_ids: list[str],
@@ -611,6 +638,8 @@ class HierarchicalCullingController:
         # Mark as archived in database
         conn = self.elo_service._get_connection()
         archived_nn_files: set[str] = set()
+        moved_files: list[tuple[Path, Path]] = []
+        protected_targets = self._active_protected_symlink_targets()
 
         for pid in participant_ids:
             try:
@@ -621,13 +650,6 @@ class HierarchicalCullingController:
                 final_elo = rating_info.rating if rating_info else 1500.0
                 games_played = rating_info.games_played if rating_info else 0
 
-                # Update elo_ratings to mark as archived
-                conn.execute("""
-                    UPDATE elo_ratings
-                    SET archived_at = ?, archive_reason = 'hierarchical_culling'
-                    WHERE participant_id = ? AND board_type = ? AND num_players = ?
-                """, (time.time(), pid, self.board_type, self.num_players))
-
                 # Only archive the shared .pth model file for fully culled NNs (Level 1)
                 nn_id = extract_nn_id(pid)
                 ai_type = extract_ai_type(pid)
@@ -636,16 +658,41 @@ class HierarchicalCullingController:
                     and nn_id not in archived_nn_files
                     and (culled_nn_ids is None or nn_id in culled_nn_ids)
                 )
+                model_path: Path | None = None
                 if should_archive_file and nn_id is not None:
-                    model_path = self._safe_model_path(nn_id)
-                    if model_path is not None and model_path.exists():
-                        archive_dir = (self.model_dir / "archived").resolve()
-                        archive_dir.mkdir(parents=True, exist_ok=True)
-                        archive_path = (archive_dir / f"{model_path.stem}_{int(time.time())}.pth").resolve()
-                        if archive_path.is_relative_to(archive_dir):
-                            shutil.move(str(model_path), str(archive_path))
-                            archived_nn_files.add(nn_id)
-                            logger.debug(f"Archived model: {model_path} -> {archive_path}")
+                    candidate_path = self._safe_model_path(nn_id)
+                    if candidate_path is not None and candidate_path.exists():
+                        if (
+                            not candidate_path.is_symlink()
+                            and candidate_path.resolve() in protected_targets
+                        ):
+                            logger.warning(
+                                f"Refusing to cull {pid}: {candidate_path.name} is "
+                                "targeted by an active canonical/best symlink"
+                            )
+                            continue
+                        model_path = candidate_path
+
+                # Update elo_ratings to mark as archived
+                conn.execute("""
+                    UPDATE elo_ratings
+                    SET archived_at = ?, archive_reason = 'hierarchical_culling'
+                    WHERE participant_id = ? AND board_type = ? AND num_players = ?
+                """, (time.time(), pid, self.board_type, self.num_players))
+
+                if model_path is not None and nn_id is not None:
+                    archive_dir = (self.model_dir / "archived").resolve()
+                    archive_dir.mkdir(parents=True, exist_ok=True)
+                    archive_path = self._allocate_unique_archive_path(
+                        archive_dir,
+                        f"{model_path.stem}_{int(time.time())}",
+                        ".pth",
+                    ).resolve()
+                    if archive_path.is_relative_to(archive_dir):
+                        shutil.move(str(model_path), str(archive_path))
+                        moved_files.append((model_path, archive_path))
+                        archived_nn_files.add(nn_id)
+                        logger.debug(f"Archived model: {model_path} -> {archive_path}")
 
                 # Emit culling event (Sprint 5)
                 if HAS_EVENTS and publish_composite_nn_culled is not None:
@@ -673,7 +720,23 @@ class HierarchicalCullingController:
             except (sqlite3.Error, OSError, shutil.Error, RuntimeError, ValueError, TypeError) as e:
                 logger.error(f"Failed to archive {pid}: {e}")
 
-        conn.commit()
+        try:
+            conn.commit()
+        except sqlite3.Error:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            for original_path, archived_path in reversed(moved_files):
+                if archived_path.exists() and not original_path.exists():
+                    try:
+                        shutil.move(str(archived_path), str(original_path))
+                    except (OSError, shutil.Error) as rollback_err:
+                        logger.warning(
+                            f"Failed to roll back archived model {archived_path} -> {original_path}: "
+                            f"{rollback_err}"
+                        )
+            raise
 
 
 def run_hierarchical_culling(

@@ -73,7 +73,9 @@ export function GameTable({ viewModel, nearPlayer, board, guide, tools }: GameTa
       data-moves={moveNumber}
     >
       <div className="game-table-others grid gap-1.5 lg:gap-2">{others.map(panel)}</div>
-      <div className="game-table-board">{board}</div>
+      <div className="game-table-board-area">
+        <div className="game-table-board">{board}</div>
+      </div>
       <div className="game-table-guide">{guide}</div>
       <div className="game-table-near">{near && panel(near)}</div>
       <div className="game-table-tools">{tools}</div>

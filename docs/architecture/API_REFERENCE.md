@@ -722,7 +722,7 @@ const socket = io('http://localhost:3000', {
 
 When the engine reaches an interactive decision (for example a line reward or region order choice), the backend emits a `player_choice_required` event to the relevant player, carrying a typed `PlayerChoice` object as defined in [`src/shared/types/game.ts`](../../src/shared/types/game.ts) and surfaced on the socket via [`ServerToClientEvents.player_choice_required`](../../src/shared/types/websocket.ts).
 
-- The `WebSocketServer` delivers this event from the current `GameSession` interaction handler; see the choice-response wiring in `src/server/websocket/server.ts` (the `player_choice_response` handler).
+- The `WebSocketServer` delivers this event from the current `GameSession` interaction handler; see the choice-response wiring in `src/server/websocket/handlers/moves.ts` (the `player_choice_response` handler).
 - The client listens for `player_choice_required`, renders a choice UI (for example `ChoiceDialog` / `GameContext` in the React app), and replies with a `player_choice_response` event that selects exactly one of the provided options.
 - On receipt, the server validates the response against the original `PlayerChoice` (type, player number, option validity) using `WebSocketInteractionHandler.handleChoiceResponse`, which drives the shared `choice.ts` state machine and either:
   - resolves the pending choice and continues the game, or

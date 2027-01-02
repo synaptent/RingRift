@@ -1,14 +1,7 @@
-import { closeGamesWithoutPeople, leaveWaitingGames } from '../services/openGames';
 import { globalLeaderboard, winRatePercent } from '../services/leaderboardPage';
 import { filteredLeaderboard } from '../services/filteredLeaderboard';
-import { readGameSnapshot, replayMetadata } from '../services/replayMetadata';
 import { Router, Response } from 'express';
-import { GameStatus as PrismaGameStatus } from '@prisma/client';
-import {
-  getDatabaseClient,
-  TransactionClient,
-  withQueryTimeoutStrict,
-} from '../database/connection';
+import { getDatabaseClient, withQueryTimeoutStrict } from '../database/connection';
 import { ApiError, ErrorCodes } from '../errors';
 import { AuthenticatedRequest, getAuthUserId } from '../middleware/auth';
 import { createError, asyncHandler } from '../middleware/errorHandler';
@@ -18,14 +11,7 @@ import {
   userSearchRateLimiter,
 } from '../middleware/rateLimiter';
 import { httpLogger } from '../utils/logger';
-import { p2002Target } from '../utils/prismaErrors';
-import { usernameIgnoringCase } from '../utils/usernames';
-import {
-  deletedAccountData,
-  getDisplayUsername,
-  rememberDeletedUser,
-  withDisplayNames,
-} from '../utils/deletedUsers';
+import { getDisplayUsername } from '../utils/deletedUsers';
 import {
   UpdateProfileSchema,
   GameListingQuerySchema,
@@ -36,8 +22,6 @@ import {
   LeaderboardQueryInput,
   DatabaseIdSchema,
   normalizeEmail,
-  isReservedUsername,
-  USERNAME_NOT_AVAILABLE,
 } from '../../shared/validation/schemas';
 import { getValidatedQuery, validateBody, validateQuery } from '../middleware/validateRequest';
 import { RatingService } from '../services/RatingService';
@@ -46,8 +30,11 @@ import { routeParam } from '../utils/routeParam';
 import type { WebSocketServer } from '../websocket/server';
 import { toGameReply } from './game/gameReply';
 import { playerGamePage } from './game/playerGames';
-import { announceWaitingLeave } from './game/announceWaitingLeave';
-import { refreshSeatsBestEffort } from './game/seatRefresh';
+import { userDataExport } from './user/dataExport';
+import { deleteAccount } from './user/deleteAccount';
+import { ownStats } from './user/ownStats';
+import { publicProfile } from './user/publicProfile';
+import { updateProfile } from './user/updateProfile';
 
 export {
   DELETED_USER_DISPLAY_NAME,
@@ -68,15 +55,6 @@ export function setWebSocketServer(server: WebSocketServer | null): void {
 }
 
 const router = Router();
-
-/** Stored outcomes that always have a winner, so a null winnerId means an AI won. */
-const OUTCOMES_WITH_A_WINNER: ReadonlySet<string> = new Set([
-  'ring_elimination',
-  'territory_control',
-  'last_player_standing',
-  'timeout',
-  'resignation',
-]);
 
 /**
  * @openapi
@@ -242,130 +220,7 @@ router.put(
       throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
     }
 
-    const currentResult = await withQueryTimeoutStrict(
-      prisma.user.findUnique({ where: { id: userId }, select: { email: true, username: true } })
-    );
-    if (!currentResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-    const emailChanged = Boolean(email) && currentResult.data?.email !== email;
-    const usernameChanged = Boolean(username) && currentResult.data?.username !== username;
-
-    // A name the account already has stays allowed, whatever the rules for new ones
-    if (usernameChanged) {
-      if (isReservedUsername(username)) {
-        throw createError(USERNAME_NOT_AVAILABLE, 400, ErrorCodes.VALIDATION_INVALID_REQUEST);
-      }
-
-      // Check if username is already taken (exclude soft-deleted users)
-      const usernameCheckResult = await withQueryTimeoutStrict(
-        prisma.user.findFirst({
-          where: {
-            username: usernameIgnoringCase(username),
-            NOT: { id: userId },
-            deletedAt: null,
-          },
-        })
-      );
-
-      if (!usernameCheckResult.success) {
-        throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-
-      if (usernameCheckResult.data) {
-        throw createError('Username already taken', 409, 'USERNAME_EXISTS');
-      }
-    }
-
-    // Check if email is already taken (if provided, exclude soft-deleted users)
-    if (email) {
-      const emailCheckResult = await withQueryTimeoutStrict(
-        prisma.user.findFirst({
-          where: {
-            email,
-            NOT: { id: userId },
-            deletedAt: null,
-          },
-        })
-      );
-
-      if (!emailCheckResult.success) {
-        throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-
-      if (emailCheckResult.data) {
-        throw createError('Email already registered', 409, 'EMAIL_EXISTS');
-      }
-    }
-
-    let updateResult;
-    try {
-      updateResult = await withQueryTimeoutStrict(
-        prisma.user.update({
-          where: { id: userId },
-          data: {
-            ...(usernameChanged && { username }),
-            ...(email && { email }),
-            // Links sent to the old address must not confirm the new one. The
-            // sent date is cleared too: nothing was sent to the new address, so
-            // the account must not be removed for staying unconfirmed.
-            ...(emailChanged && {
-              emailVerified: false,
-              verificationToken: null,
-              verificationTokenExpires: null,
-              verificationEmailSentAt: null,
-              passwordResetToken: null,
-              passwordResetExpires: null,
-            }),
-            updatedAt: new Date(),
-          },
-          select: {
-            id: true,
-            email: true,
-            username: true,
-            role: true,
-            rating: true,
-            gamesPlayed: true,
-            gamesWon: true,
-            createdAt: true,
-            lastLoginAt: true,
-            emailVerified: true,
-            isActive: true,
-          },
-        })
-      );
-    } catch (err: unknown) {
-      // Prisma P2002 = unique constraint violation: another request took the
-      // username/email between the pre-checks above and this update.
-      if (
-        err &&
-        typeof err === 'object' &&
-        'code' in err &&
-        (err as { code: unknown }).code === 'P2002'
-      ) {
-        const target = p2002Target((err as { meta?: unknown }).meta);
-        const isEmail = target.some((t) => t.includes('email'));
-        const isUsername = target.some((t) => t.includes('username'));
-        if (isEmail && !isUsername) {
-          throw createError('Email already registered', 409, 'EMAIL_EXISTS');
-        }
-        if (isUsername && !isEmail) {
-          throw createError('Username already taken', 409, 'USERNAME_EXISTS');
-        }
-        // Target absent or ambiguous: fall back on the field being changed.
-        if (email && !username) {
-          throw createError('Email already registered', 409, 'EMAIL_EXISTS');
-        }
-        throw createError('Username already taken', 409, 'USERNAME_EXISTS');
-      }
-      throw err;
-    }
-
-    if (!updateResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const updatedUser = updateResult.data;
+    const updatedUser = await updateProfile(prisma, userId, { username, email });
 
     httpLogger.info(req, 'User profile updated', { userId });
 
@@ -421,98 +276,7 @@ router.get(
       throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
     }
 
-    const userResult = await withQueryTimeoutStrict(
-      prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          rating: true,
-          gamesPlayed: true,
-          gamesWon: true,
-        },
-      })
-    );
-
-    if (!userResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const user = userResult.data;
-    if (!user) {
-      throw createError('User not found', 404, 'USER_NOT_FOUND');
-    }
-
-    // Get recent games
-    const recentGamesResult = await withQueryTimeoutStrict(
-      prisma.game.findMany({
-        where: {
-          OR: [
-            { player1Id: userId },
-            { player2Id: userId },
-            { player3Id: userId },
-            { player4Id: userId },
-          ],
-          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
-        },
-        orderBy: { endedAt: 'desc' },
-        take: 10,
-        select: {
-          id: true,
-          boardType: true,
-          status: true,
-          winnerId: true,
-          endedAt: true,
-          player1Id: true,
-          player2Id: true,
-          player3Id: true,
-          player4Id: true,
-        },
-      })
-    );
-
-    if (!recentGamesResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const recentGames = recentGamesResult.data;
-
-    const gamesLost = Math.max(0, user.gamesPlayed - user.gamesWon);
-
-    // Get rating history from database (last 30 entries); non-critical on failure
-    let ratingHistory: Array<{
-      date: Date;
-      rating: number;
-      change: number;
-      gameId: string | null;
-    }> = [];
-    try {
-      const { history: ratingHistoryData } = await RatingService.getRatingHistory(userId, 30, 0);
-      ratingHistory = ratingHistoryData.map((entry) => ({
-        date: entry.timestamp,
-        rating: entry.newRating,
-        change: entry.change,
-        gameId: entry.gameId,
-      }));
-    } catch (historyError) {
-      httpLogger.warn(req, 'Rating history unavailable for user stats', {
-        userId,
-        error: historyError instanceof Error ? historyError.message : String(historyError),
-      });
-    }
-
-    // If no history yet, include current rating as starting point
-    if (ratingHistory.length === 0) {
-      ratingHistory.push({ date: new Date(), rating: user.rating, change: 0, gameId: null });
-    }
-
-    const stats = {
-      rating: user.rating,
-      gamesPlayed: user.gamesPlayed,
-      gamesWon: user.gamesWon,
-      gamesLost,
-      winRate: winRatePercent(user),
-      recentGames,
-      ratingHistory,
-    };
+    const stats = await ownStats(req, prisma, userId);
 
     res.json({
       success: true,
@@ -1049,130 +813,7 @@ router.get(
       throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
     }
 
-    const userResult = await withQueryTimeoutStrict(
-      prisma.user.findUnique({
-        where: { id: userId, isActive: true },
-        select: {
-          id: true,
-          username: true,
-          rating: true,
-          gamesPlayed: true,
-          gamesWon: true,
-          createdAt: true,
-        },
-      })
-    );
-
-    if (!userResult.success) {
-      throw createError('Database query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const user = userResult.data;
-    if (!user) {
-      throw createError('User not found', 404, 'USER_NOT_FOUND');
-    }
-
-    // Recent completed games (public info only)
-    const recentGamesResult = await withQueryTimeoutStrict(
-      prisma.game.findMany({
-        where: {
-          OR: [
-            { player1Id: userId },
-            { player2Id: userId },
-            { player3Id: userId },
-            { player4Id: userId },
-          ],
-          status: { in: [PrismaGameStatus.completed, PrismaGameStatus.finished] },
-          allowSpectators: true,
-        },
-        orderBy: { endedAt: 'desc' },
-        take: 10,
-        select: {
-          id: true,
-          boardType: true,
-          winnerId: true,
-          // Only the winner and the way a game ended leave this handler.
-          gameState: true,
-          finalState: true,
-          outcome: true,
-          endedAt: true,
-          maxPlayers: true,
-          player1: { select: { id: true, username: true } },
-          player2: { select: { id: true, username: true } },
-          player3: { select: { id: true, username: true } },
-          player4: { select: { id: true, username: true } },
-        },
-      })
-    ).catch(() => {
-      httpLogger.warn(req, 'Public recent games unavailable');
-      return { success: false } as const;
-    });
-    if (recentGamesResult.success) {
-      recentGamesResult.data = recentGamesResult.data.map(withDisplayNames);
-    }
-
-    // Rating history (last 30 entries)
-    let ratingHistory: Array<{ date: Date; rating: number; change: number }> = [];
-    try {
-      const { history } = await RatingService.getRatingHistory(userId, 30, 0);
-      ratingHistory = history.map((entry) => ({
-        date: entry.timestamp,
-        rating: entry.newRating,
-        change: entry.change,
-      }));
-    } catch {
-      // Rating history unavailable - not critical
-    }
-
-    if (ratingHistory.length === 0) {
-      ratingHistory.push({ date: user.createdAt, rating: user.rating, change: 0 });
-    }
-
-    res.json({
-      success: true,
-      data: {
-        user: {
-          id: user.id,
-          username: user.username,
-          rating: user.rating,
-          gamesPlayed: user.gamesPlayed,
-          gamesWon: user.gamesWon,
-          winRate: winRatePercent(user),
-          isProvisional: user.gamesPlayed < 20,
-          memberSince: user.createdAt,
-        },
-        recentGamesAvailable: recentGamesResult.success,
-        recentGames: recentGamesResult.success
-          ? recentGamesResult.data.map(({ gameState, finalState, outcome, ...publicFields }) => {
-              // An unreadable snapshot cannot erase the rest of a public profile.
-              // The winning account, if recorded, is independent of the final seat.
-              try {
-                const metadata = replayMetadata({
-                  gameState,
-                  finalState,
-                  outcome,
-                  status: 'completed',
-                  maxPlayers: publicFields.maxPlayers,
-                });
-                if ('result' in metadata) {
-                  const { winner, reason } = metadata.result;
-                  if (winner != null) return { ...publicFields, winnerSeat: winner };
-                  if (reason === 'draw' || reason === 'game_completed') return publicFields;
-                  // Nobody won, but it was not a draw either.
-                  if (reason === 'abandonment' && !publicFields.winnerId)
-                    return { ...publicFields, resultReason: reason };
-                }
-              } catch {
-                httpLogger.warn(req, 'Public game result unavailable', { gameId: publicFields.id });
-              }
-              return publicFields.winnerId
-                ? publicFields
-                : { ...publicFields, outcomeAvailable: false };
-            })
-          : [],
-        ratingHistory,
-      },
-    });
+    res.json({ success: true, data: await publicProfile(req, prisma, userId) });
   })
 );
 
@@ -1239,84 +880,7 @@ router.delete(
       throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
     }
 
-    await prisma.$transaction(async (tx: TransactionClient) => {
-      const user = await tx.user.findUnique({
-        where: { id: userId },
-      });
-
-      if (!user) {
-        throw createError('User not found', 404, 'USER_NOT_FOUND');
-      }
-
-      if (user.deletedAt) {
-        // Already soft-deleted; idempotent behaviour
-        return;
-      }
-
-      // Soft-delete and anonymize the user record.
-      // Game history is preserved: Game.player1Id/player2Id/etc. still reference this user,
-      // but queries that JOIN to User will receive the anonymized username.
-      // This ensures opponents can still see their game history while protecting
-      // the deleted user's PII. The Move table retains playerId references but
-      // moves contain no PII (just game positions and actions).
-      await tx.user.update({
-        where: { id: userId },
-        data: { ...deletedAccountData(userId), deletedAt: new Date() },
-      });
-
-      // Best-effort cleanup of any persisted refresh tokens for this user.
-      await tx.refreshToken.deleteMany({ where: { userId } });
-    });
-
-    // Before the sockets close, because that sends the player's name to the opponents.
-    rememberDeletedUser(userId);
-
-    // Terminate any active WebSocket connections for the deleted user.
-    // This is done outside the transaction to ensure the DB changes are committed
-    // before we disconnect the user's sessions. The tokenVersion increment within
-    // the transaction ensures that even if this call fails, the user cannot
-    // establish new connections.
-    if (wsServer) {
-      try {
-        const terminatedCount = wsServer.terminateUserSessions(userId, 'Account deleted');
-        httpLogger.info(req, 'WebSocket sessions terminated for deleted user', {
-          event: 'user_delete_ws_termination',
-          userId,
-          terminatedCount,
-        });
-      } catch (wsError) {
-        httpLogger.warn(req, 'Failed to terminate WebSocket sessions for deleted user', {
-          event: 'user_delete_ws_termination_failed',
-          userId,
-          error: wsError instanceof Error ? wsError.message : String(wsError),
-        });
-      }
-    }
-
-    // The account is gone already, so a failure here must not look like a failed
-    // deletion. The clean-up that removes the rest of the account tries again.
-    try {
-      for (const { game, remaining } of await leaveWaitingGames(prisma, userId)) {
-        void announceWaitingLeave(wsServer, game, userId, remaining);
-      }
-      for (const { id, allowSpectators } of await closeGamesWithoutPeople(prisma, userId)) {
-        // Not awaited: a computer player's turn can hold the game for a while.
-        void refreshSeatsBestEffort(
-          async () => wsServer?.refreshSeatsAfterLeave(id, userId, true),
-          'Could not end the live session of a closed game',
-          id,
-          userId
-        );
-        if (allowSpectators) {
-          wsServer?.broadcastLobbyEvent('lobby:game_cancelled', { gameId: id });
-        }
-      }
-    } catch (error) {
-      httpLogger.error(req, 'Failed to leave or close the games of a deleted account', {
-        userId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    await deleteAccount(req, prisma, wsServer, userId);
 
     res.clearCookie('refreshToken', {
       httpOnly: true,
@@ -1487,237 +1051,7 @@ router.get(
       throw createError('Database not available', 500, 'DATABASE_UNAVAILABLE');
     }
 
-    // Limit games exported to prevent excessive load
-    const MAX_EXPORT_GAMES = 1000;
-    const MAX_MOVES_PER_GAME = 500;
-
-    // Fetch user profile data (excluding sensitive fields)
-    const userResult = await withQueryTimeoutStrict(
-      prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          email: true,
-          username: true,
-          role: true,
-          rating: true,
-          gamesPlayed: true,
-          gamesWon: true,
-          createdAt: true,
-          lastLoginAt: true,
-          emailVerified: true,
-          isActive: true,
-          updatedAt: true,
-          // Note: We intentionally exclude:
-          // - passwordHash (security)
-          // - tokenVersion (internal)
-          // - verificationToken, passwordResetToken (security)
-          // - deletedAt (internal)
-        },
-      })
-    );
-
-    if (!userResult.success) {
-      throw createError('Export query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const user = userResult.data;
-    if (!user) {
-      throw createError('User not found', 404, 'USER_NOT_FOUND');
-    }
-
-    // Fetch games where user participated (limited to prevent excessive load)
-    const gamesResult = await withQueryTimeoutStrict(
-      prisma.game.findMany({
-        where: {
-          OR: [
-            { player1Id: userId },
-            { player2Id: userId },
-            { player3Id: userId },
-            { player4Id: userId },
-          ],
-        },
-        select: {
-          id: true,
-          createdAt: true,
-          startedAt: true,
-          endedAt: true,
-          status: true,
-          outcome: true,
-          winnerId: true,
-          boardType: true,
-          maxPlayers: true,
-          isRated: true,
-          player1Id: true,
-          player2Id: true,
-          player3Id: true,
-          player4Id: true,
-          player1: { select: { id: true, username: true } },
-          player2: { select: { id: true, username: true } },
-          player3: { select: { id: true, username: true } },
-          player4: { select: { id: true, username: true } },
-          moves: {
-            select: {
-              moveNumber: true,
-              moveType: true,
-              timestamp: true,
-              playerId: true,
-              position: true,
-            },
-            orderBy: { moveNumber: 'asc' },
-            take: MAX_MOVES_PER_GAME,
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: MAX_EXPORT_GAMES,
-      })
-    );
-
-    if (!gamesResult.success) {
-      throw createError('Export query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-    }
-
-    const games = gamesResult.data;
-    const wasGamesTruncated = games.length >= MAX_EXPORT_GAMES;
-
-    // A tiebreak win can be filed under draw and an AI has no winnerId.
-    // Older games may record the winning seat only in the final position.
-    const isUnclearResult = (game: (typeof games)[number]) =>
-      (game.status === 'completed' || game.status === 'finished') &&
-      game.winnerId == null &&
-      !(game.outcome != null && OUTCOMES_WITH_A_WINNER.has(game.outcome));
-    const unclearIds = games.filter(isUnclearResult).map((game) => game.id);
-    const savedOutcomes = new Map<string, 'loss' | 'abandoned'>();
-    const exportSnapshot = (raw: unknown, gameId: string) => {
-      try {
-        return readGameSnapshot(raw);
-      } catch {
-        // A malformed copy should not hide a result in the other one.
-        httpLogger.warn(req, 'Exported game snapshot unavailable', { gameId });
-        return {};
-      }
-    };
-    // Bound the number of large saved positions loaded at once.
-    const batchSize = 20;
-    for (let start = 0; start < unclearIds.length; start += batchSize) {
-      const savedResult = await withQueryTimeoutStrict(
-        prisma.game.findMany({
-          where: { id: { in: unclearIds.slice(start, start + batchSize) } },
-          select: {
-            id: true,
-            status: true,
-            outcome: true,
-            maxPlayers: true,
-            gameState: true,
-            finalState: true,
-          },
-        })
-      );
-      if (!savedResult.success) {
-        throw createError('Export query timed out', 504, ErrorCodes.SERVER_GATEWAY_TIMEOUT);
-      }
-      for (const { id, gameState, finalState, ...saved } of savedResult.data) {
-        try {
-          const metadata = replayMetadata({
-            ...saved,
-            gameState: exportSnapshot(gameState, id),
-            finalState: exportSnapshot(finalState, id),
-          });
-          if ('result' in metadata) {
-            if (metadata.result.winner != null) savedOutcomes.set(id, 'loss');
-            else if (metadata.result.reason === 'abandonment') savedOutcomes.set(id, 'abandoned');
-          }
-        } catch {
-          httpLogger.warn(req, 'Exported game result unavailable', { gameId: id });
-        }
-      }
-    }
-
-    // Transform games to user-friendly format
-    const formattedGames = games.map((game) => {
-      // Determine user's result in this game
-      let result: 'win' | 'loss' | 'draw' | 'in_progress' | 'abandoned' = 'in_progress';
-      if (game.status === 'completed' || game.status === 'finished') {
-        if (game.winnerId === userId) {
-          result = 'win';
-        } else if (!isUnclearResult(game)) {
-          result = 'loss';
-        } else {
-          result = savedOutcomes.get(game.id) ?? 'draw';
-        }
-      } else if (game.status === 'abandoned' || game.status === 'cancelled') {
-        result = 'abandoned';
-      }
-
-      // Find opponent(s) - get usernames of other players
-      const playerSlots = [
-        { id: game.player1Id, user: game.player1 },
-        { id: game.player2Id, user: game.player2 },
-        { id: game.player3Id, user: game.player3 },
-        { id: game.player4Id, user: game.player4 },
-      ];
-
-      const opponents = playerSlots
-        .filter((slot) => slot.id && slot.id !== userId)
-        .map((slot) => getDisplayUsername(slot.user?.username));
-
-      // Format moves with user context
-      const formattedMoves = game.moves.map((move) => ({
-        moveNumber: move.moveNumber,
-        moveType: move.moveType,
-        timestamp: move.timestamp,
-        isUserMove: move.playerId === userId,
-      }));
-
-      return {
-        id: game.id,
-        createdAt: game.createdAt,
-        startedAt: game.startedAt,
-        completedAt: game.endedAt,
-        status: game.status,
-        result,
-        boardType: game.boardType,
-        isRated: game.isRated,
-        opponent: opponents.length === 1 ? opponents[0] : opponents.length > 0 ? opponents : null,
-        moves: formattedMoves,
-      };
-    });
-
-    // Calculate statistics (clamped to valid bounds)
-    const losses = Math.max(0, user.gamesPlayed - user.gamesWon);
-
-    // Build export data structure
-    const exportData = {
-      exportedAt: new Date().toISOString(),
-      exportFormat: '1.0',
-      profile: {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        createdAt: user.createdAt,
-        emailVerified: user.emailVerified,
-        role: user.role,
-        isActive: user.isActive,
-        lastLoginAt: user.lastLoginAt,
-        updatedAt: user.updatedAt,
-      },
-      statistics: {
-        rating: user.rating,
-        gamesPlayed: user.gamesPlayed,
-        wins: user.gamesWon,
-        losses,
-        winRate: winRatePercent(user),
-      },
-      games: formattedGames,
-      preferences: {}, // Placeholder for future preferences storage
-      exportLimits: {
-        maxGames: MAX_EXPORT_GAMES,
-        maxMovesPerGame: MAX_MOVES_PER_GAME,
-        wasGamesTruncated,
-        gamesExported: formattedGames.length,
-        totalGamesPlayed: user.gamesPlayed,
-      },
-    };
+    const exportData = await userDataExport(req, prisma, userId);
 
     // Set headers for file download (sanitize userId to prevent header injection)
     const safeFilenameId = userId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'user';
@@ -1729,7 +1063,7 @@ router.get(
 
     httpLogger.info(req, 'User data exported', {
       userId,
-      gamesCount: formattedGames.length,
+      gamesCount: exportData.games.length,
     });
 
     res.json(exportData);

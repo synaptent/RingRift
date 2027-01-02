@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import sqlite3
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -156,6 +158,27 @@ async def test_communicate_or_kill_ends_the_process_when_cancelled() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not _is_running(proc.pid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_group", [True, False])
+async def test_only_a_process_with_its_own_group_takes_its_commands_along(monkeypatch, own_group) -> None:
+    monkeypatch.setattr("app.utils.async_utils._REAP_TIMEOUT_SECONDS", 0.1)
+    proc = await asyncio.create_subprocess_shell(
+        "sleep 60 & echo $!; wait", stdout=asyncio.subprocess.PIPE, start_new_session=own_group
+    )
+    background = int(await proc.stdout.readline())
+    try:
+        with pytest.raises(asyncio.TimeoutError):
+            await communicate_or_kill(proc, timeout=0.05)
+        deadline = time.monotonic() + 5
+        while own_group and _is_running(background) and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        assert _is_running(background) is not own_group
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(background, signal.SIGKILL)
+        await proc.wait()
 
 
 @pytest.mark.asyncio

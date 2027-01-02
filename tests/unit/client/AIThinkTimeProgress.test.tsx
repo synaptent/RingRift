@@ -135,6 +135,11 @@ describe('AIThinkTimeProgress', () => {
       expect(
         await screen.findByText('Level 11 usually takes about 4 seconds.')
       ).toBeInTheDocument();
+      // Not "up to 90 seconds": that is the limit of the usual level 10.
+      act(() => jest.advanceTimersByTime(1_500));
+      expect(
+        screen.getByText('Still looking. This turn takes longer than usual.')
+      ).toBeInTheDocument();
       expect(fetchLevels).toHaveBeenCalledTimes(2);
     });
 

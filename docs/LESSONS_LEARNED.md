@@ -243,9 +243,11 @@ The most successful pattern was not “build the most powerful platform.” It w
 3. put the measurement on disk
 4. remove every hidden behavior that can falsify the interpretation
 
-That pattern produced the results that are still worth showing:
+That pattern had produced these results by April 15, 2026:
 
 - `hex8_2p`: `1500 -> 1979.8`
 - `square8_2p`: `1500 -> 1697.3`
+
+Both values rose later, see [RESULTS.md](RESULTS.md).
 
 Everything else should be read through that lens.

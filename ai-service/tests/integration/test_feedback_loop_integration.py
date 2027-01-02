@@ -19,22 +19,11 @@ class TestFeedbackLoopIntegration:
     @pytest.fixture
     def reset_singletons(self):
         """Reset singleton instances before each test."""
-        # Reset event router
-        try:
-            from app.coordination.event_router import reset_router
-            reset_router()
-        except ImportError:
-            pass
+        from app.coordination.event_router import reset_router
+        from app.coordination.feedback_loop_controller import reset_feedback_loop_controller
 
-        # Reset feedback loop controller
-        try:
-            from app.coordination.feedback_loop_controller import (
-                _controller_instance,
-            )
-            import app.coordination.feedback_loop_controller as flc
-            flc._controller_instance = None
-        except (ImportError, AttributeError):
-            pass
+        reset_router()
+        reset_feedback_loop_controller()
 
         yield
 
@@ -89,15 +78,10 @@ class TestFeedbackLoopIntegration:
         # Give time for async handlers
         await asyncio.sleep(0.2)
 
-        # Verify curriculum event was emitted
-        # Note: If curriculum_feedback module isn't available, event won't be emitted
-        if len(received_events) >= 1:
-            curriculum_event = received_events[-1]
-            assert curriculum_event.payload.get("trigger") == "training_complete"
-            assert curriculum_event.payload.get("config") == "hex8_2p"
-        else:
-            # Acceptable if curriculum_feedback module not fully available
-            pytest.skip("CURRICULUM_REBALANCED not emitted - curriculum_feedback may not be available")
+        assert received_events, "CURRICULUM_REBALANCED was not emitted"
+        curriculum_event = received_events[-1]
+        assert curriculum_event.payload.get("trigger") == "training_complete"
+        assert curriculum_event.payload.get("config") == "hex8_2p"
 
     @pytest.mark.asyncio
     async def test_exploration_boost_increases_on_promotion_failure(self, reset_singletons):

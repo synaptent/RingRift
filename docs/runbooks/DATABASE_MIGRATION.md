@@ -50,7 +50,11 @@ nano prisma/schema.prisma
 
 **Step 2: Generate Migration**
 
+This also changes your local database. Prisma doesn't read `.env`, so set `DATABASE_URL` in the shell first. Use a database that you can afford to lose, and put the same address in `.env` too, because the server reads `.env`:
+
 ```bash
+export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
+
 # Create migration with descriptive name
 npm run db:migrate -- --name add_user_preferred_language
 
@@ -435,6 +439,8 @@ docker compose run --rm app npx prisma migrate status
 
 ## Section 5: Common Migration Scenarios
 
+The commands in this section change your local database. Set `DATABASE_URL` in the shell first, as in step 2 of [section 1.1](#11-local-development-workflow).
+
 ### 5.1 Adding a Required Column to Existing Table
 
 **Problem**: New column is required but existing rows have no value.
@@ -450,7 +456,8 @@ docker compose run --rm app npx prisma migrate status
 npx prisma migrate dev --name add_new_field_nullable
 
 # Data population (in application or separate script)
-docker compose exec postgres psql -U ringrift -d ringrift -c "
+# Use the database name from your DATABASE_URL
+docker compose exec postgres psql -U ringrift -d ringrift_dev -c "
 UPDATE table_name SET new_field = 'default_value' WHERE new_field IS NULL;
 "
 
@@ -575,6 +582,8 @@ docker compose run --rm app npx prisma db pull --print
 ---
 
 ## Quick Reference Commands
+
+The Prisma commands use the database that `DATABASE_URL` names in your shell. `migrate reset` deletes everything in it.
 
 | Task                       | Command                                           |
 | -------------------------- | ------------------------------------------------- |

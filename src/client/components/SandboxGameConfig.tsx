@@ -6,6 +6,8 @@ import { useOfferedLevels } from '../hooks/useOfferedLevels';
 import type { OfferedLevel } from '../utils/aiLevels';
 import { AILevelAvailability } from './AILevelAvailability';
 import { BOARD_CHOICES, BoardPicker } from './BoardPicker';
+import { UnfinishedGameCard } from './UnfinishedGameCard';
+import type { UnfinishedGameOffer } from '../hooks/useUnfinishedGame';
 import { RulesPicker, rulesName } from './RulesPicker';
 import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { GuestReplays } from './GuestReplays';
@@ -36,7 +38,9 @@ export interface SandboxGameConfigProps {
   onShowScenarioPicker: () => void;
   onShowSelfPlayBrowser: () => void;
   onImportScenario?: (scenario: LoadableScenario) => void;
-  onShowIntro: () => void;
+  /** A local game that was left before it ended. */
+  unfinished?: UnfinishedGameOffer;
+  onShowIntro: (lesson: QuickStartPreset) => void;
 
   isBeginnerMode: boolean;
   onModeChange: (mode: 'beginner' | 'debug') => void;
@@ -115,6 +119,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
   onShowScenarioPicker,
   onShowSelfPlayBrowser,
   onImportScenario,
+  unfinished,
   onShowIntro,
   isBeginnerMode,
   onModeChange,
@@ -177,6 +182,10 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
 
       {backendSandboxError && <InlineAlert variant="error">{backendSandboxError}</InlineAlert>}
 
+      {unfinished?.game && (
+        <UnfinishedGameCard game={unfinished.game} onContinue={unfinished.continueGame} />
+      )}
+
       <section className="flex flex-wrap items-center justify-between gap-x-8 gap-y-4 rounded-2xl bg-wood p-5 text-on-wood sm:p-6">
         <div>
           <h2 className="text-2xl font-bold">First game?</h2>
@@ -191,7 +200,7 @@ export const SandboxGameConfig: React.FC<SandboxGameConfigProps> = ({
           </Button>
           <button
             type="button"
-            onClick={onShowIntro}
+            onClick={() => onShowIntro(lesson)}
             className="min-h-11 font-bold underline underline-offset-4"
           >
             See the rules first

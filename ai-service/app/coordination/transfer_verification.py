@@ -374,12 +374,25 @@ class TransferVerifier(SingletonMixin):
             return False
 
         source_checksum = row["source_checksum"]
-        dest_checksum = self.compute_checksum(dest_path)
-
-        verified = source_checksum == dest_checksum
-        error_message = "" if verified else f"Checksum mismatch: source={source_checksum[:16]}... dest={dest_checksum[:16]}..."
-
-        file_size = dest_path.stat().st_size if dest_path.exists() else 0
+        if not source_checksum:
+            dest_checksum = self.compute_checksum(dest_path) if dest_path.is_file() else ""
+            file_size = dest_path.stat().st_size if dest_path.is_file() else 0
+            verified = False
+            error_message = "Missing source checksum"
+        elif not dest_path.is_file():
+            dest_checksum = ""
+            file_size = 0
+            verified = False
+            error_message = f"Destination file missing: {dest_path}"
+        else:
+            dest_checksum = self.compute_checksum(dest_path)
+            file_size = dest_path.stat().st_size
+            verified = bool(dest_checksum) and source_checksum == dest_checksum
+            error_message = (
+                ""
+                if verified
+                else f"Checksum mismatch: source={source_checksum[:16]}... dest={dest_checksum[:16]}..."
+            )
 
         with conn:
             conn.execute("""
@@ -395,8 +408,10 @@ class TransferVerifier(SingletonMixin):
 
     def quick_verify(self, source_checksum: str, dest_path: Path) -> bool:
         """Quick verification without recording."""
+        if not source_checksum or not dest_path.is_file():
+            return False
         dest_checksum = self.compute_checksum(dest_path)
-        return source_checksum == dest_checksum
+        return bool(dest_checksum) and source_checksum == dest_checksum
 
     # =========================================================================
     # Quarantine Management
@@ -416,17 +431,29 @@ class TransferVerifier(SingletonMixin):
             logger.warning(f"[TransferVerifier] Cannot quarantine non-existent file: {file_path}")
             return ""
 
-        # Generate quarantine path
+        self.quarantine_dir.mkdir(parents=True, exist_ok=True)
+
+        # Generate collision-safe quarantine path preserving the original filename/suffix
+        sidecar_suffixes = ("-wal", "-shm", "-journal")
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        quarantine_name = f"{timestamp}_{file_path.name}"
-        quarantine_path = self.quarantine_dir / quarantine_name
+        quarantine_path = self.quarantine_dir / f"{timestamp}_{file_path.name}"
+        counter = 1
+        while quarantine_path.exists() or any(
+            Path(f"{quarantine_path}{suffix}").exists() for suffix in sidecar_suffixes
+        ):
+            quarantine_path = self.quarantine_dir / f"{timestamp}_{counter}_{file_path.name}"
+            counter += 1
 
         # Compute checksum before moving
         checksum = self.compute_checksum(file_path)
         file_size = file_path.stat().st_size
 
-        # Move to quarantine
+        # Move primary file and any SQLite WAL/SHM/journal sidecars together
         shutil.move(str(file_path), str(quarantine_path))
+        for suffix in sidecar_suffixes:
+            sidecar = Path(f"{file_path}{suffix}")
+            if sidecar.exists():
+                shutil.move(str(sidecar), f"{quarantine_path}{suffix}")
 
         # Record in database
         conn = self._get_connection()

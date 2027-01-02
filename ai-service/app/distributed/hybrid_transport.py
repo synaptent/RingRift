@@ -46,15 +46,35 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import tempfile
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from app.config.cluster_config import get_host_provider
+from app.utils.async_utils import communicate_or_kill
+from app.utils.file_utils import atomic_output_path, atomic_write, prepare_staged_file
 
 logger = logging.getLogger(__name__)
+
+
+class _Aria2StageAbort(Exception):
+    """Internal sentinel to abort atomic aria2 staging without replacing the target."""
+
+
+def _get_header(headers: Mapping[str, Any], name: str) -> Any:
+    """Case-insensitive header lookup supporting both multidicts and plain dicts."""
+    value = headers.get(name)
+    if value is not None:
+        return value
+    target = name.lower()
+    for key, val in headers.items():
+        if str(key).lower() == target:
+            return val
+    return None
 
 # Thresholds for transport switching
 HTTP_FAILURES_BEFORE_SSH = 3  # Switch to SSH after 3 HTTP failures
@@ -329,50 +349,53 @@ class HybridTransport:
             logger.debug(DOWNLOADS_OFF)
             return False, None
 
-        try:
-            import tempfile
+        if not urls:
+            return False, None
 
+        input_file: str | None = None
+        try:
             # Create aria2 input file with all source URLs
             with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
                 for url in urls:
                     f.write(f"{url}\n")
                 input_file = f.name
 
-            cmd = [
-                "aria2c",
-                "--input-file", input_file,
-                "--dir", str(Path(local_path).parent),
-                "--out", Path(local_path).name,
-                "--max-connection-per-server", str(max_connections),
-                "--split", str(len(urls)),
-                "--min-split-size", "1M",
-                "--file-allocation", "none",
-                "--auto-file-renaming", "false",
-                "--allow-overwrite", "true",
-                "--follow-torrent=false",
-                "--follow-metalink=false",
-                "--console-log-level", "warn",
-                "--summary-interval", "0",
-            ]
+            with atomic_output_path(Path(local_path)) as staged_path:
+                cmd = [
+                    "aria2c",
+                    "--input-file", input_file,
+                    "--dir", str(staged_path.parent),
+                    "--out", staged_path.name,
+                    "--max-connection-per-server", str(max_connections),
+                    "--split", str(len(urls)),
+                    "--min-split-size", "1M",
+                    "--file-allocation", "none",
+                    "--auto-file-renaming", "false",
+                    "--allow-overwrite", "true",
+                    "--follow-torrent=false",
+                    "--follow-metalink=false",
+                    "--console-log-level", "warn",
+                    "--summary-interval", "0",
+                ]
 
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await communicate_or_kill(proc, timeout=300)
 
-            # Clean up input file
-            with contextlib.suppress(Exception):
-                Path(input_file).unlink()
+                if proc.returncode != 0 or not staged_path.exists():
+                    logger.debug(f"aria2 download failed: {stderr.decode(errors='replace')}")
+                    raise _Aria2StageAbort()
 
-            if proc.returncode == 0:
-                self._get_state(node_id).record_aria2_success()
-                return True, local_path
-            else:
-                logger.debug(f"aria2 download failed: {stderr.decode()}")
-                return False, None
+                prepare_staged_file(staged_path, local_path, sync=True)
 
+            self._get_state(node_id).record_aria2_success()
+            return True, local_path
+
+        except _Aria2StageAbort:
+            return False, None
         except asyncio.TimeoutError:
             logger.warning(f"aria2 download timed out for {node_id}")
             return False, None
@@ -382,6 +405,10 @@ class HybridTransport:
         except Exception as e:
             logger.debug(f"aria2 download failed: {e}")
             return False, None
+        finally:
+            if input_file is not None:
+                with contextlib.suppress(OSError):
+                    Path(input_file).unlink()
 
     async def _try_ssh(
         self,
@@ -708,12 +735,48 @@ class HybridTransport:
             try:
                 from aiohttp import ClientSession, ClientTimeout
                 timeout = ClientTimeout(total=300, connect=10)
-                async with ClientSession(timeout=timeout) as session, session.get(urls[0]) as resp:
+                async with (
+                    ClientSession(timeout=timeout) as session,
+                    session.get(urls[0], headers={"Accept-Encoding": "identity"}) as resp,
+                ):
                     if resp.status == 200:
-                        Path(local_path).parent.mkdir(parents=True, exist_ok=True)
-                        with open(local_path, "wb") as f:
+                        expected_length: int | None = None
+                        headers = getattr(resp, "headers", None)
+                        if isinstance(headers, Mapping):
+                            content_encoding = _get_header(headers, "Content-Encoding")
+                            has_encoding = (
+                                content_encoding is not None
+                                and str(content_encoding).strip().lower() not in ("", "identity")
+                            )
+                            raw_length = None if has_encoding else _get_header(headers, "Content-Length")
+                            if raw_length is not None:
+                                try:
+                                    expected_length = int(str(raw_length).strip())
+                                except ValueError as exc:
+                                    raise ValueError(
+                                        f"Invalid Content-Length header: {raw_length!r}"
+                                    ) from exc
+                                if expected_length < 0:
+                                    raise ValueError(
+                                        f"Negative Content-Length header: {expected_length}"
+                                    )
+                        else:
+                            raw_cl = getattr(resp, "content_length", None)
+                            if isinstance(raw_cl, int) and not isinstance(raw_cl, bool):
+                                if raw_cl < 0:
+                                    raise ValueError(f"Negative Content-Length: {raw_cl}")
+                                expected_length = raw_cl
+
+                        bytes_received = 0
+                        with atomic_write(local_path, mode="wb", sync=True) as f:
                             async for chunk in resp.content.iter_chunked(1024 * 1024):
                                 f.write(chunk)
+                                bytes_received += len(chunk)
+                            if expected_length is not None and bytes_received != expected_length:
+                                raise OSError(
+                                    f"Truncated HTTP download: received {bytes_received} "
+                                    f"of {expected_length} bytes"
+                                )
                         return True, local_path
             except Exception as e:
                 logger.debug(f"HTTP download failed: {e}")

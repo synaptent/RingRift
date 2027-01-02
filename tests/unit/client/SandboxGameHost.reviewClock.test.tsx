@@ -358,6 +358,83 @@ describe.each(['history', 'replay'])('live local game during %s', (mode) => {
   });
 });
 
+it('pauses the local timeline at the board and restores Undo when playback finishes', async () => {
+  const { slider, engine } = await open(true);
+  const moves = [...engine().getGameState().moveHistory];
+  const header = within(screen.getByRole('banner'));
+  const tools = within(screen.getByTestId('sandbox-advanced-sidebar-panels'));
+  expect(header.getByText('Undo')).toBeEnabled();
+  fireEvent.click(tools.getByLabelText('Play'));
+  await act(() => jest.advanceTimersByTimeAsync(950));
+  const pause = header.getByLabelText('Pause history');
+  fireEvent(pause, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  await act(() => jest.advanceTimersByTimeAsync(350));
+  fireEvent.click(pause, { detail: 1 });
+  expect(slider).toHaveValue('0');
+  expect(tools.getByLabelText('Play')).toBeEnabled();
+  fireEvent.click(header.getByLabelText('Play history'));
+  expect(tools.getByLabelText('Pause')).toBeEnabled();
+  for (const _move of moves) await act(() => jest.advanceTimersByTimeAsync(1000));
+  expect(header.getByText('Undo')).toBeEnabled();
+  expect(header.queryByLabelText('Play history')).toBeNull();
+  expect(engine().getGameState().moveHistory).toEqual(moves);
+});
+
+it('does not undo a live turn on a second tap when fast playback finishes', async () => {
+  const { slider, engine } = await open(true, true);
+  const moves = [...engine().getGameState().moveHistory];
+  const header = within(screen.getByRole('banner'));
+  const tools = within(screen.getByTestId('sandbox-advanced-sidebar-panels'));
+  fireEvent.click(tools.getByText('5x'));
+  fireEvent.change(slider, { target: { value: String(moves.length - 1) } });
+  const tap = (target: Element, time: number) => {
+    for (const type of ['pointerdown', 'click']) {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX: 120,
+        clientY: 24,
+      });
+      Object.defineProperty(event, 'timeStamp', { value: time });
+      fireEvent(target, event);
+    }
+  };
+  tap(header.getByLabelText('Play history'), 1000);
+  await act(() => jest.advanceTimersByTimeAsync(220));
+  expect(header.getByText('Undo')).toBeEnabled();
+  tap(header.getByText('Undo'), 1220);
+  expect(engine().getGameState().moveHistory).toEqual(moves);
+  tap(header.getByText('Undo'), 1600);
+  expect(engine().getGameState().moveHistory.length).toBeLessThan(moves.length);
+});
+
+it.each(['Play history', 'Change setup'])(
+  'leaves the keyboard with the right control after the last tick from %s',
+  async (label) => {
+    const { slider, engine } = await open(false, true);
+    const moves = [...engine().getGameState().moveHistory];
+    const header = within(screen.getByRole('banner'));
+    fireEvent.change(slider, { target: { value: String(moves.length - 1) } });
+    const play = header.getByLabelText('Play history');
+    const target = header.getByRole('button', { name: label });
+    play.focus();
+    fireEvent.click(play);
+    target.focus();
+    await act(() => jest.advanceTimersByTimeAsync(1000));
+    if (target === play) {
+      const board = screen.getByTestId('board-view');
+      expect(board).toHaveFocus();
+      fireEvent.keyDown(board, { key: 'Home' });
+      expect(within(board).getByRole('grid').contains(document.activeElement)).toBe(true);
+    } else {
+      expect(target).toHaveFocus();
+    }
+    expect(slider).toHaveValue(String(moves.length));
+    expect(engine().getGameState().moveHistory).toEqual(moves);
+  }
+);
+
 it('lets a keyboard player resume board navigation straight from the guide', async () => {
   const { slider, engine } = await open(false, true);
   const originalMoves = [...engine().getGameState().moveHistory];
@@ -374,3 +451,38 @@ it('lets a keyboard player resume board navigation straight from the guide', asy
   expect(engine().getGameState().moveHistory).toEqual(originalMoves);
   expect(slider).toHaveValue(String(originalMoves.length));
 });
+
+it.each(['history', 'recording'])(
+  'a second tap on Back to the game in the %s guide cannot place a ring',
+  async (mode) => {
+    const { slider, engine, watch } = await open(true, true);
+    const originalMoves = [...engine().getGameState().moveHistory];
+    if (mode === 'recording') watch(true);
+    else fireEvent.change(slider, { target: { value: '1' } });
+
+    const tap = (target: Element, time: number) =>
+      act(async () => {
+        for (const type of ['pointerdown', 'click']) {
+          const event = new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+            clientX: 201,
+            clientY: 252,
+          });
+          Object.defineProperty(event, 'timeStamp', { value: time });
+          fireEvent(target, event);
+        }
+      });
+    const back = within(screen.getByTestId('turn-guide')).getByRole('button', {
+      name: 'Back to the game',
+    });
+    await tap(back, 1000);
+    const cell = screen.getByTestId('board-view').querySelector('button[data-x="1"][data-y="1"]');
+    if (!cell) throw new Error('Missing empty space');
+    await tap(cell, 1150);
+    expect(engine().getGameState().moveHistory).toEqual(originalMoves);
+    await tap(cell, 1400);
+    expect(engine().getGameState().moveHistory).toHaveLength(originalMoves.length + 1);
+  }
+);

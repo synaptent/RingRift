@@ -42,15 +42,58 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+AI_SERVICE_ROOT = Path(__file__).resolve().parent.parent
+if str(AI_SERVICE_ROOT) not in sys.path:
+    sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+try:
+    from app.utils.file_utils import atomic_write
+except ImportError:
+
+    @contextmanager
+    def atomic_write(
+        path: str | Path,
+        mode: str = "w",
+        encoding: str | None = "utf-8",
+        **kwargs: Any,
+    ):
+        """Fallback atomic writer using a sibling temporary file and os.replace."""
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        open_kwargs = dict(kwargs)
+        if "b" not in mode and encoding is not None:
+            open_kwargs["encoding"] = encoding
+        tmp_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode=mode,
+                dir=str(target.parent),
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+                **open_kwargs,
+            ) as handle:
+                tmp_name = handle.name
+                yield handle
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, target)
+        except BaseException:
+            if tmp_name is not None:
+                with suppress(OSError):
+                    os.unlink(tmp_name)
+            raise
 
 # Configure logging
 logging.basicConfig(
@@ -214,7 +257,7 @@ class EscalationManager:
         """Save escalation state to disk."""
         try:
             data = {k: v.to_dict() for k, v in self.states.items()}
-            with open(self.state_file, "w") as f:
+            with atomic_write(self.state_file, encoding="utf-8") as f:
                 json.dump(data, f)
         except (OSError, TypeError) as e:
             logger.warning(f"Failed to save escalation state: {e}")

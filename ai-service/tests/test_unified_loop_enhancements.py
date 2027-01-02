@@ -228,18 +228,16 @@ class TestModelLifecycleIntegration:
 
     def test_lifecycle_manager_initialization(self):
         """ModelLifecycleManager should initialize in ModelPromoter."""
+        from app.training.model_lifecycle import ModelLifecycleManager
         from scripts.unified_loop.config import PromotionConfig
-        from scripts.unified_loop.promotion import HAS_LIFECYCLE_MANAGER, ModelPromoter
-
-        if not HAS_LIFECYCLE_MANAGER:
-            pytest.skip("ModelLifecycleManager not available")
+        from scripts.unified_loop.promotion import ModelPromoter
 
         config = PromotionConfig()
         state = MagicMock()
         event_bus = MagicMock()
 
         promoter = ModelPromoter(config, state, event_bus)
-        assert promoter._lifecycle_manager is not None
+        assert isinstance(promoter._lifecycle_manager, ModelLifecycleManager)
 
     def test_lifecycle_manager_optional(self):
         """ModelPromoter should work without lifecycle manager."""

@@ -40,14 +40,27 @@ import logging
 import math
 import os
 import shutil
-import uuid
+import stat
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from app.utils.file_utils import atomic_output_path
+
 logger = logging.getLogger(__name__)
+
+
+def _atomic_copy_preserving_mode(src: Path, dst: Path) -> None:
+    """Copy src to dst atomically with fsync, preserving existing dst permissions."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_output_path(dst) as staged:
+        shutil.copy2(src, staged)
+        if dst.exists() and not dst.is_symlink():
+            os.chmod(staged, stat.S_IMODE(dst.stat().st_mode))
+        with contextlib.suppress(OSError), open(staged, "rb") as f:
+            os.fsync(f.fileno())
 
 
 # =============================================================================
@@ -641,7 +654,6 @@ class AutoPromotionEngine:
         config_key = f"{board_type}_{num_players}p"
         canonical_path = f"models/canonical_{board_type}_{num_players}p.pth"
 
-        tmp_path: Path | None = None
         try:
             # Copy model to canonical path atomically
             source = Path(model_path)
@@ -654,20 +666,13 @@ class AutoPromotionEngine:
             if dest.exists() and source.resolve() == dest.resolve():
                 logger.info(f"[AutoPromotion] Source is already canonical path {dest}")
             else:
-                # Backup existing canonical if present
+                # Backup existing canonical atomically if present
                 if dest.exists():
                     backup_path = dest.with_suffix(".pth.bak")
-                    shutil.copy2(dest, backup_path)
+                    _atomic_copy_preserving_mode(dest, backup_path)
                     logger.info(f"[AutoPromotion] Backed up existing canonical to {backup_path}")
 
-                tmp_path = dest.with_name(
-                    f".{dest.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-                )
-                shutil.copy2(source, tmp_path)
-                with contextlib.suppress(OSError), open(tmp_path, "rb") as f:
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, dest)
-                tmp_path = None
+                _atomic_copy_preserving_mode(source, dest)
                 logger.info(f"[AutoPromotion] Copied {source} -> {dest}")
 
             # Sync to cluster if requested
@@ -677,8 +682,6 @@ class AutoPromotionEngine:
             return str(dest)
 
         except (OSError, RuntimeError, ValueError, shutil.Error) as e:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
             logger.error(f"[AutoPromotion] Promotion execution failed: {e}")
             return None
 

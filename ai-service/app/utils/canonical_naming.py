@@ -155,6 +155,7 @@ def get_board_type_enum(board_type: str | BoardType) -> BoardType:
         ValueError: If board_type cannot be converted.
     """
     if isinstance(board_type, BoardType):
+        require_ai_board(board_type)
         return board_type
 
     canonical = normalize_board_type(board_type)
@@ -180,8 +181,8 @@ def make_config_key(board_type: str | BoardType, num_players: int) -> str:
         >>> make_config_key(BoardType.HEXAGONAL, 4)
         'hexagonal_4p'
     """
-    if not 2 <= num_players <= 4:
-        raise ValueError(f"num_players must be 2-4, got {num_players}")
+    if isinstance(num_players, bool) or not isinstance(num_players, int) or not 2 <= num_players <= 4:
+        raise ValueError(f"num_players must be 2-4, got {num_players!r}")
 
     canonical = normalize_board_type(board_type)
     return f"{canonical}_{num_players}p"
@@ -278,6 +279,24 @@ def normalize_database_filename(
         >>> normalize_database_filename("hex", 4, suffix="_vast123")
         'selfplay_hexagonal_4p_vast123.db'
     """
+    if (
+        not isinstance(prefix, str)
+        or not prefix
+        or prefix != prefix.strip()
+        or "/" in prefix
+        or "\\" in prefix
+        or "\x00" in prefix
+        or ".." in prefix
+    ):
+        raise ValueError(f"Invalid database filename prefix: {prefix!r}")
+    if (
+        not isinstance(suffix, str)
+        or "/" in suffix
+        or "\\" in suffix
+        or "\x00" in suffix
+        or ".." in suffix
+    ):
+        raise ValueError(f"Invalid database filename suffix: {suffix!r}")
     config_key = make_config_key(board_type, num_players)
     if suffix:
         return f"{prefix}_{config_key}{suffix}.db"

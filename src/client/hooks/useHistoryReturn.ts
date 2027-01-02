@@ -7,6 +7,7 @@ import {
   type MouseEvent,
   type RefObject,
 } from 'react';
+import { usePressGuard } from './useRematchPress';
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { captureFocusReturn, isInTopDialog } from '../components/ui/Dialog';
 import { isPlainKey, isSidebarPlaybackBlocked } from '../utils/playbackShortcuts';
@@ -61,8 +62,8 @@ export function useHistoryReturn(
     else exitHistory();
   }
 
-  function backToGame(event: MouseEvent<HTMLButtonElement>) {
-    returnFocus.current = captureFocusReturn(event.currentTarget);
+  function backToGame(event?: MouseEvent<HTMLButtonElement>) {
+    returnFocus.current = captureFocusReturn(event?.currentTarget ?? null);
     // A recording can cover a rewound board. Return to play in one step.
     stopLoad();
     clearReplay();
@@ -71,17 +72,26 @@ export function useHistoryReturn(
 
   // Dismissing the result restores its opener, which may be below the board.
   // Wait for that focus change before scrolling on an explicit board request.
-  const revealBoard = useRef(false);
+  const reveal = useRef<'board' | 'table' | null>(null);
   function showBoard(event: MouseEvent<HTMLButtonElement>) {
-    revealBoard.current = true;
+    reveal.current = 'board';
     if (view.history || view.replay) backToGame(event);
   }
   useEffect(() => {
-    if (!revealBoard.current) return;
-    revealBoard.current = false;
-    const board = getBoard();
-    if (board && isInTopDialog(board)) {
-      board.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    const request = reveal.current;
+    if (!request) return;
+    reveal.current = null;
+    // In landscape the sticky board can still be visible while the turn
+    // instruction has scrolled away. Return to the top of the whole table.
+    const target = request === 'table' ? table.current : getBoard();
+    if (!target || !isInTopDialog(target)) return;
+    // See the board can also return from the scores. Use the top of the
+    // board's grid area, even when its sticky child is still on screen.
+    const area = target.closest('.game-table-board-area');
+    if (request === 'table' || (area && area.getBoundingClientRect().top < 0)) {
+      (area ?? target).scrollIntoView?.({ block: 'start', behavior: 'instant' });
+    } else {
+      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
   });
 
@@ -89,14 +99,40 @@ export function useHistoryReturn(
     const restore = captureFocusReturn(trigger) ?? captureFocusReturn(cancel);
     if (!restore) return;
     returnFocus.current = (board) => {
-      // A mounted replay panel removes Fork one effect after the board returns.
-      if (trigger && document.activeElement === trigger) board.focus();
+      // Fork and Cancel check can stay mounted until after the new board appears.
+      const active = document.activeElement;
+      if (active && (active === trigger || active === cancel)) board.focus();
       else restore(board);
     };
   }, []);
 
   return {
     table: { ref: table, onKeyDown },
+    timeline: (remember: (press: MouseEvent<HTMLButtonElement>) => void) => ({
+      onExitHistoryView: exitHistory,
+      onPointerPlay(press: MouseEvent<HTMLButtonElement>) {
+        const board = getBoard();
+        if (!board || !isInTopDialog(board)) return;
+        const { top, bottom } = board.getBoundingClientRect();
+        // At high speed a second tap can reach Undo or the live board.
+        remember(press);
+        if (top >= 0 && bottom <= window.innerHeight) return;
+        // Keep the top bar's playback button in reach if the board fits below it.
+        const start = table.current?.getBoundingClientRect().top;
+        if (start !== undefined && window.scrollY + start + bottom - top <= window.innerHeight) {
+          if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+        } else {
+          board.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+        }
+      },
+      onPointerReturn(press: MouseEvent<HTMLButtonElement>) {
+        // On phones the live board can be several screens above Game tools.
+        // A second tap in the same place must not play on the revealed board.
+        remember(press);
+        reveal.current = 'table';
+        backToGame(press);
+      },
+    }),
     backToGame,
     showBoard,
     toBoard,
@@ -112,6 +148,9 @@ export function useSetupFocus(
   toBoard: ReturnType<typeof useHistoryReturn>['toBoard'],
   reset: () => void
 ) {
+  // A second tap on Change the game can select a different opponent
+  // where the button used to be. Keep the press across the view change.
+  const { guard, guardDismiss } = usePressGuard();
   const returning = useRef(false);
   function changeSetup() {
     returning.current = true;
@@ -138,5 +177,5 @@ export function useSetupFocus(
     },
     [fields, cancel, toBoard]
   );
-  return { trackSetup, changeSetup };
+  return { setupFieldset: { ref: trackSetup, ...guard }, changeSetup: guardDismiss(changeSetup) };
 }

@@ -234,7 +234,7 @@ The codebase uses the `@singleton` decorator as the preferred singleton pattern.
 ### Preferred Pattern: @singleton Decorator
 
 ```python
-from app.coordination.singleton_mixin import singleton
+from app.utils.singleton_mixin import singleton
 
 @singleton
 class MyDaemon:
@@ -274,7 +274,7 @@ def reset_my_daemon() -> None:
 
 ### Import Location
 
-All singleton utilities are in `app/coordination/singleton_mixin.py`:
+All singleton utilities are in `app/utils/singleton_mixin.py`. The old path `app/coordination/singleton_mixin.py` gives the same objects, but importing it loads the `app.coordination` package:
 
 - `singleton` - Decorator (preferred)
 - `SingletonMixin` - Mixin base class

@@ -92,23 +92,11 @@ class TestTrainingAnomalyDetector(unittest.TestCase):
 
     def setUp(self):
         """Import the anomaly detector."""
-        try:
-            from app.training.training_enhancements import TrainingAnomalyDetector
-            self.TrainingAnomalyDetector = TrainingAnomalyDetector
-            self.has_detector = True
-        except ImportError:
-            self.has_detector = False
+        from app.training.training_enhancements import TrainingAnomalyDetector
+        self.TrainingAnomalyDetector = TrainingAnomalyDetector
 
-    def test_import(self) -> None:
-        """Test that TrainingAnomalyDetector can be imported."""
-        self.assertTrue(self.has_detector, "TrainingAnomalyDetector should be importable")
-
-    @unittest.skipUnless(True, "Requires TrainingAnomalyDetector")
     def test_initialization(self) -> None:
         """Test detector initialization with custom thresholds."""
-        if not self.has_detector:
-            self.skipTest("TrainingAnomalyDetector not available")
-
         detector = self.TrainingAnomalyDetector(
             loss_spike_threshold=3.0,
             gradient_norm_threshold=100.0,
@@ -121,12 +109,8 @@ class TestTrainingAnomalyDetector(unittest.TestCase):
         self.assertEqual(detector.loss_spike_threshold, 5.0)
         self.assertEqual(detector.gradient_norm_threshold, 150.0)
 
-    @unittest.skipUnless(True, "Requires TrainingAnomalyDetector")
     def test_normal_loss_not_detected(self) -> None:
         """Test that normal losses are not flagged as anomalies."""
-        if not self.has_detector:
-            self.skipTest("TrainingAnomalyDetector not available")
-
         detector = self.TrainingAnomalyDetector(
             loss_spike_threshold=3.0,
             halt_on_nan=False,
@@ -137,36 +121,24 @@ class TestTrainingAnomalyDetector(unittest.TestCase):
             result = detector.check_loss(loss, step)
             self.assertFalse(result, f"Normal loss {loss} should not be flagged")
 
-    @unittest.skipUnless(True, "Requires TrainingAnomalyDetector")
     def test_nan_loss_detected(self) -> None:
         """Test that NaN losses are detected."""
-        if not self.has_detector:
-            self.skipTest("TrainingAnomalyDetector not available")
-
         detector = self.TrainingAnomalyDetector(halt_on_nan=False)
 
         # NaN should trigger anomaly
         result = detector.check_loss(float('nan'), step=1)
         self.assertTrue(result, "NaN loss should be flagged")
 
-    @unittest.skipUnless(True, "Requires TrainingAnomalyDetector")
     def test_inf_loss_detected(self) -> None:
         """Test that infinite losses are detected."""
-        if not self.has_detector:
-            self.skipTest("TrainingAnomalyDetector not available")
-
         detector = self.TrainingAnomalyDetector(halt_on_nan=False)
 
         # Inf should trigger anomaly
         result = detector.check_loss(float('inf'), step=1)
         self.assertTrue(result, "Inf loss should be flagged")
 
-    @unittest.skipUnless(True, "Requires TrainingAnomalyDetector")
     def test_get_summary(self) -> None:
         """Test anomaly summary retrieval."""
-        if not self.has_detector:
-            self.skipTest("TrainingAnomalyDetector not available")
-
         detector = self.TrainingAnomalyDetector(halt_on_nan=False)
 
         # Generate some anomalies
@@ -184,23 +156,11 @@ class TestAdaptiveGradientClipper(unittest.TestCase):
 
     def setUp(self):
         """Import the adaptive clipper."""
-        try:
-            from app.training.training_enhancements import AdaptiveGradientClipper
-            self.AdaptiveGradientClipper = AdaptiveGradientClipper
-            self.has_clipper = True
-        except ImportError:
-            self.has_clipper = False
+        from app.training.training_enhancements import AdaptiveGradientClipper
+        self.AdaptiveGradientClipper = AdaptiveGradientClipper
 
-    def test_import(self) -> None:
-        """Test that AdaptiveGradientClipper can be imported."""
-        self.assertTrue(self.has_clipper, "AdaptiveGradientClipper should be importable")
-
-    @unittest.skipUnless(True, "Requires AdaptiveGradientClipper")
     def test_initialization(self) -> None:
         """Test clipper initialization."""
-        if not self.has_clipper:
-            self.skipTest("AdaptiveGradientClipper not available")
-
         clipper = self.AdaptiveGradientClipper(
             initial_max_norm=1.0,
             percentile=90.0,
@@ -212,12 +172,8 @@ class TestAdaptiveGradientClipper(unittest.TestCase):
         self.assertEqual(clipper.percentile, 90.0)
         self.assertEqual(clipper.history_size, 100)
 
-    @unittest.skipUnless(True, "Requires AdaptiveGradientClipper")
     def test_update_and_clip(self) -> None:
         """Test gradient clipping updates history."""
-        if not self.has_clipper:
-            self.skipTest("AdaptiveGradientClipper not available")
-
         clipper = self.AdaptiveGradientClipper(initial_max_norm=1.0)
         model = SimpleModel()
 
@@ -233,12 +189,8 @@ class TestAdaptiveGradientClipper(unittest.TestCase):
         self.assertIsInstance(grad_norm, float)
         self.assertGreater(len(clipper.grad_norms), 0)
 
-    @unittest.skipUnless(True, "Requires AdaptiveGradientClipper")
     def test_get_stats(self) -> None:
         """Test statistics retrieval."""
-        if not self.has_clipper:
-            self.skipTest("AdaptiveGradientClipper not available")
-
         clipper = self.AdaptiveGradientClipper(initial_max_norm=1.0)
         model = SimpleModel()
 
@@ -258,12 +210,8 @@ class TestAdaptiveGradientClipper(unittest.TestCase):
         self.assertIn('history_size', stats)
         self.assertEqual(stats['history_size'], 5)
 
-    @unittest.skipUnless(True, "Requires AdaptiveGradientClipper")
     def test_adaptive_threshold_adjustment(self) -> None:
         """Test that threshold adjusts based on history."""
-        if not self.has_clipper:
-            self.skipTest("AdaptiveGradientClipper not available")
-
         clipper = self.AdaptiveGradientClipper(
             initial_max_norm=1.0,
             percentile=90.0,
@@ -292,59 +240,35 @@ class TestCircuitBreakerIntegration(unittest.TestCase):
 
     def setUp(self):
         """Import circuit breaker components."""
-        try:
-            from app.distributed.circuit_breaker import (
-                CircuitState,
-                get_training_breaker,
-            )
-            self.get_training_breaker = get_training_breaker
-            self.CircuitState = CircuitState
-            self.has_breaker = True
-        except ImportError:
-            self.has_breaker = False
+        from app.distributed.circuit_breaker import (
+            CircuitState,
+            get_training_breaker,
+        )
+        self.get_training_breaker = get_training_breaker
+        self.CircuitState = CircuitState
 
-    def test_import(self) -> None:
-        """Test that circuit breaker can be imported."""
-        self.assertTrue(self.has_breaker, "Circuit breaker should be importable")
-
-    @unittest.skipUnless(True, "Requires circuit breaker")
     def test_get_training_breaker(self) -> None:
         """Test getting the training circuit breaker."""
-        if not self.has_breaker:
-            self.skipTest("Circuit breaker not available")
-
         breaker = self.get_training_breaker()
         self.assertIsNotNone(breaker)
 
-    @unittest.skipUnless(True, "Requires circuit breaker")
     def test_can_execute(self) -> None:
         """Test can_execute method."""
-        if not self.has_breaker:
-            self.skipTest("Circuit breaker not available")
-
         breaker = self.get_training_breaker()
 
         # Should be able to execute initially (circuit closed)
         can_exec = breaker.can_execute("training_epoch")
         self.assertTrue(can_exec, "Should be able to execute when circuit is closed")
 
-    @unittest.skipUnless(True, "Requires circuit breaker")
     def test_record_success(self) -> None:
         """Test recording successful operations."""
-        if not self.has_breaker:
-            self.skipTest("Circuit breaker not available")
-
         breaker = self.get_training_breaker()
 
         # Record success - should not raise
         breaker.record_success("training_epoch")
 
-    @unittest.skipUnless(True, "Requires circuit breaker")
     def test_record_failure(self) -> None:
         """Test recording failed operations."""
-        if not self.has_breaker:
-            self.skipTest("Circuit breaker not available")
-
         breaker = self.get_training_breaker()
 
         # Record failure - should not raise
@@ -391,22 +315,15 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def setUp(self):
         """Import integrated enhancements components."""
-        try:
-            from app.training.integrated_enhancements import (
-                IntegratedEnhancementsConfig,
-                IntegratedTrainingManager,
-            )
-            self.IntegratedTrainingManager = IntegratedTrainingManager
-            self.IntegratedEnhancementsConfig = IntegratedEnhancementsConfig
-            self.has_integrated = True
-        except ImportError:
-            self.has_integrated = False
+        from app.training.integrated_enhancements import (
+            IntegratedEnhancementsConfig,
+            IntegratedTrainingManager,
+        )
+        self.IntegratedTrainingManager = IntegratedTrainingManager
+        self.IntegratedEnhancementsConfig = IntegratedEnhancementsConfig
 
     def test_config_initialization(self) -> None:
         """Test IntegratedEnhancementsConfig default values."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig()
 
         # Check key flags (default to True for production use since Dec 2025)
@@ -419,9 +336,6 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def test_config_auxiliary_tasks_enabled(self) -> None:
         """Test enabling auxiliary tasks via config."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig(
             auxiliary_tasks_enabled=True,
             aux_game_length_weight=0.2,
@@ -434,9 +348,6 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def test_config_batch_scheduling_enabled(self) -> None:
         """Test enabling batch scheduling via config."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig(
             batch_scheduling_enabled=True,
             batch_initial_size=64,
@@ -449,9 +360,6 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def test_config_background_eval_enabled(self) -> None:
         """Test enabling background evaluation via config."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig(
             background_eval_enabled=True,
             eval_interval_steps=500,
@@ -464,9 +372,6 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def test_manager_initialization(self) -> None:
         """Test IntegratedTrainingManager initialization."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig()
         manager = self.IntegratedTrainingManager(config=config)
 
@@ -477,9 +382,6 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def test_manager_update_step(self) -> None:
         """Test that update_step increments internal counter."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig()
         manager = self.IntegratedTrainingManager(config=config)
 
@@ -489,9 +391,6 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def test_manager_get_batch_size_default(self) -> None:
         """Test get_batch_size returns initial size when scheduler disabled."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig(
             batch_scheduling_enabled=False,
             batch_initial_size=128,
@@ -503,9 +402,6 @@ class TestIntegratedEnhancements(unittest.TestCase):
 
     def test_manager_should_early_stop_default(self) -> None:
         """Test should_early_stop returns False when background eval disabled."""
-        if not self.has_integrated:
-            self.skipTest("IntegratedTrainingManager not available")
-
         config = self.IntegratedEnhancementsConfig(background_eval_enabled=False)
         manager = self.IntegratedTrainingManager(config=config)
 
@@ -517,22 +413,15 @@ class TestAuxiliaryTasks(unittest.TestCase):
 
     def setUp(self):
         """Import auxiliary task components."""
-        try:
-            from app.training.auxiliary_tasks import (
-                AuxiliaryTaskModule,
-                AuxTaskConfig,
-            )
-            self.AuxiliaryTaskModule = AuxiliaryTaskModule
-            self.AuxTaskConfig = AuxTaskConfig
-            self.has_aux = True
-        except ImportError:
-            self.has_aux = False
+        from app.training.auxiliary_tasks import (
+            AuxiliaryTaskModule,
+            AuxTaskConfig,
+        )
+        self.AuxiliaryTaskModule = AuxiliaryTaskModule
+        self.AuxTaskConfig = AuxTaskConfig
 
     def test_aux_config_defaults(self) -> None:
         """Test AuxTaskConfig default values."""
-        if not self.has_aux:
-            self.skipTest("AuxiliaryTaskModule not available")
-
         config = self.AuxTaskConfig()
 
         self.assertTrue(config.enabled)
@@ -542,9 +431,6 @@ class TestAuxiliaryTasks(unittest.TestCase):
 
     def test_aux_module_initialization(self) -> None:
         """Test AuxiliaryTaskModule initialization."""
-        if not self.has_aux:
-            self.skipTest("AuxiliaryTaskModule not available")
-
         config = self.AuxTaskConfig()
         module = self.AuxiliaryTaskModule(input_dim=256, config=config)
 
@@ -554,9 +440,6 @@ class TestAuxiliaryTasks(unittest.TestCase):
 
     def test_aux_module_forward(self) -> None:
         """Test AuxiliaryTaskModule forward pass."""
-        if not self.has_aux:
-            self.skipTest("AuxiliaryTaskModule not available")
-
         config = self.AuxTaskConfig()
         module = self.AuxiliaryTaskModule(input_dim=256, config=config)
 
@@ -573,9 +456,6 @@ class TestAuxiliaryTasks(unittest.TestCase):
 
     def test_aux_module_compute_loss(self) -> None:
         """Test AuxiliaryTaskModule loss computation."""
-        if not self.has_aux:
-            self.skipTest("AuxiliaryTaskModule not available")
-
         config = self.AuxTaskConfig()
         module = self.AuxiliaryTaskModule(input_dim=256, config=config)
 
@@ -828,24 +708,17 @@ class TestGradNormWeighting(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         """Import GradNorm components."""
-        try:
-            from app.training.multi_task_learning import (
-                GradNormWeighter,
-                MultiTaskConfig,
-                MultiTaskLoss,
-            )
-            cls.GradNormWeighter = GradNormWeighter
-            cls.MultiTaskLoss = MultiTaskLoss
-            cls.MultiTaskConfig = MultiTaskConfig
-            cls.has_gradnorm = True
-        except ImportError:
-            cls.has_gradnorm = False
+        from app.training.multi_task_learning import (
+            GradNormWeighter,
+            MultiTaskConfig,
+            MultiTaskLoss,
+        )
+        cls.GradNormWeighter = GradNormWeighter
+        cls.MultiTaskLoss = MultiTaskLoss
+        cls.MultiTaskConfig = MultiTaskConfig
 
     def test_gradnorm_weighter_initialization(self) -> None:
         """Test GradNormWeighter initializes correctly."""
-        if not self.has_gradnorm:
-            self.skipTest("GradNormWeighter not available")
-
         weighter = self.GradNormWeighter(num_tasks=3, alpha=1.5)
         self.assertEqual(weighter.num_tasks, 3)
         self.assertEqual(weighter.alpha, 1.5)
@@ -853,27 +726,18 @@ class TestGradNormWeighting(unittest.TestCase):
 
     def test_gradnorm_weights_are_positive(self) -> None:
         """Test that GradNorm weights are always positive."""
-        if not self.has_gradnorm:
-            self.skipTest("GradNormWeighter not available")
-
         weighter = self.GradNormWeighter(num_tasks=4)
         weights = weighter.weights
         self.assertTrue(all(w > 0 for w in weights))
 
     def test_gradnorm_weights_sum_to_num_tasks(self) -> None:
         """Test that normalized weights sum to num_tasks."""
-        if not self.has_gradnorm:
-            self.skipTest("GradNormWeighter not available")
-
         weighter = self.GradNormWeighter(num_tasks=3)
         weights_sum = weighter.weights.sum().item()
         self.assertAlmostEqual(weights_sum, 3.0, places=5)
 
     def test_gradnorm_initial_weights(self) -> None:
         """Test custom initial weights."""
-        if not self.has_gradnorm:
-            self.skipTest("GradNormWeighter not available")
-
         initial = [0.5, 1.0, 1.5]
         weighter = self.GradNormWeighter(num_tasks=3, initial_weights=initial)
 
@@ -884,9 +748,6 @@ class TestGradNormWeighting(unittest.TestCase):
 
     def test_gradnorm_get_stats(self) -> None:
         """Test statistics retrieval from GradNorm."""
-        if not self.has_gradnorm:
-            self.skipTest("GradNormWeighter not available")
-
         weighter = self.GradNormWeighter(num_tasks=2)
         stats = weighter.get_stats()
 
@@ -897,9 +758,6 @@ class TestGradNormWeighting(unittest.TestCase):
 
     def test_multitask_loss_with_gradnorm(self) -> None:
         """Test MultiTaskLoss with gradnorm weighting strategy."""
-        if not self.has_gradnorm:
-            self.skipTest("GradNormWeighter not available")
-
         config = self.MultiTaskConfig(task_weighting="gradnorm")
         loss_fn = self.MultiTaskLoss(config=config)
 
@@ -927,44 +785,31 @@ class TestUnifiedRegressionDetector(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         """Import regression detector components."""
-        try:
-            from app.training.regression_detector import (
-                RegressionConfig,
-                RegressionDetector,
-                RegressionEvent,
-                RegressionSeverity,
-            )
-            cls.RegressionDetector = RegressionDetector
-            cls.RegressionConfig = RegressionConfig
-            cls.RegressionEvent = RegressionEvent
-            cls.RegressionSeverity = RegressionSeverity
-            cls.has_regression_detector = True
-        except ImportError:
-            cls.has_regression_detector = False
+        from app.training.regression_detector import (
+            RegressionConfig,
+            RegressionDetector,
+            RegressionEvent,
+            RegressionSeverity,
+        )
+        cls.RegressionDetector = RegressionDetector
+        cls.RegressionConfig = RegressionConfig
+        cls.RegressionEvent = RegressionEvent
+        cls.RegressionSeverity = RegressionSeverity
 
     def test_regression_detector_creation(self) -> None:
         """Test that RegressionDetector can be created."""
-        if not self.has_regression_detector:
-            self.skipTest("RegressionDetector not available")
-
         detector = self.RegressionDetector()
         self.assertIsNotNone(detector)
         self.assertIsInstance(detector.config, self.RegressionConfig)
 
     def test_regression_severity_levels(self) -> None:
         """Test that severity levels are properly defined."""
-        if not self.has_regression_detector:
-            self.skipTest("RegressionDetector not available")
-
         self.assertEqual(len(self.RegressionSeverity), 4)
         self.assertEqual(self.RegressionSeverity.MINOR.value, "minor")
         self.assertEqual(self.RegressionSeverity.CRITICAL.value, "critical")
 
     def test_regression_detection_minor(self) -> None:
         """Test detection of minor regression."""
-        if not self.has_regression_detector:
-            self.skipTest("RegressionDetector not available")
-
         config = self.RegressionConfig(min_games_for_detection=10)
         detector = self.RegressionDetector(config=config)
 
@@ -985,9 +830,6 @@ class TestUnifiedRegressionDetector(unittest.TestCase):
 
     def test_regression_detection_severe(self) -> None:
         """Test detection of severe regression."""
-        if not self.has_regression_detector:
-            self.skipTest("RegressionDetector not available")
-
         config = self.RegressionConfig(min_games_for_detection=10)
         detector = self.RegressionDetector(config=config)
 
@@ -1006,9 +848,6 @@ class TestUnifiedRegressionDetector(unittest.TestCase):
 
     def test_consecutive_regression_escalation(self) -> None:
         """Test that consecutive regressions escalate severity."""
-        if not self.has_regression_detector:
-            self.skipTest("RegressionDetector not available")
-
         config = self.RegressionConfig(
             min_games_for_detection=10,
             consecutive_regressions_for_escalation=2,
@@ -1039,9 +878,6 @@ class TestUnifiedRegressionDetector(unittest.TestCase):
 
     def test_regression_cleared_status(self) -> None:
         """Test that regression clears when model recovers."""
-        if not self.has_regression_detector:
-            self.skipTest("RegressionDetector not available")
-
         config = self.RegressionConfig(min_games_for_detection=10, cooldown_seconds=0)
         detector = self.RegressionDetector(config=config)
 
@@ -1064,22 +900,15 @@ class TestCircuitBreakerExponentialBackoff(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         """Import circuit breaker components."""
-        try:
-            from app.distributed.circuit_breaker import (
-                CircuitBreaker,
-                CircuitState,
-            )
-            cls.CircuitBreaker = CircuitBreaker
-            cls.CircuitState = CircuitState
-            cls.has_circuit_breaker = True
-        except ImportError:
-            cls.has_circuit_breaker = False
+        from app.distributed.circuit_breaker import (
+            CircuitBreaker,
+            CircuitState,
+        )
+        cls.CircuitBreaker = CircuitBreaker
+        cls.CircuitState = CircuitState
 
     def test_backoff_initialization(self) -> None:
         """Test that backoff parameters initialize correctly."""
-        if not self.has_circuit_breaker:
-            self.skipTest("CircuitBreaker not available")
-
         breaker = self.CircuitBreaker(
             failure_threshold=2,
             recovery_timeout=10.0,
@@ -1093,9 +922,6 @@ class TestCircuitBreakerExponentialBackoff(unittest.TestCase):
 
     def test_consecutive_opens_tracking(self) -> None:
         """Test that consecutive_opens increments on circuit open."""
-        if not self.has_circuit_breaker:
-            self.skipTest("CircuitBreaker not available")
-
         breaker = self.CircuitBreaker(failure_threshold=2, recovery_timeout=10.0)
 
         # Open the circuit
@@ -1108,9 +934,6 @@ class TestCircuitBreakerExponentialBackoff(unittest.TestCase):
 
     def test_consecutive_opens_resets_on_recovery(self) -> None:
         """Test that consecutive_opens resets after successful recovery."""
-        if not self.has_circuit_breaker:
-            self.skipTest("CircuitBreaker not available")
-
         breaker = self.CircuitBreaker(
             failure_threshold=2,
             recovery_timeout=0.01,  # Very short for testing
@@ -1138,9 +961,6 @@ class TestCircuitBreakerExponentialBackoff(unittest.TestCase):
 
     def test_backoff_computation(self) -> None:
         """Test that backoff increases with consecutive opens."""
-        if not self.has_circuit_breaker:
-            self.skipTest("CircuitBreaker not available")
-
         breaker = self.CircuitBreaker(
             failure_threshold=2,
             recovery_timeout=10.0,
@@ -1165,9 +985,6 @@ class TestCircuitBreakerExponentialBackoff(unittest.TestCase):
 
     def test_backoff_capped_at_max(self) -> None:
         """Test that backoff is capped at max_backoff."""
-        if not self.has_circuit_breaker:
-            self.skipTest("CircuitBreaker not available")
-
         breaker = self.CircuitBreaker(
             failure_threshold=2,
             recovery_timeout=60.0,
@@ -1184,9 +1001,6 @@ class TestCircuitBreakerExponentialBackoff(unittest.TestCase):
 
     def test_status_includes_consecutive_opens(self) -> None:
         """Test that CircuitStatus includes consecutive_opens."""
-        if not self.has_circuit_breaker:
-            self.skipTest("CircuitBreaker not available")
-
         breaker = self.CircuitBreaker(failure_threshold=2)
 
         # Open the circuit multiple times
@@ -1207,23 +1021,16 @@ class TestAugmentBatchDense(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        """Check if integrated enhancements are available."""
-        try:
-            from app.training.integrated_enhancements import (
-                IntegratedEnhancementsConfig,
-                IntegratedTrainingManager,
-            )
-            cls.has_enhancements = True
-            cls.IntegratedTrainingManager = IntegratedTrainingManager
-            cls.IntegratedEnhancementsConfig = IntegratedEnhancementsConfig
-        except ImportError:
-            cls.has_enhancements = False
+        """Import integrated enhancements components."""
+        from app.training.integrated_enhancements import (
+            IntegratedEnhancementsConfig,
+            IntegratedTrainingManager,
+        )
+        cls.IntegratedTrainingManager = IntegratedTrainingManager
+        cls.IntegratedEnhancementsConfig = IntegratedEnhancementsConfig
 
     def test_augment_batch_dense_shapes_preserved(self) -> None:
         """Test that augment_batch_dense preserves tensor shapes."""
-        if not self.has_enhancements:
-            self.skipTest("IntegratedEnhancements not available")
-
         config = self.IntegratedEnhancementsConfig(augmentation_enabled=True)
         manager = self.IntegratedTrainingManager(
             config=config, model=None, board_type="square8"
@@ -1241,9 +1048,6 @@ class TestAugmentBatchDense(unittest.TestCase):
 
     def test_augment_batch_dense_no_augmentor(self) -> None:
         """Test that augment_batch_dense returns input unchanged when disabled."""
-        if not self.has_enhancements:
-            self.skipTest("IntegratedEnhancements not available")
-
         config = self.IntegratedEnhancementsConfig(augmentation_enabled=False)
         manager = self.IntegratedTrainingManager(
             config=config, model=None, board_type="square8"
@@ -1261,9 +1065,6 @@ class TestAugmentBatchDense(unittest.TestCase):
 
     def test_augment_batch_dense_policy_still_valid(self) -> None:
         """Test that augmented policy is still a valid probability distribution."""
-        if not self.has_enhancements:
-            self.skipTest("IntegratedEnhancements not available")
-
         config = self.IntegratedEnhancementsConfig(augmentation_enabled=True)
         manager = self.IntegratedTrainingManager(
             config=config, model=None, board_type="square8"
@@ -1285,33 +1086,23 @@ class TestGameGauntlet(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        """Check if game_gauntlet is available."""
-        try:
-            from app.training.game_gauntlet import (
-                BASELINE_ELOS,
-                BaselineOpponent,
-                GauntletResult,
-            )
-            cls.has_gauntlet = True
-            cls.BaselineOpponent = BaselineOpponent
-            cls.GauntletResult = GauntletResult
-            cls.BASELINE_ELOS = BASELINE_ELOS
-        except ImportError:
-            cls.has_gauntlet = False
+        """Import game_gauntlet components."""
+        from app.training.game_gauntlet import (
+            BASELINE_ELOS,
+            BaselineOpponent,
+            GauntletResult,
+        )
+        cls.BaselineOpponent = BaselineOpponent
+        cls.GauntletResult = GauntletResult
+        cls.BASELINE_ELOS = BASELINE_ELOS
 
     def test_baseline_opponent_enum(self) -> None:
         """Test that BaselineOpponent enum has expected values."""
-        if not self.has_gauntlet:
-            self.skipTest("game_gauntlet not available")
-
         self.assertEqual(self.BaselineOpponent.RANDOM.value, "random")
         self.assertEqual(self.BaselineOpponent.HEURISTIC.value, "heuristic")
 
     def test_baseline_elos_defined(self) -> None:
         """Test that BASELINE_ELOS has entries for all opponents."""
-        if not self.has_gauntlet:
-            self.skipTest("game_gauntlet not available")
-
         self.assertIn(self.BaselineOpponent.RANDOM, self.BASELINE_ELOS)
         self.assertIn(self.BaselineOpponent.HEURISTIC, self.BASELINE_ELOS)
         self.assertEqual(self.BASELINE_ELOS[self.BaselineOpponent.RANDOM], 400)
@@ -1319,9 +1110,6 @@ class TestGameGauntlet(unittest.TestCase):
 
     def test_gauntlet_result_dataclass(self) -> None:
         """Test that GauntletResult has expected fields."""
-        if not self.has_gauntlet:
-            self.skipTest("game_gauntlet not available")
-
         result = self.GauntletResult(
             total_games=20,
             total_wins=15,
@@ -1345,23 +1133,16 @@ class TestBaselineGatingStatus(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        """Check if integrated enhancements are available."""
-        try:
-            from app.training.integrated_enhancements import (
-                IntegratedEnhancementsConfig,
-                IntegratedTrainingManager,
-            )
-            cls.has_enhancements = True
-            cls.IntegratedTrainingManager = IntegratedTrainingManager
-            cls.IntegratedEnhancementsConfig = IntegratedEnhancementsConfig
-        except ImportError:
-            cls.has_enhancements = False
+        """Import integrated enhancements components."""
+        from app.training.integrated_enhancements import (
+            IntegratedEnhancementsConfig,
+            IntegratedTrainingManager,
+        )
+        cls.IntegratedTrainingManager = IntegratedTrainingManager
+        cls.IntegratedEnhancementsConfig = IntegratedEnhancementsConfig
 
     def test_get_baseline_gating_status_default(self) -> None:
         """Test default baseline gating status (passes when no evaluator)."""
-        if not self.has_enhancements:
-            self.skipTest("IntegratedEnhancements not available")
-
         config = self.IntegratedEnhancementsConfig(background_eval_enabled=False)
         manager = self.IntegratedTrainingManager(
             config=config, model=None, board_type="square8"

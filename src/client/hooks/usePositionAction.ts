@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type DOMAttributes } from 'react';
+import { useLayoutEffect, useRef, type DOMAttributes, type MouseEvent } from 'react';
 import type { GameState } from '../../shared/types/game';
 import { preventHeldEnter } from '../utils/playbackShortcuts';
 
@@ -11,15 +11,31 @@ export function usePositionAction(
   pause: () => void,
   activate: () => void
 ): DOMAttributes<HTMLButtonElement> {
-  const pressed = useRef<{ pointer?: Frame; keyboard?: Frame }>({});
+  return usePlaybackPress(
+    frame,
+    () => {
+      if (frame !== 'live') pause();
+    },
+    () => activate()
+  );
+}
+
+// Pause on press. A delayed release must not perform a different action,
+// such as restarting playback or saving a different position.
+export function usePlaybackPress<T>(
+  action: T | null,
+  onPress: () => void,
+  activate: (event: MouseEvent<HTMLButtonElement>) => void
+): DOMAttributes<HTMLButtonElement> {
+  const pressed = useRef<{ pointer?: T; keyboard?: T }>({});
   useLayoutEffect(() => {
-    if (frame === null) pressed.current = {};
-  }, [frame]);
+    if (action === null) pressed.current = {};
+  }, [action]);
 
   function hold(input: 'pointer' | 'keyboard') {
-    if (frame === null) return;
-    pressed.current[input] = frame;
-    if (frame !== 'live') pause();
+    if (action === null) return;
+    pressed.current[input] = action;
+    onPress();
   }
 
   return {
@@ -38,12 +54,11 @@ export function usePositionAction(
       if (!event.repeat && (event.key === ' ' || event.key === 'Enter')) hold('keyboard');
     },
     onClick(event) {
-      // A seek during a press cancels it. Keep clicks without a preceding press
-      // available to assistive technology.
+      // Assistive technology can click without a preceding press.
       const input = event.detail ? 'pointer' : 'keyboard';
       const start = pressed.current[input];
       delete pressed.current[input];
-      if (start === undefined || start === frame) activate();
+      if (start === undefined || start === action) activate(event);
     },
   };
 }

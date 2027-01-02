@@ -79,3 +79,31 @@ def test_list_shadow_models_skips_vanished_files_without_500(
     body = resp.json()
     assert body["count"] == 1
     assert [m["name"] for m in body["models"]] == ["hex8_2p_online.pth"]
+
+
+def test_list_shadow_models_skips_directories_and_sorts_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shadow_dir = tmp_path / "shadow"
+    shadow_dir.mkdir()
+    (shadow_dir / "square8_2p_online.pth").write_bytes(b"sq8")
+    (shadow_dir / "hex8_2p_online.pth").write_bytes(b"hex8")
+    (shadow_dir / "dir_online.pth").mkdir()
+    target_dir = tmp_path / "other_dir"
+    target_dir.mkdir()
+    (shadow_dir / "link_dir_online.pth").symlink_to(target_dir, target_is_directory=True)
+    target_file = tmp_path / "real_model.pth"
+    target_file.write_bytes(b"linked")
+    (shadow_dir / "alias_online.pth").symlink_to(target_file)
+
+    monkeypatch.setattr(online_learning, "SHADOW_MODEL_DIR", shadow_dir)
+
+    resp = _make_client().get("/api/online-learning/shadow_models")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] == 3
+    assert [m["name"] for m in body["models"]] == [
+        "alias_online.pth",
+        "hex8_2p_online.pth",
+        "square8_2p_online.pth",
+    ]

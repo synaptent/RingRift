@@ -115,8 +115,9 @@ class TestEnsureDiskSpace:
 
     def test_succeeds_with_reasonable_threshold(self, tmp_path: Path) -> None:
         """Test succeeds when sufficient space exists."""
-        # Should not raise
-        ensure_disk_space(tmp_path, min_bytes=1)
+        result = ensure_disk_space(tmp_path, min_bytes=1)
+
+        assert result is None
 
     def test_raises_disk_space_error_when_insufficient(self, tmp_path: Path) -> None:
         """Test raises DiskSpaceError when threshold not met."""
@@ -239,3 +240,52 @@ class TestMockedDiskSpace:
             error = exc_info.value
             assert error.details["available_bytes"] == 50 * 1024**2
             assert error.details["required_bytes"] == 100 * 1024**2
+
+
+class TestSymlinksAndMinBytesValidation:
+    """Regressions for broken/cyclic symlinks and invalid min_bytes thresholds."""
+
+    def test_broken_symlink_checks_target_parent_not_link_parent(self, tmp_path: Path) -> None:
+        """get_available_disk_space must inspect the symlink target's parent filesystem."""
+        link_dir = tmp_path / "links"
+        mount_dir = tmp_path / "target_mount"
+        link_dir.mkdir()
+        mount_dir.mkdir()
+
+        broken = link_dir / "games.db"
+        broken.symlink_to(mount_dir / "future" / "games.db")
+
+        checked: list[Path] = []
+
+        def fake_statvfs(path):
+            checked.append(Path(path))
+            return type("StatVFS", (), {"f_bavail": 100, "f_frsize": 4096})()
+
+        with patch("app.utils.disk_utils.os.statvfs", side_effect=fake_statvfs):
+            avail = get_available_disk_space(broken)
+
+        assert avail == 100 * 4096
+        assert checked == [mount_dir.resolve()]
+
+    def test_cyclic_symlink_raises_oserror_instead_of_checking_parent(self, tmp_path: Path) -> None:
+        """Cyclic symlinks must surface OSError (ELOOP) instead of silently checking parent dir."""
+        a = tmp_path / "a.db"
+        b = tmp_path / "b.db"
+        a.symlink_to(b)
+        b.symlink_to(a)
+
+        with pytest.raises(OSError):
+            get_available_disk_space(a)
+
+        assert check_disk_space_available(a, min_bytes=1) is False
+        with pytest.raises(DiskSpaceError, match="Cannot verify disk space"):
+            ensure_disk_space(a, min_bytes=1, operation="store game")
+
+    @pytest.mark.parametrize("bad_min_bytes", [-1, float("nan"), float("inf"), float("-inf"), True, False])
+    def test_invalid_min_bytes_raises_value_error(self, tmp_path: Path, bad_min_bytes) -> None:
+        """NaN, infinite, negative, and boolean min_bytes must not silently bypass disk checks."""
+        with patch("app.utils.disk_utils.get_available_disk_space", return_value=0):
+            with pytest.raises(ValueError, match="min_bytes"):
+                check_disk_space_available(tmp_path, min_bytes=bad_min_bytes)
+            with pytest.raises(ValueError, match="min_bytes"):
+                ensure_disk_space(tmp_path, min_bytes=bad_min_bytes)

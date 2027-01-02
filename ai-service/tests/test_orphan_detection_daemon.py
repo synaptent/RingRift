@@ -12,8 +12,6 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-pytest.importorskip("app.coordination.orphan_detection_daemon")
-
 
 class TestOrphanDetectionConfig:
     """Tests for OrphanDetectionConfig dataclass."""

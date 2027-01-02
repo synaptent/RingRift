@@ -119,7 +119,7 @@ class ConfigUpdater:
             return yaml.safe_load(f) or {}
 
     def _create_backup(self) -> Optional[Path]:
-        """Create backup of current config file.
+        """Create collision-safe atomic backup of current config file.
 
         Returns:
             Path to backup file, or None if backup failed.
@@ -131,10 +131,30 @@ class ConfigUpdater:
             return None
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_path = self.backup_dir / f"distributed_hosts_{timestamp}.yaml"
+        backup_dir = self.backup_dir
+        backup_path = backup_dir / f"distributed_hosts_{timestamp}.yaml"
+        seq = 1
+        while backup_path.exists():
+            backup_path = backup_dir / f"distributed_hosts_{timestamp}_{seq}.yaml"
+            seq += 1
 
         try:
-            shutil.copy2(self.config_path, backup_path)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(backup_dir),
+                prefix=f".{backup_path.name}.",
+                suffix=".tmp",
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with open(self.config_path, "rb") as fsrc, os.fdopen(fd, "wb") as fdst:
+                    shutil.copyfileobj(fsrc, fdst)
+                    fdst.flush()
+                    os.fsync(fdst.fileno())
+                shutil.copystat(self.config_path, tmp_path)
+                os.replace(tmp_path, backup_path)
+            except BaseException:  # noqa: BLE001 - clean up temp backup before re-raising
+                tmp_path.unlink(missing_ok=True)
+                raise
             logger.debug(f"Created backup: {backup_path}")
             return backup_path
         except OSError as e:
@@ -152,7 +172,8 @@ class ConfigUpdater:
             reverse=True,
         )
 
-        for old_backup in backups[self.max_backups:]:
+        keep_count = max(0, self.max_backups)
+        for old_backup in backups[keep_count:]:
             try:
                 old_backup.unlink()
                 logger.debug(f"Removed old backup: {old_backup}")
@@ -162,12 +183,12 @@ class ConfigUpdater:
     def _write_config_atomic(self, config: dict) -> None:
         """Write config to file atomically.
 
-        Uses write-to-temp-then-rename pattern for atomic updates.
+        Uses write-to-temp-then-fsync-then-replace pattern for atomic updates.
         """
         if self.dry_run:
             return
 
-        # Write to temp file in same directory (for same-filesystem rename)
+        # Write to temp file in same directory (for same-filesystem replace)
         fd, temp_path = tempfile.mkstemp(
             suffix=".yaml",
             prefix="distributed_hosts_",
@@ -183,13 +204,14 @@ class ConfigUpdater:
                     sort_keys=False,
                     allow_unicode=True,
                 )
+                f.flush()
+                os.fsync(f.fileno())
 
-            # Atomic rename (POSIX guarantees atomicity for same-filesystem rename)
-            os.rename(temp_path, self.config_path)
+            # Atomic replace (POSIX guarantees atomicity for same-filesystem replace)
+            os.replace(temp_path, self.config_path)
             logger.debug(f"Config written atomically to {self.config_path}")
 
-        except (OSError, yaml.YAMLError, TypeError, ValueError):
-            # Clean up temp file on failure
+        except BaseException:  # noqa: BLE001 - clean up temp file before re-raising
             try:
                 os.unlink(temp_path)
             except OSError:

@@ -187,6 +187,49 @@ class TestOpenReadonlySqlite:
         with pytest.raises(sqlite3.OperationalError, match="database is locked"):
             open_readonly_sqlite(closed_wal)
 
+    @pytest.mark.parametrize("bad_timeout", [0, -1.0, float("nan"), float("inf"), True])
+    def test_invalid_timeout_rejected_before_connect(
+        self, tmp_path: Path, bad_timeout: object
+    ) -> None:
+        db = _make_wal_db_without_wal(tmp_path, tmp_path / "bad_timeout.db")
+        with (
+            patch("app.utils.sqlite_utils.sqlite3.connect") as mock_connect,
+            pytest.raises(ValueError, match="timeout"),
+        ):
+            open_readonly_sqlite(db, timeout=bad_timeout)  # type: ignore[arg-type]
+        mock_connect.assert_not_called()
+
+    def test_cyclic_symlink_raises_sqlite_cantopen(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.utils.sqlite_utils import is_sqlite_cantopen
+
+        link_a = tmp_path / "loop_a.db"
+        link_b = tmp_path / "loop_b.db"
+        link_a.symlink_to(link_b)
+        link_b.symlink_to(link_a)
+
+        with (
+            patch("app.utils.sqlite_utils.sqlite3.connect") as mock_connect,
+            pytest.raises(sqlite3.OperationalError) as exc_info,
+        ):
+            open_readonly_sqlite(link_a)
+        mock_connect.assert_not_called()
+        assert is_sqlite_cantopen(exc_info.value)
+
+        # Also cover Python 3.10 where Path.resolve() raises RuntimeError on symlink loops.
+        def _py310_resolve(self, strict: bool = False):
+            raise RuntimeError(f"Symlink loop from {self}")
+
+        monkeypatch.setattr(Path, "resolve", _py310_resolve)
+        with (
+            patch("app.utils.sqlite_utils.sqlite3.connect") as mock_connect,
+            pytest.raises(sqlite3.OperationalError) as py310_exc,
+        ):
+            open_readonly_sqlite(tmp_path / "any.db")
+        mock_connect.assert_not_called()
+        assert is_sqlite_cantopen(py310_exc.value)
+
 
 class TestReadonlyCallers:
     """All four callers read WAL-without-wal DBs and leave empty DB WAL sidecars intact."""

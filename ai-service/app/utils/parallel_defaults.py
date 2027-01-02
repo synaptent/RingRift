@@ -19,8 +19,11 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
+
+logger = logging.getLogger(__name__)
 
 
 def get_default_workers(divisor: int = 1, minimum: int = 1) -> int:
@@ -93,9 +96,40 @@ import asyncio
 T = TypeVar("T")
 R = TypeVar("R")
 
+def _parse_positive_int_env(name: str) -> int | None:
+    """Parse an optional positive integer environment variable without crashing startup."""
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        value = int(stripped)
+    except ValueError:
+        logger.warning("Ignoring non-integer %s=%r", name, raw)
+        return None
+    if value < 1:
+        if value < 0:
+            logger.warning("Ignoring non-positive %s=%r", name, raw)
+        return None
+    return value
+
+
+def _resolve_workers(max_workers: int | None, default: int) -> int:
+    """Validate explicit max_workers or fall back to env override / hardware default."""
+    if max_workers is not None:
+        if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+            raise ValueError(f"max_workers must be a positive integer, got {max_workers!r}")
+        return max_workers
+    if MAX_WORKERS_OVERRIDE is not None and MAX_WORKERS_OVERRIDE >= 1:
+        return MAX_WORKERS_OVERRIDE
+    return max(1, default)
+
+
 # Environment variable overrides
 FORCE_SEQUENTIAL = os.getenv("RINGRIFT_FORCE_SEQUENTIAL", "").lower() == "true"
-MAX_WORKERS_OVERRIDE = int(os.getenv("RINGRIFT_MAX_WORKERS", "0")) or None
+MAX_WORKERS_OVERRIDE = _parse_positive_int_env("RINGRIFT_MAX_WORKERS")
 
 # February 2026: Cap worker counts on coordinator nodes to prevent OOM.
 # Coordinator runs 45+ daemons and shouldn't spawn heavy process pools.
@@ -136,11 +170,11 @@ def parallel_map_threads(
         ...     return count_games(db_path)
         >>> counts = parallel_map_threads(fetch_game_count, db_paths)
     """
+    workers = _resolve_workers(max_workers, DEFAULT_THREAD_WORKERS)
     items_list = list(items)
     if not items_list:
         return []
 
-    workers = max_workers or MAX_WORKERS_OVERRIDE or DEFAULT_THREAD_WORKERS
     with ThreadPoolExecutor(max_workers=workers) as executor:
         return list(executor.map(func, items_list))
 
@@ -168,11 +202,11 @@ def parallel_map_processes(
         ...     return encode_to_npz(game_data)
         >>> encoded = parallel_map_processes(encode_game, games)
     """
+    workers = _resolve_workers(max_workers, DEFAULT_PROCESS_WORKERS)
     items_list = list(items)
     if not items_list:
         return []
 
-    workers = max_workers or MAX_WORKERS_OVERRIDE or DEFAULT_PROCESS_WORKERS
     with ProcessPoolExecutor(max_workers=workers) as executor:
         return list(executor.map(func, items_list))
 
@@ -197,13 +231,12 @@ def parallel_map_unordered(
     Returns:
         Results in completion order (not input order)
     """
+    default_workers = DEFAULT_PROCESS_WORKERS if use_processes else DEFAULT_THREAD_WORKERS
+    workers = _resolve_workers(max_workers, default_workers)
     items_list = list(items)
     if not items_list:
         return []
 
-    workers = max_workers or MAX_WORKERS_OVERRIDE or (
-        DEFAULT_PROCESS_WORKERS if use_processes else DEFAULT_THREAD_WORKERS
-    )
     executor_cls = ProcessPoolExecutor if use_processes else ThreadPoolExecutor
 
     with executor_cls(max_workers=workers) as executor:
@@ -234,6 +267,18 @@ async def parallel_async(
         ...     return await http_get(f"http://{node}/status")
         >>> statuses = await parallel_async([fetch_status(n) for n in nodes])
     """
+    if max_concurrent is not None and (
+        isinstance(max_concurrent, bool)
+        or not isinstance(max_concurrent, int)
+        or max_concurrent < 1
+    ):
+        for coro in coros:
+            if hasattr(coro, "close"):
+                coro.close()
+        raise ValueError(
+            f"max_concurrent must be a positive integer, got {max_concurrent!r}"
+        )
+
     if not coros:
         return []
 
@@ -326,8 +371,13 @@ def get_parallel_games_default() -> int:
     """
     # Env override takes priority
     env_val = os.environ.get("RINGRIFT_MAX_PARALLEL_GAMES")
-    if env_val:
-        return max(1, int(env_val))
+    if env_val is not None:
+        stripped = env_val.strip()
+        if stripped:
+            try:
+                return max(1, int(stripped))
+            except ValueError:
+                logger.warning("Ignoring non-integer RINGRIFT_MAX_PARALLEL_GAMES=%r", env_val)
 
     # Coordinator nodes should use conservative parallelism —
     # they already run P2P + master_loop + daemons + S3 uploads

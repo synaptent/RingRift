@@ -1,0 +1,61 @@
+# Test files that take 15 seconds or more, with their seconds on GitHub's machines.
+#
+# scripts/run-python-unit-tests.sh deals the files out to its parts by these, so that no
+# part takes much longer than the others. Every other file counts as 4 seconds. An old
+# number or a missing file here costs only some balance: all files run in any case.
+# The script prints the seconds of each file, so the log of a run has newer ones.
+
+134 tests/unit/ai/test_whole_turn_level.py
+91 tests/unit/ai/test_fast_turn_search.py
+78 tests/unit/ai/test_finished_trees.py
+77 tests/unit/scripts/test_measure_game_quality.py
+75 tests/unit/routes/test_replay_routes.py
+59 tests/unit/ai/test_gpu_replay_boards.py
+59 tests/unit/training/test_replay_filter.py
+52 tests/unit/ai/test_finished_trees_two_processes.py
+51 tests/unit/training/test_equal_games.py
+49 tests/unit/ai/test_turn_race.py
+42 tests/parity/test_fuzz_parity_matrix.py
+42 tests/unit/coordination/test_canonical_replay_check.py
+41 tests/unit/ai/test_minimax_incremental_matches_legacy.py
+40 tests/unit/training/test_generate_data.py
+39 tests/unit/ai/test_turn_guard.py
+36 tests/integration/coordination/test_event_wiring_integrity.py
+33 tests/unit/training/test_elo_rebuild.py
+31 tests/integration/test_gpu_selfplay_seed.py
+31 tests/parity/test_swap_rule_full_game_parity.py
+30 tests/integration/test_service_stop.py
+29 tests/unit/ai/test_points_value.py
+27 tests/unit/ai/test_turn_guard_methods.py
+27 tests/unit/tournament/test_elo_shared_database.py
+26 tests/unit/ai/test_gpu_hex_geometry.py
+25 tests/unit/distributed/test_cmaes_workers.py
+24 tests/unit/ai/test_maxn_depth2.py
+24 tests/unit/ai/test_minimax_full_rules_nnue.py
+22 tests/unit/ai/test_nnue.py
+22 tests/unit/training/test_package_replay_export.py
+21 tests/unit/ai/test_search_move_lists.py
+21 tests/unit/scripts/test_parity_gate_counts_every_game.py
+21 tests/unit/tournament/test_elo_sync_one_by_one.py
+20 tests/unit/ai/test_checksum_failure_stops.py
+19 tests/parity/test_differential_replay.py
+18 tests/integration/test_games_replay_from_moves.py
+18 tests/integration/test_simulator_move_selection.py
+18 tests/unit/ai/test_turn_tactics.py
+18 tests/unit/distributed/test_elo_db_sync.py
+18 tests/unit/scripts/test_jsonl_export_integrity.py
+17 tests/integration/test_whole_turn_games.py
+17 tests/unit/coordination/test_import_hygiene.py
+17 tests/unit/coordination/test_sync_pull_mixin_safety.py
+17 tests/unit/distributed/test_import_hygiene.py
+16 tests/integration/test_training_pipeline_e2e.py
+16 tests/unit/ai/test_gpu_stack_ownership.py
+16 tests/unit/ai/test_turn_search_net.py
+16 tests/unit/distributed/test_private_listeners.py
+16 tests/unit/scripts/test_cluster_update_coordinator.py
+16 tests/unit/scripts/test_minimal_alphazero_loop.py
+16 tests/unit/training/test_rating_games_name_their_players.py
+15 tests/integration/test_gpu_selfplay_files.py
+15 tests/unit/metrics/test_import_hygiene.py
+15 tests/unit/training/test_feature_version_4_stays_apart.py
+15 tests/unit/training/test_learnable_games.py

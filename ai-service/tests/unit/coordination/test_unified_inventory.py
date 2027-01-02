@@ -462,7 +462,7 @@ class TestDiscoveryMethods:
             }
         ]
 
-        async def mock_communicate():
+        async def mock_communicate(_input=None):
             return json.dumps(mock_instances).encode(), b""
 
         mock_proc = AsyncMock()
@@ -506,7 +506,7 @@ class TestDiscoveryMethods:
             }
         }
 
-        async def mock_communicate():
+        async def mock_communicate(_input=None):
             return json.dumps(mock_status).encode(), b""
 
         mock_proc = AsyncMock()
@@ -538,7 +538,7 @@ class TestDiscoveryMethods:
             }
         }
 
-        async def mock_communicate():
+        async def mock_communicate(_input=None):
             return json.dumps(mock_status).encode(), b""
 
         mock_proc = AsyncMock()
@@ -565,7 +565,7 @@ class TestDiscoveryMethods:
             }
         ]
 
-        async def mock_communicate():
+        async def mock_communicate(_input=None):
             return json.dumps(mock_servers).encode(), b""
 
         mock_proc = AsyncMock()

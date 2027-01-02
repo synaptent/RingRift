@@ -285,26 +285,31 @@ def test_a_refused_file_is_looked_at_again_only_when_it_changes(mixed_folder, tm
 
 @pytest.mark.parametrize("refused_board", ["square8", "hex8", None])
 def test_quality_pipeline_converts_both_boards_then_stops(tmp_path, refused_board):
-    """Run the script with stand-ins for python and scp, in a folder of its own."""
+    """Run the script with shell-function stand-ins for python and scp, in a folder of its own."""
     script = (AI_SERVICE / "scripts" / "quality_training_pipeline.sh").read_text()
     home = "cd /Users/armand/Development/RingRift/ai-service\n"
     assert script.count(home) == 1
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    (tools / "scp").write_text("#!/bin/bash\nexit 0\n")
-    (tools / "python").write_text(
-        f'#!/bin/bash\necho "$*" >> calls.txt\n[[ "$*" != *chunked*"--board-type {refused_board} "* ]]\n'
+    # Use bash functions rather than newly written executable files in PATH so
+    # Linux execve() cannot hit transient ETXTBSY under multithreaded pytest.
+    stubs = (
+        "scp() { return 0; }\n"
+        "python() {\n"
+        '  printf "%s\\n" "$*" >> calls.txt\n'
+        f'  [[ "$*" != *chunked*"--board-type {refused_board} "* ]]\n'
+        "}\n"
     )
-    for tool in tools.iterdir():
-        tool.chmod(0o755)
 
     done = subprocess.run(
-        ["bash", "-c", script.replace(home, "")], cwd=tmp_path, capture_output=True, text=True, check=False,
-        env={"PATH": f"{tools}{os.pathsep}/usr/bin{os.pathsep}/bin"},
+        ["bash", "-c", stubs + script.replace(home, "")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": f"/usr/bin{os.pathsep}/bin"},
     )
+    assert done.returncode == (1 if refused_board else 0), done.stderr
     calls = (tmp_path / "calls.txt").read_text()
     assert calls.count("chunked_jsonl_converter.py") == 2
-    assert done.returncode == (1 if refused_board else 0), done.stderr
     assert ("export_replay_dataset.py" in calls) == (refused_board is None)
 
 

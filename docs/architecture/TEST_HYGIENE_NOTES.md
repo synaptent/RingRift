@@ -58,7 +58,7 @@ Several test suites use conditional skipping based on feature flags:
 
 | Flag                    | Affected Tests                                |
 | ----------------------- | --------------------------------------------- |
-| `SEED17_PARITY_ENABLED` | TraceParity.seed17.firstDivergence.test.ts    |
+| `SEED17_PARITY_ENABLED` | TraceParity.seed17, Seed17Move16And33Parity   |
 | `skipWithOrchestrator`  | Multiple GameEngine/ClientSandboxEngine tests |
 | `orchestratorEnabled`   | FSM and orchestrator integration tests        |
 

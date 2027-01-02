@@ -167,3 +167,70 @@ def test_conflicting_winners_cannot_be_silently_rewritten(tmp_path):
         infer.process_file(path, path, Counter())
     assert path.read_text() == original
     assert not path.with_suffix(".jsonl.bak").exists()
+
+
+def test_main_rejects_negative_limit_and_respects_limit_zero(tmp_path, monkeypatch, capsys):
+    import sys
+
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    (in_dir / "a.jsonl").write_text(json.dumps(game()) + "\n")
+    (in_dir / "b.jsonl").write_text(json.dumps(game()) + "\n")
+
+    monkeypatch.setattr(sys, "argv", ["infer", "--input-dir", str(in_dir), "--dry-run", "--limit", "-1"])
+    with pytest.raises(SystemExit) as exc:
+        infer.main()
+    assert exc.value.code == 2
+    assert "--limit" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "argv", ["infer", "--input-dir", str(in_dir), "--dry-run", "--limit", "0"])
+    infer.main()
+    out = capsys.readouterr().out
+    assert "Processing 0 file(s)..." in out
+    assert "Total games: 0" in out
+
+
+def test_main_rejects_missing_or_non_directory_input_dir(tmp_path, monkeypatch, capsys):
+    import sys
+
+    missing = tmp_path / "does_not_exist"
+    monkeypatch.setattr(sys, "argv", ["infer", "--input-dir", str(missing), "--dry-run"])
+    with pytest.raises(SystemExit) as exc:
+        infer.main()
+    assert exc.value.code == 2
+    assert "input-dir" in capsys.readouterr().err.lower()
+
+    not_dir = tmp_path / "file.jsonl"
+    not_dir.write_text("{}\n")
+    monkeypatch.setattr(sys, "argv", ["infer", "--input-dir", str(not_dir), "--dry-run"])
+    with pytest.raises(SystemExit) as exc:
+        infer.main()
+    assert exc.value.code == 2
+
+
+def test_main_skips_directories_named_dot_jsonl(tmp_path, monkeypatch, capsys):
+    import sys
+
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    (in_dir / "subdir.jsonl").mkdir()
+    (in_dir / "real.jsonl").write_text(json.dumps(game()) + "\n")
+
+    monkeypatch.setattr(sys, "argv", ["infer", "--input-dir", str(in_dir), "--dry-run"])
+    infer.main()
+    out = capsys.readouterr().out
+    assert "Processing 1 file(s)..." in out
+    assert "Total games: 1" in out
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"board_type": 123},
+        {"board_size": [8]},
+        {"board_size": True},
+    ],
+)
+def test_get_board_type_rejects_non_string_and_invalid_size(record):
+    with pytest.raises(ValueError):
+        infer.get_board_type(record)

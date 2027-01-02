@@ -15,21 +15,10 @@ import time
 import pytest
 import torch
 
-try:
-    from app.ai.gpu_batch_state import BatchGameState
-    from app.ai.gpu_game_types import GameStatus
-    from app.ai.gpu_move_generation import generate_placement_moves_batch
-    from app.ai.gpu_parallel_games import ParallelGameRunner
-
-    GPU_AVAILABLE = True
-except ImportError:
-    GPU_AVAILABLE = False
-
-
-pytestmark = pytest.mark.skipif(
-    not GPU_AVAILABLE, reason="GPU modules not available"
-)
-
+from app.ai.gpu_batch_state import BatchGameState
+from app.ai.gpu_game_types import GameStatus
+from app.ai.gpu_move_generation import generate_placement_moves_batch
+from app.ai.gpu_parallel_games import ParallelGameRunner
 
 # Performance baselines (calibrated for CI runners - 2 core ubuntu-latest)
 # These are conservative to avoid flaky failures

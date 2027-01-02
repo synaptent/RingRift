@@ -203,7 +203,8 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
       'An area is sealed off when the edge of the board, territory and markers of one colour close it in, and at least one player with rings on the board has no stack inside.',
       'With three or four players, on every board except the large hexagon, only one player may have stacks inside. In a classic game it can be more.',
       'When you claim it, all its spaces become yours and every ring inside leaves the game. Those rings count as rings you took out.',
-      'You pay with one of your stacks outside the area: all the rings of your colour on top of it leave the game too. You need a second stack out there too, so that one is left after paying. In a sudden death or classic game one is enough.',
+      'Normally you pay with one of your stacks outside the area. You lose all the rings of your colour on top of it. You need a second stack outside unless you play sudden death or classic.',
+      'After a recovery slide, each area costs you one of your buried rings outside that area instead.',
       'The markers can be any one player’s. Those that touch the area side-on become your territory too. You may also leave an area unclaimed.',
     ],
   },
@@ -227,11 +228,11 @@ const TEACHING_CONTENT: Record<TeachingTopic, TeachingContent> = {
   recovery_action: {
     title: 'Coming back with a marker',
     description:
-      'With no stacks left you can still play, if you have a marker on the board and one of your rings is buried inside a stack. Slide one of your markers to a space next to it.',
+      'If you control no stacks and one of your rings is buried inside a stack, you may be able to slide a marker one space. If no marker can slide, skipping placement leaves you without a move.',
     alsoKnownAs: 'recovery action buried rings stack-strike temporarily eliminated',
     tips: [
-      'If any slide would make a line, you have to choose one that does. The line becomes your territory.',
-      'If no slide can make a line, move the marker to an empty space, or onto a stack. Sliding onto a stack uses up the marker and knocks out the top ring of that stack.',
+      'If you slide and can make a line, choose a slide that makes one. The line becomes your territory.',
+      'If no slide makes a line, you can slide to a neighboring empty space or onto a neighboring stack. Sliding onto a stack uses up the marker and knocks out the top ring of that stack.',
       'It costs you one buried ring. If your line is longer than it needs to be, you can take just the length it needs for free, but that part must include the marker you just moved.',
       'You can do this even with rings left to place, if you skip placing. You can also skip the slide and keep your buried ring.',
     ],
@@ -353,20 +354,27 @@ function visibleLocalBoard() {
 }
 
 function restoreLocalBoard(sideBoard: HTMLElement | null) {
-  // A jump, area or payment can appear while the help card is open.
   const board =
-    sideBoard ??
-    document
-      .querySelector(
-        '[data-local-game] :is(.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory)'
-      )
-      ?.closest<HTMLElement>('.game-table-board');
+    sideBoard ?? document.querySelector<HTMLElement>('[data-local-game] .game-table-board');
   if (!board?.isConnected || isSidebarPlaybackBlocked()) return;
   // Leave the page alone if the player has scrolled on to scores or tools.
   const guide = board.closest('.game-table')?.querySelector('.game-table-guide');
   if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
 
-  if (getComputedStyle(board).position === 'sticky') {
+  const pinned = getComputedStyle(board).position === 'sticky';
+  if (!sideBoard) {
+    // Help can open upright and close with the board pinned beside a
+    // scrolled guide. Check the layout at dismissal as well as at opening.
+    const turn =
+      (pinned || window.matchMedia('(width < 35rem)').matches) &&
+      guide.querySelector('[data-phase="ring_placement"], [data-phase="movement"]');
+    const marked = board.querySelector(
+      '.decision-pulse-capture, .decision-pulse-elimination, .decision-pulse-territory'
+    );
+    if (!turn && !marked) return;
+  }
+
+  if (pinned) {
     // Even on the first placement, reading Help can leave the opponent's
     // score beside the board instead of the current player's instruction.
     if (window.matchMedia('(width < 64rem)').matches && guide.getBoundingClientRect().top < 0) {
@@ -607,12 +615,42 @@ export function TeachingOverlay({
         return;
       }
       e.preventDefault();
+      // A tap can leave focus on Help even if the phone never rotated.
+      // Find this guide's board now. Only a sideways board was saved at open.
+      const help =
+        e.target instanceof HTMLElement && e.target.hasAttribute('data-turn-help')
+          ? e.target
+          : null;
+      const board = help
+        ?.closest('[data-local-game] .game-table')
+        ?.querySelector<HTMLElement>('.game-table-board');
+      if (
+        !focusRequest &&
+        help &&
+        board?.isConnected &&
+        window.matchMedia('(width < 35rem)').matches &&
+        board.getBoundingClientRect().top < 0
+      ) {
+        const selected = board.querySelector<HTMLButtonElement>(
+          'button[data-x][data-y][aria-pressed="true"]'
+        );
+        // Before the first placement, as with a jump, no stack may be selected.
+        const boardChoice = help.closest(
+          '[data-phase="ring_placement"], [data-phase="capture"], [data-phase="chain_capture"]'
+        );
+        const target =
+          selected ?? (boardChoice && board.querySelector<HTMLElement>('.board-container'));
+        if (target) {
+          target.focus({ preventScroll: true });
+          restoreLocalBoard(board);
+        }
+      }
       dismiss();
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, dismiss, position]);
+  }, [isOpen, dismiss, position, focusRequest]);
 
   if (!isOpen || !content) return null;
 

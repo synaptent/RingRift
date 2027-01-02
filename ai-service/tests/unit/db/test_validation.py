@@ -251,6 +251,41 @@ class TestValidateAllGames:
 
             mock_db.query_games.assert_called_with(limit=5)
 
+    def test_validate_all_games_opens_readonly_and_does_not_create_missing_db(self, tmp_path):
+        """Read-only validation must not create nonexistent files and must work on 0o444 DBs."""
+        import os
+        import sqlite3
+
+        from app.db.game_replay import GameReplayDB
+
+        missing = tmp_path / "does_not_exist.db"
+        with pytest.raises((FileNotFoundError, sqlite3.Error)):
+            validate_all_games(str(missing))
+        assert not missing.exists()
+
+        ro_db = tmp_path / "readonly.db"
+        with GameReplayDB(str(ro_db), journal_mode="DELETE"):
+            pass
+        os.chmod(ro_db, 0o444)
+        try:
+            assert validate_all_games(str(ro_db)) == []
+        finally:
+            os.chmod(ro_db, 0o644)
+
+    def test_validate_all_games_zero_and_invalid_max_games(self):
+        """max_games=0 must validate 0 games (not 10000); negative/bool limits raise ValueError."""
+        with patch("app.db.validation.GameReplayDB") as mock_db_class:
+            assert validate_all_games("/path/db.db", max_games=0) == []
+            mock_db_class.assert_not_called()
+
+        for bad in (-1, True, False, 1.5):
+            with pytest.raises(ValueError, match="max_games"):
+                validate_all_games("/path/db.db", max_games=bad)  # type: ignore[arg-type]
+
+        for bad in (-1, True, False, 1.5):
+            with pytest.raises(ValueError, match="sample_size"):
+                validate_database_summary("/path/db.db", sample_size=bad)  # type: ignore[arg-type]
+
 
 class TestExportFixture:
     """Tests for export_fixture function."""

@@ -185,31 +185,27 @@ class ModelCullingController:
 
     def _ensure_archive_columns(self) -> None:
         """Ensure elo_ratings has archive tracking columns."""
-        conn = self._get_db_connection()
         try:
-            # Check existing columns
-            cursor = conn.execute("PRAGMA table_info(elo_ratings)")
-            columns = {row[1] for row in cursor.fetchall()}
+            with closing(self._get_db_connection()) as conn, conn:
+                # Check existing columns
+                cursor = conn.execute("PRAGMA table_info(elo_ratings)")
+                columns = {row[1] for row in cursor.fetchall()}
 
-            # Add archived_at if missing
-            if "archived_at" not in columns:
-                conn.execute("""
-                    ALTER TABLE elo_ratings ADD COLUMN archived_at REAL
-                """)
+                # Add archived_at if missing
+                if "archived_at" not in columns:
+                    conn.execute("""
+                        ALTER TABLE elo_ratings ADD COLUMN archived_at REAL
+                    """)
 
-            # Add archive_reason if missing
-            if "archive_reason" not in columns:
-                conn.execute("""
-                    ALTER TABLE elo_ratings ADD COLUMN archive_reason TEXT
-                """)
-
-            conn.commit()
+                # Add archive_reason if missing
+                if "archive_reason" not in columns:
+                    conn.execute("""
+                        ALTER TABLE elo_ratings ADD COLUMN archive_reason TEXT
+                    """)
         except sqlite3.OperationalError as e:
             # Column might already exist in some edge cases
             if "duplicate column" not in str(e).lower():
                 raise
-        finally:
-            conn.close()
 
     def get_models_for_config(self, config_key: str) -> list[ModelInfo]:
         """Get all models for a config, sorted by Elo descending.
@@ -444,6 +440,33 @@ class ModelCullingController:
             return None
         return candidate
 
+    def _active_protected_symlink_targets(self) -> set[Path]:
+        """Return resolved targets of active canonical/best symlinks in model_dir."""
+        targets: set[Path] = set()
+        if not self.model_dir.exists():
+            return targets
+        for pattern in ("canonical_*.pth", "canonical_*.pt", "ringrift_best_*.pth", "ringrift_best_*.pt"):
+            for link in self.model_dir.glob(pattern):
+                if link.is_symlink():
+                    try:
+                        targets.add(link.resolve())
+                    except OSError:
+                        continue
+        return targets
+
+    @staticmethod
+    def _allocate_unique_archive_path(archive_dir: Path, stem: str, suffix: str) -> Path:
+        """Pick an unused destination path inside archive_dir without overwriting."""
+        candidate = archive_dir / f"{stem}{suffix}"
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+        counter = 1
+        while True:
+            numbered = archive_dir / f"{stem}_{counter}{suffix}"
+            if not numbered.exists() and not numbered.is_symlink():
+                return numbered
+            counter += 1
+
     def _archive_model(self, model: ModelInfo, config_key: str) -> bool:
         """Archive a single model.
 
@@ -478,7 +501,19 @@ class ModelCullingController:
             source_path = alt_src
 
         if source_path is not None:
-            dst = (archive_dir_resolved / source_path.name).resolve()
+            if (
+                not source_path.is_symlink()
+                and source_path.resolve() in self._active_protected_symlink_targets()
+            ):
+                logger.warning(
+                    f"[Culling] Refusing to archive {source_path.name}: "
+                    "targeted by an active canonical/best symlink"
+                )
+                return False
+
+            dst = self._allocate_unique_archive_path(
+                archive_dir_resolved, source_path.stem, source_path.suffix
+            ).resolve()
             if dst.is_relative_to(archive_dir_resolved):
                 try:
                     shutil.move(str(source_path), str(dst))
@@ -512,8 +547,7 @@ class ModelCullingController:
         """Mark model as archived in database."""
         board_type, num_players = _parse_config_key(config_key)
 
-        conn = self._get_db_connection()
-        try:
+        with closing(self._get_db_connection()) as conn, conn:
             # Determine column name
             cursor = conn.execute("PRAGMA table_info(elo_ratings)")
             columns = {row[1] for row in cursor.fetchall()}
@@ -530,9 +564,6 @@ class ModelCullingController:
                 board_type,
                 num_players,
             ))
-            conn.commit()
-        finally:
-            conn.close()
 
     def get_protected_model_set(self, config_key: str) -> set[str]:
         """Get the set of model IDs (composite and bare) protected from archival.

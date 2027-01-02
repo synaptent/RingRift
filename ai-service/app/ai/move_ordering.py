@@ -281,46 +281,10 @@ class KillerMoveTable:
 
 
 def moves_equal(move1: Move, move2: Move) -> bool:
-    """Check if two moves are equal for killer move matching.
+    """Match AI decisions, ignoring identifiers, timestamps and thinking time."""
+    from .mcts_tree import _moves_match
 
-    This is a structural equality check, not identity.
-
-    Parameters
-    ----------
-    move1, move2 : Move
-        Moves to compare.
-
-    Returns
-    -------
-    bool
-        True if moves are equal.
-    """
-    if move1.type != move2.type:
-        return False
-
-    # Compare target positions (including hex z when present)
-    if (move1.to is None) != (move2.to is None):
-        return False
-    if move1.to is not None and move2.to is not None and (
-        move1.to.x != move2.to.x
-        or move1.to.y != move2.to.y
-        or move1.to.z != move2.to.z
-    ):
-        return False
-
-    # Compare source positions (including hex z when present)
-    from1 = getattr(move1, "from_pos", None)
-    from2 = getattr(move2, "from_pos", None)
-
-    if from1 is None and from2 is None:
-        return True
-    if from1 is not None and from2 is not None:
-        return (
-            from1.x == from2.x
-            and from1.y == from2.y
-            and from1.z == from2.z
-        )
-    return False
+    return _moves_match(move1, move2)
 
 
 def order_moves(

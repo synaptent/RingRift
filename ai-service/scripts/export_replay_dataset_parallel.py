@@ -261,6 +261,15 @@ def export_parallel(
         samples_to_arrays,
     )
 
+    if isinstance(history_length, bool) or not isinstance(history_length, int) or history_length < 0:
+        raise ValueError(f"history_length must be an int >= 0, got {history_length!r}")
+    if isinstance(sample_every, bool) or not isinstance(sample_every, int) or sample_every < 1:
+        raise ValueError(f"sample_every must be an int >= 1, got {sample_every!r}")
+    if num_workers is not None and (
+        isinstance(num_workers, bool) or not isinstance(num_workers, int) or num_workers < 1
+    ):
+        raise ValueError(f"num_workers must be an int >= 1 or None, got {num_workers!r}")
+
     max_samples = resolve_sample_limit(max_games, max_samples)
 
     # January 2026 fix: full_heuristics implies include_heuristics
@@ -319,6 +328,10 @@ def export_parallel(
             feature_version=feature_version,
             policy_encoding="board_aware" if use_board_aware_encoding else "legacy_max_n",
             force=force_export,
+            require_completed=require_completed,
+            encoder_version=encoder_version,
+            include_heuristics=include_heuristics,
+            full_heuristics=full_heuristics,
         ):
             from app.training.training_exclusions import screen_existing
 
@@ -330,6 +343,10 @@ def export_parallel(
                 history_length=history_length,
                 feature_version=feature_version,
                 policy_encoding="board_aware" if use_board_aware_encoding else "legacy_max_n",
+                require_completed=require_completed,
+                encoder_version=encoder_version,
+                include_heuristics=include_heuristics,
+                full_heuristics=full_heuristics,
             )
             samples = cache_info.get("samples_exported", "?") if cache_info else "?"
             logger.info("[CACHE HIT] Skipping export - source DBs unchanged")
@@ -475,13 +492,14 @@ def export_parallel(
         logger.info("Archived previous export at %s", archived)
 
     total_time = time.time() - start_time
+    elapsed = max(total_time, 1e-6)
     logger.info(
         f"Exported {len(samples)} samples from {tally.games_used} games "
         f"to {output_path} in {total_time:.1f}s"
     )
     logger.info(
-        f"Performance: {len(games) / total_time:.1f} games/s, "
-        f"{len(samples) / total_time:.1f} samples/s"
+        f"Performance: {len(games) / elapsed:.1f} games/s, "
+        f"{len(samples) / elapsed:.1f} samples/s"
     )
 
     # Update cache if enabled
@@ -501,6 +519,10 @@ def export_parallel(
             policy_encoding="board_aware" if use_board_aware_encoding else "legacy_max_n",
             samples_exported=len(samples),
             games_exported=tally.games_used,
+            require_completed=require_completed,
+            encoder_version=encoder_version,
+            include_heuristics=include_heuristics,
+            full_heuristics=full_heuristics,
         )
 
     return len(samples)

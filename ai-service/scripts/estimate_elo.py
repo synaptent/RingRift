@@ -32,6 +32,7 @@ from app.ai.policy_only_ai import PolicyOnlyAI
 from app.game_engine import GameEngine
 from app.models import AIConfig, BoardType
 from app.training.initial_state import create_initial_state
+from app.utils.file_utils import atomic_write
 
 # Import canonical ELO thresholds
 try:
@@ -357,7 +358,7 @@ def main():
     # Save
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, 'w') as f:
+    with atomic_write(output_path, mode="w", encoding="utf-8") as f:
         json.dump(output, f, indent=2)
     logger.info(f"Results saved to: {output_path}")
 

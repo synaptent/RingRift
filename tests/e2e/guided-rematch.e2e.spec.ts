@@ -42,6 +42,16 @@ for (const [preset, width, cells, goal] of [
       await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
       const result = page.getByTestId('victory-modal');
       await expect(result).toContainText('You ran out of time.');
+      // The save notice opens over the result's title where there is no room above it.
+      const notice = page.locator('.sandbox-save-success');
+      await expect(notice).toHaveText('Game saved on this device');
+      await expect(notice).toHaveCSS('clip-path', touch ? 'inset(50%)' : 'none');
+      if (!touch) {
+        // Four players' scores would raise the title to the notice at this height.
+        await page.setViewportSize({ width: 1024, height: 760 });
+        await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
+        await page.setViewportSize({ width, height: 800 });
+      }
       await info.attach(`clock-result-${width}`, {
         body: await page.screenshot({ animations: 'disabled' }),
         contentType: 'image/png',
@@ -50,9 +60,6 @@ for (const [preset, width, cells, goal] of [
       const review = page.getByRole('dialog', { name: 'Game review', exact: true });
       const back = review.getByRole('button', { name: 'Back to result' });
       if (touch) {
-        const notice = page.locator('.sandbox-save-success');
-        await expect(notice).toHaveText('Game saved on this device');
-        await expect(notice).toHaveCSS('clip-path', 'none');
         await press(openReview);
         // A tap can wait for the save notice to expire. Check the header immediately.
         const title = review.getByRole('heading', { name: 'Game review' });
@@ -139,6 +146,43 @@ test.describe('Reading the result on a short phone', () => {
   test.use({ hasTouch: true });
 
   for (const preset of ['learn-basics', 'learn-basics-hex8']) {
+    test(`${preset} returns to the final board and guide from the scores`, async ({ page }) => {
+      await page.setViewportSize({ width: 568, height: 320 });
+      const start = new Date('2026-01-01T12:00:00Z');
+      await page.clock.setFixedTime(start);
+      await page.goto(`/sandbox?preset=${preset}`);
+      const board = page.getByTestId('board-view');
+      const guide = page.getByTestId('turn-guide');
+      await expect(guide).toContainText('Your turn: place a ring');
+      await page.evaluate(() => (document.documentElement.style.fontSize = '200%'));
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      await expect(guide).toContainText('Now move');
+
+      // In landscape the board stays beside the scores as the guide scrolls away.
+      await page.evaluate(() =>
+        window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' })
+      );
+      await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+      const result = page.getByTestId('victory-modal');
+      await expect(result).toContainText('You ran out of time.');
+      const notice = page.locator('.sandbox-save-success');
+      await expect(notice).toHaveText('Game saved on this device');
+      await result.getByRole('button', { name: 'See the board' }).tap();
+      await expect(result).toBeHidden();
+
+      await expect(notice).toHaveCSS('clip-path', 'inset(50%)');
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
+
+      // The browser can pin the rematch choices to the top edge when
+      // turning upright, hiding the entire final board above them.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
+    });
+
     test(`${preset} keeps the clock loss clear of the save notice on rotation`, async ({
       page,
     }, info) => {
@@ -156,7 +200,6 @@ test.describe('Reading the result on a short phone', () => {
       const reason = result.getByText('You ran out of time.');
       const notice = page.locator('.sandbox-save-success');
       await expect(notice).toHaveText('Game saved on this device');
-      await expect(notice).toHaveCSS('clip-path', 'none');
       await page.setViewportSize({ width: 640, height: 320 });
       await page.evaluate(() => {
         document.documentElement.style.fontSize = '200%';
@@ -187,6 +230,24 @@ test.describe('Reading the result on a short phone', () => {
         expect(clear, `Obstructed result: ${await target.textContent()}`).toBe(true);
       }
       await expect(notice).toHaveText('Game saved on this device');
+
+      await result.getByRole('button', { name: 'See the board' }).tap();
+      await expect(result).toBeHidden();
+      const guide = page.getByTestId('turn-guide');
+      const again = guide.getByRole('button', { name: 'Play again' });
+      // A tap can scroll its target into view and conceal a missing rematch.
+      for (const viewport of [
+        { width: 320, height: 568 },
+        { width: 568, height: 320 },
+        { width: 844, height: 390 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect(page.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+        await expect(guide.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
+        await expect(again).toBeInViewport({ ratio: 1 });
+      }
+      await again.tap();
+      await expect(guide).toContainText('Your turn: place a ring');
     });
   }
 
@@ -218,4 +279,47 @@ test.describe('Reading the result on a short phone', () => {
       await expect(page.getByTestId('turn-guide')).toContainText('Your turn: place a ring');
     });
   }
+});
+
+test.describe('Jumping to the last move on a short phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 480 } });
+  test('shows the ring on the top row after Jump to end', async ({ page }) => {
+    const start = new Date('2026-01-01T12:00:00Z');
+    await page.clock.setFixedTime(start);
+    await page.goto('/sandbox?preset=learn-basics');
+    const cell = 'button[data-x="0"][data-y="0"]';
+    await page.getByTestId('board-view').locator(cell).tap();
+    await expect(page.getByTestId('turn-guide')).toContainText('Now move');
+    await page.clock.setFixedTime(new Date(start.getTime() + 16 * 60_000));
+    await page.getByTestId('victory-modal').getByRole('button', { name: 'Review game' }).tap();
+    const review = page.getByRole('dialog', { name: 'Game review', exact: true });
+    await page.evaluate(() => document.fonts.ready);
+    for (const [width, height, scale] of [
+      [320, 480, 100],
+      [568, 320, 100],
+      [320, 480, 200],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = size + '%';
+      }, scale);
+      await review.getByRole('button', { name: 'Jump to end' }).tap();
+      await expect(review.getByTestId('review-step')).toContainText('ran out of time');
+      // Intersection alone misses the sticky title covering the played ring.
+      const ring = review.locator(cell);
+      await expect(ring).toHaveAttribute('aria-label', /Stack height 1/);
+      await expect
+        .poll(
+          () =>
+            ring.evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            }),
+          { timeout: 2000 }
+        )
+        .toBe(true);
+      await review.getByRole('button', { name: 'Jump to start' }).tap();
+      await expect(review.getByTestId('review-step')).toContainText('before the first move');
+    }
+  });
 });

@@ -208,7 +208,10 @@ def find_dbs(explicit_db: str | None = None) -> list[Path]:
     def walk(dir_path: Path, depth: int) -> None:
         if depth <= 0:
             return
-        real = dir_path.resolve()
+        try:
+            real = dir_path.resolve()
+        except (OSError, RuntimeError):
+            return
         if real in visited or not real.exists():
             return
         visited.add(real)
@@ -217,10 +220,13 @@ def find_dbs(explicit_db: str | None = None) -> list[Path]:
         except OSError:
             return
         for entry in entries:
-            if entry.is_dir():
-                walk(entry, depth - 1)
-            elif entry.is_file() and (entry.name == "games.db" or entry.name.endswith(".db")):
-                results.append(entry)
+            try:
+                if entry.is_dir():
+                    walk(entry, depth - 1)
+                elif entry.is_file() and (entry.name == "games.db" or entry.name.endswith(".db")):
+                    results.append(entry)
+            except OSError:
+                continue
 
     for base in search_paths:
         walk(base, 7)
@@ -291,7 +297,7 @@ def import_json_to_temp_db(
     Returns (temp_db_path, game_id). Direct callers own a successful import
     unless they provide an exit stack to remove it at the end of their run.
     """
-    with open(json_path) as f:
+    with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
 
     with contextlib.ExitStack() as on_error:
@@ -308,6 +314,9 @@ def import_json_to_temp_db(
 
 def _write_json_game(conn: sqlite3.Connection, data: dict, json_path: str) -> str:
     from datetime import datetime
+
+    if not isinstance(data, dict):
+        raise ValueError(f"Unrecognized JSON format in {json_path}")
 
     # Detect format and extract fields
     players: list = []  # For GameRecord format
@@ -502,9 +511,17 @@ def _write_json_game(conn: sqlite3.Connection, data: dict, json_path: str) -> st
     for i, move in enumerate(moves):
         # Extract move metadata with fallbacks
         move_type = move.get("type") or move.get("actionType") or move.get("action_type") or "unknown"
-        player = move.get("player") or move.get("playerNumber") or 1
+        player = move.get("player")
+        if player is None:
+            player = move.get("playerNumber")
+        if player is None:
+            player = 1
         phase = move.get("phase") or move.get("currentPhase") or "unknown"
-        turn = move.get("turn") or move.get("turnNumber") or i
+        turn = move.get("turn")
+        if turn is None:
+            turn = move.get("turnNumber")
+        if turn is None:
+            turn = i
 
         cur.execute(
             """
@@ -615,9 +632,15 @@ def _parse_board_type(board_type_str: str) -> BoardType:
     mapping = {
         "square8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
+        "hex8": BoardType.HEX8,
         "hexagonal": BoardType.HEXAGONAL,
+        "hex": BoardType.HEXAGONAL,
     }
-    return mapping.get(board_type_str.lower(), BoardType.SQUARE8)
+    key = board_type_str.strip().lower() if isinstance(board_type_str, str) else ""
+    board_type = mapping.get(key)
+    if board_type is None:
+        raise ValueError(f"Unsupported board type: {board_type_str!r}")
+    return board_type
 
 
 def summarize_python_initial_state(db: GameReplayDB, game_id: str) -> StateSummary:

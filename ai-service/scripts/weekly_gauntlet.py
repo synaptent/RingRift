@@ -2,12 +2,15 @@
 """
 Weekly Gauntlet Evaluation for RingRift AI Models
 
-Runs gauntlet evaluation for all canonical models and generates
-a progress report toward Elo targets.
+Prints the progress toward the Elo targets from the stored ratings. It can't
+play games, because the gauntlet module it needs doesn't exist. To test one
+model against the random and the heuristic player, use baseline_gauntlet.py.
 
 Usage:
-    python scripts/weekly_gauntlet.py              # Run full gauntlet
     python scripts/weekly_gauntlet.py --report     # Generate report only
+
+These only say that the module is missing:
+    python scripts/weekly_gauntlet.py              # Run full gauntlet
     python scripts/weekly_gauntlet.py --config hex8_2p  # Single config
 """
 
@@ -21,8 +24,19 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from app.config.thresholds import PRODUCTION_ELO_THRESHOLD
 from app.utils.sqlite_utils import open_readonly_sqlite
+
+NO_GAUNTLET = """\
+weekly_gauntlet.py can't play games: the module app.gauntlet.runner doesn't exist.
+
+To test one model against the random and the heuristic player (prints win rates, stores nothing):
+    python scripts/baseline_gauntlet.py models/<model>.pth --games 30 --board hex8
+
+To print the report from the stored ratings:
+    python scripts/weekly_gauntlet.py --report"""
 
 # Targets from improvement plan
 ELO_TARGETS = {
@@ -40,6 +54,7 @@ ELO_TARGETS = {
     "hexagonal_4p": 1600,
 }
 
+# Kept on purpose for run_gauntlet, which nothing reaches today.
 CANONICAL_MODELS = {
     "hex8_2p": "models/canonical_hex8_2p.pth",
     "hex8_3p": "models/canonical_hex8_3p.pth",
@@ -114,6 +129,10 @@ def get_elo_history(db_path: Path, days: int = 7) -> dict:
     return results
 
 
+# Kept on purpose, but main() stops before it: the module app.gauntlet.runner doesn't exist.
+# To repair it, start a program here that takes these options and prints one line of JSON
+# with vs_random, vs_heuristic and estimated_elo. baseline_gauntlet.py plays against the same
+# two players, but prints only text. Then remove the stop in main().
 def run_gauntlet(config: str, model_path: str, games: int = 30) -> Optional[dict]:
     """Run gauntlet evaluation for a single config."""
     parts = config.replace("_", " ").split()
@@ -201,13 +220,17 @@ def generate_report(elo_data: dict, elo_history: dict) -> str:
     return "\n".join(report)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Weekly gauntlet evaluation")
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Weekly gauntlet evaluation. Only --report works today.")
     parser.add_argument("--report", action="store_true", help="Generate report only")
     parser.add_argument("--config", type=str, help="Run single config")
     parser.add_argument("--games", type=int, default=30, help="Games per gauntlet")
     parser.add_argument("--db", type=str, default="data/unified_elo.db", help="Elo database")
     args = parser.parse_args()
+
+    if not args.report:
+        print(NO_GAUNTLET, file=sys.stderr)
+        return 2
 
     db_path = Path(args.db)
     if not db_path.is_absolute():
@@ -218,8 +241,9 @@ def main():
 
     if args.report:
         print(generate_report(elo_data, elo_history))
-        return
+        return 0
 
+    # Kept on purpose, see run_gauntlet. Nothing reaches it while the stop above is there.
     configs = [args.config] if args.config else list(CANONICAL_MODELS.keys())
 
     print(f"Running gauntlet for {len(configs)} configs...")
@@ -242,7 +266,8 @@ def main():
     # Generate final report
     elo_data = get_elo_data(db_path)  # Refresh after gauntlet
     print(generate_report(elo_data, elo_history))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

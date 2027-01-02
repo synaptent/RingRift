@@ -54,6 +54,7 @@ from typing import Any, Optional
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.training.env import get_theoretical_max_moves
+from app.utils.file_utils import atomic_write
 
 
 def check_nn_quality_gate(
@@ -215,7 +216,7 @@ def load_trained_profiles(profiles_path: str) -> dict[str, Any]:
 def save_trained_profiles(profiles: dict[str, Any], profiles_path: str) -> None:
     """Save the trained heuristic profiles JSON."""
     os.makedirs(os.path.dirname(profiles_path) or ".", exist_ok=True)
-    with open(profiles_path, "w", encoding="utf-8") as f:
+    with atomic_write(profiles_path, "w", encoding="utf-8") as f:
         json.dump(profiles, f, indent=2)
 
 
@@ -438,7 +439,7 @@ def update_baseline(
         "timestamp": datetime.now().isoformat(),
     }
     os.makedirs(os.path.dirname(baseline_path) or ".", exist_ok=True)
-    with open(baseline_path, "w", encoding="utf-8") as f:
+    with atomic_write(baseline_path, "w", encoding="utf-8") as f:
         json.dump(baseline_data, f, indent=2)
 
     # Update trained profiles
@@ -688,14 +689,14 @@ def run_iterative_pipeline(
                 break
 
         # Save pipeline state
-        with open(pipeline_state_path, "w", encoding="utf-8") as f:
+        with atomic_write(pipeline_state_path, "w", encoding="utf-8") as f:
             json.dump(pipeline_state, f, indent=2)
 
     # Final summary
     pipeline_state["finished"] = datetime.now().isoformat()
     pipeline_state["final_fitness"] = best_overall_fitness
 
-    with open(pipeline_state_path, "w", encoding="utf-8") as f:
+    with atomic_write(pipeline_state_path, "w", encoding="utf-8") as f:
         json.dump(pipeline_state, f, indent=2)
 
     print(f"\n{'='*60}")

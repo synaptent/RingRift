@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,7 +65,7 @@ def _iter_input_paths(inputs: list[Path]) -> list[Path]:
     paths: list[Path] = []
     for p in inputs:
         if p.is_dir():
-            paths.extend(sorted(p.glob("*.json")))
+            paths.extend(child for child in sorted(p.glob("*.json")) if not child.is_dir())
         else:
             paths.append(p)
     return paths
@@ -152,6 +153,25 @@ def merge_reports(report_paths: list[Path], *, strict: bool) -> dict[str, Any]:
             if not raw:
                 raise ValueError("empty file")
             report = json.loads(raw)
+            if not isinstance(report, dict):
+                raise ValueError(f"expected JSON object, got {type(report).__name__}")
+            raw_summary = report.get("summary")
+            if raw_summary is not None and not isinstance(raw_summary, dict):
+                raise ValueError(
+                    f"expected 'summary' to be a JSON object, got {type(raw_summary).__name__}"
+                )
+            raw_configs = report.get("configurations")
+            if raw_configs is not None and not isinstance(raw_configs, dict):
+                raise ValueError(
+                    f"expected 'configurations' to be a JSON object, got {type(raw_configs).__name__}"
+                )
+            if isinstance(raw_configs, dict):
+                for cfg_name, cfg_val in raw_configs.items():
+                    if not isinstance(cfg_val, dict):
+                        raise ValueError(
+                            f"expected configuration '{cfg_name}' to be a JSON object, "
+                            f"got {type(cfg_val).__name__}"
+                        )
         except Exception as e:
             msg = f"Skipping invalid report {path}: {e}"
             if strict:
@@ -159,7 +179,7 @@ def merge_reports(report_paths: list[Path], *, strict: bool) -> dict[str, Any]:
             merged["merge_warnings"].append(msg)
             continue
 
-        summary = report.get("summary", {}) or {}
+        summary = raw_summary or {}
         total_games = int(summary.get("total_games", 0) or 0)
         total_moves = int(summary.get("total_moves", 0) or 0)
         data_sources = int(summary.get("data_sources", 0) or 0)
@@ -244,7 +264,9 @@ def merge_reports(report_paths: list[Path], *, strict: bool) -> dict[str, Any]:
 
             # Float fields
             with contextlib.suppress(TypeError, ValueError):
-                out["total_time_seconds"] += float(cfg.get("total_time_seconds", 0.0) or 0.0)
+                elapsed_seconds = float(cfg.get("total_time_seconds", 0.0) or 0.0)
+                if math.isfinite(elapsed_seconds) and elapsed_seconds >= 0.0:
+                    out["total_time_seconds"] += elapsed_seconds
 
             # Counter dicts
             _merge_counter_dict(out["wins_by_player"], cfg.get("wins_by_player"))

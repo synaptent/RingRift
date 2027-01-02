@@ -115,6 +115,7 @@ const PLAYERS: Record<string, [name: string, what: string]> = {
   tree_4: ['Curious', 'Tries out four ways the game could go on.'],
   tree_8: ['Eager', 'Tries out eight ways the game could go on.'],
   brs: ['Challenging', 'Looks ahead at your strongest reply.'],
+  minimax_brief: ['Alert', 'Looks several steps ahead, but only for a moment.'],
   minimax: ['Tough', 'Looks several steps ahead.'],
   minimax_or_styles: [
     'Changeable',
@@ -140,6 +141,7 @@ const USUAL_SECONDS: Record<string, number> = {
   minimax: 1,
   minimax_or_styles: 2,
   styles: 4,
+  alpha_beta: 2,
   tree: 2,
 };
 

@@ -77,11 +77,11 @@ The public result claims are intentionally narrower than live operator context.
 
 - Checked-in claims live in [docs/data/results_snapshot.json](/docs/data/results_snapshot.json).
 - Claim provenance lives in [docs/data/results_evidence_manifest.json](/docs/data/results_evidence_manifest.json).
-- Larger artifacts such as checkpoints, full metrics logs, and training NPZ files live outside git and are referenced from [docs/REPRODUCIBILITY.md](/docs/REPRODUCIBILITY.md).
+- Larger artifacts such as checkpoints, full metrics logs, and training NPZ files are not in git. Their former S3 archive is unavailable, see [docs/REPRODUCIBILITY.md](/docs/REPRODUCIBILITY.md).
 - Live cluster updates should not be promoted into public claims until their artifacts are mirrored or explicitly recorded in the evidence manifest.
 - The 2026-04-29 fv3 quality-gate resume note is not a headline result; it is
   a checked-in failure-analysis artifact with copied metrics.
-- The `gh200-8` v4 multiplayer retry is an active diagnostic, not a
+- The `gh200-8` v4 multiplayer retry of April 2026 was a diagnostic, not a
   multiplayer-strength claim. The 2026-04-30 fixed-seat and padded-target
   fixes prove that the retry can train and evaluate through the intended
   mechanical path, but early post-fix eval was weak. Treat that lane as
@@ -131,7 +131,7 @@ cluster automation, diagnostics, and archived plans.
 
 Treat these as secondary until needed:
 
-- `archive/`
+- `ai-service/archive/`
 - `docs/archive/`
 - broad cluster orchestration under `ai-service/scripts`
 - large compatibility shims under `ai-service/app/ai` and `ai-service/app/game_engine`

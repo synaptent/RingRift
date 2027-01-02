@@ -38,14 +38,17 @@ import base64
 import hashlib
 import logging
 import os
+import shlex
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
 from app.config.ports import P2P_DEFAULT_PORT
-from app.utils.remote_database import SIDE_FILES
+from app.utils.async_utils import communicate_or_kill
+from app.utils.remote_database import SIDE_FILES, quote_remote_path
 from app.utils.retry import RetryConfig
 from app.config.cluster_auth import cluster_auth_headers
 from app.config.s3_switch import S3_SWITCH, s3_enabled
@@ -463,13 +466,14 @@ class TransportManager:
         source_spec = self._get_rsync_spec(source_node, source_path)
         target_spec = self._get_rsync_spec(target_node, target_path)
 
+        ssh_key = shlex.quote(str(Path(self.config.ssh_key_path).expanduser()))
         cmd = [
             "rsync",
             "-avz",
             "--progress",
             f"--bwlimit={self.config.rsync_bandwidth_limit // 1024}k",
             "-e",
-            f"ssh {' '.join(self.config.ssh_options)} -i {Path(self.config.ssh_key_path).expanduser()}",
+            f"ssh {' '.join(self.config.ssh_options)} -i {ssh_key}",
             source_spec,
             target_spec,
         ]
@@ -480,10 +484,7 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 # Parse bytes transferred from rsync output
@@ -533,10 +534,7 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 return TransportResult(
@@ -585,8 +583,21 @@ class TransportManager:
                 error=f"Unknown target node: {target_node}",
             )
 
-        # Ensure directory exists and download
-        cmd = f"mkdir -p $(dirname {target_path}) && wget -q -O {target_path} '{url}'"
+        # Stage into a unique sibling temp path and atomically mv only on success
+        # so failed/partial downloads never truncate an existing target file.
+        target_parent = str(Path(target_path).parent)
+        staged_target = str(
+            Path(target_parent) / f".{Path(target_path).name}.{uuid.uuid4().hex[:12]}.tmp"
+        )
+        q_dir = quote_remote_path(target_parent)
+        q_staged = quote_remote_path(staged_target)
+        q_target = quote_remote_path(target_path)
+        q_url = shlex.quote(url)
+        cmd = (
+            f"mkdir -p -- {q_dir} && "
+            f"(wget -q -O {q_staged} {q_url} && mv -f -- {q_staged} {q_target}) || "
+            f"{{ rm -f -- {q_staged}; exit 1; }}"
+        )
 
         ssh_cmd = [
             "ssh",
@@ -603,10 +614,7 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            stdout, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 return TransportResult(
@@ -700,80 +708,98 @@ class TransportManager:
         """Transfer via S3 (upload from source, download to target)."""
         if not s3_enabled():
             return TransportResult(success=False, transport_used=Transport.S3, error=f"{S3_SWITCH} is off")
+
+        source_ssh = self._get_ssh_target(source_node) if source_node != "s3" else None
+        if source_node != "s3" and not source_ssh:
+            return TransportResult(
+                success=False,
+                transport_used=Transport.S3,
+                error=f"Unknown SSH target for source node: {source_node}",
+            )
+
+        target_ssh = self._get_ssh_target(target_node) if target_node != "s3" else None
+        if target_node != "s3" and not target_ssh:
+            return TransportResult(
+                success=False,
+                transport_used=Transport.S3,
+                error=f"Unknown SSH target for target node: {target_node}",
+            )
+
         s3_key = f"transfers/{Path(source_path).name}"
         s3_uri = f"s3://{self.config.s3_bucket}/{s3_key}"
+        q_source = shlex.quote(source_path)
+        q_s3_uri = shlex.quote(s3_uri)
 
         # Upload from source
-        if source_node != "s3":
-            source_ssh = self._get_ssh_target(source_node)
-            if source_ssh:
-                upload_cmd = f"aws s3 cp {source_path} {s3_uri}"
-                ssh_cmd = [
-                    "ssh",
-                    *self.config.ssh_options,
-                    "-i",
-                    str(Path(self.config.ssh_key_path).expanduser()),
-                    source_ssh,
-                    upload_cmd,
-                ]
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        *ssh_cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    _, stderr = await asyncio.wait_for(
-                        process.communicate(),
-                        timeout=self.config.transfer_timeout,
-                    )
-                    if process.returncode != 0:
-                        return TransportResult(
-                            success=False,
-                            transport_used=Transport.S3,
-                            error=f"S3 upload failed: {stderr.decode()[:100]}",
-                        )
-                except asyncio.TimeoutError:
+        if source_ssh:
+            upload_cmd = f"aws s3 cp {q_source} {q_s3_uri}"
+            ssh_cmd = [
+                "ssh",
+                *self.config.ssh_options,
+                "-i",
+                str(Path(self.config.ssh_key_path).expanduser()),
+                source_ssh,
+                upload_cmd,
+            ]
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *ssh_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
+                if process.returncode != 0:
                     return TransportResult(
                         success=False,
                         transport_used=Transport.S3,
-                        error="S3 upload timeout",
+                        error=f"S3 upload failed: {stderr.decode()[:100]}",
                     )
+            except asyncio.TimeoutError:
+                return TransportResult(
+                    success=False,
+                    transport_used=Transport.S3,
+                    error="S3 upload timeout",
+                )
 
-        # Download to target
-        if target_node != "s3":
-            target_ssh = self._get_ssh_target(target_node)
-            if target_ssh:
-                download_cmd = f"mkdir -p $(dirname {target_path}) && aws s3 cp {s3_uri} {target_path}"
-                ssh_cmd = [
-                    "ssh",
-                    *self.config.ssh_options,
-                    "-i",
-                    str(Path(self.config.ssh_key_path).expanduser()),
-                    target_ssh,
-                    download_cmd,
-                ]
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        *ssh_cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    _, stderr = await asyncio.wait_for(
-                        process.communicate(),
-                        timeout=self.config.transfer_timeout,
-                    )
-                    if process.returncode != 0:
-                        return TransportResult(
-                            success=False,
-                            transport_used=Transport.S3,
-                            error=f"S3 download failed: {stderr.decode()[:100]}",
-                        )
-                except asyncio.TimeoutError:
+        # Download to target via atomic sibling temp staging
+        if target_ssh:
+            target_dir = str(Path(target_path).parent)
+            staged_path = f"{target_path}.tmp.{uuid.uuid4().hex[:8]}"
+            q_target_dir = shlex.quote(target_dir)
+            q_staged = shlex.quote(staged_path)
+            q_target = shlex.quote(target_path)
+            download_cmd = (
+                f"mkdir -p {q_target_dir} && "
+                f"(aws s3 cp {q_s3_uri} {q_staged} && mv -f {q_staged} {q_target} "
+                f"|| {{ rm -f {q_staged}; exit 1; }})"
+            )
+            ssh_cmd = [
+                "ssh",
+                *self.config.ssh_options,
+                "-i",
+                str(Path(self.config.ssh_key_path).expanduser()),
+                target_ssh,
+                download_cmd,
+            ]
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *ssh_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
+                if process.returncode != 0:
                     return TransportResult(
                         success=False,
                         transport_used=Transport.S3,
-                        error="S3 download timeout",
+                        error=f"S3 download failed: {stderr.decode()[:100]}",
                     )
+            except asyncio.TimeoutError:
+                return TransportResult(
+                    success=False,
+                    transport_used=Transport.S3,
+                    error="S3 download timeout",
+                )
 
         return TransportResult(
             success=True,
@@ -801,14 +827,36 @@ class TransportManager:
                 error="Unknown node SSH target",
             )
 
-        # Pipe: cat on source | base64 | ssh target | base64 -d > file
+        q_opts = " ".join(shlex.quote(opt) for opt in self.config.ssh_options)
+        q_key = shlex.quote(str(Path(self.config.ssh_key_path).expanduser()))
+        q_src_host = shlex.quote(source_ssh)
+        q_dst_host = shlex.quote(target_ssh)
+
+        target_dir = str(Path(target_path).parent)
+        staged_path = f"{target_path}.tmp.{uuid.uuid4().hex[:8]}"
+        q_source = shlex.quote(source_path)
+        q_staged = shlex.quote(staged_path)
+        q_target = shlex.quote(target_path)
+        # Prefix the base64 stream with the exact source byte count so a missing
+        # or cut-off source never replaces target_path with an empty/partial file.
+        remote_src = (
+            f"f={q_source}; [ -f \"$f\" ] || exit 1; "
+            "wc -c < \"$f\" | tr -d '[:space:]'; printf '\\n'; base64 < \"$f\""
+        )
+        remote_dst = (
+            f"mkdir -p {shlex.quote(target_dir)} && "
+            "{ IFS= read -r sz && [ -n \"$sz\" ] && "
+            "case \"$sz\" in *[!0-9]*) false;; esac && "
+            f"base64 -d > {q_staged} && "
+            f"actual=$(wc -c < {q_staged} | tr -d '[:space:]') && "
+            f"[ \"$actual\" = \"$sz\" ] && mv -f {q_staged} {q_target}; }} "
+            f"|| {{ rm -f {q_staged}; exit 1; }}"
+        )
+
+        # Pipe: size + base64 on source | ssh target | verify decoded size && mv -f staged target
         cmd = (
-            f"ssh {' '.join(self.config.ssh_options)} "
-            f"-i {Path(self.config.ssh_key_path).expanduser()} "
-            f"{source_ssh} 'cat {source_path} | base64' | "
-            f"ssh {' '.join(self.config.ssh_options)} "
-            f"-i {Path(self.config.ssh_key_path).expanduser()} "
-            f"{target_ssh} 'mkdir -p $(dirname {target_path}) && base64 -d > {target_path}'"
+            f"ssh {q_opts} -i {q_key} {q_src_host} {shlex.quote(remote_src)} | "
+            f"ssh {q_opts} -i {q_key} {q_dst_host} {shlex.quote(remote_dst)}"
         )
 
         try:
@@ -816,11 +864,9 @@ class TransportManager:
                 cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # a timeout then ends both ssh commands, not only the shell
             )
-            _, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.config.transfer_timeout,
-            )
+            _, stderr = await communicate_or_kill(process, timeout=self.config.transfer_timeout)
 
             if process.returncode == 0:
                 return TransportResult(
@@ -924,7 +970,11 @@ class TransportManager:
         if not ssh_target:
             return False
 
-        cmd = f"sha256sum {path} | cut -d' ' -f1"
+        q_path = quote_remote_path(path)
+        cmd = (
+            f"{{ sha256sum < {q_path} || shasum -a 256 < {q_path}; }} "
+            "2>/dev/null | cut -d' ' -f1"
+        )
         ssh_cmd = [
             "ssh",
             *self.config.ssh_options,
@@ -940,15 +990,13 @@ class TransportManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _ = await asyncio.wait_for(
-                process.communicate(), timeout=30.0
-            )
+            stdout, _ = await communicate_or_kill(process, timeout=30.0)
 
             if process.returncode == 0:
-                actual = stdout.decode().strip()
-                return actual == expected_checksum
+                actual = stdout.decode("utf-8", errors="replace").strip().lower()
+                return bool(actual) and actual == expected_checksum.lower()
 
-        except (asyncio.TimeoutError, Exception):
+        except (asyncio.TimeoutError, OSError):
             pass
 
         return False

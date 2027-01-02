@@ -8,7 +8,6 @@ import json
 import random
 import threading
 from collections import Counter
-from concurrent.futures import TimeoutError as FuturesTimeoutError
 
 import pytest
 
@@ -205,6 +204,25 @@ def test_a_result_that_could_not_be_saved_does_not_count(games, tmp_path, monkey
     assert report["summary"]["errors"] == 0
 
 
+def test_only_the_result_that_could_not_be_saved_is_taken_back(games, tmp_path, monkeypatch):
+    attempts = itertools.count()
+    save = tournament.atomic_write
+
+    def save_or_fail(path):
+        if next(attempts) == 2:
+            raise OSError("No space left on device")
+        return save(path)
+
+    monkeypatch.setattr(tournament, "atomic_write", save_or_fail)
+    _runner(tmp_path, ("D1", "D2", "D3")).run()
+
+    saved = _saved(tmp_path)
+    assert _numbers(games.played[:3]) == [0, 1, 2], "The third game is the one that isn't saved"
+    assert [match["game_id"] for match in saved["matches"]] == _exported(tmp_path)
+    assert len(saved["matches"]) == len(games.rated) == 2 + 2 * GAMES
+    assert saved["errors"] == {}, "No game crashed"
+
+
 def test_half_a_line_in_the_training_file_spoils_no_other_game(games, tmp_path):
     games.crashing = {("D1", "D2", 1)}
     _runner(tmp_path).run()
@@ -264,15 +282,10 @@ def test_games_that_finish_after_a_timeout_are_not_played_again(games, tmp_path,
             released.wait(timeout=30)
         return games.play(*args, game_index=game_index, **options)
 
-    def time_out(_futures, timeout):
-        assert hangs.wait(timeout=30)
-        raise FuturesTimeoutError
-
     with monkeypatch.context() as patched:
         patched.setattr(tournament, "run_single_game", play)
-        patched.setattr(tournament, "as_completed", time_out)
         try:
-            assert _runner(tmp_path).run()["summary"]["total_games"] == 2
+            assert _runner(tmp_path, tournament_timeout=3).run()["summary"]["total_games"] == 2
         finally:
             released.set()
             workers[0].join(timeout=30)

@@ -83,6 +83,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Strong references for fire-and-forget asyncio tasks so GC cannot drop them mid-flight.
+_BACKGROUND_EVENT_TASKS: set[Any] = set()
+
+
+def _track_event_task(task: Any) -> Any:
+    _BACKGROUND_EVENT_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_EVENT_TASKS.discard)
+    return task
+
 # January 2026: Migrated to safe_emit_event_async for consistent event handling
 HAS_CENTRALIZED_EMITTERS = True
 
@@ -887,16 +896,18 @@ class TaskHeartbeatMonitor:
                         last_hb = task.started_at
                     else:
                         last_hb = float(raw_hb)
-                    asyncio.get_running_loop().create_task(safe_emit_event_async(
-                        "TASK_ORPHANED",
-                        {
-                            "task_id": task.task_id,
-                            "task_type": task.task_type.value,
-                            "node_id": task.node_id,
-                            "last_heartbeat_seconds_ago": max(0.0, time.time() - last_hb),
-                        },
-                        context="heartbeat_monitor",
-                    ))
+                    _track_event_task(
+                        asyncio.get_running_loop().create_task(safe_emit_event_async(
+                            "TASK_ORPHANED",
+                            {
+                                "task_id": task.task_id,
+                                "task_type": task.task_type.value,
+                                "node_id": task.node_id,
+                                "last_heartbeat_seconds_ago": max(0.0, time.time() - last_hb),
+                            },
+                            context="heartbeat_monitor",
+                        ))
+                    )
                 except RuntimeError:
                     pass  # No event loop
 
@@ -924,16 +935,18 @@ class TaskHeartbeatMonitor:
             if self._emit_orphaned_enabled:
                 try:
                     import asyncio
-                    asyncio.get_running_loop().create_task(safe_emit_event_async(
-                        "TASK_ORPHANED",
-                        {
-                            "task_id": task.task_id,
-                            "task_type": task.task_type.value,
-                            "node_id": task.node_id,
-                            "last_heartbeat_seconds_ago": 0,  # N/A for timeout
-                        },
-                        context="timeout_monitor",
-                    ))
+                    _track_event_task(
+                        asyncio.get_running_loop().create_task(safe_emit_event_async(
+                            "TASK_ORPHANED",
+                            {
+                                "task_id": task.task_id,
+                                "task_type": task.task_type.value,
+                                "node_id": task.node_id,
+                                "last_heartbeat_seconds_ago": 0,  # N/A for timeout
+                            },
+                            context="timeout_monitor",
+                        ))
+                    )
                 except RuntimeError:
                     pass  # No event loop
 
@@ -1720,18 +1733,20 @@ class TaskCoordinator(SingletonMixin):
 
         try:
             asyncio.get_running_loop()
-            asyncio.create_task(
-                safe_emit_event_async(
-                    "TASK_COMPLETE",
-                    {
-                        "task_id": task.task_id,
-                        "task_type": task.task_type.value,
-                        "success": success,
-                        "node_id": task.node_id,
-                        "duration_seconds": duration_seconds,
-                        "result_data": result_data,
-                    },
-                    context="task_coordinator",
+            _track_event_task(
+                asyncio.create_task(
+                    safe_emit_event_async(
+                        "TASK_COMPLETE",
+                        {
+                            "task_id": task.task_id,
+                            "task_type": task.task_type.value,
+                            "success": success,
+                            "node_id": task.node_id,
+                            "duration_seconds": duration_seconds,
+                            "result_data": result_data,
+                        },
+                        context="task_coordinator",
+                    )
                 )
             )
         except RuntimeError:
@@ -1766,12 +1781,14 @@ class TaskCoordinator(SingletonMixin):
 
             try:
                 asyncio.get_running_loop()
-                asyncio.create_task(emit_task_spawned(
-                    task_id=task.task_id,
-                    task_type=task.task_type.value,
-                    node_id=task.node_id,
-                    source="task_coordinator",
-                ))
+                _track_event_task(
+                    asyncio.create_task(emit_task_spawned(
+                        task_id=task.task_id,
+                        task_type=task.task_type.value,
+                        node_id=task.node_id,
+                        source="task_coordinator",
+                    ))
+                )
             except RuntimeError:
                 asyncio.run(emit_task_spawned(
                     task_id=task.task_id,
@@ -1810,13 +1827,15 @@ class TaskCoordinator(SingletonMixin):
 
             try:
                 asyncio.get_running_loop()
-                asyncio.create_task(emit_fn(
-                    task_id=task.task_id,
-                    task_type=task.task_type.value,
-                    node_id=task.node_id,
-                    duration_seconds=duration,
-                    source="task_coordinator",
-                ))
+                _track_event_task(
+                    asyncio.create_task(emit_fn(
+                        task_id=task.task_id,
+                        task_type=task.task_type.value,
+                        node_id=task.node_id,
+                        duration_seconds=duration,
+                        source="task_coordinator",
+                    ))
+                )
             except RuntimeError:
                 asyncio.run(emit_fn(
                     task_id=task.task_id,

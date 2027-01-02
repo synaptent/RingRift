@@ -22,6 +22,7 @@ from app.coordination.voter_config_types import (
     QuorumResult,
     VoterConfigVersion,
 )
+from app.utils.file_utils import atomic_write
 
 logger = logging.getLogger(__name__)
 
@@ -131,12 +132,8 @@ class VoterConfigManager:
             return
 
         try:
-            temp_path = self._persist_path.with_suffix(".tmp")
-            with open(temp_path, "w") as f:
+            with atomic_write(self._persist_path, mode="w", encoding="utf-8", sync=True) as f:
                 json.dump(self._config.to_dict(), f, indent=2)
-
-            # Atomic rename
-            temp_path.rename(self._persist_path)
             logger.debug(f"Persisted voter config v{self._config.version}")
         except OSError as e:
             logger.error(f"Failed to persist voter config: {e}")

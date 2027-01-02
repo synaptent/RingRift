@@ -19,6 +19,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Optional
 
+from app.utils.async_utils import communicate_or_kill
+
 logger = logging.getLogger(__name__)
 
 
@@ -198,10 +200,7 @@ class SSHRecoveryHelper:
             stderr=asyncio.subprocess.PIPE,
         )
 
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(),
-            timeout=timeout,
-        )
+        stdout, stderr = await communicate_or_kill(proc, timeout=timeout)
 
         stdout_str = stdout.decode() if stdout else ""
         stderr_str = stderr.decode() if stderr else ""
@@ -371,7 +370,7 @@ pgrep -f p2p_orchestrator
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await asyncio.wait_for(proc.wait(), timeout=5.0)
+            await communicate_or_kill(proc, timeout=5.0)
             if proc.returncode == 0:
                 logger.info(f"[SSHRecoveryHelper] Closed ControlMaster for {user}@{host}")
                 removed = True

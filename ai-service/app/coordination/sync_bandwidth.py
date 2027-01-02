@@ -39,10 +39,15 @@ import logging
 import os
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from app.utils.async_utils import communicate_or_kill
+from app.utils.file_utils import atomic_write, write_atomic
+from app.utils.remote_database import quote_remote_path
 
 if TYPE_CHECKING:
     from app.coordination.protocols import HealthCheckResult
@@ -909,13 +914,11 @@ class BandwidthCoordinatedRsync:
             )
 
             try:
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
+                stdout, stderr = await communicate_or_kill(
+                    process,
                     timeout=timeout,
                 )
             except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
                 # Dec 2025: Record timeout as failure for circuit breaker
                 self._circuit_breaker.record_failure(host)
                 return SyncResult(
@@ -1199,9 +1202,21 @@ class BandwidthCoordinatedRsync:
         if ssh_port != 22:
             ssh_opts.extend(["-p", str(ssh_port)])
 
-        # Ensure remote directory exists and decode file
-        remote_dir = str(Path(remote_path).parent)
-        decode_cmd = f"mkdir -p '{remote_dir}' && base64 -d > '{remote_path}'"
+        # Stage remote decode to a unique sibling temp file, verify exact decoded byte count,
+        # and promote atomically via mv -f (cleaning up the temp file on any failure).
+        remote_dir_path = Path(remote_path).parent
+        remote_name = Path(remote_path).name
+        remote_tmp = str(remote_dir_path / f".{remote_name}.{uuid.uuid4().hex[:8]}.tmp")
+        q_dir = quote_remote_path(str(remote_dir_path))
+        q_tmp = quote_remote_path(remote_tmp)
+        q_dst = quote_remote_path(remote_path)
+        decode_cmd = (
+            f"mkdir -p {q_dir} && "
+            f"(base64 -d > {q_tmp} && "
+            f"[ \"$(wc -c < {q_tmp} | tr -d '[:space:]')\" = {file_size} ] && "
+            f"mv -f {q_tmp} {q_dst}) || "
+            f"{{ rm -f {q_tmp}; exit 1; }}"
+        )
 
         ssh_cmd = ["ssh", *ssh_opts, remote_target, decode_cmd]
 
@@ -1276,7 +1291,7 @@ class BandwidthCoordinatedRsync:
             ssh_opts.extend(["-p", str(ssh_port)])
 
         # Command to read and base64-encode remote file
-        encode_cmd = f"base64 '{remote_path}'"
+        encode_cmd = f"base64 {quote_remote_path(remote_path)}"
         ssh_cmd = ["ssh", *ssh_opts, remote_target, encode_cmd]
 
         # December 30, 2025: Wrap blocking subprocess in asyncio.to_thread
@@ -1302,9 +1317,9 @@ class BandwidthCoordinatedRsync:
                 duration_seconds=duration,
             )
 
-        # Decode base64 data
+        # Decode base64 data strictly so non-base64 SSH/proxy noise cannot corrupt dest_path
         try:
-            file_data = base64.b64decode(result.stdout)
+            file_data = base64.b64decode(b"".join(result.stdout.split()), validate=True)
         except Exception as e:
             return SyncResult(
                 success=False,
@@ -1315,11 +1330,10 @@ class BandwidthCoordinatedRsync:
                 duration_seconds=duration,
             )
 
-        # Create parent directory and write file (wrapped to avoid blocking event loop)
+        # Write atomically with fsync and mode preservation (wrapped to avoid blocking event loop)
         def _write_file() -> int:
             dest_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(dest_path, "wb") as f:
-                f.write(file_data)
+            write_atomic(dest_path, file_data, sync=True)
             return len(file_data)
 
         file_size = await asyncio.to_thread(_write_file)
@@ -1510,23 +1524,46 @@ class BandwidthCoordinatedRsync:
                 req.add_header("User-Agent", "RingRift-SyncBandwidth/1.0")
 
                 with urllib.request.urlopen(req, timeout=300) as response:
-                    # Create parent directory
+                    headers = getattr(response, "headers", None)
+                    raw_length = headers.get("Content-Length") if headers is not None else None
+                    expected_length: int | None = None
+                    if raw_length is not None:
+                        try:
+                            expected_length = int(str(raw_length).strip())
+                        except ValueError:
+                            return (False, None, f"Invalid Content-Length header: {raw_length!r}")
+                        if expected_length < 0:
+                            return (
+                                False,
+                                None,
+                                f"Invalid negative Content-Length header: {expected_length}",
+                            )
+
+                    # Create parent directory and stream atomically so errors never truncate dest_path
                     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-                    # Stream to file
-                    with open(dest_path, "wb") as f:
+                    bytes_received = 0
+                    with atomic_write(dest_path, mode="wb", sync=True) as f:
                         while True:
                             chunk = response.read(65536)  # 64KB chunks
                             if not chunk:
                                 break
                             f.write(chunk)
+                            bytes_received += len(chunk)
+                        if expected_length is not None and bytes_received != expected_length:
+                            raise OSError(
+                                f"Incomplete HTTP download for {url}: received {bytes_received} "
+                                f"bytes, expected Content-Length {expected_length}"
+                            )
 
-                return (True, dest_path.stat().st_size, None)
+                return (True, bytes_received, None)
 
             except urllib.error.HTTPError as e:
                 return (False, None, f"HTTP {e.code}: {e.reason} for {url}")
             except urllib.error.URLError as e:
                 return (False, None, f"HTTP connection error: {e.reason}")
+            except OSError as e:
+                return (False, None, f"HTTP download I/O error: {e}")
 
         success, file_size, error = await asyncio.to_thread(_http_download)
         duration = time.time() - start_time
@@ -1638,9 +1675,6 @@ class BatchRsync:
         Returns:
             BatchSyncResult with transfer details
         """
-        import tempfile
-        import os
-
         start_time = time.time()
         result = BatchSyncResult(
             success=False,
@@ -1667,41 +1701,32 @@ class BatchRsync:
             return result
 
         try:
-            # Create temp file with list of files to transfer
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
-                for filename in files:
-                    f.write(filename + '\n')
-                files_from_path = f.name
+            # Dec 2025: Checkpoint WAL for database files before sync
+            # This ensures all transactions are in the main .db file
+            for filename in files:
+                if filename.endswith('.db'):
+                    db_path = Path(source_dir) / filename
+                    if db_path.exists():
+                        checkpoint_database(str(db_path))
 
-            try:
-                # Dec 2025: Checkpoint WAL for database files before sync
-                # This ensures all transactions are in the main .db file
-                for filename in files:
-                    if filename.endswith('.db'):
-                        db_path = Path(source_dir) / filename
-                        if db_path.exists():
-                            checkpoint_database(str(db_path))
+            # Dec 2025: Expand file list to include WAL files for databases
+            # Without this, WAL transactions may be lost during sync
+            expanded_files = []
+            for filename in files:
+                expanded_files.append(filename)
+                if filename.endswith('.db'):
+                    # Add WAL companion files if they exist
+                    wal_file = filename + "-wal"
+                    shm_file = filename + "-shm"
+                    db_path = Path(source_dir)
+                    if (db_path / wal_file).exists():
+                        expanded_files.append(wal_file)
+                    if (db_path / shm_file).exists():
+                        expanded_files.append(shm_file)
 
-                # Dec 2025: Expand file list to include WAL files for databases
-                # Without this, WAL transactions may be lost during sync
-                expanded_files = []
-                for filename in files:
-                    expanded_files.append(filename)
-                    if filename.endswith('.db'):
-                        # Add WAL companion files if they exist
-                        wal_file = filename + "-wal"
-                        shm_file = filename + "-shm"
-                        db_path = Path(source_dir)
-                        if (db_path / wal_file).exists():
-                            expanded_files.append(wal_file)
-                        if (db_path / shm_file).exists():
-                            expanded_files.append(shm_file)
-
-                # Rewrite the files-from with expanded list
-                with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
-                    for filename in expanded_files:
-                        f.write(filename + '\n')
-                    files_from_path = f.name
+            with tempfile.TemporaryDirectory(prefix="batch_rsync_") as tmp_dir:
+                files_from_path = Path(tmp_dir) / "files_from.txt"
+                files_from_path.write_text("\n".join(expanded_files) + "\n", encoding="utf-8")
 
                 # Build rsync command with --files-from
                 cmd = [
@@ -1734,13 +1759,11 @@ class BatchRsync:
                 )
 
                 try:
-                    stdout, stderr = await asyncio.wait_for(
-                        process.communicate(),
+                    stdout, stderr = await communicate_or_kill(
+                        process,
                         timeout=timeout,
                     )
                 except asyncio.TimeoutError:
-                    process.kill()
-                    await process.wait()
                     result.errors.append(f"Batch sync timed out after {timeout}s")
                     result.duration_seconds = time.time() - start_time
                     return result
@@ -1770,10 +1793,6 @@ class BatchRsync:
                     f"[BatchRsync] Batch complete: {result.files_transferred}/{len(files)} files, "
                     f"{result.bytes_transferred / 1024 / 1024:.1f} MB in {duration:.1f}s"
                 )
-
-            finally:
-                # Clean up temp file
-                os.unlink(files_from_path)
 
         finally:
             await self.manager.release_allocation(allocation)
@@ -1855,9 +1874,8 @@ class BatchRsync:
                     expanded_patterns.append(pattern)
                     # If pattern includes .db files, also include their WAL companions
                     if pattern == "*.db" or pattern.endswith(".db"):
-                        base = pattern[:-3] if pattern.endswith(".db") else pattern[:-2]
-                        expanded_patterns.append(f"{base}db-wal")
-                        expanded_patterns.append(f"{base}db-shm")
+                        expanded_patterns.append(f"{pattern}-wal")
+                        expanded_patterns.append(f"{pattern}-shm")
                 for pattern in expanded_patterns:
                     cmd.append(f"--include={pattern}")
                 # Exclude everything else
@@ -1885,13 +1903,11 @@ class BatchRsync:
             )
 
             try:
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
+                stdout, stderr = await communicate_or_kill(
+                    process,
                     timeout=timeout,
                 )
             except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
                 result.errors.append(f"Directory sync timed out after {timeout}s")
                 result.duration_seconds = time.time() - start_time
                 return result

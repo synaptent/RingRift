@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GameState } from '../../shared/types/game';
+import { remember, repeats } from '../utils/repeatPress';
 import { boardPoints, territoryBySeat } from '../utils/boardScores';
 import type { HUDViewModel } from '../adapters/gameViewModels';
 import type { MoveAnimationData } from '../components/BoardView';
@@ -201,8 +202,22 @@ export function useBoardPlayback(
   // where that stack can go: it never plays a move.
   const skipped = useRef(false);
   useEffect(() => {
+    let lastSkip: ReturnType<typeof remember> = null;
     const onDown = (event: Event) => {
       if (event instanceof KeyboardEvent && (event.repeat || isModifier(event.key))) return;
+      // A double tap to skip can reveal a jump landing, area or paying stack under
+      // the finger. Keep the repeat with the skip, even on a slow release.
+      if (
+        event instanceof MouseEvent &&
+        repeats(lastSkip, event) &&
+        event.target instanceof Element &&
+        event.target.closest(`${BOARD} [data-board-choice]`)
+      ) {
+        skipped.current = true;
+        event.stopPropagation();
+        return;
+      }
+      lastSkip = null;
       skipped.current = false;
     };
     // The pointer goes down on the old position. By touchstart the new board may
@@ -212,6 +227,7 @@ export function useBoardPlayback(
         return;
       }
       if (event.type === 'click') {
+        if (practice && !lastSkip && event instanceof MouseEvent) lastSkip = remember(event);
         // A second click may still be followed by dblclick on this same press.
         skipped.current = event instanceof MouseEvent && event.detail === 2;
         // The player can hide the move marks. Only a plain stack pickup is safe.
@@ -229,7 +245,7 @@ export function useBoardPlayback(
       window.removeEventListener('keydown', onDown, true);
       for (const type of gestures) window.removeEventListener(type, onGesture, true);
     };
-  }, []);
+  }, [practice]);
 
   // Keep a press through normal animation steps, but not across a
   // correction that replaces the final position under the pointer.

@@ -26,31 +26,30 @@ class TestCooldown:
         cooldown.reset()
         assert not cooldown.ready()
 
-    def test_ready_after_elapsed(self):
+    def test_ready_after_elapsed(self, manual_clock):
         cooldown = Cooldown(seconds=0.05)
         cooldown.reset()
         assert not cooldown.ready()
-        time.sleep(0.06)
+        manual_clock.advance(0.06)
         assert cooldown.ready()
 
-    def test_remaining(self):
+    def test_remaining(self, manual_clock):
         cooldown = Cooldown(seconds=1.0)
         cooldown.reset()
-        remaining = cooldown.remaining()
-        assert 0.9 < remaining <= 1.0
+        manual_clock.advance(0.25)
+        assert cooldown.remaining() == pytest.approx(0.75)
 
-    def test_remaining_zero_when_ready(self):
+    def test_remaining_zero_when_ready(self, manual_clock):
         cooldown = Cooldown(seconds=0.01)
         cooldown.reset()
-        time.sleep(0.02)
+        manual_clock.advance(0.02)
         assert cooldown.remaining() == 0.0
 
-    def test_elapsed(self):
+    def test_elapsed(self, manual_clock):
         cooldown = Cooldown(seconds=1.0)
         cooldown.reset()
-        time.sleep(0.05)
-        elapsed = cooldown.elapsed()
-        assert elapsed >= 0.05
+        manual_clock.advance(0.05)
+        assert cooldown.elapsed() == pytest.approx(0.05)
 
 
 class TestRateLimiter:
@@ -61,7 +60,7 @@ class TestRateLimiter:
         for _ in range(10):
             assert limiter.acquire()
 
-    def test_acquire_at_limit(self):
+    def test_acquire_at_limit(self, manual_clock):
         limiter = RateLimiter(rate=5, per_seconds=1.0, burst=5)
         # Use all tokens
         for _ in range(5):
@@ -69,15 +68,15 @@ class TestRateLimiter:
         # Next should fail
         assert not limiter.acquire()
 
-    def test_tokens_refill(self):
+    def test_tokens_refill(self, manual_clock):
         limiter = RateLimiter(rate=100, per_seconds=1.0, burst=1)
         assert limiter.acquire()
         assert not limiter.acquire()
         # Wait for refill
-        time.sleep(0.02)
+        manual_clock.advance(0.02)
         assert limiter.acquire()
 
-    def test_burst_size(self):
+    def test_burst_size(self, manual_clock):
         limiter = RateLimiter(rate=10, per_seconds=1.0, burst=20)
         # Can burst to 20
         for _ in range(20):
@@ -85,12 +84,11 @@ class TestRateLimiter:
         # Then limited
         assert not limiter.acquire()
 
-    def test_available_tokens(self):
+    def test_available_tokens(self, manual_clock):
         limiter = RateLimiter(rate=10, per_seconds=1.0, burst=10)
         assert limiter.available_tokens == 10.0
         limiter.acquire()
-        # Use approximate comparison due to token refill between calls
-        assert 8.9 < limiter.available_tokens <= 9.1
+        assert limiter.available_tokens == 9.0
 
     def test_wait(self):
         limiter = RateLimiter(rate=100, per_seconds=1.0, burst=1)
@@ -101,11 +99,10 @@ class TestRateLimiter:
         # Should have waited some time for token refill
         assert elapsed > 0
 
-    def test_acquire_multiple_tokens(self):
+    def test_acquire_multiple_tokens(self, manual_clock):
         limiter = RateLimiter(rate=10, per_seconds=1.0, burst=10)
         assert limiter.acquire(tokens=5)
-        # Use approximate comparison due to token refill between calls
-        assert 4.9 < limiter.available_tokens <= 5.1
+        assert limiter.available_tokens == 5.0
         assert limiter.acquire(tokens=5)
         assert not limiter.acquire(tokens=1)
 
@@ -113,7 +110,7 @@ class TestRateLimiter:
 class TestKeyedRateLimiter:
     """Tests for KeyedRateLimiter class."""
 
-    def test_separate_limits_per_key(self):
+    def test_separate_limits_per_key(self, manual_clock):
         limiter = KeyedRateLimiter(rate=2, per_seconds=1.0, burst=2)
 
         # User A can make 2 requests

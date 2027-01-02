@@ -23,12 +23,16 @@ December 2025: Created for centralized S3 backup.
 
 import argparse
 import asyncio
+import email.utils
 import json
 import logging
 import os
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +48,46 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    open_readonly_sqlite,
+    sqlite_effective_mtime,
+    write_sqlite_snapshot_file,
+)
+
+
+def _parse_s3_last_modified(value: object) -> float | None:
+    """Parse an S3 LastModified header (ISO-8601 or RFC-2822) into a POSIX timestamp."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        pass
+    try:
+        return email.utils.parsedate_to_datetime(value).timestamp()
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _expected_upload_size(local_path: Path) -> int:
+    """Return the byte size of *local_path* as uploaded (snapshot size for WAL DBs)."""
+    if not has_nonempty_sqlite_journal(local_path):
+        return local_path.stat().st_size
+    with closing(open_readonly_sqlite(local_path, recover_hot_journal=True)) as conn:
+        page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    logical_size = int(page_count) * int(page_size)
+    return logical_size if logical_size > 0 else local_path.stat().st_size
+
+
+async def _reap_subprocess(process: asyncio.subprocess.Process | None) -> None:
+    if process is None:
+        return
+    with suppress(ProcessLookupError, OSError):
+        process.kill()
+    with suppress(ProcessLookupError, OSError):
+        await process.wait()
 
 
 @dataclass
@@ -184,16 +228,17 @@ class CoordinatorS3Backup:
                 continue
 
             for db_file in db_dir.glob("canonical_*.db"):
-                if db_file.stat().st_size < 10000:  # Skip tiny DBs
-                    continue
-
                 s3_path = f"consolidated/databases/{db_file.name}"
 
                 try:
+                    expected_size = await asyncio.to_thread(_expected_upload_size, db_file)
+                    if expected_size < 10000:  # Skip tiny DBs
+                        continue
+
                     uploaded = await self._s3_sync_file(db_file, s3_path, dry_run)
                     if uploaded:
                         result["uploaded"] += 1
-                        result["bytes"] += db_file.stat().st_size
+                        result["bytes"] += expected_size
                 except Exception as e:
                     result["errors"].append(f"Database {db_file.name}: {e}")
 
@@ -232,58 +277,77 @@ class CoordinatorS3Backup:
     async def _s3_sync_file(
         self, local_path: Path, s3_path: str, dry_run: bool
     ) -> bool:
-        """Sync a file to S3 if needed."""
+        """Sync a file to S3 if needed, using WAL-complete snapshots for SQLite DBs."""
         s3_uri = f"s3://{self.config.s3_bucket}/{s3_path}"
 
-        # Check if file needs upload (size-based)
-        local_size = local_path.stat().st_size
+        needs_snapshot = has_nonempty_sqlite_journal(local_path)
+        local_size = await asyncio.to_thread(_expected_upload_size, local_path)
+        local_mtime = sqlite_effective_mtime(local_path)
 
+        head_proc: asyncio.subprocess.Process | None = None
         try:
-            # Get S3 object size
+            # Get S3 object size and modification time
             cmd = [
                 "aws", "s3api", "head-object",
                 "--bucket", self.config.s3_bucket,
                 "--key", s3_path,
             ]
 
-            process = await asyncio.create_subprocess_exec(
+            head_proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _ = await process.communicate()
+            stdout, _ = await asyncio.wait_for(head_proc.communicate(), timeout=30.0)
 
-            if process.returncode == 0:
+            if head_proc.returncode == 0:
                 response = json.loads(stdout.decode())
                 s3_size = response.get("ContentLength", 0)
+                remote_ts = _parse_s3_last_modified(response.get("LastModified"))
 
-                if local_size == s3_size:
-                    # Same size, skip upload
+                if local_size == s3_size and (remote_ts is None or remote_ts >= local_mtime):
+                    # Unchanged, skip upload
                     return False
 
+        except asyncio.CancelledError:
+            await _reap_subprocess(head_proc)
+            raise
         except Exception:
-            pass  # File doesn't exist in S3 or error, will upload
+            await _reap_subprocess(head_proc)
 
         if dry_run:
             logger.info(f"[DRY RUN] Would upload: {local_path.name}")
             return True
 
-        # Upload file
-        cmd = ["aws", "s3", "cp", str(local_path), s3_uri, "--only-show-errors"]
+        with ExitStack() as stack:
+            upload_path = local_path
+            if needs_snapshot:
+                tmp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="coord-s3-snap-"))
+                upload_path = Path(tmp_dir) / local_path.name
+                local_size = await asyncio.to_thread(
+                    write_sqlite_snapshot_file, local_path, upload_path
+                )
 
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+            # Upload file
+            cmd = ["aws", "s3", "cp", str(upload_path), s3_uri, "--only-show-errors"]
 
-        _, stderr = await asyncio.wait_for(
-            process.communicate(),
-            timeout=600.0,  # 10 minute timeout for large files
-        )
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
 
-        if process.returncode != 0:
-            raise RuntimeError(f"S3 upload failed: {stderr.decode()}")
+            try:
+                _, stderr = await asyncio.wait_for(
+                    process.communicate(),
+                    timeout=600.0,  # 10 minute timeout for large files
+                )
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                await _reap_subprocess(process)
+                raise
+
+            if process.returncode != 0:
+                raise RuntimeError(f"S3 upload failed: {stderr.decode()}")
 
         logger.info(f"Uploaded: {local_path.name} ({local_size / 1024 / 1024:.1f}MB)")
         return True
@@ -304,15 +368,12 @@ class CoordinatorS3Backup:
             },
         }
 
-        import tempfile
+        with tempfile.TemporaryDirectory(prefix="coord-s3-manifest-") as tmp_dir:
+            temp_path = Path(tmp_dir) / "manifest.json"
+            temp_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            json.dump(manifest, f, indent=2)
-            temp_path = f.name
-
-        try:
             cmd = [
-                "aws", "s3", "cp", temp_path,
+                "aws", "s3", "cp", str(temp_path),
                 f"s3://{self.config.s3_bucket}/consolidated/manifest.json",
                 "--only-show-errors",
             ]
@@ -322,10 +383,11 @@ class CoordinatorS3Backup:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await process.communicate()
-
-        finally:
-            os.unlink(temp_path)
+            try:
+                await asyncio.wait_for(process.communicate(), timeout=60.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                await _reap_subprocess(process)
+                raise
 
 
 async def run_daemon(backup: CoordinatorS3Backup, config: S3BackupConfig) -> None:

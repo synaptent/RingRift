@@ -294,3 +294,91 @@ def test_the_training_export_needs_no_other_positions(imported, tmp_path, monkey
     # These two hold the time of the export
     assert {name for name in first if first[name] != second[name]} <= {"metadata", "data_checksums"}
     assert len(first["values"]) == 126
+
+
+def test_import_game_handles_null_source_and_malformed_records(monkeypatch) -> None:
+    """import_game must handle null source cleanly and return False on non-dict or non-list moves."""
+    final = _state(GamePhase.GAME_OVER).model_copy(update={"winner": 1})
+    monkeypatch.setattr(importer, "expand_gpu_jsonl_moves_to_canonical", lambda *a, **k: ([], final))
+    stored: list[str] = []
+
+    class FakeDB:
+        def store_game(self, **kwargs):
+            stored.append(kwargs["game_id"])
+
+    # Valid game with JSON null source must not crash on source.lower().
+    assert importer.import_game(
+        FakeDB(),
+        {"game_id": "g-null-src", "board_type": "square8", "num_players": 2, "source": None, "moves": []},
+        "test",
+    ) is True
+    assert stored == ["gpu_square8_g-null-src"]
+
+    # Non-dict records and non-list moves must return False cleanly instead of crashing.
+    for bad_record in (
+        [1, 2, 3],
+        None,
+        {"game_id": "g-null-moves", "board_type": "square8", "num_players": 2, "moves": None},
+        {"game_id": "g-str-moves", "board_type": "square8", "num_players": 2, "moves": "not-a-list"},
+    ):
+        assert importer.import_game(FakeDB(), bad_record, "test") is False  # type: ignore[arg-type]
+
+
+def test_main_skips_non_dict_jsonl_lines_and_continues(tmp_path: Path, monkeypatch) -> None:
+    """Non-object JSONL lines must count as failed without aborting valid games later in the file."""
+    state = create_initial_state(board_type=BoardType.SQUARE8, num_players=2)
+    valid_moves: list[Move] = []
+    for move_num in range(1, 6):
+        legal = GameEngine.get_valid_moves(state, state.current_player)
+        base = legal[0] if legal else GameEngine.synthesize_bookkeeping_move(
+            GameEngine.get_phase_requirement(state, state.current_player), state
+        )
+        assert base is not None
+        mv = base.model_copy(update={"id": f"m{move_num}", "move_number": move_num, "timestamp": NOW})
+        valid_moves.append(mv)
+        state = GameEngine.apply_move(state, mv, trace_mode=True)
+    final = state.model_copy(update={"game_status": state.game_status.__class__.COMPLETED, "winner": 1})
+    monkeypatch.setattr(importer, "expand_gpu_jsonl_moves_to_canonical", lambda *a, **k: (valid_moves, final))
+
+    jsonl = tmp_path / "mixed.jsonl"
+    jsonl.write_text(
+        "[1, 2, 3]\nnull\n"
+        + json.dumps({"game_id": "ok-1", "board_type": "square8", "num_players": 2, "winner": 1, "moves": []})
+        + "\n",
+        encoding="utf-8",
+    )
+    out_db = tmp_path / "out.db"
+
+    with pytest.raises(SystemExit) as exc:
+        importer.main(["--input", str(jsonl), "--output", str(out_db)])
+    assert exc.value.code == 0
+
+    with GameReplayDB(str(out_db)) as db:
+        assert db.get_game_count() == 1
+
+
+def test_main_rejects_negative_limit_directories_and_input_output_collision(tmp_path: Path) -> None:
+    """CLI must reject negative --limit, directory paths, and --input/--output collision before opening DB."""
+    jsonl = tmp_path / "games.jsonl"
+    raw = json.dumps({"game_id": "g1", "board_type": "square8", "num_players": 2, "moves": []}) + "\n"
+    jsonl.write_text(raw, encoding="utf-8")
+    out_db = tmp_path / "out.db"
+    a_dir = tmp_path / "a_dir"
+    a_dir.mkdir()
+    link = tmp_path / "alias.jsonl"
+    link.symlink_to(jsonl)
+
+    for bad_argv in (
+        ["--input", str(jsonl), "--output", str(out_db), "--limit", "-1"],
+        ["--input", str(a_dir), "--output", str(out_db)],
+        ["--input", str(jsonl), "--output", str(a_dir)],
+        ["--input", str(jsonl), "--output", str(jsonl)],
+        ["--input", str(jsonl), "--output", str(link)],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            importer.main(bad_argv)
+        assert exc.value.code == 2
+
+    assert not out_db.exists()
+    assert jsonl.read_text(encoding="utf-8") == raw
+

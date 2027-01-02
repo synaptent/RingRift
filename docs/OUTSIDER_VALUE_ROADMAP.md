@@ -1,5 +1,9 @@
 # Outsider Value Roadmap
 
+> **Note, January 1, 2027:** This roadmap describes April and May 2026. The
+> training computers are no longer available, so the fv3 lanes and the v4 retry
+> named below are no longer running. See [RESULTS.md](RESULTS.md).
+
 This roadmap is about making RingRift useful to people who did not live through
 the project history. The goal is not more breadth. The goal is a smaller,
 clearer surface that proves the project is playable, reproducible, and

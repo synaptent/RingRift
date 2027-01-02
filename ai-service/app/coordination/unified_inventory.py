@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.config.ports import P2P_DEFAULT_PORT
+from app.utils.async_utils import communicate_or_kill
 from app.utils.env_config import env
 from app.utils.paths import AI_SERVICE_ROOT
 from app.utils.yaml_utils import safe_load_yaml
@@ -256,7 +257,7 @@ class UnifiedInventory:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+            stdout, stderr = await communicate_or_kill(proc, timeout=30)
 
             if proc.returncode != 0:
                 logger.debug(f"vastai CLI error: {stderr.decode()}")
@@ -308,7 +309,7 @@ class UnifiedInventory:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            stdout, stderr = await communicate_or_kill(proc, timeout=15)
 
             if proc.returncode != 0:
                 logger.debug(f"tailscale CLI error: {stderr.decode()}")
@@ -444,7 +445,7 @@ class UnifiedInventory:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+            stdout, stderr = await communicate_or_kill(proc, timeout=30)
 
             if proc.returncode != 0:
                 logger.debug(f"hcloud CLI error: {stderr.decode()}")

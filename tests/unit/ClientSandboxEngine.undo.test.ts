@@ -18,9 +18,12 @@ const handler: SandboxInteractionHandler = {
   },
 };
 
-const newEngine = (playerKinds: Array<'human' | 'ai'>) =>
+const newEngine = (
+  playerKinds: Array<'human' | 'ai'>,
+  boardType: GameState['boardType'] = 'square8'
+) =>
   new ClientSandboxEngine({
-    config: { boardType: 'square8', numPlayers: 2, playerKinds },
+    config: { boardType, numPlayers: 2, playerKinds },
     interactionHandler: handler,
   });
 
@@ -30,7 +33,10 @@ function undo(engine: ClientSandboxEngine, gameId?: string) {
   const playback = engine.getPlaybackUntil(index, gameId);
   if (!playback) throw new Error('no playback');
   const state = playback.final;
-  const next = newEngine(state.players.map((p) => (p.type === 'ai' ? 'ai' : 'human')));
+  const next = newEngine(
+    state.players.map((p) => (p.type === 'ai' ? 'ai' : 'human')),
+    state.boardType
+  );
   next.resumeFrom(engine, playback, handler);
   return next;
 }
@@ -81,6 +87,65 @@ describe('sandbox undo', () => {
     expect(beforeRing.getGameState().players[0].ringsInHand).toBe(18);
     expect(beforeRing.getUndoIndex()).toBeNull();
   });
+
+  it.each([
+    ['square8', 3],
+    ['hex8', 0],
+  ] as const)(
+    '%s takes back each recovery decision without undoing the other player’s move',
+    async (boardType, n) => {
+      const game = newEngine(['human', 'human'], boardType);
+      const play = async (type: Move['type'], x?: number, y?: number) => {
+        const move = game
+          .getValidMoves(game.getGameState().currentPlayer)
+          .find(
+            (m) =>
+              m.type === type &&
+              (x === undefined || (m.to?.x === x && m.to?.y === y)) &&
+              (m.placementCount ?? 1) === 1
+          );
+        if (!move) throw new Error('Missing ' + type);
+        await game.applyCanonicalMove(move);
+      };
+      // The second player covers the only stack and moves it away.
+      await play('place_ring', n, n + 1);
+      await play('move_stack', n, n - 1);
+      await play('place_ring', n, n - 1);
+      await play('move_stack', n + 2, n - 1);
+      const decision = (engine: ClientSandboxEngine) => {
+        const state = engine.getGameState();
+        return [
+          state.currentPlayer,
+          state.currentPhase,
+          state.moveHistory.map((m) => m.type),
+          board(state),
+          choices(engine),
+        ];
+      };
+      const placement = decision(game);
+      await play('skip_placement');
+      const recovery = decision(game);
+      expect(decision(undo(game))).toEqual(placement);
+      await play('skip_recovery');
+      expect(game.getGameState().currentPlayer).toBe(2);
+      // Moving a controlled stack directly still takes back the implicit skip.
+      const reply = decision(game);
+      await play('skip_placement');
+      await play('move_stack');
+      const beforeReply = undo(game);
+      expect(decision(beforeReply)).toEqual(reply);
+
+      const restored = undo(beforeReply);
+      expect(decision(restored)).toEqual(recovery);
+      expect(decision(undo(restored))).toEqual(placement);
+
+      // Taking the alternative should be just as reversible.
+      const slide = restored.getValidMoves(1).find((m) => m.type === 'recovery_slide');
+      if (!slide) throw new Error('Missing marker slide');
+      await restored.applyCanonicalMove(slide);
+      expect(decision(undo(restored))).toEqual(recovery);
+    }
+  );
 
   it('also takes back what the computer did since, and keeps its opponent', async () => {
     const engine = newEngine(['human', 'ai']);

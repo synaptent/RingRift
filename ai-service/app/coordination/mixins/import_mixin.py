@@ -33,14 +33,17 @@ import hashlib
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
+from app.utils.sqlite_utils import SQLITE_SIDECAR_SUFFIXES
 
 if TYPE_CHECKING:
     pass
@@ -158,69 +161,66 @@ class ImportDaemonMixin:
         """
         try:
             dest_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Download to temporary file first
-            with tempfile.NamedTemporaryFile(
-                delete=False,
-                dir=dest_path.parent,
-                suffix=dest_path.suffix,
-            ) as tmp_file:
-                tmp_path = Path(tmp_file.name)
-
             start_time = time.time()
-            success = False
 
-            try:
-                if source_url.startswith("s3://"):
-                    success = await self._download_s3(source_url, tmp_path, timeout)
-                elif source_url.startswith(("http://", "https://")):
-                    success = await self._download_http(
-                        source_url, tmp_path, timeout, progress_callback
-                    )
-                elif source_url.startswith("ssh://"):
-                    success = await self._download_ssh(source_url, tmp_path, timeout)
-                elif source_url.startswith("file://"):
-                    local_path = Path(source_url[7:])  # Remove "file://"
-                    success = await self._copy_local(local_path, tmp_path)
-                else:
-                    # Assume local path
-                    success = await self._copy_local(Path(source_url), tmp_path)
+            # Stage in a private sibling directory so partial files are always cleaned
+            # up (even on CancelledError) and new files inherit normal umask permissions.
+            with tempfile.TemporaryDirectory(
+                dir=dest_path.parent,
+                prefix=f".{dest_path.name}.",
+            ) as tmp_dir:
+                tmp_path = Path(tmp_dir) / dest_path.name
+                success = False
 
-            except Exception as e:
-                logger.warning(f"{self.IMPORT_LOG_PREFIX} Download error: {e}")
-                tmp_path.unlink(missing_ok=True)
-                return False
+                try:
+                    if source_url.startswith("s3://"):
+                        success = await self._download_s3(source_url, tmp_path, timeout)
+                    elif source_url.startswith(("http://", "https://")):
+                        success = await self._download_http(
+                            source_url, tmp_path, timeout, progress_callback
+                        )
+                    elif source_url.startswith("ssh://"):
+                        success = await self._download_ssh(source_url, tmp_path, timeout)
+                    elif source_url.startswith("file://"):
+                        local_path = Path(source_url[7:])  # Remove "file://"
+                        success = await self._copy_local(local_path, tmp_path)
+                    else:
+                        # Assume local path
+                        success = await self._copy_local(Path(source_url), tmp_path)
 
-            if not success:
-                tmp_path.unlink(missing_ok=True)
-                return False
-
-            # Verify checksum if provided
-            if verify_checksum and self.IMPORT_VERIFY_CHECKSUMS:
-                actual_checksum = await self._compute_checksum(tmp_path)
-                if actual_checksum != verify_checksum:
-                    logger.warning(
-                        f"{self.IMPORT_LOG_PREFIX} Checksum mismatch: "
-                        f"expected {verify_checksum[:16]}..., got {actual_checksum[:16]}..."
-                    )
-                    tmp_path.unlink(missing_ok=True)
+                except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
+                    logger.warning(f"{self.IMPORT_LOG_PREFIX} Download error: {e}")
                     return False
 
-            # Atomic move to final destination
-            success = await self._atomic_replace(tmp_path, dest_path)
+                if not success or not tmp_path.is_file():
+                    return False
+
+                # Verify checksum if provided
+                if verify_checksum and self.IMPORT_VERIFY_CHECKSUMS:
+                    actual_checksum = await self._compute_checksum(tmp_path)
+                    if actual_checksum != verify_checksum:
+                        logger.warning(
+                            f"{self.IMPORT_LOG_PREFIX} Checksum mismatch: "
+                            f"expected {verify_checksum[:16]}..., got {actual_checksum[:16]}..."
+                        )
+                        return False
+
+                # Atomic move to final destination
+                success = await self._atomic_replace(tmp_path, dest_path)
+                if not success:
+                    return False
 
             elapsed = time.time() - start_time
-            if success:
-                size_mb = dest_path.stat().st_size / (1024 * 1024)
-                speed_mb = size_mb / max(elapsed, 0.001)
-                logger.info(
-                    f"{self.IMPORT_LOG_PREFIX} Downloaded {dest_path.name} "
-                    f"({size_mb:.1f} MB in {elapsed:.1f}s, {speed_mb:.1f} MB/s)"
-                )
+            size_mb = dest_path.stat().st_size / (1024 * 1024)
+            speed_mb = size_mb / max(elapsed, 0.001)
+            logger.info(
+                f"{self.IMPORT_LOG_PREFIX} Downloaded {dest_path.name} "
+                f"({size_mb:.1f} MB in {elapsed:.1f}s, {speed_mb:.1f} MB/s)"
+            )
 
-            return success
+            return True
 
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
             logger.warning(f"{self.IMPORT_LOG_PREFIX} Download failed: {e}")
             return False
 
@@ -290,8 +290,9 @@ class ImportDaemonMixin:
     ) -> bool:
         """Atomically replace file after successful download.
 
-        Uses os.replace() for atomic rename on POSIX systems.
-        Creates backup of existing file if present.
+        Uses a single POSIX os.replace() so final_path is never deleted or
+        left missing if replacement fails, and cleans stale SQLite sidecars
+        when replacing a .db file.
 
         Args:
             temp_path: Temporary file path
@@ -304,25 +305,20 @@ class ImportDaemonMixin:
             # Ensure parent directory exists
             final_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Create backup if file exists
-            backup_path = None
-            if final_path.exists():
-                backup_path = final_path.with_suffix(final_path.suffix + ".bak")
-                try:
-                    os.replace(final_path, backup_path)
-                except (OSError, IOError) as e:
-                    logger.debug(f"{self.IMPORT_LOG_PREFIX} Backup failed: {e}")
-                    # Continue anyway - atomic replace will overwrite
+            with suppress(OSError), open(temp_path, "rb") as f:
+                os.fsync(f.fileno())
+            with suppress(OSError):
+                os.chmod(temp_path, stat.S_IMODE(final_path.stat().st_mode))
 
-            # Atomic replace
+            # Single atomic rename preserves existing final_path intact on error.
             os.replace(temp_path, final_path)
 
-            # Remove backup on success
-            if backup_path and backup_path.exists():
-                try:
-                    backup_path.unlink()
-                except (OSError, IOError):
-                    pass  # Non-critical
+            # Stale -wal/-shm/-journal sidecars from a prior DB would replay over
+            # the newly replaced .db file on the next SQLite open.
+            if final_path.suffix.lower() == ".db":
+                for suffix in SQLITE_SIDECAR_SUFFIXES:
+                    with suppress(OSError):
+                        Path(f"{final_path}{suffix}").unlink(missing_ok=True)
 
             return True
 
@@ -528,6 +524,12 @@ class ImportDaemonMixin:
 
             with np.load(str(file_path), allow_pickle=False) as data:
                 arrays = list(data.keys())
+                if not arrays:
+                    return ImportValidationResult(
+                        valid=False,
+                        file_type="npz",
+                        error="NPZ archive contains no arrays",
+                    )
                 shapes = {k: data[k].shape for k in arrays}
 
                 return ImportValidationResult(

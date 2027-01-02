@@ -22,6 +22,7 @@ from app.ai.neural_net import NeuralNetAI
 from app.game_engine import GameEngine
 from app.models.core import AIConfig, BoardType
 from app.training.initial_state import create_initial_state
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("generate_mcts_56ch")
@@ -170,18 +171,21 @@ def main():
         mcts_simulations=args.mcts_simulations,
     )
 
-    # Save
+    # Save atomically while preserving NumPy's .npz suffix convention
     output_path = Path(args.output)
+    if output_path.suffix != ".npz":
+        output_path = output_path.with_name(output_path.name + ".npz")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    np.savez(
-        output_path,
-        boards=boards,
-        globals=globals_arr,
-        actions=actions,
-        is_best=is_best,
-        relative_scores=relative_scores,
-    )
+    with atomic_write(output_path, mode="wb") as handle:
+        np.savez(
+            handle,
+            boards=boards,
+            globals=globals_arr,
+            actions=actions,
+            is_best=is_best,
+            relative_scores=relative_scores,
+        )
 
     logger.info(f"Saved {len(boards)} samples to {output_path}")
     logger.info(f"Board shape: {boards.shape}")

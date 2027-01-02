@@ -46,6 +46,8 @@ except ImportError:
     HAS_GAME_DISCOVERY = False
     get_game_counts_summary = None  # type: ignore
 
+from app.utils.file_utils import atomic_write
+
 logger = logging.getLogger(__name__)
 
 CHECK_PLAYERS = 2  # The check plays 2-player games, also for networks trained for 3 or 4 players
@@ -671,12 +673,14 @@ class BackgroundEvaluator:
                 if model_info.get('path'):
                     return Path(model_info['path'])
                 if 'state_dict' in model_info:
-                    torch.save(model_info['state_dict'], self._temp_model_path)
+                    with atomic_write(self._temp_model_path, mode="wb") as f:
+                        torch.save(model_info['state_dict'], f)
                     return self._temp_model_path
 
             # If model_info is an nn.Module
             if hasattr(model_info, 'state_dict'):
-                torch.save(model_info.state_dict(), self._temp_model_path)
+                with atomic_write(self._temp_model_path, mode="wb") as f:
+                    torch.save(model_info.state_dict(), f)
                 return self._temp_model_path
 
             logger.warning(f"[BackgroundEval] Unknown model_info type: {type(model_info)}")

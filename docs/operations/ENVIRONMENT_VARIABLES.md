@@ -937,9 +937,9 @@ Path to the SQLite **GameReplayDB** file used by the AI service replay API (`/ap
 When set, this overrides the default `data/games/selfplay.db` used by `ai-service/app/routes/replay.py`.  
 For `/sandbox`:
 
-- The **ReplayPanel** can auto-load games whose `gameId` exists in this DB.
-- If a self-play game is loaded from a different DB and the `gameId` is not present here, the ReplayPanel shows a banner:
-  `Requested game not found in replay DB (check GAME_REPLAY_DB_PATH). Using local sandbox replay instead.`
+- Finished games can be saved to this DB through `POST /api/replay/games`.
+- The **Game Replay** panel doesn't read this DB. It lists the signed-in player's completed games from the game server.
+- The self-play list (**Browse self-play games**) can open games from it if the file is in the game server's `ai-service/data/games` folder, as in a default local setup.
 
 ---
 
@@ -1949,14 +1949,14 @@ Test-related environment variables for controlling test execution and behavior.
 
 ### `ENABLE_MCTS_TESTS`
 
-| Property | Value                     |
-| -------- | ------------------------- |
-| Type     | `boolean`                 |
-| Values   | `true`, `false`, `1`, `0` |
-| Default  | `false`                   |
-| Required | No                        |
+| Property | Value           |
+| -------- | --------------- |
+| Type     | `boolean`       |
+| Values   | `true`, `false` |
+| Default  | `true`          |
+| Required | No              |
 
-Enable MCTS (Monte Carlo Tree Search) AI tests. These tests are computationally expensive and are disabled by default to speed up CI.
+Controls the MCTS (Monte Carlo Tree Search) AI tests in `ai-service/tests/test_mcts_ai.py`. They run by default, also in CI. Any value other than `true` skips them.
 
 ### `MCTS_TEST_TIMEOUT`
 

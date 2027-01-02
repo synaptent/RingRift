@@ -35,6 +35,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import closing
 from datetime import datetime
@@ -52,6 +53,8 @@ except ImportError:
 SCRIPT_DIR = Path(__file__).parent
 AI_SERVICE_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(AI_SERVICE_ROOT))
+
+from app.utils.file_utils import atomic_write
 
 from app.config.thresholds import (
     PRODUCTION_ELO_THRESHOLD,
@@ -193,7 +196,13 @@ def load_promotion_history() -> dict:
     """Load promotion history."""
     if PROMOTION_LOG.exists():
         try:
-            return json.loads(PROMOTION_LOG.read_text())
+            data = json.loads(PROMOTION_LOG.read_text())
+            if isinstance(data, dict):
+                promoted = data.get("promoted")
+                if not isinstance(promoted, list):
+                    data["promoted"] = []
+                data.setdefault("last_check", None)
+                return data
         except (json.JSONDecodeError, OSError):
             pass
     return {"promoted": [], "last_check": None}
@@ -202,7 +211,45 @@ def load_promotion_history() -> dict:
 def save_promotion_history(history: dict):
     """Save promotion history."""
     PROMOTION_LOG.parent.mkdir(parents=True, exist_ok=True)
-    PROMOTION_LOG.write_text(json.dumps(history, indent=2, default=str))
+    with atomic_write(PROMOTION_LOG, mode="w", encoding="utf-8") as f:
+        json.dump(history, f, indent=2, default=str)
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    """Copy src to dst atomically via a sibling temp file, skipping same-file self-copies."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() and os.path.samefile(src, dst):
+        return
+
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(dst.parent),
+        prefix=f".{dst.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with open(src, "rb") as fsrc, os.fdopen(fd, "wb") as fdst:
+            shutil.copyfileobj(fsrc, fdst)
+            fdst.flush()
+            os.fsync(fdst.fileno())
+        shutil.copystat(src, tmp_path)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_update_symlink(link_path: Path, target: str) -> None:
+    """Atomically create or replace a symlink (including dangling symlinks) with zero gap."""
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_link = link_path.parent / f".{link_path.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        os.symlink(target, tmp_link)
+        os.replace(tmp_link, link_path)
+    except BaseException:
+        if tmp_link.is_symlink() or tmp_link.exists():
+            tmp_link.unlink(missing_ok=True)
+        raise
 
 
 def find_model_files(model_id: str) -> list[Path]:
@@ -274,14 +321,12 @@ def promote_model(model_id: str, rating: float, dry_run: bool = False) -> bool:
         return True
     
     dest_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(model_path, dest_path)
-    
-    # Create symlink to latest
+    _atomic_copy_file(model_path, dest_path)
+
+    # Atomically update symlink to latest (handles dangling symlinks safely)
     latest_link = dest_dir / "latest.pt"
-    if latest_link.exists():
-        latest_link.unlink()
-    latest_link.symlink_to(dest_path.name)
-    
+    _atomic_update_symlink(latest_link, dest_path.name)
+
     return True
 
 
@@ -362,7 +407,11 @@ def _run_promotion_via_controller(
                     )
 
     if not dry_run:
-        history["promoted"] = list(promoted_ids)
+        existing_entries = history.get("promoted")
+        if not isinstance(existing_entries, list):
+            existing_entries = []
+        existing_entries.extend(newly_promoted)
+        history["promoted"] = existing_entries
         history["last_check"] = datetime.now().isoformat()
         save_promotion_history(history)
 
@@ -402,7 +451,11 @@ def _run_promotion_direct(
                 )
 
     if not dry_run:
-        history["promoted"] = list(promoted_ids)
+        existing_entries = history.get("promoted")
+        if not isinstance(existing_entries, list):
+            existing_entries = []
+        existing_entries.extend(newly_promoted)
+        history["promoted"] = existing_entries
         history["last_check"] = datetime.now().isoformat()
         save_promotion_history(history)
 
@@ -662,8 +715,8 @@ def promote_after_gauntlet(
     print(f"\nPromoting model to production...")
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy model file
-    shutil.copy2(model_path, dest_path)
+    # Copy model file atomically
+    _atomic_copy_file(model_path, dest_path)
     print(f"  ✓ Copied to {dest_path}")
 
     # Save metadata alongside model (ELO, gauntlet results, etc.)
@@ -676,15 +729,13 @@ def promote_after_gauntlet(
         "source_model": str(model_path.name),
         "gauntlet_results": gauntlet_results,
     }
-    with open(metadata_path, "w") as f:
+    with atomic_write(metadata_path, mode="w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
     print(f"  ✓ Saved metadata to {metadata_path.name}")
 
-    # Update latest symlink
+    # Atomically update latest symlink
     latest_link = dest_dir / "latest.pth"
-    if latest_link.exists() or latest_link.is_symlink():
-        latest_link.unlink()
-    latest_link.symlink_to(dest_filename)
+    _atomic_update_symlink(latest_link, dest_filename)
     print(f"  ✓ Updated latest symlink")
 
     # Also copy to canonical location
@@ -720,7 +771,7 @@ def promote_after_gauntlet(
         except Exception as e:
             print(f"  ⚠ Elo tracking failed (non-fatal): {e}")
 
-    shutil.copy2(model_path, canonical_path)
+    _atomic_copy_file(model_path, canonical_path)
     print(f"  ✓ Updated canonical model: {canonical_path}")
 
     # January 2026: Update model identity tracking for target after copy
@@ -737,11 +788,9 @@ def promote_after_gauntlet(
         except Exception as e:
             print(f"  ⚠ Elo identity update failed (non-fatal): {e}")
 
-    # Create ringrift_best_* symlink for inference (December 2025)
+    # Atomically create/update ringrift_best_* symlink for inference (December 2025)
     symlink_path = AI_SERVICE_ROOT / "models" / f"ringrift_best_{config}.pth"
-    if symlink_path.exists() or symlink_path.is_symlink():
-        symlink_path.unlink()
-    symlink_path.symlink_to(f"canonical_{config}.pth")
+    _atomic_update_symlink(symlink_path, f"canonical_{config}.pth")
     print(f"  ✓ Created inference symlink: {symlink_path.name} -> canonical_{config}.pth")
 
     # Update promotion history

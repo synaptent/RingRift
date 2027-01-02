@@ -79,6 +79,8 @@ class TestMetricsOrchestratorParity:
 
     def test_negative_counter_increments_do_not_crash(self) -> None:
         """Negative counter amounts must be safely ignored instead of crashing with ValueError."""
+        before_bytes = SYNC_COORDINATOR_BYTES.labels("games", "aria2", "download")._value.get()
+
         record_selfplay_batch("parity_neg", 2, games=-5, duration_seconds=10.0, errors=-1)
         record_evaluation("parity_neg", 2, games=-3, elo_delta=10.0)
         record_data_sync("src_neg", "dst_neg", games=-2, duration_seconds=1.0)
@@ -86,6 +88,9 @@ class TestMetricsOrchestratorParity:
             "games", "aria2", files_synced=-1, bytes_transferred=-100, duration_seconds=1.0
         )
         record_high_quality_sync(games_synced=-4, transport="aria2_neg")
+
+        after_bytes = SYNC_COORDINATOR_BYTES.labels("games", "aria2", "download")._value.get()
+        assert after_bytes == before_bytes
 
     def test_nan_and_inf_never_poison_gauges_or_histograms(self) -> None:
         """NaN/Inf inputs must be ignored so Prometheus gauges and histograms never become NaN."""

@@ -35,6 +35,7 @@ import torch
 
 from app.ai.base import BaseAI
 from app.ai.gmo_ai import GMOAI, GMOConfig, estimate_uncertainty
+from app.ai.mcts_tree import _move_key as _semantic_move_key
 from app.models import AIConfig, GameState, Move
 
 logger = logging.getLogger(__name__)
@@ -187,18 +188,8 @@ class GMOMCTSHybrid(BaseAI):
         return {self._move_key(m): float(p) for m, p in zip(legal_moves, blended_probs, strict=False)}
 
     def _move_key(self, move: Move) -> str:
-        """Create unique string key for a move."""
-        from_key = move.from_pos.to_key() if move.from_pos else "none"
-        to_key = move.to.to_key() if move.to else "none"
-        count = getattr(move, "placement_count", None)
-        target = getattr(move, "capture_target", None)
-        target_key = target.to_key() if target else ""
-        parts = [move.type.value, from_key, to_key]
-        if count is not None:
-            parts.append(f"c{count}")
-        if target_key:
-            parts.append(f"t{target_key}")
-        return "_".join(parts)
+        """Keep the tree's string keys without merging decisions on the same squares."""
+        return repr(_semantic_move_key(move))
 
     def _select_child(self, node: MCTSNode) -> MCTSNode:
         """Select child with highest UCB score."""

@@ -390,83 +390,34 @@ export interface LadderHealthQuery {
   difficulty?: number;
 }
 
-export interface LineRewardChoiceRequestPayload {
+/** Any choice whose option the AI service can pick. */
+type ServiceChoice =
+  | LineRewardChoice
+  | RingEliminationChoice
+  | RegionOrderChoice
+  | LineOrderChoice
+  | CaptureDirectionChoice;
+
+interface ChoiceRequestPayload<C extends ServiceChoice> {
+  /** Left out when the caller has no position at hand. */
   game_state?: Record<string, unknown>;
   player_number: number;
   difficulty: number;
   ai_type?: AIType;
-  options: LineRewardChoice['options'];
+  options: C['options'];
 }
 
-export interface LineRewardChoiceResponsePayload {
-  selectedOption: LineRewardChoice['options'][number];
+interface ChoiceResponsePayload<C extends ServiceChoice> {
+  selectedOption: C['options'][number];
   aiType: string;
   difficulty: number;
 }
 
-export interface RingEliminationChoiceRequestPayload {
-  // Optional for now so callers can omit GameState while we
-  // progressively adopt full-game-state-aware heuristics on the
-  // Python side.
-  game_state?: Record<string, unknown>;
-  player_number: number;
-  difficulty: number;
-  ai_type?: AIType;
-  options: RingEliminationChoice['options'];
-}
-
-export interface RingEliminationChoiceResponsePayload {
-  selectedOption: RingEliminationChoice['options'][number];
-  aiType: string;
-  difficulty: number;
-}
-
-export interface RegionOrderChoiceRequestPayload {
-  // Optional for now so callers can omit GameState while we
-  // progressively adopt full-game-state-aware heuristics on the
-  // Python side.
-  game_state?: Record<string, unknown>;
-  player_number: number;
-  difficulty: number;
-  ai_type?: AIType;
-  options: RegionOrderChoice['options'];
-}
-
-export interface RegionOrderChoiceResponsePayload {
-  selectedOption: RegionOrderChoice['options'][number];
-  aiType: string;
-  difficulty: number;
-}
-
-export interface LineOrderChoiceRequestPayload {
-  // Optional GameState for future context-aware heuristics.
-  game_state?: Record<string, unknown>;
-  player_number: number;
-  difficulty: number;
-  ai_type?: AIType;
-  options: LineOrderChoice['options'];
-}
-
-export interface LineOrderChoiceResponsePayload {
-  selectedOption: LineOrderChoice['options'][number];
-  aiType: string;
-  difficulty: number;
-}
-
-export interface CaptureDirectionChoiceRequestPayload {
-  // Optional GameState for future context-aware heuristics.
-  game_state?: Record<string, unknown>;
-  player_number: number;
-  difficulty: number;
-  ai_type?: AIType;
-  options: CaptureDirectionChoice['options'];
-}
-
-export interface CaptureDirectionChoiceResponsePayload {
-  selectedOption: CaptureDirectionChoice['options'][number];
-  aiType: string;
-  difficulty: number;
-}
+export type LineRewardChoiceResponsePayload = ChoiceResponsePayload<LineRewardChoice>;
+export type RingEliminationChoiceResponsePayload = ChoiceResponsePayload<RingEliminationChoice>;
+export type RegionOrderChoiceResponsePayload = ChoiceResponsePayload<RegionOrderChoice>;
+export type LineOrderChoiceResponsePayload = ChoiceResponsePayload<LineOrderChoice>;
+export type CaptureDirectionChoiceResponsePayload = ChoiceResponsePayload<CaptureDirectionChoice>;
 
 export interface AIServiceRequestOptions {
   /** Optional cooperative cancellation token for this request. */
@@ -1096,6 +1047,101 @@ export class AIServiceClient {
   }
 
   /**
+   * Ask the AI service to pick one of the options of a choice.
+   *
+   * @param method - Name of the calling method, for the cancellation messages
+   * @param choiceType - Name of the choice in the service's address, the logs and the metrics
+   */
+  private async requestChoice<C extends ServiceChoice>(
+    method: string,
+    choiceType: string,
+    gameState: GameState | null,
+    playerNumber: number,
+    difficulty: number,
+    aiType: AIType | undefined,
+    options: C['options'],
+    requestOptions?: AIServiceRequestOptions
+  ): Promise<ChoiceResponsePayload<C>> {
+    // Cooperative pre-flight cancellation; choice selection is a pure
+    // dependency call and should not proceed when canceled.
+    throwIfAborted(requestOptions?.signal);
+    requestOptions?.token?.throwIfCanceled(`before dispatching AIServiceClient.${method}`);
+
+    const startTime = performance.now();
+    const difficultyLabel = String(difficulty ?? 'n/a');
+    const metrics = getMetricsService();
+
+    try {
+      const request: ChoiceRequestPayload<C> = {
+        ...(gameState && { game_state: toPythonWireGameState(gameState) }),
+        player_number: playerNumber,
+        difficulty,
+        ...(aiType && { ai_type: aiType }),
+        options,
+      };
+
+      logger.info(`Requesting AI ${choiceType} choice`, {
+        playerNumber,
+        difficulty,
+        aiType,
+        options,
+      });
+
+      const signal = requestOptions?.signal;
+      const response = signal
+        ? await this.client.post<ChoiceResponsePayload<C>>(`/ai/choice/${choiceType}`, request, {
+            signal,
+          })
+        : await this.client.post<ChoiceResponsePayload<C>>(`/ai/choice/${choiceType}`, request);
+      throwIfAborted(signal);
+      requestOptions?.token?.throwIfCanceled(`after AIServiceClient.${method} response`);
+
+      const duration = performance.now() - startTime;
+      metrics.recordAIRequest('success');
+      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
+      metrics.recordAIRequestLatencyMs(duration, 'success');
+      metrics.recordAIChoiceRequest(choiceType, 'success');
+      metrics.recordAIChoiceLatencyMs(choiceType, duration, 'success');
+
+      logger.info(`AI ${choiceType} choice received`, {
+        playerNumber,
+        difficulty: response.data.difficulty,
+        aiType: response.data.aiType,
+        selectedOption: response.data.selectedOption,
+      });
+
+      return response.data;
+    } catch (error) {
+      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
+        throwIfAborted(requestOptions?.signal);
+        requestOptions?.token?.throwIfCanceled(`during AIServiceClient.${method}`);
+      }
+      logger.error(`Failed to get ${choiceType} choice from AI service`, {
+        playerNumber,
+        error,
+      });
+      const duration = performance.now() - startTime;
+      const errorWithType = error as Error & { aiErrorType?: string };
+      const aiErrorType = errorWithType.aiErrorType;
+      const latencyOutcome: AIChoiceOutcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
+      metrics.recordAIRequest('error');
+      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
+      metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
+      metrics.recordAIChoiceRequest(choiceType, latencyOutcome);
+      metrics.recordAIChoiceLatencyMs(choiceType, duration, latencyOutcome);
+      if (aiErrorType === 'timeout') {
+        metrics.recordAIRequestTimeout();
+      }
+
+      throw new Error(
+        `AI Service failed to choose ${choiceType}: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`
+      );
+    }
+  }
+
+  /**
    * Get AI-selected line reward option for a LineRewardChoice.
    *
    * For now this mirrors the TypeScript AIInteractionHandler heuristic by
@@ -1110,91 +1156,16 @@ export class AIServiceClient {
     options: LineRewardChoice['options'],
     requestOptions?: AIServiceRequestOptions
   ): Promise<LineRewardChoiceResponsePayload> {
-    const choiceType = 'line_reward_option';
-    // Cooperative pre-flight cancellation; choice selection is a pure
-    // dependency call and should not proceed when canceled.
-    throwIfAborted(requestOptions?.signal);
-    requestOptions?.token?.throwIfCanceled(
-      'before dispatching AIServiceClient.getLineRewardChoice'
+    return this.requestChoice<LineRewardChoice>(
+      'getLineRewardChoice',
+      'line_reward_option',
+      gameState,
+      playerNumber,
+      difficulty,
+      aiType,
+      options,
+      requestOptions
     );
-
-    const startTime = performance.now();
-    const difficultyLabel = String(difficulty ?? 'n/a');
-    const metrics = getMetricsService();
-
-    try {
-      const request: LineRewardChoiceRequestPayload = {
-        ...(gameState && { game_state: toPythonWireGameState(gameState) }),
-        player_number: playerNumber,
-        difficulty,
-        ...(aiType && { ai_type: aiType }),
-        options,
-      };
-
-      logger.info('Requesting AI line_reward_option choice', {
-        playerNumber,
-        difficulty,
-        aiType,
-        options,
-      });
-
-      const signal = requestOptions?.signal;
-      const response = signal
-        ? await this.client.post<LineRewardChoiceResponsePayload>(
-            '/ai/choice/line_reward_option',
-            request,
-            { signal }
-          )
-        : await this.client.post<LineRewardChoiceResponsePayload>(
-            '/ai/choice/line_reward_option',
-            request
-          );
-      throwIfAborted(signal);
-      requestOptions?.token?.throwIfCanceled('after AIServiceClient.getLineRewardChoice response');
-
-      const duration = performance.now() - startTime;
-      metrics.recordAIRequest('success');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, 'success');
-      metrics.recordAIChoiceRequest(choiceType, 'success');
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, 'success');
-
-      logger.info('AI line_reward_option choice received', {
-        playerNumber,
-        difficulty: response.data.difficulty,
-        aiType: response.data.aiType,
-        selectedOption: response.data.selectedOption,
-      });
-
-      return response.data;
-    } catch (error) {
-      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
-        throwIfAborted(requestOptions?.signal);
-        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getLineRewardChoice');
-      }
-      logger.error('Failed to get line_reward_option choice from AI service', {
-        playerNumber,
-        error,
-      });
-      const duration = performance.now() - startTime;
-      const errorWithType = error as Error & { aiErrorType?: string };
-      const aiErrorType = errorWithType.aiErrorType;
-      const latencyOutcome: AIChoiceOutcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
-      metrics.recordAIRequest('error');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-      metrics.recordAIChoiceRequest(choiceType, latencyOutcome);
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, latencyOutcome);
-      if (aiErrorType === 'timeout') {
-        metrics.recordAIRequestTimeout();
-      }
-
-      throw new Error(
-        `AI Service failed to choose line_reward_option: ${
-          error instanceof Error ? error.message : 'Unknown error'
-        }`
-      );
-    }
   }
 
   /**
@@ -1208,93 +1179,16 @@ export class AIServiceClient {
     options: RingEliminationChoice['options'],
     requestOptions?: AIServiceRequestOptions
   ): Promise<RingEliminationChoiceResponsePayload> {
-    const choiceType = 'ring_elimination';
-    // Cooperative pre-flight cancellation; choice selection is a pure
-    // dependency call and should not proceed when canceled.
-    throwIfAborted(requestOptions?.signal);
-    requestOptions?.token?.throwIfCanceled(
-      'before dispatching AIServiceClient.getRingEliminationChoice'
+    return this.requestChoice<RingEliminationChoice>(
+      'getRingEliminationChoice',
+      'ring_elimination',
+      gameState,
+      playerNumber,
+      difficulty,
+      aiType,
+      options,
+      requestOptions
     );
-
-    const startTime = performance.now();
-    const difficultyLabel = String(difficulty ?? 'n/a');
-    const metrics = getMetricsService();
-
-    try {
-      const request: RingEliminationChoiceRequestPayload = {
-        ...(gameState && { game_state: toPythonWireGameState(gameState) }),
-        player_number: playerNumber,
-        difficulty,
-        ...(aiType && { ai_type: aiType }),
-        options,
-      };
-
-      logger.info('Requesting AI ring_elimination choice', {
-        playerNumber,
-        difficulty,
-        aiType,
-        options,
-      });
-
-      const signal = requestOptions?.signal;
-      const response = signal
-        ? await this.client.post<RingEliminationChoiceResponsePayload>(
-            '/ai/choice/ring_elimination',
-            request,
-            { signal }
-          )
-        : await this.client.post<RingEliminationChoiceResponsePayload>(
-            '/ai/choice/ring_elimination',
-            request
-          );
-      throwIfAborted(signal);
-      requestOptions?.token?.throwIfCanceled(
-        'after AIServiceClient.getRingEliminationChoice response'
-      );
-
-      const duration = performance.now() - startTime;
-      metrics.recordAIRequest('success');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, 'success');
-      metrics.recordAIChoiceRequest(choiceType, 'success');
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, 'success');
-
-      logger.info('AI ring_elimination choice received', {
-        playerNumber,
-        difficulty: response.data.difficulty,
-        aiType: response.data.aiType,
-        selectedOption: response.data.selectedOption,
-      });
-
-      return response.data;
-    } catch (error) {
-      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
-        throwIfAborted(requestOptions?.signal);
-        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getRingEliminationChoice');
-      }
-      logger.error('Failed to get ring_elimination choice from AI service', {
-        playerNumber,
-        error,
-      });
-      const duration = performance.now() - startTime;
-      const errorWithType = error as Error & { aiErrorType?: string };
-      const aiErrorType = errorWithType.aiErrorType;
-      const latencyOutcome: AIChoiceOutcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
-      metrics.recordAIRequest('error');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-      metrics.recordAIChoiceRequest(choiceType, latencyOutcome);
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, latencyOutcome);
-      if (aiErrorType === 'timeout') {
-        metrics.recordAIRequestTimeout();
-      }
-
-      throw new Error(
-        `AI Service failed to choose ring_elimination: ${
-          error instanceof Error ? error.message : 'Unknown error'
-        }`
-      );
-    }
   }
 
   /**
@@ -1308,91 +1202,16 @@ export class AIServiceClient {
     options: RegionOrderChoice['options'],
     requestOptions?: AIServiceRequestOptions
   ): Promise<RegionOrderChoiceResponsePayload> {
-    const choiceType = 'region_order';
-    // Cooperative pre-flight cancellation; choice selection is a pure
-    // dependency call and should not proceed when canceled.
-    throwIfAborted(requestOptions?.signal);
-    requestOptions?.token?.throwIfCanceled(
-      'before dispatching AIServiceClient.getRegionOrderChoice'
+    return this.requestChoice<RegionOrderChoice>(
+      'getRegionOrderChoice',
+      'region_order',
+      gameState,
+      playerNumber,
+      difficulty,
+      aiType,
+      options,
+      requestOptions
     );
-
-    const startTime = performance.now();
-    const difficultyLabel = String(difficulty ?? 'n/a');
-    const metrics = getMetricsService();
-
-    try {
-      const request: RegionOrderChoiceRequestPayload = {
-        ...(gameState && { game_state: toPythonWireGameState(gameState) }),
-        player_number: playerNumber,
-        difficulty,
-        ...(aiType && { ai_type: aiType }),
-        options,
-      };
-
-      logger.info('Requesting AI region_order choice', {
-        playerNumber,
-        difficulty,
-        aiType,
-        options,
-      });
-
-      const signal = requestOptions?.signal;
-      const response = signal
-        ? await this.client.post<RegionOrderChoiceResponsePayload>(
-            '/ai/choice/region_order',
-            request,
-            { signal }
-          )
-        : await this.client.post<RegionOrderChoiceResponsePayload>(
-            '/ai/choice/region_order',
-            request
-          );
-      throwIfAborted(signal);
-      requestOptions?.token?.throwIfCanceled('after AIServiceClient.getRegionOrderChoice response');
-
-      const duration = performance.now() - startTime;
-      metrics.recordAIRequest('success');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, 'success');
-      metrics.recordAIChoiceRequest(choiceType, 'success');
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, 'success');
-
-      logger.info('AI region_order choice received', {
-        playerNumber,
-        difficulty: response.data.difficulty,
-        aiType: response.data.aiType,
-        selectedOption: response.data.selectedOption,
-      });
-
-      return response.data;
-    } catch (error) {
-      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
-        throwIfAborted(requestOptions?.signal);
-        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getRegionOrderChoice');
-      }
-      logger.error('Failed to get region_order choice from AI service', {
-        playerNumber,
-        error,
-      });
-      const duration = performance.now() - startTime;
-      const errorWithType = error as Error & { aiErrorType?: string };
-      const aiErrorType = errorWithType.aiErrorType;
-      const latencyOutcome: AIChoiceOutcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
-      metrics.recordAIRequest('error');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-      metrics.recordAIChoiceRequest(choiceType, latencyOutcome);
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, latencyOutcome);
-      if (aiErrorType === 'timeout') {
-        metrics.recordAIRequestTimeout();
-      }
-
-      throw new Error(
-        `AI Service failed to choose region_order: ${
-          error instanceof Error ? error.message : 'Unknown error'
-        }`
-      );
-    }
   }
 
   /**
@@ -1406,84 +1225,16 @@ export class AIServiceClient {
     options: LineOrderChoice['options'],
     requestOptions?: AIServiceRequestOptions
   ): Promise<LineOrderChoiceResponsePayload> {
-    const choiceType = 'line_order';
-    // Cooperative pre-flight cancellation; choice selection is a pure
-    // dependency call and should not proceed when canceled.
-    throwIfAborted(requestOptions?.signal);
-    requestOptions?.token?.throwIfCanceled('before dispatching AIServiceClient.getLineOrderChoice');
-
-    const startTime = performance.now();
-    const difficultyLabel = String(difficulty ?? 'n/a');
-    const metrics = getMetricsService();
-
-    try {
-      const request: LineOrderChoiceRequestPayload = {
-        ...(gameState && { game_state: toPythonWireGameState(gameState) }),
-        player_number: playerNumber,
-        difficulty,
-        ...(aiType && { ai_type: aiType }),
-        options,
-      };
-
-      logger.info('Requesting AI line_order choice', {
-        playerNumber,
-        difficulty,
-        aiType,
-        options,
-      });
-
-      const signal = requestOptions?.signal;
-      const response = signal
-        ? await this.client.post<LineOrderChoiceResponsePayload>('/ai/choice/line_order', request, {
-            signal,
-          })
-        : await this.client.post<LineOrderChoiceResponsePayload>('/ai/choice/line_order', request);
-      throwIfAborted(signal);
-      requestOptions?.token?.throwIfCanceled('after AIServiceClient.getLineOrderChoice response');
-
-      const duration = performance.now() - startTime;
-      metrics.recordAIRequest('success');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, 'success');
-      metrics.recordAIChoiceRequest(choiceType, 'success');
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, 'success');
-
-      logger.info('AI line_order choice received', {
-        playerNumber,
-        difficulty: response.data.difficulty,
-        aiType: response.data.aiType,
-        selectedOption: response.data.selectedOption,
-      });
-
-      return response.data;
-    } catch (error) {
-      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
-        throwIfAborted(requestOptions?.signal);
-        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getLineOrderChoice');
-      }
-      logger.error('Failed to get line_order choice from AI service', {
-        playerNumber,
-        error,
-      });
-      const duration = performance.now() - startTime;
-      const errorWithType = error as Error & { aiErrorType?: string };
-      const aiErrorType = errorWithType.aiErrorType;
-      const latencyOutcome: AIChoiceOutcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
-      metrics.recordAIRequest('error');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-      metrics.recordAIChoiceRequest(choiceType, latencyOutcome);
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, latencyOutcome);
-      if (aiErrorType === 'timeout') {
-        metrics.recordAIRequestTimeout();
-      }
-
-      throw new Error(
-        `AI Service failed to choose line_order: ${
-          error instanceof Error ? error.message : 'Unknown error'
-        }`
-      );
-    }
+    return this.requestChoice<LineOrderChoice>(
+      'getLineOrderChoice',
+      'line_order',
+      gameState,
+      playerNumber,
+      difficulty,
+      aiType,
+      options,
+      requestOptions
+    );
   }
 
   /**
@@ -1497,93 +1248,16 @@ export class AIServiceClient {
     options: CaptureDirectionChoice['options'],
     requestOptions?: AIServiceRequestOptions
   ): Promise<CaptureDirectionChoiceResponsePayload> {
-    const choiceType = 'capture_direction';
-    // Cooperative pre-flight cancellation; choice selection is a pure
-    // dependency call and should not proceed when canceled.
-    throwIfAborted(requestOptions?.signal);
-    requestOptions?.token?.throwIfCanceled(
-      'before dispatching AIServiceClient.getCaptureDirectionChoice'
+    return this.requestChoice<CaptureDirectionChoice>(
+      'getCaptureDirectionChoice',
+      'capture_direction',
+      gameState,
+      playerNumber,
+      difficulty,
+      aiType,
+      options,
+      requestOptions
     );
-
-    const startTime = performance.now();
-    const difficultyLabel = String(difficulty ?? 'n/a');
-    const metrics = getMetricsService();
-
-    try {
-      const request: CaptureDirectionChoiceRequestPayload = {
-        ...(gameState && { game_state: toPythonWireGameState(gameState) }),
-        player_number: playerNumber,
-        difficulty,
-        ...(aiType && { ai_type: aiType }),
-        options,
-      };
-
-      logger.info('Requesting AI capture_direction choice', {
-        playerNumber,
-        difficulty,
-        aiType,
-        options,
-      });
-
-      const signal = requestOptions?.signal;
-      const response = signal
-        ? await this.client.post<CaptureDirectionChoiceResponsePayload>(
-            '/ai/choice/capture_direction',
-            request,
-            { signal }
-          )
-        : await this.client.post<CaptureDirectionChoiceResponsePayload>(
-            '/ai/choice/capture_direction',
-            request
-          );
-      throwIfAborted(signal);
-      requestOptions?.token?.throwIfCanceled(
-        'after AIServiceClient.getCaptureDirectionChoice response'
-      );
-
-      const duration = performance.now() - startTime;
-      metrics.recordAIRequest('success');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, 'success');
-      metrics.recordAIChoiceRequest(choiceType, 'success');
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, 'success');
-
-      logger.info('AI capture_direction choice received', {
-        playerNumber,
-        difficulty: response.data.difficulty,
-        aiType: response.data.aiType,
-        selectedOption: response.data.selectedOption,
-      });
-
-      return response.data;
-    } catch (error) {
-      if (requestOptions?.signal?.aborted || requestOptions?.token?.isCanceled) {
-        throwIfAborted(requestOptions?.signal);
-        requestOptions?.token?.throwIfCanceled('during AIServiceClient.getCaptureDirectionChoice');
-      }
-      logger.error('Failed to get capture_direction choice from AI service', {
-        playerNumber,
-        error,
-      });
-      const duration = performance.now() - startTime;
-      const errorWithType = error as Error & { aiErrorType?: string };
-      const aiErrorType = errorWithType.aiErrorType;
-      const latencyOutcome: AIChoiceOutcome = aiErrorType === 'timeout' ? 'timeout' : 'error';
-      metrics.recordAIRequest('error');
-      metrics.recordAIRequestDuration('python', difficultyLabel, duration / 1000);
-      metrics.recordAIRequestLatencyMs(duration, latencyOutcome);
-      metrics.recordAIChoiceRequest(choiceType, latencyOutcome);
-      metrics.recordAIChoiceLatencyMs(choiceType, duration, latencyOutcome);
-      if (aiErrorType === 'timeout') {
-        metrics.recordAIRequestTimeout();
-      }
-
-      throw new Error(
-        `AI Service failed to choose capture_direction: ${
-          error instanceof Error ? error.message : 'Unknown error'
-        }`
-      );
-    }
   }
 
   /**

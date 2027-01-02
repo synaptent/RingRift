@@ -15,9 +15,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 
-# Skip if GMO module not available
-pytest.importorskip("app.ai.gmo_ai")
-
 
 class TestGMODataset:
     """Tests for GMODataset class."""

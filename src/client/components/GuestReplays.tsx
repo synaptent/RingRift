@@ -25,9 +25,10 @@ function SaveSummary({ game }: { game: GuestGameSummary }) {
     totalMoves >= 0;
   const date = typeof createdAt === 'string' ? new Date(createdAt) : null;
   const board = BOARD_CHOICES.find(({ value }) => value === boardType)?.name;
+  // Undo can produce two endings with the same move count in the same minute.
   const when =
     date && Number.isFinite(date.getTime())
-      ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+      ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
       : 'Date not known';
   return (
     <>

@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+
+import yaml
 
 from app.config.cluster_config import (
     ConfigVersion,
@@ -34,8 +36,14 @@ from app.config.env import env
 from app.coordination.contracts import HealthCheckResult
 from app.coordination.handler_base import HandlerBase
 from app.distributed.data_events import DataEventType
+from app.utils.async_utils import communicate_or_kill
+from app.utils.file_utils import atomic_output_path, prepare_staged_file
 
 logger = logging.getLogger(__name__)
+
+
+class _ConfigPullAborted(Exception):
+    """Internal sentinel to abort atomic config pull without replacing live config."""
 
 
 class ConfigSyncDaemon(HandlerBase):
@@ -345,29 +353,46 @@ class ConfigSyncDaemon(HandlerBase):
             # Get remote path
             remote_user = node_config.get("ssh_user", "ubuntu")
             remote_path = f"{remote_user}@{ip}:ringrift/ai-service/config/distributed_hosts.yaml"
-            local_path = str(self._config_path)
 
-            # rsync with checksum verification
-            cmd = f"rsync -az --checksum {remote_path} {local_path}"
+            with atomic_output_path(self._config_path) as staged_path:
+                cmd = ["rsync", "-az", "--checksum", remote_path, str(staged_path)]
+                logger.debug(f"[ConfigSync] Running: {cmd}")
 
-            logger.debug(f"[ConfigSync] Running: {cmd}")
-
-            proc = await asyncio.create_subprocess_shell(
-                cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self._sync_timeout,
-            )
-
-            if proc.returncode != 0:
-                logger.error(
-                    f"[ConfigSync] rsync failed: {stderr.decode().strip()}"
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,  # a timeout ends rsync and its ssh child
                 )
-                return False
+
+                _stdout, stderr = await communicate_or_kill(proc, timeout=self._sync_timeout)
+
+                if proc.returncode != 0:
+                    logger.error(
+                        f"[ConfigSync] rsync failed: {stderr.decode(errors='replace').strip()}"
+                    )
+                    raise _ConfigPullAborted()
+
+                if not staged_path.exists():
+                    logger.error(f"[ConfigSync] Staged config missing after pull from {source_node}")
+                    raise _ConfigPullAborted()
+
+                try:
+                    parsed = yaml.safe_load(staged_path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, yaml.YAMLError) as parse_err:
+                    logger.error(
+                        f"[ConfigSync] Pulled config from {source_node} failed YAML validation: "
+                        f"{parse_err}"
+                    )
+                    raise _ConfigPullAborted() from parse_err
+
+                if not isinstance(parsed, dict):
+                    logger.error(
+                        f"[ConfigSync] Pulled config from {source_node} is not a YAML mapping"
+                    )
+                    raise _ConfigPullAborted()
+
+                prepare_staged_file(staged_path, self._config_path, sync=True)
 
             # Clear cache to force reload
             clear_cluster_config_cache()
@@ -381,6 +406,8 @@ class ConfigSyncDaemon(HandlerBase):
 
             return True
 
+        except _ConfigPullAborted:
+            return False
         except asyncio.TimeoutError:
             logger.error(f"[ConfigSync] Timeout pulling config from {source_node}")
             return False
@@ -504,21 +531,19 @@ class ConfigSyncDaemon(HandlerBase):
             local_path = str(self._config_path)
             remote_path = f"{remote_user}@{ip}:ringrift/ai-service/config/distributed_hosts.yaml"
 
-            # rsync push with checksum verification
-            cmd = f"rsync -az --checksum {local_path} {remote_path}"
+            # rsync push with checksum verification (argv list avoids shell word-splitting)
+            cmd = ["rsync", "-az", "--checksum", local_path, remote_path]
 
             logger.debug(f"[ConfigSync] Pushing config: {cmd}")
 
-            proc = await asyncio.create_subprocess_shell(
-                cmd,
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # a timeout ends rsync and its ssh child
             )
 
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self._sync_timeout,
-            )
+            _stdout, stderr = await communicate_or_kill(proc, timeout=self._sync_timeout)
 
             if proc.returncode != 0:
                 logger.error(

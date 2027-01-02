@@ -51,13 +51,15 @@ def _root_scores(ai, state, depth, use_table, state_cls=MutableGameState):
 
 
 # Seed 3 is the position where the old flags changed a root score (seeds
-# 1, 2 and 4 agreed either way). About 3 CPU-minutes, so marked slow.
-@pytest.mark.slow
-@pytest.mark.timeout(600)
+# 1, 2 and 4 agreed either way).
 @pytest.mark.parametrize("seed", [3])
+# Depth 3 takes several minutes, so that case is marked slow and runs nightly.
 # The exact variant walks every line and territory step, so it searches one
 # turn less.
-@pytest.mark.parametrize("state_cls,depth", [(MutableGameState, 3), (ExactMutableGameState, 2)])
+@pytest.mark.parametrize("state_cls,depth", [
+    pytest.param(MutableGameState, 3, marks=[pytest.mark.slow, pytest.mark.timeout(1000)]),
+    (ExactMutableGameState, 2),
+])
 def test_table_does_not_change_root_scores(seed, state_cls, depth):
     env = RingRiftEnv(board_type=BoardType.SQUARE8, num_players=2, default_seed=seed)
     s = env.reset(seed=seed)

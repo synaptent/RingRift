@@ -24,18 +24,30 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import os
+import shlex
 import shutil
 import sqlite3
+import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from app.utils.async_utils import communicate_or_kill
 from app.utils.checksum_utils import LARGE_CHUNK_SIZE, compute_file_checksum
-from app.utils.sqlite_utils import open_readonly_sqlite
+from app.utils.file_utils import atomic_output_path, prepare_staged_file
+from app.utils.remote_database import quote_remote_path
+from app.utils.sqlite_utils import (
+    SQLITE_SIDECAR_SUFFIXES,
+    backup_sqlite,
+    open_readonly_sqlite,
+    write_sqlite_snapshot,
+)
 from app.utils.yaml_utils import safe_load_yaml
 
 logger = logging.getLogger(__name__)
@@ -79,6 +91,35 @@ class ReplicationStatus:
     replicas: dict[str, dict[str, Any]] = field(default_factory=dict)
     last_replication_time: float = 0.0
     replication_count: int = 0
+
+
+def _remove_sqlite_sidecars(path: Path) -> None:
+    """Remove stale SQLite WAL/SHM/journal sidecars beside *path*."""
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        with suppress(OSError):
+            Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+def _effective_sqlite_mtime(db_path: Path) -> float:
+    """Return the newest mtime across *db_path* and a non-empty ``-wal`` sidecar."""
+    mtime = db_path.stat().st_mtime
+    wal_path = Path(f"{db_path}-wal")
+    try:
+        wal_stat = wal_path.stat()
+    except OSError:
+        wal_stat = None
+    if wal_stat is not None and wal_stat.st_size > 0:
+        mtime = max(mtime, wal_stat.st_mtime)
+    return mtime
+
+
+def _snapshot_sqlite_to(source: Path, destination: Path) -> None:
+    """Write a standalone, WAL-complete, integrity-checked SQLite snapshot."""
+    with (
+        closing(open_readonly_sqlite(source, allow_empty=True)) as src_conn,
+        closing(sqlite3.connect(str(destination))) as dst_conn,
+    ):
+        write_sqlite_snapshot(src_conn, dst_conn)
 
 
 class ManifestReplicator:
@@ -125,13 +166,72 @@ class ManifestReplicator:
         """Compute SHA256 checksum of a file."""
         return compute_file_checksum(path, chunk_size=LARGE_CHUNK_SIZE)
 
+    def _backup_existing_local_manifest(self) -> Path | None:
+        """Save a WAL-safe backup of ``self.local_path`` before replacing it.
+
+        Falls back to a non-overwriting raw copy if ``self.local_path`` is too
+        corrupt to open with SQLite so recovery can still proceed.
+        """
+        if not self.local_path.exists():
+            return None
+        base_bak = self.local_path.with_suffix(".db.bak")
+        try:
+            return backup_sqlite(self.local_path, base_bak)
+        except (sqlite3.Error, OSError):
+            candidate = base_bak
+            counter = 1
+            while candidate.exists():
+                candidate = Path(f"{base_bak}_{counter}")
+                counter += 1
+            shutil.copy2(self.local_path, candidate)
+            return candidate
+
+    def _install_validated_local_manifest(self, staged_db: Path) -> None:
+        """Atomically replace ``self.local_path`` with *staged_db* and drop stale sidecars."""
+        self.local_path.parent.mkdir(parents=True, exist_ok=True)
+        backup_path = self._backup_existing_local_manifest()
+        if backup_path is not None:
+            logger.info(f"Backed up existing manifest to {backup_path}")
+        prepare_staged_file(staged_db, self.local_path)
+        os.replace(str(staged_db), str(self.local_path))
+        _remove_sqlite_sidecars(self.local_path)
+
     def _get_local_manifest_info(self) -> tuple[str, float, int]:
-        """Get local manifest checksum, mtime, and size."""
+        """Get local manifest checksum, effective mtime, and logical byte size.
+
+        Includes committed rows in a non-empty ``-wal`` sidecar so mtime and
+        size compare like with like against standalone replicated snapshots.
+        """
         if not self.local_path.exists():
             return "", 0.0, 0
         stat = self.local_path.stat()
-        checksum = self._compute_checksum(self.local_path)
-        return checksum, stat.st_mtime, stat.st_size
+        mtime = stat.st_mtime
+        size = stat.st_size
+        wal_path = Path(f"{self.local_path}-wal")
+        try:
+            wal_stat = wal_path.stat()
+        except OSError:
+            wal_stat = None
+
+        if wal_stat is not None and wal_stat.st_size > 0:
+            mtime = max(mtime, wal_stat.st_mtime)
+            hasher = hashlib.sha256()
+            hasher.update(self._compute_checksum(self.local_path).encode("ascii"))
+            hasher.update(b":wal:")
+            hasher.update(self._compute_checksum(wal_path).encode("ascii"))
+            checksum = hasher.hexdigest()
+            if stat.st_size > 0:
+                try:
+                    with closing(open_readonly_sqlite(self.local_path)) as conn:
+                        page_count = conn.execute("PRAGMA page_count").fetchone()[0]
+                        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+                        size = max(size, int(page_count) * int(page_size))
+                except (sqlite3.Error, OSError):
+                    pass
+        else:
+            checksum = self._compute_checksum(self.local_path)
+
+        return checksum, mtime, size
 
     def _build_ssh_args(self, host: ReplicaHost) -> str:
         """Build SSH arguments string.
@@ -158,6 +258,10 @@ class ManifestReplicator:
                 args.append(f"-p {host.ssh_port}")
             return " ".join(args)
 
+    def _ssh_argv(self, host: ReplicaHost) -> list[str]:
+        """Build argv prefix for invoking ssh without a local shell."""
+        return ["ssh", *shlex.split(self._build_ssh_args(host)), f"{host.ssh_user}@{host.ssh_host}"]
+
     async def _replicate_to_host(self, host: ReplicaHost) -> bool:
         """Replicate manifest to a single host.
 
@@ -170,19 +274,19 @@ class ManifestReplicator:
             logger.warning(f"Local manifest does not exist: {self.local_path}")
             return False
 
-        ssh_args = self._build_ssh_args(host)
+        q_remote = quote_remote_path(host.remote_path)
+        ssh_prefix = self._ssh_argv(host)
 
-        # Create remote directory if needed
-        mkdir_cmd = f'ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "mkdir -p $(dirname {host.remote_path})"'
-
+        # Create remote directory if needed (no local shell; quoted remote path)
         try:
-            process = await asyncio.create_subprocess_shell(
-                mkdir_cmd,
+            process = await asyncio.create_subprocess_exec(
+                *ssh_prefix,
+                f"mkdir -p -- $(dirname {q_remote})",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await asyncio.wait_for(process.communicate(), timeout=self.ssh_timeout)
-        except Exception as e:
+            await communicate_or_kill(process, timeout=self.ssh_timeout)
+        except (asyncio.TimeoutError, OSError) as e:
             logger.warning(f"Failed to create remote dir on {host.name}: {e}")
             return False
 
@@ -207,53 +311,75 @@ class ManifestReplicator:
         else:
             ssh_port_opt = f"-p {host.ssh_port}" if host.ssh_port != 22 else ""
             ssh_opts = f"ssh {ssh_port_opt} -o ConnectTimeout={self.ssh_timeout} -o StrictHostKeyChecking=no"
-        rsync_cmd = f'rsync -az --timeout={self.ssh_timeout} {bwlimit_arg} -e "{ssh_opts}" {self.local_path} {host.ssh_user}@{host.ssh_host}:{host.remote_path}'
-
         try:
-            process = await asyncio.create_subprocess_shell(
-                rsync_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.scp_timeout,
-            )
+            with tempfile.TemporaryDirectory(
+                dir=self.local_path.parent,
+                prefix=".manifest-replicate-",
+            ) as tmp_dir:
+                staged_snapshot = Path(tmp_dir) / self.local_path.name
+                source_mtime = _effective_sqlite_mtime(self.local_path)
+                _snapshot_sqlite_to(self.local_path, staged_snapshot)
+                os.utime(staged_snapshot, (source_mtime, source_mtime))
+                rsync_argv = [
+                    "rsync",
+                    "-az",
+                    f"--timeout={self.ssh_timeout}",
+                    *([bwlimit_arg] if bwlimit_arg else []),
+                    "-e",
+                    ssh_opts,
+                    str(staged_snapshot),
+                    f"{host.ssh_user}@{host.ssh_host}:{host.remote_path}",
+                ]
 
-            if process.returncode != 0:
-                logger.warning(f"Rsync to {host.name} failed: {stderr.decode()}")
-                return False
+                process = await asyncio.create_subprocess_exec(
+                    *rsync_argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await communicate_or_kill(
+                    process,
+                    timeout=self.scp_timeout,
+                )
 
-            # Verify checksum on remote
-            local_checksum = self._compute_checksum(self.local_path)
-            verify_cmd = f'ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "sha256sum {host.remote_path} | cut -d\\  -f1"'
+                if process.returncode != 0:
+                    logger.warning(f"Rsync to {host.name} failed: {stderr.decode()}")
+                    return False
 
-            process = await asyncio.create_subprocess_shell(
-                verify_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.ssh_timeout,
-            )
+                # Verify checksum on remote against the exact snapshot that was shipped
+                # (supports both Linux sha256sum and macOS shasum -a 256).
+                local_checksum = self._compute_checksum(staged_snapshot)
+                verify_remote_cmd = (
+                    f"{{ sha256sum < {q_remote} || shasum -a 256 < {q_remote}; }} "
+                    "2>/dev/null | cut -d' ' -f1"
+                )
 
-            remote_checksum = stdout.decode().strip()
-            if remote_checksum != local_checksum:
-                logger.warning(f"Checksum mismatch on {host.name}: local={local_checksum[:16]}... remote={remote_checksum[:16]}...")
-                return False
+                process = await asyncio.create_subprocess_exec(
+                    *ssh_prefix,
+                    verify_remote_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await communicate_or_kill(
+                    process,
+                    timeout=self.ssh_timeout,
+                )
 
-            # Update host state
-            host.last_replicated = time.time()
-            host.last_checksum = local_checksum
+                remote_checksum = stdout.decode().strip()
+                if remote_checksum != local_checksum:
+                    logger.warning(f"Checksum mismatch on {host.name}: local={local_checksum[:16]}... remote={remote_checksum[:16]}...")
+                    return False
 
-            logger.info(f"Replicated manifest to {host.name} (checksum: {local_checksum[:16]}...)")
-            return True
+                # Update host state
+                host.last_replicated = time.time()
+                host.last_checksum = local_checksum
+
+                logger.info(f"Replicated manifest to {host.name} (checksum: {local_checksum[:16]}...)")
+                return True
 
         except asyncio.TimeoutError:
             logger.warning(f"SCP to {host.name} timed out")
             return False
-        except Exception as e:
+        except (OSError, sqlite3.Error, ValueError) as e:
             logger.warning(f"Replication to {host.name} failed: {e}")
             return False
 
@@ -350,26 +476,27 @@ class ManifestReplicator:
             # Create backup directory if needed
             self.external_backup_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Compute checksums before and after copy
-            local_checksum = self._compute_checksum(self.local_path)
-
-            # Copy with timestamp for versioning
+            # Take a WAL-complete, integrity-checked standalone SQLite snapshot
+            # with a non-overwriting timestamped name.
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            versioned_path = self.external_backup_path.with_suffix(f".{timestamp}.db")
+            versioned_target = self.external_backup_path.with_suffix(f".{timestamp}.db")
+            versioned_path = backup_sqlite(self.local_path, versioned_target)
+            snapshot_checksum = self._compute_checksum(versioned_path)
 
-            # Use shutil for local copy
-            shutil.copy2(self.local_path, versioned_path)
-
-            # Also update the "latest" symlink/copy
-            if self.external_backup_path.exists():
-                self.external_backup_path.unlink()
-            shutil.copy2(self.local_path, self.external_backup_path)
-
-            # Verify copy
-            copied_checksum = self._compute_checksum(self.external_backup_path)
-            if copied_checksum != local_checksum:
-                logger.warning("External backup checksum mismatch")
-                return False
+            # Stage the "latest" backup in a sibling temp directory, verify its checksum,
+            # fsync, preserve existing permissions, and atomically replace.
+            with atomic_output_path(
+                self.external_backup_path,
+                temp_suffix=".latest-tmp",
+                staging_prefix=f".{self.external_backup_path.name}.latest-",
+            ) as tmp_latest:
+                shutil.copy2(versioned_path, tmp_latest)
+                copied_checksum = self._compute_checksum(tmp_latest)
+                if copied_checksum != snapshot_checksum:
+                    logger.warning("External backup checksum mismatch")
+                    raise OSError("External backup checksum mismatch")
+                prepare_staged_file(tmp_latest, self.external_backup_path)
+            _remove_sqlite_sidecars(self.external_backup_path)
 
             self._last_external_backup = now
 
@@ -399,32 +526,28 @@ class ManifestReplicator:
             return False
 
         try:
-            # Backup existing local manifest
-            if self.local_path.exists():
-                backup_path = self.local_path.with_suffix(".db.bak")
-                shutil.copy2(self.local_path, backup_path)
-
-            # Ensure local directory exists
-            self.local_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Copy from external drive
-            shutil.copy2(self.external_backup_path, self.local_path)
-
-            # Verify the recovered DB is valid
-            with closing(open_readonly_sqlite(self.local_path)) as conn:
+            # Verify the external backup is valid BEFORE touching local_path.
+            with closing(open_readonly_sqlite(self.external_backup_path)) as conn:
                 cursor = conn.cursor()
                 cursor.execute("SELECT COUNT(*) FROM synced_games")
                 count = cursor.fetchone()[0]
+
+            # Ensure local directory exists, stage a standalone snapshot, and
+            # atomically replace local_path with stale-sidecar cleanup.
+            self.local_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                dir=self.local_path.parent,
+                prefix=".manifest-recover-",
+            ) as tmp_dir:
+                staged_db = Path(tmp_dir) / self.local_path.name
+                _snapshot_sqlite_to(self.external_backup_path, staged_db)
+                self._install_validated_local_manifest(staged_db)
 
             logger.info(f"Recovered manifest from external drive with {count} synced games")
             return True
 
         except Exception as e:
             logger.warning(f"Recovery from external drive failed: {e}")
-            # Restore backup if recovery failed
-            backup_path = self.local_path.with_suffix(".db.bak")
-            if backup_path.exists():
-                shutil.copy2(backup_path, self.local_path)
             return False
 
     async def _get_remote_manifest_info(self, host: ReplicaHost) -> tuple[str, float, int] | None:
@@ -432,27 +555,24 @@ class ManifestReplicator:
 
         Returns None if remote manifest doesn't exist or is inaccessible.
         """
-        ssh_args = self._build_ssh_args(host)
-
-        # Get checksum, mtime, and size in one command
-        cmd = f'''ssh {ssh_args} {host.ssh_user}@{host.ssh_host} "
-            if [ -f {host.remote_path} ]; then
-                echo -n 'CHECKSUM:' && sha256sum {host.remote_path} | cut -d\\  -f1
-                echo -n 'MTIME:' && stat -c %Y {host.remote_path} 2>/dev/null || stat -f %m {host.remote_path}
-                echo -n 'SIZE:' && stat -c %s {host.remote_path} 2>/dev/null || stat -f %z {host.remote_path}
-            else
-                echo 'NOTFOUND'
-            fi
-        "'''
+        q_remote = quote_remote_path(host.remote_path)
+        remote_cmd = (
+            f"if [ -f {q_remote} ]; then "
+            f"echo -n 'CHECKSUM:' && {{ sha256sum < {q_remote} || shasum -a 256 < {q_remote}; }} 2>/dev/null | cut -d' ' -f1; "
+            f"echo -n 'MTIME:' && (stat -c %Y {q_remote} 2>/dev/null || stat -f %m {q_remote}); "
+            f"echo -n 'SIZE:' && (stat -c %s {q_remote} 2>/dev/null || stat -f %z {q_remote}); "
+            "else echo 'NOTFOUND'; fi"
+        )
 
         try:
-            process = await asyncio.create_subprocess_shell(
-                cmd,
+            process = await asyncio.create_subprocess_exec(
+                *self._ssh_argv(host),
+                remote_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _stderr = await asyncio.wait_for(
-                process.communicate(),
+            stdout, _stderr = await communicate_or_kill(
+                process,
                 timeout=self.ssh_timeout,
             )
 
@@ -488,12 +608,6 @@ class ManifestReplicator:
 
         Returns True on success.
         """
-        # Backup existing local manifest if present
-        if self.local_path.exists():
-            backup_path = self.local_path.with_suffix(".db.bak")
-            shutil.copy2(self.local_path, backup_path)
-            logger.info(f"Backed up existing manifest to {backup_path}")
-
         # December 2025: Use rsync instead of SCP for bandwidth limiting support
         bwlimit_arg = ""
         if HAS_BANDWIDTH_CONFIG and get_node_bandwidth_kbs:
@@ -514,41 +628,53 @@ class ManifestReplicator:
         else:
             ssh_port_opt = f"-p {host.ssh_port}" if host.ssh_port != 22 else ""
             ssh_opts = f"ssh {ssh_port_opt} -o ConnectTimeout={self.ssh_timeout} -o StrictHostKeyChecking=no"
-        rsync_cmd = f'rsync -az --timeout={self.ssh_timeout} {bwlimit_arg} -e "{ssh_opts}" {host.ssh_user}@{host.ssh_host}:{host.remote_path} {self.local_path}'
 
         try:
-            # Ensure local directory exists
+            # Ensure local directory exists and stage rsync into a sibling temp
+            # directory so failed/corrupt transfers never touch self.local_path.
             self.local_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                dir=self.local_path.parent,
+                prefix=".manifest-recover-",
+            ) as tmp_dir:
+                staged_db = Path(tmp_dir) / self.local_path.name
+                rsync_argv = [
+                    "rsync",
+                    "-az",
+                    f"--timeout={self.ssh_timeout}",
+                    *([bwlimit_arg] if bwlimit_arg else []),
+                    "-e",
+                    ssh_opts,
+                    f"{host.ssh_user}@{host.ssh_host}:{host.remote_path}",
+                    str(staged_db),
+                ]
 
-            process = await asyncio.create_subprocess_shell(
-                rsync_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=self.scp_timeout,
-            )
+                process = await asyncio.create_subprocess_exec(
+                    *rsync_argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _stdout, stderr = await communicate_or_kill(
+                    process,
+                    timeout=self.scp_timeout,
+                )
 
-            if process.returncode != 0:
-                logger.warning(f"Recovery from {host.name} failed: {stderr.decode()}")
-                return False
+                if process.returncode != 0:
+                    logger.warning(f"Recovery from {host.name} failed: {stderr.decode()}")
+                    return False
 
-            # Verify the recovered DB is valid
-            try:
-                with closing(open_readonly_sqlite(self.local_path)) as conn:
+                # Verify the staged DB is valid BEFORE touching local_path.
+                with closing(open_readonly_sqlite(staged_db)) as conn:
                     cursor = conn.cursor()
+                    check = cursor.execute("PRAGMA quick_check").fetchall()
+                    if check != [("ok",)]:
+                        raise sqlite3.DatabaseError(f"Integrity check failed: {check}")
                     cursor.execute("SELECT COUNT(*) FROM synced_games")
                     count = cursor.fetchone()[0]
+
+                self._install_validated_local_manifest(staged_db)
                 logger.info(f"Recovered manifest from {host.name} with {count} synced games")
                 return True
-            except Exception as e:
-                logger.warning(f"Recovered manifest from {host.name} is invalid: {e}")
-                # Restore backup if recovery failed
-                backup_path = self.local_path.with_suffix(".db.bak")
-                if backup_path.exists():
-                    shutil.copy2(backup_path, self.local_path)
-                return False
 
         except Exception as e:
             logger.warning(f"Recovery from {host.name} failed: {e}")
@@ -573,6 +699,9 @@ class ManifestReplicator:
                     cursor = conn.cursor()
                     cursor.execute("SELECT COUNT(*) FROM synced_games")
                     local_game_count = cursor.fetchone()[0]
+                    page_count = cursor.execute("PRAGMA page_count").fetchone()[0]
+                    page_size = cursor.execute("PRAGMA page_size").fetchone()[0]
+                    local_size = max(local_size, int(page_count) * int(page_size))
             except (sqlite3.DatabaseError, OSError):
                 local_game_count = 0
 

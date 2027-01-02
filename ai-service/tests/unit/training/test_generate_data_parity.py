@@ -586,7 +586,8 @@ class TestCanonicalGateAndCLI:
         summary_path.write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
 
         # Best-effort guard should warn and return instead of raising AttributeError
-        _assert_db_is_canonical_if_summary_exists(db_path, allow_noncanonical=False)
+        result = _assert_db_is_canonical_if_summary_exists(db_path, allow_noncanonical=False)
+        assert result is None
 
     def test_cli_accepts_gumbel_engine(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """CLI --engine must accept 'gumbel', matching generate_dataset()."""

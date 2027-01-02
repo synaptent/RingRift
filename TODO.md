@@ -1,5 +1,10 @@
 # RingRift Task Tracker
 
+> **Note, January 1, 2027:** This tracker describes April 17, 2026. The best
+> reported `hex8_2p` result is now `2583.9`, the v4 experiment is no longer
+> active, and the training computers are no longer available. See
+> [RESULTS.md](docs/RESULTS.md).
+
 **Last Updated:** 2026-04-17
 **Project Health:** credible and cleanup-oriented, with active training still producing value
 **Current Focus:** preserve the working minimal loop, keep public result claims evidence-backed, and continue targeted repo quality improvements
@@ -48,7 +53,6 @@ Remaining non-blocking cleanup:
 - Triage the `npm audit` findings instead of running `npm audit fix --force` blindly.
 - Reduce Jest suite noise: expected console errors/warnings and `act(...)` warnings make the all-green run look less professional.
 - Revisit the `200` skipped Jest tests and `1` todo so the skip count stays intentional.
-- Move or remove unused tracked root assets `ringrift icon.png` and `ringrift_favicon.ico`; the active web assets are served from `src/client/public/`.
 - Keep ignored local workspace clutter (`.env*`, logs, dumps, caches, `PLAN.md` stub) out of release artifacts; these are not tracked fresh-clone clutter but they make this local checkout noisy.
 
 ## What Remains Unproven Or Weak

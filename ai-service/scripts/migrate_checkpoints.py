@@ -44,6 +44,7 @@ from app.training.model_versioning import (
     ModelVersionManager,
     compute_state_dict_checksum,
 )
+from app.utils.file_utils import atomic_write
 
 logging.basicConfig(
     level=logging.INFO,
@@ -594,7 +595,7 @@ Examples:
 
     # Save report if requested
     if args.report:
-        with open(args.report, "w") as f:
+        with atomic_write(args.report, "w", encoding="utf-8") as f:
             json.dump(report.to_dict(), f, indent=2)
         logger.info(f"Report saved to {args.report}")
 

@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { createTestGameState } from '../../utils/fixtures';
+import { addMarker, createTestGameState } from '../../utils/fixtures';
 import { EventEmitter } from 'events';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -166,6 +166,27 @@ it('shows the swap before the placement instructions and move recap without disp
   expect(swap()).toBe(offer);
   beforeProse();
   expect(sent).not.toHaveBeenCalled();
+});
+
+it('offers recovery with rings in hand and sends only the voluntary placement skip', () => {
+  const game = createTestGameState({ currentPlayer: 1, currentPhase: 'ring_placement' });
+  const { board } = game;
+  board.stacks.set('5,2', {
+    position: { x: 5, y: 2 },
+    controllingPlayer: 2,
+    rings: [2, 1],
+    stackHeight: 2,
+    capHeight: 1,
+  });
+  addMarker(board, { x: 3, y: 4 }, 1);
+  const { sent } = open(1, game);
+  expect(screen.getByText(/skip placing to slide a marker/i)).toBeVisible();
+  expect(sent).not.toHaveBeenCalled();
+  const skip = screen.getByRole('button', { name: 'Skip placing' });
+  fireEvent.click(skip);
+  fireEvent.click(skip);
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent.mock.calls[0][0].move.moveType).toBe('skip_placement');
 });
 
 it('never offers the first player the other seat’s swap', () => {

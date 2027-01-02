@@ -3,9 +3,10 @@
 **Created**: December 2025
 **Purpose**: Clarify orchestrator roles and migration path
 
-This guide covers in-process training orchestration. For supported trainer
-canaries, operators should deploy `ai-service/scripts/minimal_alphazero_loop.py`
-via `ai-service/scripts/deploy_minimal_loops.sh` and monitor `progress.json`
+This guide covers in-process training orchestration. No training fleet is
+running now. With a fleet, operators should deploy trainer canaries of
+`ai-service/scripts/minimal_alphazero_loop.py` via
+`ai-service/scripts/deploy_minimal_loops.sh` and monitor `progress.json`
 plus `metrics.jsonl`; that rollout path is separate from the orchestration
 classes described below.
 

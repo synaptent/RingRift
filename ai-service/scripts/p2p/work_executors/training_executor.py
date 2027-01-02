@@ -15,8 +15,10 @@ import contextlib
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -124,17 +126,26 @@ def _record_work_failure(
 
 
 def _prepare_atomic_output_path(output_path: str | Path) -> tuple[Path, Path]:
-    """Return final/temp output paths, ensuring temp output starts clean."""
+    """Return final/temp output paths using a unique sibling temp name."""
     final_path = Path(output_path)
     final_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = final_path.parent / f".{final_path.name}.tmp"
-    temp_path.unlink(missing_ok=True)
+    temp_path = final_path.parent / f".{final_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     return final_path, temp_path
 
 
 def _cleanup_atomic_output_path(temp_path: Path) -> None:
     """Best-effort cleanup for failed temp outputs."""
     temp_path.unlink(missing_ok=True)
+
+
+async def _reap_subprocess(proc: asyncio.subprocess.Process | None) -> None:
+    """Kill and reap a timed-out or cancelled subprocess."""
+    if proc is None:
+        return
+    with contextlib.suppress(ProcessLookupError, OSError):
+        proc.kill()
+    with contextlib.suppress(ProcessLookupError, OSError):
+        await proc.wait()
 
 
 def _finalize_atomic_output_path(
@@ -150,6 +161,14 @@ def _finalize_atomic_output_path(
     if temp_path.stat().st_size <= min_size_bytes:
         _cleanup_atomic_output_path(temp_path)
         return False
+    with contextlib.suppress(OSError), open(temp_path, "rb") as f:
+        os.fsync(f.fileno())
+    existing_mode: int | None = None
+    with contextlib.suppress(OSError):
+        existing_mode = stat.S_IMODE(final_path.stat().st_mode)
+    if existing_mode is not None:
+        with contextlib.suppress(OSError):
+            os.chmod(temp_path, existing_mode)
     temp_path.replace(final_path)
     return True
 
@@ -166,6 +185,7 @@ async def _try_push_candidate_to_s3(
     bucket = os.environ.get("RINGRIFT_S3_BUCKET", "ringrift-models-20251214")
     s3_uri = f"s3://{bucket}/consolidated/models/{filename}"
     logger.info(f"Pushing candidate to S3: {local_path} -> {s3_uri}")
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             "aws", "s3", "cp", local_path, s3_uri,
@@ -182,7 +202,15 @@ async def _try_push_candidate_to_s3(
         err = stderr.decode()[:200] if stderr else ""
         logger.warning(f"S3 candidate push failed for {config_key}: {err}")
         return False
+    except asyncio.CancelledError:
+        await _reap_subprocess(proc)
+        raise
+    except asyncio.TimeoutError:
+        await _reap_subprocess(proc)
+        logger.warning(f"S3 candidate push timed out for {config_key}")
+        return False
     except (FileNotFoundError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+        await _reap_subprocess(proc)
         logger.debug(f"S3 candidate push error for {config_key}: {e}")
         return False
 
@@ -348,6 +376,7 @@ async def _try_fetch_npz_from_cluster(
     preventing 100% failure rates for configs like hexagonal_2p/3p.
     """
     temp_npz_path: Path | None = None
+    proc: asyncio.subprocess.Process | None = None
     try:
         # Get leader URL to find coordinator IP
         from app.config.cluster_config import load_cluster_config
@@ -390,7 +419,13 @@ async def _try_fetch_npz_from_cluster(
             logger.warning(f"Failed to fetch NPZ from coordinator: rc={proc.returncode} {err}")
             _cleanup_atomic_output_path(temp_npz_path)
             return None
+    except asyncio.CancelledError:
+        await _reap_subprocess(proc)
+        if temp_npz_path is not None:
+            _cleanup_atomic_output_path(temp_npz_path)
+        raise
     except asyncio.TimeoutError:
+        await _reap_subprocess(proc)
         if temp_npz_path is not None:
             _cleanup_atomic_output_path(temp_npz_path)
         logger.warning(f"NPZ fetch from cluster timed out for {config_key}")
@@ -402,6 +437,7 @@ async def _try_fetch_npz_from_cluster(
         ValueError,
         subprocess.SubprocessError,
     ) as e:
+        await _reap_subprocess(proc)
         if temp_npz_path is not None:
             _cleanup_atomic_output_path(temp_npz_path)
         logger.debug(f"NPZ fetch from cluster failed for {config_key}: {e}")
@@ -425,6 +461,7 @@ async def _try_fetch_npz_from_s3(config_key: str, output_path: str) -> bool:
     s3_path = f"s3://{bucket}/consolidated/training/{config_key}.npz"
     logger.info(f"Attempting S3 fetch for NPZ: {s3_path} -> {output_path}")
     final_output_path, temp_output_path = _prepare_atomic_output_path(output_path)
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             "aws", "s3", "cp", s3_path, str(temp_output_path),
@@ -447,7 +484,12 @@ async def _try_fetch_npz_from_s3(config_key: str, output_path: str) -> bool:
             logger.warning(f"S3 NPZ fetch failed for {config_key}: rc={proc.returncode} {err}")
             _cleanup_atomic_output_path(temp_output_path)
             return False
+    except asyncio.CancelledError:
+        await _reap_subprocess(proc)
+        _cleanup_atomic_output_path(temp_output_path)
+        raise
     except asyncio.TimeoutError:
+        await _reap_subprocess(proc)
         logger.warning(f"S3 NPZ fetch timed out for {config_key}")
         _cleanup_atomic_output_path(temp_output_path)
         return False
@@ -458,6 +500,7 @@ async def _try_fetch_npz_from_s3(config_key: str, output_path: str) -> bool:
         ValueError,
         subprocess.SubprocessError,
     ) as e:
+        await _reap_subprocess(proc)
         logger.debug(f"S3 NPZ fetch error for {config_key}: {e}")
         _cleanup_atomic_output_path(temp_output_path)
         return False
@@ -480,6 +523,7 @@ async def _try_fetch_model_from_s3(model_filename: str, output_path: str) -> boo
     s3_path = f"s3://{bucket}/consolidated/models/{model_filename}"
     logger.info(f"Attempting S3 fetch for model: {s3_path} -> {output_path}")
     final_output_path, temp_output_path = _prepare_atomic_output_path(output_path)
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             "aws", "s3", "cp", s3_path, str(temp_output_path),
@@ -502,7 +546,12 @@ async def _try_fetch_model_from_s3(model_filename: str, output_path: str) -> boo
             logger.warning(f"S3 model fetch failed for {model_filename}: rc={proc.returncode} {err}")
             _cleanup_atomic_output_path(temp_output_path)
             return False
+    except asyncio.CancelledError:
+        await _reap_subprocess(proc)
+        _cleanup_atomic_output_path(temp_output_path)
+        raise
     except asyncio.TimeoutError:
+        await _reap_subprocess(proc)
         logger.warning(f"S3 model fetch timed out for {model_filename}")
         _cleanup_atomic_output_path(temp_output_path)
         return False
@@ -513,6 +562,7 @@ async def _try_fetch_model_from_s3(model_filename: str, output_path: str) -> boo
         ValueError,
         subprocess.SubprocessError,
     ) as e:
+        await _reap_subprocess(proc)
         logger.debug(f"S3 model fetch error for {model_filename}: {e}")
         _cleanup_atomic_output_path(temp_output_path)
         return False

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -93,15 +94,25 @@ def _file_state(db_path: Path) -> tuple[int, int, bool]:
 
 
 def _nonempty_sidecars(db_path: Path) -> list[str]:
-    """Return non-empty WAL/journal sidecar suffixes present beside db_path."""
+    """Return non-empty WAL/journal sidecar suffixes present beside db_path or its target."""
+    bases = [db_path]
+    if db_path.is_symlink():
+        try:
+            resolved = db_path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            resolved = None
+        if resolved is not None and resolved != db_path:
+            bases.append(resolved)
     found: list[str] = []
     for suffix in ("-wal", "-journal"):
-        sidecar = Path(f"{db_path}{suffix}")
-        try:
-            if sidecar.exists() and sidecar.stat().st_size > 0:
-                found.append(suffix)
-        except OSError:
-            continue
+        for base in bases:
+            sidecar = Path(f"{base}{suffix}")
+            try:
+                if sidecar.exists() and sidecar.stat().st_size > 0:
+                    found.append(suffix)
+                    break
+            except OSError:
+                continue
     return found
 
 
@@ -182,7 +193,7 @@ class DBHealthChecker:
 
         result: dict[str, Any] = {
             "path": str(db_path),
-            "exists": db_path.exists(),
+            "exists": False,
             "size_bytes": 0,
             "healthy": False,
             "integrity": None,
@@ -192,9 +203,16 @@ class DBHealthChecker:
             "message": "",
         }
 
-        if not db_path.exists():
+        try:
+            db_path.stat()
+        except FileNotFoundError:
             result["message"] = "File not found"
             return result
+        except OSError as e:
+            result["message"] = f"Error: {e}"
+            return result
+
+        result["exists"] = True
 
         # A program can open, move, or remove the database during the check.
         # A read that ignores locks may then report damage or a wrong count, so
@@ -299,8 +317,8 @@ class DBHealthChecker:
                 if "-wal" in db_path.name or "-shm" in db_path.name:
                     continue
 
-                # Skip quarantine directory
-                if "quarantine" in str(db_path):
+                # Skip quarantine directories/files inside data_dir without matching parent paths above it
+                if any("quarantine" in part.lower() for part in db_path.relative_to(data_dir).parts):
                     continue
 
                 logger.info(f"Checking: {db_path}")
@@ -379,6 +397,13 @@ def main() -> None:
     if args.repair or args.quarantine:
         print(f"Error: {_REFUSAL_MESSAGE}", file=sys.stderr)
         sys.exit(2)
+
+    if args.json:
+        # Keep stdout pure JSON by sending progress logs to stderr.
+        for candidate_logger in (logger, logging.getLogger()):
+            for handler in candidate_logger.handlers:
+                if isinstance(handler, logging.StreamHandler) and handler.stream is sys.stdout:
+                    handler.setStream(sys.stderr)
 
     checker = DBHealthChecker()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import zlib
 from contextlib import closing, contextmanager, suppress
@@ -13,14 +14,25 @@ from app.models import GameState, Move
 
 def closed_snapshot_path(path: Path) -> Path:
     """Reject uncheckpointed writes. The caller must supply a quiescent copy."""
-    path = path.resolve(strict=True)
-    if not path.is_file():
+    resolved = path.resolve(strict=True)
+    if not resolved.is_file():
         raise ValueError("Replay inspection requires a regular SQLite database file")
-    for suffix in ("-wal", "-journal"):
-        journal = Path(str(path) + suffix)
-        if journal.exists() and journal.stat().st_size:
-            raise ValueError("Replay inspection requires a closed database without pending writes")
-    return path
+    bases = (resolved,) if path == resolved else (path, resolved)
+    for base in bases:
+        for suffix in ("-wal", "-journal"):
+            journal = Path(f"{base}{suffix}")
+            if not os.path.lexists(journal):
+                continue
+            try:
+                if not journal.is_file() or journal.stat().st_size:
+                    raise ValueError(
+                        "Replay inspection requires a closed database without pending writes"
+                    )
+            except OSError as exc:
+                raise ValueError(
+                    "Replay inspection requires a closed database without pending writes"
+                ) from exc
+    return resolved
 
 
 class ReplayIntegrityError(ValueError):

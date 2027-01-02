@@ -296,9 +296,9 @@ class TestInteractionRecording:
         data = manager.get_peer_data("peer-1")
         assert before <= data.last_failure <= after
 
-    def test_recent_window_reset(self):
+    def test_recent_window_reset(self, manual_clock):
         """Test that recent counters reset when window expires."""
-        config = PeerReputationConfig(recent_window_seconds=0.1)  # 100ms window
+        config = PeerReputationConfig(recent_window_seconds=60.0)
         manager = PeerReputationManager(config=config)
 
         manager.record_success("peer-1")
@@ -308,7 +308,7 @@ class TestInteractionRecording:
         assert data.recent_success == 2
 
         # Wait for window to expire
-        time.sleep(0.15)
+        manual_clock.advance(3600.0)
 
         # Record another interaction - should reset recent counters
         manager.record_success("peer-1")
@@ -397,7 +397,7 @@ class TestScoreComputation:
         assert "peer-3" in scores
         assert scores["peer-1"] > scores["peer-2"]  # Success vs failure
 
-    def test_recency_bonus_decay(self):
+    def test_recency_bonus_decay(self, manual_clock):
         """Test that recency bonus decays over time."""
         config = PeerReputationConfig(recency_decay_hours=0.001)  # ~3.6 seconds
         manager = PeerReputationManager(config=config)
@@ -406,17 +406,17 @@ class TestScoreComputation:
         initial_score = manager.get_reputation_score("peer-1")
 
         # Wait for some decay
-        time.sleep(0.1)
+        manual_clock.advance(1.0)
 
         later_score = manager.get_reputation_score("peer-1")
 
         # Score should decrease due to recency decay
-        assert later_score <= initial_score
+        assert later_score < initial_score
 
-    def test_historical_vs_recent_weight(self):
+    def test_historical_vs_recent_weight(self, manual_clock):
         """Test that recent interactions are weighted more heavily."""
         config = PeerReputationConfig(
-            recent_window_seconds=0.05,  # 50ms window - very short
+            recent_window_seconds=60.0,
             recent_weight=70.0,
             historical_weight=20.0,
             recency_weight=10.0,
@@ -428,7 +428,7 @@ class TestScoreComputation:
             manager.record_failure("peer-1")
 
         # Wait for recent window to reset
-        time.sleep(0.1)
+        manual_clock.advance(3600.0)
 
         # Add recent successes (after window reset)
         for _ in range(10):

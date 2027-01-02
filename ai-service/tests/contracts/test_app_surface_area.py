@@ -73,7 +73,7 @@ def _python_files(root: Path) -> list[Path]:
     return [
         path
         for path in root.rglob("*.py")
-        if ".venv" not in path.parts and "__pycache__" not in path.parts
+        if not {"venv", ".venv", "__pycache__"}.intersection(path.parts)
     ]
 
 

@@ -175,6 +175,36 @@ export function continueRecording(
   });
 }
 
+/**
+ * The first position of a game that is still being recorded and whose game it is,
+ * null for a guest. Undefined when saving is off or the game has no known start.
+ */
+export function openRecording(
+  engine: ClientSandboxEngine
+): { opening: GameState; accountId: string | null } | undefined {
+  const recording = recordings.get(engine);
+  if (!recording || recordingDisabled.has(engine) || recording.status !== 'idle') return undefined;
+  const { opening, localOnly, accountId, holder } = recording;
+  if (localOnly) return { opening, accountId: null };
+  const owner = holder !== undefined ? holder : accountId;
+  return owner === undefined ? undefined : { opening, accountId: owner };
+}
+
+/** Record a game that was kept on the device, for the same player as before. */
+export function restoreRecording(
+  engine: ClientSandboxEngine,
+  opening: GameState,
+  accountId: string | null
+) {
+  recordings.set(engine, {
+    opening,
+    status: 'idle',
+    localOnly: accountId === null,
+    ...(accountId !== null && { accountId }),
+    listeners: new Set(),
+  });
+}
+
 function setRecordingStatus(recording: Recording, status: GameSaveStatus) {
   recording.status = status;
   for (const listener of recording.listeners) listener(status);
@@ -566,7 +596,7 @@ export function useSandboxPersistence(options: SandboxPersistenceOptions): Sandb
               gameId: finalState.id,
               initialState,
               finalState,
-              moves: finalState.moveHistory as unknown as Record<string, unknown>[],
+              moves: finalState.moveHistory,
               metadata,
             });
           } catch {

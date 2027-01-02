@@ -33,7 +33,7 @@ describe('WebSocketServer.shutdown() closeHost allSettled cleanup', () => {
 
     host['userSockets'].set('user-1', 'sock-1');
     host['gameRooms'].set('game-1', new Set(['sock-1']));
-    host['playerConnectionStates'].set('game-1:user-1', {
+    host['reconnections']['playerConnectionStates'].set('game-1:user-1', {
       kind: 'connected',
       gameId: 'game-1',
       userId: 'user-1',
@@ -48,7 +48,7 @@ describe('WebSocketServer.shutdown() closeHost allSettled cleanup', () => {
       expect(ioClosed).toBe(true);
       expect(host['userSockets'].size).toBe(0);
       expect(host['gameRooms'].size).toBe(0);
-      expect(host['playerConnectionStates'].size).toBe(0);
+      expect(host['reconnections']['playerConnectionStates'].size).toBe(0);
     } finally {
       host['sessionManager'].stopCleanupInterval();
       if (http.listening) http.close();

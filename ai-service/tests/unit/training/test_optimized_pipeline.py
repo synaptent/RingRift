@@ -467,59 +467,103 @@ class TestOptimizedTrainingPipelineEnhancements:
         assert result is None or hasattr(result, 'step')
 
     def test_get_model_ensemble(self):
-        """Test get_model_ensemble method."""
-        pipeline = OptimizedTrainingPipeline()
-        result = pipeline.get_model_ensemble(
-            model_class=MagicMock,
-            model_kwargs={},
-        )
+        """Test get_model_ensemble returns a constructed ensemble when enabled and None when disabled."""
+        import app.training.optimized_pipeline as opt_mod
 
-        # May return None if not available, otherwise should be an object
-        assert result is None or result is not None
+        pipeline = OptimizedTrainingPipeline()
+        sentinel = object()
+        fake_cls = MagicMock(return_value=sentinel)
+        with (
+            patch.object(opt_mod, "HAS_TRAINING_ENHANCEMENTS", True),
+            patch.object(opt_mod, "ModelEnsemble", fake_cls),
+        ):
+            assert pipeline.get_model_ensemble(model_class=MagicMock, model_kwargs={"k": 1}) is sentinel
+            fake_cls.assert_called_once_with(model_class=MagicMock, model_kwargs={"k": 1})
+
+        with patch.object(opt_mod, "HAS_TRAINING_ENHANCEMENTS", False):
+            assert pipeline.get_model_ensemble(model_class=MagicMock, model_kwargs={}) is None
 
 
 class TestOptimizedTrainingPipelineAdvanced:
     """Tests for advanced training utilities."""
 
     def test_get_lr_finder(self):
-        """Test get_lr_finder method."""
-        pipeline = OptimizedTrainingPipeline()
-        result = pipeline.get_lr_finder(
-            model=MagicMock(),
-            optimizer=MagicMock(),
-            criterion=MagicMock(),
-        )
+        """Test get_lr_finder constructs LRFinder when enabled and returns None when disabled."""
+        import app.training.optimized_pipeline as opt_mod
 
-        # May return None if not available, otherwise should be an object
-        assert result is None or result is not None
+        pipeline = OptimizedTrainingPipeline()
+        model, optimizer, criterion = MagicMock(), MagicMock(), MagicMock()
+        sentinel = object()
+        fake_cls = MagicMock(return_value=sentinel)
+        with (
+            patch.object(opt_mod, "HAS_ADVANCED_TRAINING", True),
+            patch.object(opt_mod, "LRFinder", fake_cls),
+        ):
+            assert pipeline.get_lr_finder(model=model, optimizer=optimizer, criterion=criterion) is sentinel
+            fake_cls.assert_called_once_with(model, optimizer, criterion)
+
+        with patch.object(opt_mod, "HAS_ADVANCED_TRAINING", False):
+            assert pipeline.get_lr_finder(model=model, optimizer=optimizer, criterion=criterion) is None
 
     def test_get_gradient_checkpointing(self):
-        """Test get_gradient_checkpointing method."""
-        pipeline = OptimizedTrainingPipeline()
-        result = pipeline.get_gradient_checkpointing(model=MagicMock())
+        """Test get_gradient_checkpointing stores and returns wrapper when enabled, None when disabled."""
+        import app.training.optimized_pipeline as opt_mod
 
-        # May return None if not available
-        assert result is None or result is not None
+        pipeline = OptimizedTrainingPipeline()
+        model = MagicMock()
+        sentinel = object()
+        fake_cls = MagicMock(return_value=sentinel)
+        with (
+            patch.object(opt_mod, "HAS_ADVANCED_TRAINING", True),
+            patch.object(opt_mod, "GradientCheckpointing", fake_cls),
+        ):
+            assert pipeline.get_gradient_checkpointing(model=model) is sentinel
+            assert pipeline._gradient_checkpointing is sentinel
+            fake_cls.assert_called_once_with(model)
+
+        with patch.object(opt_mod, "HAS_ADVANCED_TRAINING", False):
+            assert pipeline.get_gradient_checkpointing(model=model) is None
 
     def test_get_pfsp_pool(self):
-        """Test get_pfsp_pool method."""
+        """Test get_pfsp_pool returns the configured pool or None."""
         pipeline = OptimizedTrainingPipeline()
-        result = pipeline.get_pfsp_pool()
+        pipeline._pfsp_pool = None
+        assert pipeline.get_pfsp_pool() is None
 
-        # May return None if not available, otherwise should be an object
-        assert result is None or result is not None
+        fake_pool = object()
+        pipeline._pfsp_pool = fake_pool
+        assert pipeline.get_pfsp_pool() is fake_pool
 
     def test_get_auto_tuner(self):
-        """Test get_auto_tuner method."""
-        pipeline = OptimizedTrainingPipeline()
-        result = pipeline.get_auto_tuner(
-            board_type="hex8",
-            num_players=2,
-            plateau_patience=10,
-        )
+        """Test get_auto_tuner caches per-config tuners when enabled and returns None when disabled."""
+        import app.training.optimized_pipeline as opt_mod
 
-        # May return None if not available, otherwise should be an object
-        assert result is None or result is not None
+        pipeline = OptimizedTrainingPipeline()
+        sentinel = object()
+        fake_tuner_cls = MagicMock(return_value=sentinel)
+        fake_plateau_cfg = object()
+        fake_plateau_cls = MagicMock(return_value=fake_plateau_cfg)
+        with (
+            patch.object(opt_mod, "HAS_ADVANCED_TRAINING", True),
+            patch.object(opt_mod, "CMAESAutoTuner", fake_tuner_cls),
+            patch.object(opt_mod, "PlateauConfig", fake_plateau_cls),
+        ):
+            first = pipeline.get_auto_tuner(board_type="hex8", num_players=2, plateau_patience=10)
+            second = pipeline.get_auto_tuner(board_type="hex8", num_players=2, plateau_patience=10)
+            assert first is sentinel
+            assert second is sentinel
+            fake_plateau_cls.assert_called_once_with(patience=10)
+            fake_tuner_cls.assert_called_once_with(
+                board_type="hex8",
+                num_players=2,
+                plateau_config=fake_plateau_cfg,
+            )
+
+        with patch.object(opt_mod, "HAS_ADVANCED_TRAINING", False):
+            assert (
+                pipeline.get_auto_tuner(board_type="hex8", num_players=2, plateau_patience=10)
+                is None
+            )
 
     def test_get_advanced_training_suite(self):
         """Test get_advanced_training_suite method."""
@@ -552,11 +596,13 @@ class TestOptimizedTrainingPipelineCalibration:
         pipeline = OptimizedTrainingPipeline()
         pipeline._calibration = None
 
-        # Should not raise
-        pipeline.add_calibration_samples(
+        result = pipeline.add_calibration_samples(
             predictions=MagicMock(),
             outcomes=MagicMock(),
         )
+
+        assert result is None
+        assert pipeline._calibration is None
 
 
 class TestOptimizedTrainingPipelineUnifiedSignals:

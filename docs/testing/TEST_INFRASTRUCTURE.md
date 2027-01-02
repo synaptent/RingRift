@@ -9,7 +9,7 @@ This document describes the test infrastructure components used in the RingRift 
 RingRift uses separate Jest profiles to keep core coverage runs fast and reliable:
 
 - Core coverage: `npm run test:coverage` runs Jest with `--coverage` and uses the centralized HEAVY_DIAGNOSTIC_SUITES list and coverage-aware testPathIgnorePatterns configuration in jest.config.js to exclude heavy diagnostic suites from coverage. This prevents known OOM/hang behaviour when instrumentation is enabled.
-- Heavy diagnostics: `npm run test:diagnostics` runs only the heavy diagnostic suites (for example, `ClientSandboxEngine.territoryDecisionPhases.MoveDriven` and `MovementCaptureParity.RuleEngine_vs_Sandbox`) without `--coverage`. These are intended for manual or scheduled runs, not for every PR.
+- Heavy diagnostics: `npm run test:diagnostics` runs only the heavy diagnostic suites (for example, `ClientSandboxEngine.territoryDecisionPhases.MoveDriven` and `MovementCaptureParity.RuleEngine_vs_Sandbox`) without `--coverage`. These are intended for manual or scheduled runs, not for every PR. GitHub runs them once a night (`orchestrator-soak-nightly.yml`).
 
 In practice:
 
@@ -20,7 +20,7 @@ In practice:
 
 Coverage runs are intentionally clamped to avoid runaway resource usage:
 
-- **Worker cap for coverage:** When Jest is invoked with `--coverage`, the shared configuration in `jest.config.js` forces `maxWorkers` to `2` via an `isCoverageRun` guard. This ensures coverage runs can’t fan out into dozens of `jest-worker` processes.
+- **Worker cap for coverage:** When Jest is invoked with `--coverage`, the shared configuration in `jest.config.js` forces `maxWorkers` to `2` via an `isCoverageRun` guard. This ensures coverage runs can’t fan out into dozens of `jest-worker` processes. `npm run test:ci` passes `--maxWorkers=3` instead, which fits the 4 threads and 16 GB of a GitHub runner.
 - **Finite coverage timeout:** Coverage runs use a higher but **finite** global Jest timeout (30 minutes), while non-coverage runs keep the 30s safety net:
   - Non-coverage: `testTimeout = 30_000ms`
   - Coverage: `testTimeout = 30 * 60 * 1000` (30 minutes)
@@ -52,7 +52,8 @@ The table below aligns the conceptual layers described in `tests/TEST_LAYERS.md`
 | ------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
 | **Core unit + shared engine**   | Fast feedback on shared rules, small units, and adapters            | `tests/unit/*.shared.test.ts`, core rules/unit suites listed in `tests/TEST_LAYERS.md`                                                        | `npm run test:unit`                                 |
 | **Coverage (core focus)**       | Branch/statement coverage for src/\*\* (heavy suites excluded)      | All Jest suites except e2e/archive/heavy diagnostics; coverage thresholds enforced per-module in `jest.config.js`                             | `npm run test:coverage`                             |
-| **Core CI profile**             | PR gate for TS unit + most integration suites                       | All Jest tests except heavy diagnostics, e2e, and explicitly ignored long-running/parity suites (see `test:core` in `package.json`)           | `npm run test:core`                                 |
+| **GitHub profile**              | Jest check on pull requests, with coverage                          | Almost all Jest tests (see `test:ci` in `package.json`)                                                                                       | `npm run test:ci`                                   |
+| **Core profile (local)**        | Smaller selection of TS unit + most integration suites              | All Jest tests except heavy diagnostics, e2e, and explicitly ignored long-running/parity suites (see `test:core` in `package.json`)           | `npm run test:core`                                 |
 | **Heavy diagnostics**           | Exhaustive decision/movement diagnostics (non-gating)               | `tests/unit/ClientSandboxEngine.territoryDecisionPhases.MoveDriven.test.ts`, `tests/unit/MovementCaptureParity.RuleEngine_vs_Sandbox.test.ts` | `npm run test:diagnostics`                          |
 | **TS rules-engine focus**       | Shared-engine rules, RulesMatrix, `.rules.` scenarios               | `RefactoredEngine.*`, `*.rules.*`, `RulesMatrix.*`                                                                                            | `npm run test:ts-rules-engine`                      |
 | **TS parity / trace suites**    | TS↔Python and host parity traces (diagnostic, non-semantic SSoT)    | `*Parity.*.test.ts`, `TraceParity.*.test.ts`, `Python_vs_TS.traceParity.test.ts`                                                              | `npm run test:ts-parity`                            |
@@ -122,19 +123,20 @@ await coordinator.cleanup();
 ```
 
 **Core Methods:**
-| Method | Description |
-|--------|-------------|
-| [`connect(clientId, config)`](../../tests/helpers/MultiClientCoordinator.ts) | Connect a client to the WebSocket server |
-| [`disconnect(clientId)`](../../tests/helpers/MultiClientCoordinator.ts) | Disconnect a specific client |
-| [`cleanup()`](../../tests/helpers/MultiClientCoordinator.ts) | Clean up all connections (use in `afterEach`) |
-| [`send(clientId, event, payload)`](../../tests/helpers/MultiClientCoordinator.ts) | Send a message from a client |
-| [`waitFor(clientId, condition)`](../../tests/helpers/MultiClientCoordinator.ts) | Wait for a condition on a client |
-| [`waitForAll(clientIds, condition)`](../../tests/helpers/MultiClientCoordinator.ts) | Wait for condition on multiple clients |
-| [`waitForGameState(clientId, predicate)`](../../tests/helpers/MultiClientCoordinator.ts) | Wait for specific game state |
-| [`waitForPhase(clientId, phase)`](../../tests/helpers/MultiClientCoordinator.ts) | Wait for game to reach a phase |
-| [`waitForGameOver(clientId)`](../../tests/helpers/MultiClientCoordinator.ts) | Wait for game to end |
-| [`getMessages(clientId)`](../../tests/helpers/MultiClientCoordinator.ts) | Get all captured messages |
-| [`getLastGameState(clientId)`](../../tests/helpers/MultiClientCoordinator.ts) | Get most recent game state |
+
+| Method                                                                                   | Description                                   |
+| ---------------------------------------------------------------------------------------- | --------------------------------------------- |
+| [`connect(clientId, config)`](../../tests/helpers/MultiClientCoordinator.ts)             | Connect a client to the WebSocket server      |
+| [`disconnect(clientId)`](../../tests/helpers/MultiClientCoordinator.ts)                  | Disconnect a specific client                  |
+| [`cleanup()`](../../tests/helpers/MultiClientCoordinator.ts)                             | Clean up all connections (use in `afterEach`) |
+| [`send(clientId, event, payload)`](../../tests/helpers/MultiClientCoordinator.ts)        | Send a message from a client                  |
+| [`waitFor(clientId, condition)`](../../tests/helpers/MultiClientCoordinator.ts)          | Wait for a condition on a client              |
+| [`waitForAll(clientIds, condition)`](../../tests/helpers/MultiClientCoordinator.ts)      | Wait for condition on multiple clients        |
+| [`waitForGameState(clientId, predicate)`](../../tests/helpers/MultiClientCoordinator.ts) | Wait for specific game state                  |
+| [`waitForPhase(clientId, phase)`](../../tests/helpers/MultiClientCoordinator.ts)         | Wait for game to reach a phase                |
+| [`waitForGameOver(clientId)`](../../tests/helpers/MultiClientCoordinator.ts)             | Wait for game to end                          |
+| [`getMessages(clientId)`](../../tests/helpers/MultiClientCoordinator.ts)                 | Get all captured messages                     |
+| [`getLastGameState(clientId)`](../../tests/helpers/MultiClientCoordinator.ts)            | Get most recent game state                    |
 
 ---
 
@@ -204,16 +206,17 @@ networkSimulator.delayNextMessage('player1', 500);
 ```
 
 **Core Methods:**
-| Method | Description |
-|--------|-------------|
-| [`setCondition(clientId, condition)`](../../tests/helpers/NetworkSimulator.ts) | Apply network conditions |
-| [`clearCondition(clientId)`](../../tests/helpers/NetworkSimulator.ts) | Clear network conditions |
-| [`forceDisconnect(clientId)`](../../tests/helpers/NetworkSimulator.ts) | Force disconnect a client |
-| [`simulateReconnect(clientId, delay)`](../../tests/helpers/NetworkSimulator.ts) | Reconnect after partition |
-| [`interceptMessages(clientId, interceptor)`](../../tests/helpers/NetworkSimulator.ts) | Set message interceptor |
-| [`dropNextMessage(clientId)`](../../tests/helpers/NetworkSimulator.ts) | Drop next outgoing message |
-| [`delayNextMessage(clientId, delayMs)`](../../tests/helpers/NetworkSimulator.ts) | Delay next outgoing message |
-| [`cleanup()`](../../tests/helpers/NetworkSimulator.ts) | Clean up all state |
+
+| Method                                                                                | Description                 |
+| ------------------------------------------------------------------------------------- | --------------------------- |
+| [`setCondition(clientId, condition)`](../../tests/helpers/NetworkSimulator.ts)        | Apply network conditions    |
+| [`clearCondition(clientId)`](../../tests/helpers/NetworkSimulator.ts)                 | Clear network conditions    |
+| [`forceDisconnect(clientId)`](../../tests/helpers/NetworkSimulator.ts)                | Force disconnect a client   |
+| [`simulateReconnect(clientId, delay)`](../../tests/helpers/NetworkSimulator.ts)       | Reconnect after partition   |
+| [`interceptMessages(clientId, interceptor)`](../../tests/helpers/NetworkSimulator.ts) | Set message interceptor     |
+| [`dropNextMessage(clientId)`](../../tests/helpers/NetworkSimulator.ts)                | Drop next outgoing message  |
+| [`delayNextMessage(clientId, delayMs)`](../../tests/helpers/NetworkSimulator.ts)      | Delay next outgoing message |
+| [`cleanup()`](../../tests/helpers/NetworkSimulator.ts)                                | Clean up all state          |
 
 ---
 
@@ -292,12 +295,13 @@ timeController.resume();
 ```
 
 **Factory Functions:**
-| Function | Description |
-|----------|-------------|
-| [`createTimeController(options)`](../../tests/helpers/TimeController.ts) | Create with default options |
-| [`createFastTimeoutController()`](../../tests/helpers/TimeController.ts) | Optimized for 30s timeout tests |
-| [`createHybridTimeController()`](../../tests/helpers/TimeController.ts) | For mixed async/timer testing |
-| [`withTimeControl(testFn)`](../../tests/helpers/TimeController.ts) | Auto setup/teardown wrapper |
+
+| Function                                                                     | Description                             |
+| ---------------------------------------------------------------------------- | --------------------------------------- |
+| [`createTimeController(options)`](../../tests/helpers/TimeController.ts)     | Create with default options             |
+| [`createFastTimeoutController()`](../../tests/helpers/TimeController.ts)     | Optimized for 30s timeout tests         |
+| [`createHybridTimeController()`](../../tests/helpers/TimeController.ts)      | For mixed async/timer testing           |
+| [`withTimeControl(testFn)`](../../tests/helpers/TimeController.ts)           | Auto setup/teardown wrapper             |
 | [`waitForConditionWithTimeAdvance()`](../../tests/helpers/TimeController.ts) | Wait for condition while advancing time |
 
 ---
@@ -461,12 +465,8 @@ const placement = createPlacementToMovementFixture();
   "tags": ["smoke", "regression", "edge-case"],
   "source": "manual|recorded|generated|regression",
   "input": {
-    "state": {
-      /* SerializedGameState */
-    },
-    "move": {
-      /* Move */
-    }
+    "state": {/* SerializedGameState */},
+    "move": {/* Move */}
   },
   "expectedOutput": {
     "status": "complete|awaiting_decision",

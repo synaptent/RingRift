@@ -388,7 +388,8 @@ export function SoundProvider({ children }: SoundProviderProps): React.ReactElem
       try {
         const AudioContextClass =
           window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          (window as typeof window & { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
         if (AudioContextClass) {
           audioContextRef.current = new AudioContextClass();
           setAudioAvailable(true);

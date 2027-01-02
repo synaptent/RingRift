@@ -58,6 +58,16 @@ describe('help cards tell the rules correctly', () => {
     expect(text('territory')).toMatch(/one of your stacks outside the area/);
   });
 
+  it('distinguishes the price of each area after a recovery slide (R114, R145)', () => {
+    const { tips } = getTeachingContent('territory');
+    expect(tips).toContain(
+      'After a recovery slide, each area costs you one of your buried rings outside that area instead.'
+    );
+    expect(tips.some((tip) => tip.startsWith('Normally you pay with one of your stacks'))).toBe(
+      true
+    );
+  });
+
   it('gives being stuck as the reason for a forced elimination (R100)', () => {
     expect(text('forced_elimination')).toMatch(/cannot place, move or jump/);
     expect(text('forced_elimination')).not.toMatch(/more rings than allowed/);

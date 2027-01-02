@@ -45,6 +45,63 @@ describe('HistoryPlaybackPanel', () => {
       expect(screen.getByRole('slider', { name: 'Move scrubber' })).toHaveFocus();
     });
 
+    it.each([
+      ['Step forward', 9, 10, 1, 1],
+      ['Step back', 1, 0, 1, 1],
+      ['Step forward', 5, 6, 1, 0],
+      ['Step back', 5, 4, 1, 0],
+      ['Step forward', 9, 10, 0, 0],
+      ['Step back', 1, 0, 0, 0],
+    ] as const)(
+      'reveals a review endpoint only after a pointer step (%s from %i to %i, detail %i)',
+      (label, from, to, detail, reveals) => {
+        const reveal = jest.fn();
+        const frame = (index: number) => (
+          <HistoryPlaybackPanel
+            {...defaultProps}
+            reviewOnly
+            currentMoveIndex={index}
+            onPointerJump={reveal}
+          />
+        );
+        const { rerender } = render(frame(from));
+        const button = screen.getByLabelText(label);
+        button.focus();
+        fireEvent.click(button, { detail });
+        expect(reveal).not.toHaveBeenCalled();
+        rerender(frame(to));
+        expect(reveal).toHaveBeenCalledTimes(reveals);
+        if (to === 0 || to === 10) expect(screen.getByLabelText('Move scrubber')).toHaveFocus();
+      }
+    );
+
+    it.each([0, 5, 10])('shows the board once when tapping Play from %i', (from) => {
+      const reveal = jest.fn();
+      function Review() {
+        const [move, setMove] = React.useState(from);
+        return (
+          <Dialog isOpen onClose={jest.fn()} ariaLabel="Review">
+            <HistoryPlaybackPanel
+              {...defaultProps}
+              reviewOnly
+              currentMoveIndex={move}
+              onMoveIndexChange={setMove}
+              onPointerJump={reveal}
+            />
+          </Dialog>
+        );
+      }
+
+      render(<Review />);
+      fireEvent.click(screen.getByLabelText('Play'), { detail: 1 });
+      expect(reveal).toHaveBeenCalledTimes(1);
+      act(() => jest.advanceTimersByTime(1000));
+      expect(screen.getByText(`Move ${from === 10 ? 1 : from + 1} of 10`)).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText('Pause'), { detail: 1 });
+      fireEvent.click(screen.getByLabelText('Play'), { detail: 0 });
+      expect(reveal).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps keyboard control when the return button disappears', () => {
       const { rerender } = render(<HistoryPlaybackPanel {...defaultProps} />);
       const back = screen.getByRole('button', { name: 'Back to the game' });
@@ -665,6 +722,53 @@ describe('HistoryPlaybackPanel', () => {
       fireEvent.keyDown(slider, { key: 'Tab' });
       tick(100);
       expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[1]]);
+    });
+
+    it.each(['touch', 'space'] as const)(
+      'a %s press on Pause cannot become Play across the final tick',
+      (input) => {
+        startPlayback(9);
+        const pause = screen.getByLabelText('Pause');
+        pause.focus();
+        if (input === 'touch') {
+          fireEvent(pause, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+        } else {
+          fireEvent.keyDown(pause, { key: ' ' });
+        }
+        tick(150);
+        if (input === 'space') fireEvent.keyUp(pause, { key: ' ' });
+        fireEvent.click(pause, { detail: input === 'touch' ? 1 : 0 });
+        tick(400);
+        expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+        expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Play')).toHaveFocus();
+        play();
+        tick(200);
+        expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+      }
+    );
+
+    it('keeps a finished review paused on a cancelled press and accepts a fresh click', () => {
+      startPlayback(9, true);
+      const pause = screen.getByLabelText('Pause');
+      fireEvent(pause, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      fireEvent.pointerCancel(pause);
+      tick(400);
+      expect(defaultProps.onMoveIndexChange).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByLabelText('Play'), { detail: 1 });
+      tick(200);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[10]]);
+      expect(defaultProps.onExitHistoryView).not.toHaveBeenCalled();
+    });
+
+    it('does not pause playback on a secondary press', () => {
+      startPlayback(5);
+      fireEvent(
+        screen.getByLabelText('Pause'),
+        new MouseEvent('pointerdown', { bubbles: true, button: 2 })
+      );
+      tick(100);
+      expect(defaultProps.onMoveIndexChange.mock.calls).toEqual([[6]]);
     });
 
     it('pauses on grabbing the scrubber before a final tick can return to live play', () => {

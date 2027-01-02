@@ -486,7 +486,6 @@ class TestColorAlternation:
 class TestMatchExecution:
     """Tests for match execution with small game counts."""
 
-    @pytest.mark.slow
     def test_two_game_match(self) -> None:
         """Test running a 2-game match for quick validation."""
         from app.models import BoardType
@@ -513,7 +512,6 @@ class TestMatchExecution:
         assert len(results.games) == 2
         assert results.total_runtime_seconds > 0
 
-    @pytest.mark.slow
     def test_baseline_vs_random_quick(self) -> None:
         """Test baseline heuristic against random (quick run)."""
         from app.models import BoardType
@@ -540,7 +538,6 @@ class TestMatchExecution:
         # At least check that some games were properly recorded
         assert len(results.games) == 4
 
-    @pytest.mark.slow
     def test_output_file_creation(self) -> None:
         """Test that output file is properly created."""
         from app.models import BoardType

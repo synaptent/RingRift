@@ -261,7 +261,9 @@ const UNDO_STEPS: ReadonlySet<Move['type']> = new Set<Move['type']>([
   'overtaking_capture',
   'continue_capture_segment',
   'skip_capture',
+  'skip_placement',
   'recovery_slide',
+  'skip_recovery',
 ]);
 
 export class ClientSandboxEngine {
@@ -1081,14 +1083,8 @@ export class ClientSandboxEngine {
     return getStateAtMoveIndexFromManager(this.getHistoryManagerHooks(), moveIndex);
   }
 
-  /**
-   * How many moves remain when a person takes back their last step: what the
-   * computers did since goes too. Null when no person has done anything yet.
-   *
-   * It never stops halfway through a line or territory choice. Those questions
-   * are asked while the move that raised them is being played, so the player
-   * makes that move again.
-   */
+  /** Return to the last human step, taking back later computer moves and
+   * any line or territory choices together with the move that raised them. */
   public getUndoIndex(): number | null {
     // Undo needs every position from move zero. New moves cannot fill in
     // the missing prefix of a custom save.
@@ -1100,6 +1096,9 @@ export class ClientSandboxEngine {
       // Seats before a swap are the other way round.
       if (type === 'swap_sides') people = people.map((seat) => 3 - seat);
       if (!people.includes(player) || !UNDO_STEPS.has(type)) continue;
+      // A direct stack move skips placement in the same gesture. A marker
+      // slide or a decision to decline one comes after a separate button press.
+      if (type !== 'move_stack' && type !== 'overtaking_capture') return i;
       const before = moveHistory[i - 1];
       return before?.type === 'skip_placement' && before.player === player ? i - 1 : i;
     }

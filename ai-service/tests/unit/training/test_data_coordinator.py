@@ -658,11 +658,15 @@ class TestPromotionEvents:
         assert callback not in coordinator._promotion_callbacks
 
     def test_off_promotion_nonexistent_callback(self, coordinator):
-        """Test unregistering a callback that wasn't registered."""
+        """Test unregistering a callback that wasn't registered leaves others intact."""
+        existing = MagicMock()
         callback = MagicMock()
+        coordinator._promotion_callbacks.append(existing)
 
-        # Should not raise
         coordinator.off_promotion(callback)
+
+        assert existing in coordinator._promotion_callbacks
+        assert callback not in coordinator._promotion_callbacks
 
     @pytest.mark.asyncio
     async def test_handle_promotion_event_calls_callbacks(self, coordinator):

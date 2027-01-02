@@ -162,8 +162,8 @@ class TestRegistryInitialization:
         state_file = temp_dir / "subdir" / "dynamic_registry.json"
         with patch("app.distributed.dynamic_registry.STATE_FILE", str(state_file)):
             registry = DynamicHostRegistry(config_path=sample_config)
-            # State file parent should be created
-            assert state_file.parent.exists() or True  # May not create until save
+            assert registry._state_file == state_file
+            assert state_file.parent.exists()
 
     def test_init_with_missing_config(self, temp_dir):
         """Registry handles missing config gracefully."""
@@ -290,15 +290,12 @@ class TestVastIPUpdate:
 
     @pytest.mark.asyncio
     async def test_update_vast_ips_handles_api_error(self, registry):
-        """Handles API errors gracefully."""
-        with patch.object(registry, "_update_vast_ips_via_cli", new_callable=AsyncMock) as mock:
-            mock.side_effect = Exception("API error")
-            # Should not raise
-            try:
-                count = await registry.update_vast_ips()
-                assert count == 0
-            except Exception:
-                pass  # Some implementations may raise
+        """Handles Vast CLI and API errors gracefully without raising."""
+        registry._last_vast_check = 0.0
+        registry._vast_api_key = None
+        with patch("subprocess.run", side_effect=OSError("vastai CLI unavailable")):
+            count = await registry.update_vast_ips()
+        assert count == 0
 
 
 class TestAWSIPUpdate:

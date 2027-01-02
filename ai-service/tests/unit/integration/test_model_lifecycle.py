@@ -620,14 +620,19 @@ class TestModelSyncCoordinator:
         config = LifecycleConfig()
         sync = ModelSyncCoordinator(config)
 
-        with patch('app.integration.model_lifecycle.HAS_AIOHTTP', False):
-            # Should not raise
-            await sync.broadcast_promotion(
+        with (
+            patch('app.integration.model_lifecycle.HAS_AIOHTTP', False),
+            patch('app.integration.model_lifecycle.ClientSession', create=True) as mock_session,
+        ):
+            result = await sync.broadcast_promotion(
                 model_id="test",
                 version=1,
                 stage="production",
                 reason="Test promotion",
             )
+
+        assert result is None
+        mock_session.assert_not_called()
 
 
 class TestModelLifecycleManager:

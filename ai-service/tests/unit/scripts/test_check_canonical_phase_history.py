@@ -1,6 +1,9 @@
 """Input handling for the standalone phase-history checker."""
 
+import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -159,3 +162,69 @@ def test_python310_without_sqlite_cantopen_constant_or_errorcode(
     assert history.replay_database_kind(replay_db, for_migration=True) == "replay"
     with pytest.raises(sqlite3.OperationalError, match="unable to open database file"):
         history.replay_database_kind(replay_db, for_migration=False)
+
+
+def test_standalone_cli_help_works_without_pythonpath() -> None:
+    script = Path(history.__file__).resolve()
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=script.parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "--db" in proc.stdout
+
+
+def test_cyclic_symlink_and_permission_error_are_rejected_with_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    loop = tmp_path / "loop.db"
+    loop.symlink_to(loop)
+
+    with pytest.raises(history.ReplayInputError):
+        history.check_db(str(loop))
+
+    with pytest.raises(SystemExit) as exc:
+        history.main(["--db", str(loop)])
+    assert exc.value.code == 2
+    assert str(loop) in capsys.readouterr().err
+
+    unreadable = tmp_path / "restricted.db"
+    with patch.object(Path, "is_file", side_effect=PermissionError("permission denied")):
+        with pytest.raises(history.ReplayInputError, match="cannot access replay database"):
+            history.check_db(str(unreadable))
+        with pytest.raises(SystemExit) as perm_exc:
+            history.main(["--db", str(unreadable)])
+    assert perm_exc.value.code == 2
+    assert str(unreadable) in capsys.readouterr().err
+
+
+def test_sqlite_error_during_replay_read_raises_replay_input_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.models import BoardType
+    from app.training.initial_state import create_initial_state
+
+    db = tmp_path / "broken_initial_state_schema.db"
+    with history.GameReplayDB(str(db)) as replay:
+        state = create_initial_state(BoardType.SQUARE8, num_players=2)
+        state.id = "g1"
+        replay._create_placeholder_game("g1", state)
+        replay._store_initial_state("g1", state)
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "ALTER TABLE game_initial_state RENAME COLUMN initial_state_json TO unexpected_col"
+        )
+
+    with pytest.raises(history.ReplayInputError, match="cannot read replay database"):
+        history.check_db(str(db))
+
+    with pytest.raises(SystemExit) as exc:
+        history.main(["--db", str(db)])
+    assert exc.value.code == 2
+    assert str(db) in capsys.readouterr().err

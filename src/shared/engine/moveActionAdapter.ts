@@ -1,5 +1,5 @@
 import { Move, positionToString } from '../types/game';
-import type { BoardType, Position, Territory, LineInfo } from '../types/game';
+import type { BoardType, Position, LineInfo } from '../types/game';
 import { storedKey } from './positionKeys';
 import { flagEnabled, debugLog } from '../utils/envFlags';
 import { getRingsToEliminate, type EliminationContext } from './aggregates/EliminationAggregate';
@@ -202,10 +202,7 @@ function mapProcessLineMove(move: Move, state: EngineGameState): ProcessLineActi
 
 function mapChooseLineRewardMove(move: Move, state: EngineGameState): ChooseLineRewardAction {
   const lineIndex = resolveLineIndexFromMove(move, state);
-  const lines = state.board.formedLines as unknown as Array<{
-    player: number;
-    positions: Position[];
-  }>;
+  const lines = state.board.formedLines;
   const line = lines[lineIndex];
 
   const collapsedPositions =
@@ -269,10 +266,7 @@ function mapEliminateRingsFromStackMove(move: Move): EliminateStackAction {
 }
 
 function resolveLineIndexFromMove(move: Move, state: EngineGameState): number {
-  const lines = state.board.formedLines as unknown as Array<{
-    player: number;
-    positions: Position[];
-  }>;
+  const lines = state.board.formedLines;
   if (!lines || lines.length === 0) {
     throw new MoveMappingError('No formedLines available on state for line-processing Move', move);
   }
@@ -304,7 +298,7 @@ function resolveLineIndexFromMove(move: Move, state: EngineGameState): number {
 }
 
 function resolveRegionIdFromMove(move: Move, state: EngineGameState): string {
-  const territories = state.board.territories as unknown as Map<string, Territory>;
+  const territories = state.board.territories;
   if (!territories || territories.size === 0) {
     throw new MoveMappingError(
       'No territories available on state for choose_territory_option Move',
@@ -435,12 +429,7 @@ function actionToContinueChainMove(action: ContinueChainAction): BareMove {
 }
 
 function actionToProcessLineMove(action: ProcessLineAction, before: EngineGameState): BareMove {
-  const lines = before.board.formedLines as unknown as Array<{
-    player: number;
-    positions: Position[];
-    length?: number;
-    direction?: Position;
-  }>;
+  const lines = before.board.formedLines;
   const line = lines[action.lineIndex];
   if (!line) {
     throw new MoveMappingError('PROCESS_LINE action references missing formedLines index');
@@ -465,12 +454,7 @@ function actionToChooseLineRewardMove(
   action: ChooseLineRewardAction,
   before: EngineGameState
 ): BareMove {
-  const lines = before.board.formedLines as unknown as Array<{
-    player: number;
-    positions: Position[];
-    length?: number;
-    direction?: Position;
-  }>;
+  const lines = before.board.formedLines;
   const line = lines[action.lineIndex];
   if (!line) {
     throw new MoveMappingError('CHOOSE_LINE_REWARD action references missing formedLines index');
@@ -500,7 +484,7 @@ function actionToProcessTerritoryMove(
   action: ProcessTerritoryAction,
   before: EngineGameState
 ): BareMove {
-  const territories = before.board.territories as unknown as Map<string, Territory>;
+  const territories = before.board.territories;
   const region = territories.get(action.regionId);
   if (!region) {
     throw new MoveMappingError('PROCESS_TERRITORY action references unknown regionId');

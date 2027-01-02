@@ -10,6 +10,8 @@ The machine-readable support boundary is [`docs/data/ai_surface_manifest.json`](
 
 ### Fleet runtime
 
+No training fleet is running now. The GH200 computers are no longer available. The [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md) says what still works on one machine and what has to change before these scripts are used with new computers.
+
 - [`docs/operations/TRAINING_FLEET_RUNBOOK.md`](/docs/operations/TRAINING_FLEET_RUNBOOK.md)
   - Operator runbook for preflight, canary rollout, role-aware systemd deployment, health checks, reboot behavior, and rollback.
 
@@ -23,7 +25,7 @@ The machine-readable support boundary is [`docs/data/ai_surface_manifest.json`](
   - Canonical trainer loop for self-play, train, and evaluate on a single config.
 
 - [`deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh)
-  - Supported canary-trainer deployment entrypoint for the minimal-loop fleet.
+  - Canary-trainer deployment entrypoint for a minimal-loop fleet. It contains the addresses of the old computers.
   - Runs a local minimal-loop preflight test slice before restarting trainer nodes.
 
 - [`policy_selfplay_worker.py`](/ai-service/scripts/policy_selfplay_worker.py)
@@ -36,7 +38,7 @@ The machine-readable support boundary is [`docs/data/ai_surface_manifest.json`](
   - Role-aware systemd deployment for trainer, selfplay-worker, evaluator, and P2P services.
 
 - [`autonomy_fleet_check.py`](/ai-service/scripts/autonomy_fleet_check.py)
-  - Fleet health probe for the current role-based GH200 deployment.
+  - Fleet health probe for a role-based deployment.
 
 - [`fleet_health_check.py`](/ai-service/scripts/fleet_health_check.py)
   - Broader fleet health diagnostics across hosts and services.
@@ -87,7 +89,9 @@ The machine-readable support boundary is [`docs/data/ai_surface_manifest.json`](
 - [`db_health_check.py`](/ai-service/scripts/db_health_check.py)
   - Replay database integrity and health triage.
 
-## Current Supported Flow
+## Supported Flow With A Fleet
+
+For training on one machine, use [`run_proven_experiment.sh`](/scripts/run_proven_experiment.sh) instead.
 
 1. Validate the checked-in fleet docs locally with [`validate_training_fleet_docs.py`](/ai-service/scripts/validate_training_fleet_docs.py).
 2. For supported trainer canaries, deploy with [`deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh).

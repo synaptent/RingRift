@@ -111,13 +111,32 @@ class ScanState:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ScanState":
+    def from_dict(cls, data: dict) -> ScanState:
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected scan state JSON object, got {type(data).__name__}")
+        scanned_dbs = data.get("scanned_dbs", [])
+        if not isinstance(scanned_dbs, list) or not all(isinstance(item, str) for item in scanned_dbs):
+            raise ValueError("scanned_dbs must be a list of strings")
+        validated_games = data.get("validated_games", {})
+        if not isinstance(validated_games, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in validated_games.items()
+        ):
+            raise ValueError("validated_games must be a mapping of string game_id to status")
+        migrated_count = data.get("migrated_count", 0)
+        if type(migrated_count) is not int or migrated_count < 0:
+            raise ValueError(f"migrated_count must be a non-negative integer, got {migrated_count!r}")
+        error_count = data.get("error_count", 0)
+        if type(error_count) is not int or error_count < 0:
+            raise ValueError(f"error_count must be a non-negative integer, got {error_count!r}")
+        last_checkpoint = data.get("last_checkpoint", "")
+        if not isinstance(last_checkpoint, str):
+            raise ValueError(f"last_checkpoint must be a string, got {type(last_checkpoint).__name__}")
         return cls(
-            scanned_dbs=data.get("scanned_dbs", []),
-            validated_games=data.get("validated_games", {}),
-            migrated_count=data.get("migrated_count", 0),
-            error_count=data.get("error_count", 0),
-            last_checkpoint=data.get("last_checkpoint", ""),
+            scanned_dbs=list(scanned_dbs),
+            validated_games=dict(validated_games),
+            migrated_count=migrated_count,
+            error_count=error_count,
+            last_checkpoint=last_checkpoint,
         )
 
 
@@ -155,15 +174,15 @@ def save_state(state: ScanState, path: Path) -> None:
 
 def load_state(path: Path) -> ScanState | None:
     """Load scan state from JSON file if it exists."""
-    if not path.exists():
+    if not path.exists() or not path.is_file():
         return None
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         state = ScanState.from_dict(data)
         logger.info(f"Resumed state from {path} (last checkpoint: {state.last_checkpoint})")
         return state
-    except Exception as e:
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
         logger.warning(f"Failed to load state from {path}: {e}")
         return None
 
@@ -183,6 +202,9 @@ def discover_source_databases(source_dirs: list[Path]) -> list[Path]:
 
         # Find all .db files recursively
         for db_path in source_dir.rglob("*.db"):
+            if db_path.is_dir():
+                continue
+
             # Skip canonical DBs (they're targets, not sources)
             if db_path.name.startswith("canonical_"):
                 continue
@@ -427,6 +449,12 @@ def migrate_games(source_db: Path, game_ids: list[str], replay: ReplayRound) -> 
 
 def run_scanner(config: ScanConfig) -> ScanSummary:
     """Run the canonical game scanner."""
+    if type(config.batch_size) is not int or config.batch_size < 1:
+        raise ValueError(f"batch_size must be a positive integer, got {config.batch_size!r}")
+    if type(config.checkpoint_interval) is not int or config.checkpoint_interval < 1:
+        raise ValueError(
+            f"checkpoint_interval must be a positive integer, got {config.checkpoint_interval!r}"
+        )
     summary = ScanSummary()
 
     # Load or create state
@@ -652,7 +680,7 @@ def print_summary(summary: ScanSummary, config: ScanConfig) -> None:
 # CLI
 # =============================================================================
 
-def main():
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Scan scattered selfplay games and migrate canonical ones"
     )
@@ -703,7 +731,16 @@ def main():
         help="Enable verbose logging",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
+    if args.checkpoint_interval < 1:
+        parser.error("--checkpoint-interval must be at least 1")
+    if args.target_dir.exists() and not args.target_dir.is_dir():
+        parser.error(f"--target-dir must be a directory, not a file: {args.target_dir}")
+    if args.state_file.exists() and args.state_file.is_dir():
+        parser.error(f"--state-file must be a file path, not a directory: {args.state_file}")
 
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -740,7 +777,8 @@ def main():
     logger.info(f"Completed in {elapsed:.1f}s")
     if not config.dry_run:
         logger.info(f"State saved to {config.state_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -118,9 +118,9 @@
   "training_git_sha_observed_at": "2026-05-12T22:25:00Z",
   "verification": {
     "sweep_command": "python3 scripts/check_canonical_models.py",
-    "expected_status": "MATCH against on-disk weights when pulled from S3 or copied from gh200-14",
-    "live_path_on_remote": "/home/ubuntu/ringrift/ai-service/data/minimal_loop_hex8_2p_v5_heavy_fv3/models/best.pth",
-    "live_path_remote_node": "lambda-gh200-14",
+    "expected_status": "MISSING-PTH, because the network no longer exists. The recorded sha256 matched best.pth on gh200-14 when this evidence was copied.",
+    "former_path_on_remote": "/home/ubuntu/ringrift/ai-service/data/minimal_loop_hex8_2p_v5_heavy_fv3/models/best.pth",
+    "former_remote_node": "lambda-gh200-14",
     "checked_in_evidence": "docs/data/training_runs/2026-05-12/gh200-14_fv3_iter47_frontier/"
   },
   "context": {

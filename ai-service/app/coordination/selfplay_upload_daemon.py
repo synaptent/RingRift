@@ -53,8 +53,9 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import tempfile
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -62,7 +63,11 @@ from typing import Any, Callable
 from app.config.s3_switch import s3_enabled
 from app.coordination.backup_databases import DatabaseBackups
 from app.coordination.handler_base import HandlerBase, HealthCheckResult
-from app.utils.sqlite_utils import open_readonly_sqlite
+from app.utils.sqlite_utils import (
+    has_nonempty_sqlite_journal,
+    open_readonly_sqlite,
+    write_sqlite_snapshot_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -715,31 +720,48 @@ class SelfplayUploadDaemon(HandlerBase):
             # Build S3 key with config-based organization
             s3_key = f"s3://{self._upload_config.s3_bucket}/{self._upload_config.s3_prefix}{config_key}/{db_name}"
 
-            # Use aws s3 cp command
-            cmd = [
-                "aws", "s3", "cp",
-                str(db_path),
-                s3_key,
-                "--only-show-errors",
-            ]
+            with ExitStack() as stack:
+                upload_path = db_path
+                if has_nonempty_sqlite_journal(db_path):
+                    tmp_dir = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix="selfplay-upload-snap-")
+                    )
+                    upload_path = Path(tmp_dir) / db_path.name
+                    try:
+                        await asyncio.to_thread(
+                            write_sqlite_snapshot_file, db_path, upload_path
+                        )
+                    except (sqlite3.Error, OSError) as e:
+                        logger.warning(
+                            f"[SelfplayUploadDaemon] Failed to snapshot {db_path.name} for S3 upload: {e}"
+                        )
+                        return False
 
-            result = await asyncio.to_thread(
-                subprocess.run,
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self._upload_config.aws_timeout,
-            )
+                # Use aws s3 cp command
+                cmd = [
+                    "aws", "s3", "cp",
+                    str(upload_path),
+                    s3_key,
+                    "--only-show-errors",
+                ]
 
-            if result.returncode == 0:
-                logger.debug(f"[SelfplayUploadDaemon] S3 upload success: {s3_key}")
-                self._emit_upload_event("GAMES_UPLOADED_TO_S3", db_path, s3_key, True)
-                return True
-            else:
-                logger.warning(
-                    f"[SelfplayUploadDaemon] S3 upload failed: {result.stderr}"
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=self._upload_config.aws_timeout,
                 )
-                return False
+
+                if result.returncode == 0:
+                    logger.debug(f"[SelfplayUploadDaemon] S3 upload success: {s3_key}")
+                    self._emit_upload_event("GAMES_UPLOADED_TO_S3", db_path, s3_key, True)
+                    return True
+                else:
+                    logger.warning(
+                        f"[SelfplayUploadDaemon] S3 upload failed: {result.stderr}"
+                    )
+                    return False
 
         except subprocess.TimeoutExpired:
             logger.error(f"[SelfplayUploadDaemon] S3 upload timeout for {db_path}")

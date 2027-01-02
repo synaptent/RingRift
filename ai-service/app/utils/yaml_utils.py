@@ -21,6 +21,7 @@ Usage:
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from pathlib import Path
@@ -100,10 +101,14 @@ def load_yaml(
 
     path = Path(path)
 
-    if not path.exists():
+    try:
+        path.lstat()
+    except FileNotFoundError:
         if required:
-            raise FileNotFoundError(f"YAML file not found: {path}")
+            raise FileNotFoundError(f"YAML file not found: {path}") from None
         return None
+    except OSError as e:
+        raise YAMLLoadError(f"Failed to access YAML file {path}: {e}") from e
 
     try:
         with open(path, encoding=encoding) as f:
@@ -152,13 +157,13 @@ def load_yaml_with_defaults(
     loaded = load_yaml(path, encoding=encoding, required=False)
 
     if loaded is None:
-        return defaults.copy()
+        return copy.deepcopy(defaults)
 
     if merge_nested:
         return _deep_merge(defaults, loaded)
     else:
-        result = defaults.copy()
-        result.update(loaded)
+        result = copy.deepcopy(defaults)
+        result.update(copy.deepcopy(loaded))
         return result
 
 
@@ -276,7 +281,7 @@ def _deep_merge(base: ConfigDict, override: ConfigDict) -> ConfigDict:
     Returns:
         Merged dictionary with override values taking precedence
     """
-    result = base.copy()
+    result = copy.deepcopy(base)
 
     for key, value in override.items():
         if (
@@ -286,7 +291,7 @@ def _deep_merge(base: ConfigDict, override: ConfigDict) -> ConfigDict:
         ):
             result[key] = _deep_merge(result[key], value)
         else:
-            result[key] = value
+            result[key] = copy.deepcopy(value)
 
     return result
 
@@ -365,11 +370,12 @@ def load_config_yaml(
             defaults={"debug": False}
         )
     """
-    path = default_path
+    path: str | Path = default_path
     if env_var:
-        path = os.environ.get(env_var, str(default_path))
+        env_override = os.environ.get(env_var, "").strip()
+        if env_override:
+            path = env_override
 
-    if defaults:
+    if defaults is not None:
         return load_yaml_with_defaults(path, defaults)
-    else:
-        return load_yaml(path, required=False) or {}
+    return load_yaml(path, required=False) or {}

@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import shutil
 import sqlite3
@@ -55,6 +56,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.rollback_switch import may_roll_back_automatically
 from app.core.async_context import safe_create_task
+from app.utils.file_utils import atomic_output_path, atomic_write
 from scripts.p2p.db_helpers import p2p_db_connection
 
 if TYPE_CHECKING:
@@ -1258,9 +1260,33 @@ class AnalyticsCacheManager:
                 return result
 
             timestamp = time.strftime("%Y%m%d_%H%M%S")
-            archived_name = f"{current_best.stem}_archived_{timestamp}.pth"
-            shutil.copy2(current_best, archive_dir / archived_name)
-            shutil.copy2(rollback_source["path"], current_best)
+            base_archive = archive_dir / f"{current_best.stem}_archived_{timestamp}.pth"
+            archive_path = base_archive
+            counter = 1
+            while archive_path.exists():
+                archive_path = base_archive.with_name(
+                    f"{base_archive.stem}_{counter}{base_archive.suffix}"
+                )
+                counter += 1
+            archived_name = archive_path.name
+
+            with atomic_output_path(archive_path) as staged_archive:
+                shutil.copy2(current_best, staged_archive)
+                try:
+                    with open(staged_archive, "rb") as af:
+                        os.fsync(af.fileno())
+                except OSError:
+                    pass
+
+            rollback_src = Path(rollback_source["path"])
+            if not (current_best.exists() and os.path.samefile(rollback_src, current_best)):
+                with atomic_output_path(current_best) as staged_best:
+                    shutil.copy2(rollback_src, staged_best)
+                    try:
+                        with open(staged_best, "rb") as bf:
+                            os.fsync(bf.fileno())
+                    except OSError:
+                        pass
 
             rollback_log = ai_root / "logs" / "rollbacks.json"
             rollback_log.parent.mkdir(parents=True, exist_ok=True)
@@ -1279,7 +1305,8 @@ class AnalyticsCacheManager:
                 existing = []
 
             existing.append(rollback_entry)
-            rollback_log.write_text(json.dumps(existing[-100:], indent=2))
+            with atomic_write(rollback_log, encoding="utf-8") as f:
+                json.dump(existing[-100:], f, indent=2)
 
             result.success = True
             result.message = f"Successfully rolled back {config} from {current_best.name} to {rollback_source['name']}"

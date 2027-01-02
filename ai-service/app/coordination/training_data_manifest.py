@@ -41,7 +41,9 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -56,6 +58,7 @@ except ImportError:
 
 from app.config.s3_switch import S3_SWITCH, s3_enabled
 from app.coordination.event_utils import make_config_key
+from app.utils.file_utils import prepare_staged_file
 
 # Dec 30, 2025: Centralized SSH configuration
 try:
@@ -353,33 +356,75 @@ class TrainingDataManifest:
             logger.warning(f"Local file missing: {entry.path}")
             return None
 
+        # Validate config_key cannot escape target_dir
+        if (
+            not entry.config_key
+            or "/" in entry.config_key
+            or "\\" in entry.config_key
+            or ".." in entry.config_key
+            or entry.config_key in (".", "..")
+        ):
+            logger.warning(f"Refusing unsafe config_key for download: {entry.config_key!r}")
+            return None
+
         # Ensure target directory exists
         target_dir.mkdir(parents=True, exist_ok=True)
 
         # Generate local filename from config_key
         filename = f"{entry.config_key}.npz"
         local_path = target_dir / filename
+        if local_path.parent.resolve() != target_dir.resolve() or local_path.name != filename:
+            logger.warning(f"Refusing escaping local path for config_key: {entry.config_key!r}")
+            return None
 
-        # S3 source - download using aws s3 cp
+        def _validate_and_promote_npz(staged: Path, dest: Path) -> bool:
+            if not staged.is_file() or staged.stat().st_size == 0:
+                return False
+            try:
+                with zipfile.ZipFile(staged, "r") as zf:
+                    if not zf.namelist() or zf.testzip() is not None:
+                        return False
+            except (
+                zipfile.BadZipFile,
+                zlib.error,
+                EOFError,
+                RuntimeError,
+                NotImplementedError,
+                OSError,
+            ):
+                return False
+            prepare_staged_file(staged, dest)
+            os.replace(staged, dest)
+            return True
+
+        # S3 source - download via sibling temp directory, verify ZIP, then promote atomically
         if entry.source == DataSource.S3:
             if not s3_enabled():
                 logger.warning(f"Not downloading {entry.path}, as {S3_SWITCH} is off")
                 return None
             try:
                 logger.info(f"Downloading from S3: {entry.path}")
-                cmd = ["aws", "s3", "cp", entry.path, str(local_path)]
-                result = await asyncio.to_thread(
-                    subprocess.run,
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=600,  # 10 minute timeout
-                )
-                if result.returncode == 0 and local_path.exists():
-                    logger.info(f"Downloaded {local_path.stat().st_size / 1024 / 1024:.1f}MB from S3")
-                    return local_path
-                else:
-                    logger.error(f"S3 download failed: {result.stderr}")
+                with tempfile.TemporaryDirectory(
+                    dir=target_dir, prefix=f".{filename}."
+                ) as tmp_dir:
+                    staged = Path(tmp_dir) / filename
+                    cmd = ["aws", "s3", "cp", entry.path, str(staged)]
+                    result = await asyncio.to_thread(
+                        subprocess.run,
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=600,  # 10 minute timeout
+                    )
+                    if result.returncode == 0 and await asyncio.to_thread(
+                        _validate_and_promote_npz, staged, local_path
+                    ):
+                        logger.info(f"Downloaded {local_path.stat().st_size / 1024 / 1024:.1f}MB from S3")
+                        return local_path
+                    if result.returncode == 0:
+                        logger.error(f"Downloaded S3 NPZ failed ZIP integrity check: {entry.path}")
+                    else:
+                        logger.error(f"S3 download failed: {result.stderr}")
                     return None
             except subprocess.TimeoutExpired:
                 logger.error(f"Timeout downloading from S3: {entry.path}")
@@ -388,7 +433,7 @@ class TrainingDataManifest:
                 logger.error(f"Error downloading from S3: {e}")
                 return None
 
-        # OWC source - rsync from external drive
+        # OWC source - rsync via sibling temp directory, verify ZIP, then promote atomically
         if entry.source == DataSource.OWC:
             try:
                 logger.info(f"Syncing from OWC: {entry.path}")
@@ -402,24 +447,32 @@ class TrainingDataManifest:
                     )
                 else:
                     ssh_opts = f"ssh -i {ssh_key} -o StrictHostKeyChecking=no"
-                cmd = [
-                    "rsync", "-avz",
-                    "-e", ssh_opts,
-                    remote_path,
-                    str(local_path),
-                ]
-                result = await asyncio.to_thread(
-                    subprocess.run,
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=600,
-                )
-                if result.returncode == 0 and local_path.exists():
-                    logger.info(f"Synced {local_path.stat().st_size / 1024 / 1024:.1f}MB from OWC")
-                    return local_path
-                else:
-                    logger.error(f"OWC sync failed: {result.stderr}")
+                with tempfile.TemporaryDirectory(
+                    dir=target_dir, prefix=f".{filename}."
+                ) as tmp_dir:
+                    staged = Path(tmp_dir) / filename
+                    cmd = [
+                        "rsync", "-avz",
+                        "-e", ssh_opts,
+                        remote_path,
+                        str(staged),
+                    ]
+                    result = await asyncio.to_thread(
+                        subprocess.run,
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=600,
+                    )
+                    if result.returncode == 0 and await asyncio.to_thread(
+                        _validate_and_promote_npz, staged, local_path
+                    ):
+                        logger.info(f"Synced {local_path.stat().st_size / 1024 / 1024:.1f}MB from OWC")
+                        return local_path
+                    if result.returncode == 0:
+                        logger.error(f"Synced OWC NPZ failed ZIP integrity check: {entry.path}")
+                    else:
+                        logger.error(f"OWC sync failed: {result.stderr}")
                     return None
             except subprocess.TimeoutExpired:
                 logger.error(f"Timeout syncing from OWC: {entry.path}")

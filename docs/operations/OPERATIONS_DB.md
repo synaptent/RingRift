@@ -48,6 +48,14 @@ At a high level:
 
 **Applying migrations (schema changes)**
 
+- **Check which database you are about to change.** Prisma doesn't read `.env`. It uses `DATABASE_URL` from your shell and stops with an error if it isn't set. If you already have a database called `ringrift` that you want to keep, use another name. Prisma creates it if it doesn't exist:
+
+  ```bash
+  export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
+  ```
+
+- Put the same address in `.env` too. The server reads `.env`, so it then finds this database from a new terminal as well.
+- `npm run play:full` applies all migrations too. If `DATABASE_URL` isn't set in the shell, it uses `ringrift` on `localhost:5432`, even if `.env` names another database.
 - Use **development-only** Prisma commands:
   - Apply and generate migrations via the npm script:
 
@@ -56,7 +64,7 @@ At a high level:
     npm run db:generate  # regenerate Prisma client
     ```
 
-  - To reset the local database from scratch (drops and recreates the DB, re-applies all migrations, and optionally seeds):
+  - To reset the local database from scratch (drops and recreates the database that `DATABASE_URL` names in your shell, re-applies all migrations, and optionally seeds):
 
     ```bash
     npx prisma migrate reset
@@ -68,24 +76,24 @@ At a high level:
 
 For local development, the database is considered disposable. Developers can usually reset instead of restoring.
 
-When you need an ad-hoc backup (for example, before experimenting with destructive local migrations), you can use `pg_dump` against the `postgres` container:
+When you need an ad-hoc backup (for example, before experimenting with destructive local migrations), you can use `pg_dump` against the `postgres` container. The commands below use `ringrift_dev`. The name must match the one in your `DATABASE_URL`:
 
 ```bash
 # From the repo root
-docker compose exec postgres pg_dump -U ringrift -d ringrift -f /backups/dev_YYYYMMDD_HHMM.sql
+docker compose exec postgres pg_dump -U ringrift -d ringrift_dev -f /backups/dev_YYYYMMDD_HHMM.sql
 ```
 
 The `postgres` service mounts `./backups` into `/backups` (see [`docker-compose.yml`](../../docker-compose.yml)), so the file will appear under `./backups/` on the host.
 
-To restore a local backup:
+To restore a local backup, check the name first. The first command deletes that database and everything in it:
 
 ```bash
 # Drop and recreate the database (dev only)
-docker compose exec postgres dropdb -U ringrift ringrift || true
-docker compose exec postgres createdb -U ringrift ringrift
+docker compose exec postgres dropdb -U ringrift ringrift_dev || true
+docker compose exec postgres createdb -U ringrift ringrift_dev
 
 # Restore from a dump file in ./backups
-docker compose exec -T postgres psql -U ringrift -d ringrift < backups/dev_YYYYMMDD_HHMM.sql
+docker compose exec -T postgres psql -U ringrift -d ringrift_dev < backups/dev_YYYYMMDD_HHMM.sql
 ```
 
 ### 1.2 Staging
@@ -119,10 +127,10 @@ Staging is intended to look like a small production deployment while still livin
   docker-compose -f docker-compose.yml -f docker-compose.staging.yml up --build
   ```
 
-- If you need to re-run migrations manually (for example, from CI or an ops shell), target the staging `DATABASE_URL` from `.env`:
+- If you need to re-run migrations manually (for example, from CI or an ops shell), set `DATABASE_URL` in the shell to the staging database:
 
   ```bash
-  # From the host, with .env pointing at staging DB
+  # From the host. Prisma doesn't read .env
   npx prisma migrate deploy
   ```
 
@@ -192,7 +200,7 @@ This workflow applies to any schema change in [`prisma/schema.prisma`](../../pri
 ### 2.1 Design & local development
 
 1. Edit the schema in [`prisma/schema.prisma`](../../prisma/schema.prisma).
-2. From a **local dev** environment, generate a new migration:
+2. From a **local dev** environment, generate a new migration. This also changes the database that `DATABASE_URL` names in your shell, so choose it first ([section 1.1](#11-local-development)):
 
    ```bash
    npm run db:migrate -- --name meaningful_migration_name
@@ -392,14 +400,15 @@ When responding to or closing out a DB incident, always confirm that:
 **Local development**
 
 - Start DB: `docker compose up -d postgres redis`
+- Choose the database: set `DATABASE_URL` in the shell (Prisma doesn't read `.env`)
 - Apply migrations: `npm run db:migrate` (Prisma `migrate dev`)
-- Reset DB: `npx prisma migrate reset`
+- Reset DB: `npx prisma migrate reset` (deletes all data in it)
 
 **Staging**
 
 - Start stack + apply migrations:  
   `docker-compose -f docker-compose.yml -f docker-compose.staging.yml up --build`
-- Manual migrate: `npx prisma migrate deploy` (with staging `DATABASE_URL` in `.env`)
+- Manual migrate: `npx prisma migrate deploy` (with the staging `DATABASE_URL` in the shell)
 
 **Production**
 

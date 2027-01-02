@@ -6,6 +6,7 @@ Stand-ins take the place of the aws command and of boto3, so no test reaches S3.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -41,6 +42,13 @@ def amazon(monkeypatch, tmp_path):
         calls.append(" ".join(map(str, cmd)))
         if "cp" in cmd and not cmd[4].startswith("s3://"):
             Path(cmd[4]).write_bytes(b"from S3")
+        if "head-object" in cmd:
+            key = cmd[cmd.index("--key") + 1]
+            local = tmp_path / "models" / Path(key).name
+            size = local.stat().st_size if local.exists() else len(b"only copy")
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"ContentLength": size}), stderr=""
+            )
         return subprocess.CompletedProcess(cmd, 0, stdout="2025-12-27 01:17:47 123 a/hex8_2p.npz\n", stderr="")
 
     async def start(*cmd, **_kwargs):

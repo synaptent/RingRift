@@ -32,7 +32,9 @@ import logging
 import os
 import shutil
 import sqlite3
-from contextlib import closing
+import stat
+import tempfile
+from contextlib import closing, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -42,7 +44,7 @@ from app.utils.file_utils import atomic_write
 
 from app.utils.checksum_utils import compute_file_checksum
 from app.utils.paths import AI_SERVICE_ROOT
-from app.utils.sqlite_utils import open_readonly_sqlite
+from app.utils.sqlite_utils import open_readonly_sqlite, write_sqlite_snapshot
 
 logger = logging.getLogger(__name__)
 DEFAULT_BACKUP_DIR = AI_SERVICE_ROOT / "data" / "registry_backups"
@@ -126,13 +128,14 @@ class RegistryBackupManager:
         """Compute SHA256 hash of a file."""
         return compute_file_checksum(file_path, return_empty_for_missing=False)
 
-    def _get_registry_stats(self) -> dict[str, int]:
-        """Get model and version counts from registry."""
-        if not self.registry_path.exists():
+    def _get_registry_stats(self, db_path: Path | None = None) -> dict[str, int]:
+        """Get model and version counts from a registry database."""
+        target = self.registry_path if db_path is None else Path(db_path)
+        if not target.exists():
             return {"model_count": 0, "version_count": 0}
 
         try:
-            with closing(open_readonly_sqlite(self.registry_path, recover_hot_journal=True)) as conn:
+            with closing(open_readonly_sqlite(target, recover_hot_journal=True)) as conn:
                 cursor = conn.cursor()
 
                 cursor.execute("SELECT COUNT(*) FROM models")
@@ -146,16 +149,36 @@ class RegistryBackupManager:
             logger.warning(f"Failed to get registry stats: {e}")
             return {"model_count": 0, "version_count": 0}
 
+    def _allocate_backup_dir(self) -> tuple[str, Path]:
+        """Allocate a unique backup ID and directory without colliding with existing backups."""
+        base_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+        known_ids = {b.backup_id for b in self._backups}
+        seq = 0
+        while True:
+            candidate_id = base_id if seq == 0 else f"{base_id}_{seq}"
+            seq += 1
+            if candidate_id in known_ids:
+                continue
+            candidate_dir = self.backup_dir / candidate_id
+            try:
+                candidate_dir.mkdir(parents=True, exist_ok=False)
+                return candidate_id, candidate_dir
+            except FileExistsError:
+                continue
+
     def create_backup(
         self,
         reason: str = "Manual backup",
         created_by: str = "system",
+        *,
+        protected_backup_ids: set[str] | None = None,
     ) -> Path | None:
         """Create a backup of the registry database.
 
         Args:
             reason: Reason for creating the backup
             created_by: User or system that created the backup
+            protected_backup_ids: Backup IDs that must not be rotated out during this call
 
         Returns:
             Path to the backup file, or None if backup failed
@@ -164,10 +187,8 @@ class RegistryBackupManager:
             logger.warning(f"Registry not found at {self.registry_path}")
             return None
 
-        # Generate backup ID
-        backup_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_subdir = self.backup_dir / backup_id
-        backup_subdir.mkdir(parents=True, exist_ok=True)
+        # Allocate a unique backup ID/directory so same-second backups never overwrite each other
+        backup_id, backup_subdir = self._allocate_backup_dir()
 
         backup_db_path = backup_subdir / "registry.db"
         metadata_path = backup_subdir / "metadata.json"
@@ -180,8 +201,8 @@ class RegistryBackupManager:
             ):
                 source_conn.backup(dest_conn)
 
-            # Get stats and hash
-            stats = self._get_registry_stats()
+            # Read stats from the backed-up snapshot so concurrent live writes cannot cause count drift
+            stats = self._get_registry_stats(backup_db_path)
             db_hash = self._compute_hash(backup_db_path)
             db_size = backup_db_path.stat().st_size
 
@@ -207,8 +228,9 @@ class RegistryBackupManager:
             self._backups.append(metadata)
             self._save_manifest()
 
-            # Rotate old backups
-            self._rotate_backups()
+            # Rotate old backups while always protecting the newly created backup itself
+            protected = {backup_id} | (protected_backup_ids or set())
+            self._rotate_backups(protected_backup_ids=protected)
 
             logger.info(f"Created backup {backup_id}: {stats['model_count']} models, {stats['version_count']} versions")
             return backup_db_path
@@ -220,17 +242,21 @@ class RegistryBackupManager:
                 shutil.rmtree(backup_subdir, ignore_errors=True)
             return None
 
-    def _rotate_backups(self):
+    def _rotate_backups(self, protected_backup_ids: set[str] | None = None):
         """Remove old backups beyond the retention limit."""
         if len(self._backups) <= self.max_backups:
             return
 
-        # Sort by timestamp (oldest first)
-        sorted_backups = sorted(self._backups, key=lambda b: b.timestamp)
+        protected = protected_backup_ids or set()
+        # Sort by timestamp (oldest first), skipping protected backups (e.g. active restore target)
+        removable = [
+            b for b in sorted(self._backups, key=lambda b: b.timestamp)
+            if b.backup_id not in protected
+        ]
 
-        # Remove oldest backups
+        # Remove oldest removable backups
         to_remove = len(self._backups) - self.max_backups
-        for backup in sorted_backups[:to_remove]:
+        for backup in removable[:to_remove]:
             backup_dir = self.backup_dir / backup.backup_id
             if backup_dir.exists():
                 shutil.rmtree(backup_dir, ignore_errors=True)
@@ -362,18 +388,46 @@ class RegistryBackupManager:
         self.get_backup(backup_id)
         backup_db = self.backup_dir / backup_id / "registry.db"
 
-        # Create pre-restore backup
+        # Create pre-restore backup while protecting backup_id from rotation
         if create_pre_restore_backup and self.registry_path.exists():
             pre_restore = self.create_backup(
                 reason=f"Pre-restore backup (restoring to {backup_id})",
                 created_by="restore_operation",
+                protected_backup_ids={backup_id},
             )
             if pre_restore:
                 result["pre_restore_backup"] = str(pre_restore)
 
         try:
-            # Copy backup to registry location
-            shutil.copy2(backup_db, self.registry_path)
+            # Stage a clean snapshot beside registry_path inside a TemporaryDirectory
+            # (so new files keep kernel umask instead of mkstemp's 0600, and temp files
+            # are always cleaned up), preserve existing permissions, replace atomically,
+            # and clear stale SQLite sidecars (-wal/-shm/-journal).
+            self.registry_path.parent.mkdir(parents=True, exist_ok=True)
+            existing_mode: int | None = None
+            with suppress(OSError):
+                existing_mode = stat.S_IMODE(self.registry_path.stat().st_mode)
+
+            with tempfile.TemporaryDirectory(
+                dir=self.registry_path.parent,
+                prefix=f".{self.registry_path.name}.restore.",
+            ) as tmp_dir:
+                tmp_path = Path(tmp_dir) / self.registry_path.name
+                with (
+                    closing(open_readonly_sqlite(backup_db, recover_hot_journal=True)) as source_conn,
+                    closing(sqlite3.connect(str(tmp_path))) as dest_conn,
+                ):
+                    write_sqlite_snapshot(source_conn, dest_conn)
+                with suppress(OSError), open(tmp_path, "rb") as f:
+                    os.fsync(f.fileno())
+                if existing_mode is not None:
+                    with suppress(OSError):
+                        os.chmod(tmp_path, existing_mode)
+                os.replace(tmp_path, self.registry_path)
+
+            for suffix in ("-wal", "-shm", "-journal"):
+                with suppress(OSError):
+                    Path(f"{self.registry_path}{suffix}").unlink(missing_ok=True)
 
             # Verify restored database
             stats = self._get_registry_stats()

@@ -52,6 +52,72 @@
     container: local-guide / inline-size;
   }
 
+  @container local-guide (width < 16rem) {
+    /* At double text size, keep the rematch visible below or beside the
+       final board. Leave the board, clock and active turn guide alone. */
+    .game-table-guide section:has([data-rematch-choice]) {
+      row-gap: 2px;
+
+      & > div {
+        row-gap: inherit;
+      }
+
+      & h2 {
+        font-size: clamp(1rem, 11cqi, 1.6rem);
+        line-height: 1;
+      }
+
+      & p {
+        line-height: 1.1;
+      }
+
+      & [data-rematch-choice] {
+        padding: 2px 8px;
+        min-height: 44px;
+        line-height: 1.2;
+      }
+    }
+
+    /* Show the gain beside the clock and keep the full explanation. */
+    .game-table-guide [data-turn-gain] {
+      display: block;
+    }
+
+    .game-table:has([data-turn-clock]) .game-table-guide [data-turn-gain] + h2 {
+      padding-top: 0;
+      margin-inline-end: 0;
+    }
+  }
+
+  /* A points win can take six lines beside the board. Share the next
+     row so Play again stays in sight with the scoring calculation. */
+  @media (orientation: landscape) and (height < 22rem) {
+    @container local-guide (width < 10rem) {
+      /* In the shortest landscape view, six lines at double text size
+         need the same size and line spacing as the heading to fit both buttons. */
+      @media (height < 20rem) {
+        .game-table-guide section:has([data-rematch-choice] + [data-rematch-choice]) p {
+          font-size: 1rem;
+          line-height: 1;
+        }
+      }
+
+      .game-table-guide div:has(> [data-rematch-choice] + [data-rematch-choice]) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: stretch;
+        column-gap: 8px;
+        justify-self: stretch;
+
+        & [data-rematch-choice] {
+          padding-inline: 4px;
+          font-size: max(16px, 0.8rem);
+          line-height: 1;
+        }
+      }
+    }
+  }
+
   @container local-guide (width < 10rem) {
     .game-table:has([data-turn-clock]) .game-table-guide h2 {
       margin-inline-end: 0;
@@ -62,6 +128,12 @@
       float: none;
       margin-right: 0;
     }
+  }
+}
+
+@media (width < 22rem) and (height < 33rem) {
+  .game-table-guide [data-turn-gain] {
+    display: block;
   }
 }
 
@@ -213,6 +285,15 @@
     }
   }
 
+  /* With the player's name, a fixed-width movement heading can push
+     the distance below the screen. Use Lattice's own body typeface
+     in a narrow guide without shrinking the text or moving the board. */
+  @container local-guide (width < 18rem) {
+    html[data-look='lattice'] [data-phase='movement'] h2 {
+      font-family: var(--font-sans);
+    }
+  }
+
   /* At double text size the clock gets a line of its own. */
   [data-local-game]
     .game-table:has(:is([data-phase='capture'], [data-phase='line_processing']))
@@ -280,7 +361,64 @@
 
   /* Let a jump, area offer or the next instruction wrap under
      the clock. Scrolling can put another cell under the same finger. */
-  @media (height < 32rem) {
+  @media (height < 32rem) and ((width < 30rem) or (orientation: portrait)) {
+    /* A shared phone adds the seat to the movement heading. Leave space
+     for the ring buttons without moving the cells under the finger. */
+    @container local-table (width <= 20rem) {
+      .game-table:has([data-turn-clock])
+        .game-table-guide:has([data-phase='movement'] h2 + fieldset[aria-live='off']) {
+        margin-inline: -0.625rem;
+      }
+
+      [data-local-game]
+        .game-table:has([data-phase='movement'] h2 + fieldset[aria-live='off'])
+        [data-turn-clock] {
+        right: -0.25rem;
+        font-size: clamp(16px, 0.875rem, 7.5vw);
+      }
+
+      .game-table:has(.player-panel [role='timer'])
+        .game-table-guide
+        [data-phase='movement']
+        h2:first-child:has(+ fieldset[aria-live='off']) {
+        text-wrap: pretty;
+        padding-top: 0;
+        margin-inline-end: 0;
+        font-size: clamp(18px, 0.875rem, 7.5vw);
+        line-height: 1;
+
+        &::before {
+          content: '';
+          float: right;
+          width: 3.5em;
+          height: 1em;
+        }
+      }
+    }
+
+    /* Follow the guide's separate clock row, which can persist beyond
+       12.5rem of table width. The smallest tables have their own layout. */
+    @container local-table (width > 11rem) {
+      @container local-guide (width < 13rem) {
+        .game-table:has(.player-panel [role='timer'])
+          .game-table-guide
+          [data-phase='ring_placement']:has([data-clear-selection])
+          h2:first-child {
+          padding-block: 0 2px;
+          text-wrap: pretty;
+          margin-inline: -0.875rem 0;
+          font-family: var(--font-sans);
+
+          &::before {
+            content: '';
+            float: right;
+            width: 3.5rem;
+            height: 1em;
+          }
+        }
+      }
+    }
+
     @container local-table (width <= 11rem) {
       /* The next player's instruction is measured before paint. Even
          a reduced-motion transition can leave the jump size in place. */
@@ -292,11 +430,21 @@
         row-gap: 2px;
       }
 
+      /* Keep Clear in reach before a second tap commits the ring.
+         Lattice's body face fits the same instruction on two lines. */
+      html[data-look='lattice']
+        .game-table:has([data-turn-clock])
+        [data-phase='ring_placement']:has([data-clear-selection])
+        h2 {
+        font-family: var(--font-sans);
+      }
+
       [data-local-game]
         .game-table:has(
           [data-phase='capture'],
           [data-phase='ring_placement'],
-          [data-phase='territory_processing']
+          [data-phase='territory_processing'],
+          [data-optional-step='recovery']
         )
         [data-turn-clock] {
         font-size: 0.875rem;
@@ -307,7 +455,8 @@
         :is(
           [data-phase='capture'],
           [data-phase='ring_placement'],
-          [data-phase='territory_processing']
+          [data-phase='territory_processing'],
+          [data-phase='movement']:has([data-optional-step='recovery'])
         )
         h2:first-child {
         /* Balancing the lines can strand the player number on the next line. */
@@ -336,21 +485,29 @@
 }
 
 @media (35rem <= width < 64rem) and (orientation: landscape) {
-  /* The board is pinned here. A long hint can still separate the marked
-     area from the option to leave it, so share the short phone layout. */
-  [data-local-game] .game-table-guide:has([data-optional-step='territory']) {
+  /* The board is pinned here. Keep Clear and optional actions above
+     a long hint so players can cancel without scrolling past the board. */
+  [data-local-game]
+    .game-table-guide:has(
+      [data-clear-selection],
+      [data-optional-step]:not([data-optional-step='capture'])
+    ) {
     container-name: local-guide local-actions;
   }
 }
 
 @media (width < 64rem) {
-  /* A long hint can hide Clear or Leave it for now on a short phone
-     or at large text. Share the heading and hint rows with the parent so
-     the same button can sit between them without losing keyboard focus.
+  /* A long hint can hide Clear or an optional action on a short phone
+     or at large text. Jumps already have their own layout. Share the heading
+     and hint rows so the button can sit between them without losing focus.
      Use the small viewport so hiding the address bar won't move it. */
   @supports (grid-template-rows: subgrid) {
     @container local-actions (width < 12rem) or (width > calc(100svh - 16rem)) {
-      .game-table-guide [data-phase]:has([data-clear-selection], [data-optional-step='territory']) {
+      .game-table-guide
+        [data-phase]:has(
+          [data-clear-selection],
+          [data-optional-step]:not([data-optional-step='capture'])
+        ) {
         grid-template-columns: minmax(0, 1fr);
         row-gap: 4px;
 
@@ -378,11 +535,11 @@
           grid-row: 3;
         }
 
-        & > div:has(> [data-clear-selection], > [data-optional-step='territory']) {
+        & > div:has(> [data-clear-selection], > [data-optional-step]) {
           display: contents;
         }
 
-        & :is([data-clear-selection], [data-optional-step='territory']) {
+        & :is([data-clear-selection], [data-optional-step]) {
           grid-area: 2 / 1;
           justify-self: stretch;
           padding: 2px 4px;
@@ -391,11 +548,100 @@
           font-size: clamp(0.8rem, 10cqi, 1rem);
         }
 
+        /* A scoring turn can end with the computer taking our last stack.
+           Give the gain its own row beside the clock before Skip placing. */
+        &:has([data-turn-gain]) {
+          row-gap: 0;
+
+          & > [role='status'] {
+            grid-row-end: 5;
+          }
+
+          & [data-turn-gain] {
+            display: block;
+            line-height: 1;
+          }
+
+          & [data-turn-gain] + h2 {
+            margin-inline-end: 0;
+            padding-top: 0;
+            font-family: var(--font-sans);
+            font-size: clamp(0.8rem, 10cqi, 1rem);
+          }
+
+          & [data-optional-step] {
+            grid-row: 3;
+          }
+
+          & h2 + div {
+            grid-row: 4;
+          }
+        }
+
         /* Leave one line for the longer label, even in Lattice. */
         & [data-optional-step='territory'] {
           font-size: clamp(0.75rem, 9.5cqi, 1rem);
         }
       }
+    }
+  }
+}
+
+/* On a 480px phone the stacked layout can show every landing while
+   leaving the entire jump instruction and skip button below the screen.
+   Keep the board beside the guide across turns, including before the jump. */
+@media (30rem <= width < 35rem) and (orientation: landscape) {
+  [data-local-game] .game-table {
+    --board-max-height: min(70svh, 100svh - 3rem);
+
+    padding-inline: 4px;
+    column-gap: 8px;
+    overflow-anchor: none;
+    grid-template:
+      'board guide' auto
+      'board others' auto
+      'board near' 1fr
+      'tools tools' auto / min(70svh, 47%) minmax(0, 1fr);
+  }
+
+  [data-local-game] .game-table-board-area {
+    grid-area: board;
+  }
+
+  [data-local-game] .game-table-board {
+    position: sticky;
+    top: 0.75rem;
+  }
+
+  [data-local-game] .game-table-tools {
+    grid-area: tools;
+  }
+
+  html[data-look] [data-local-game] .game-table-guide {
+    padding-inline: 4px;
+  }
+
+  html[data-look] [data-local-game] [data-turn-clock] {
+    right: 4px;
+  }
+}
+
+/* Keep the jump choice visible when the browser bar takes a row.
+   The player still gets the full-size text and a 44px tap target. */
+@media (35rem <= width < 64rem) and (orientation: landscape) and (height < 20rem) {
+  [data-local-game] [data-phase='capture'] [role='status'] {
+    row-gap: 4px;
+  }
+
+  [data-local-game] [data-optional-step='capture'] {
+    padding-inline: 4px;
+    min-height: 44px;
+    line-height: 1;
+  }
+
+  @container local-guide (width < 10rem) {
+    .game-table:has([data-turn-clock]) .game-table-guide [data-phase='capture'] h2 {
+      padding-top: 1.25rem;
     }
   }
 }
@@ -409,6 +655,23 @@
 
   .game-top-bar:has(~ [data-local-game]) > div:last-child {
     column-gap: 4px;
+  }
+}
+
+/* A loaded opening adds Reset beside the visible Theme label. Keep the
+   board name on one line and let the buttons share its row, or Help can
+   wrap onto a third row and push the lowest landings out of sight. */
+@media (40rem <= width < 64rem) and (orientation: landscape) {
+  .game-top-bar:has(~ [data-local-game]):has(> div > [data-game-start]) {
+    justify-content: end;
+
+    & > div:has(> h1) {
+      min-width: max-content;
+    }
+
+    & > div:last-child {
+      display: contents;
+    }
   }
 }
 
@@ -477,6 +740,48 @@
     }
   }
 
+  /* Only enlarged text makes the guide this narrow in rem. Leave the
+     heading, label and spacing alone at the normal size. */
+  @container local-guide (calc(3.5rem + 156px) <= width < 13rem) {
+    /* As in portrait, use Lattice's body font when the extra line in
+       the fixed-width heading would cut off the ring choices. */
+    html[data-look='lattice'] h2:has(+ fieldset[aria-live='off']) {
+      font-family: var(--font-sans);
+    }
+
+    /* A browser bar can take a row. Use one line for “Rings” and all three
+       counts, and leave room for three lines beside the clock or two below
+       it, without moving the board or reducing tap targets. The accessible
+       name remains "Rings to place". */
+    @media (height < 20rem) {
+      .game-table-guide fieldset[aria-live='off'] legend span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+
+      .game-table-guide fieldset[aria-live='off'] button {
+        line-height: 1.15;
+      }
+
+      .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
+        row-gap: 4px;
+      }
+
+      .game-table-guide h2:has(+ fieldset[aria-live='off']) {
+        font-size: 1rem;
+      }
+
+      @container local-guide (width < 10rem) {
+        .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
+          padding-top: 1.25rem;
+        }
+      }
+    }
+  }
+
   .game-table {
     /* Size for the toolbar being visible. A returning bar must not shrink
        the board and put a neighbouring cell under the player's finger. */
@@ -497,12 +802,15 @@
     grid-area: others;
   }
 
+  /* In landscape the tools span both columns. Keep the sticky board inside
+     its own grid area so a tap on the timeline cannot place a ring. */
+  .game-table-board-area {
+    grid-area: board;
+  }
+
   .game-table-board {
-    /* Stays in view while the player reads further down the side. */
     position: sticky;
     top: 0.75rem;
-    grid-area: board;
-    align-self: start;
   }
 
   .game-table-guide {
@@ -602,6 +910,18 @@ body:has(.room-reconnected) .choice-connection {
   visibility: visible;
 }
 
+/* On phones a load confirmation can cover a stack or its price. Keep the
+   status announcement, show the name by the tools and leave room for errors. */
+@media (width < 64rem) {
+  body .scenario-loaded {
+    max-height: 1px;
+    overflow: hidden;
+    padding-block: 0;
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+}
+
 /* A local save can finish before or after review opens. Keep its announcement
    but don't cover the review title, Export notation or Back to result. */
 body:has(#review-title) .sandbox-save-success,
@@ -610,10 +930,19 @@ body:has(.choice-connection) .room-reconnected {
   pointer-events: none;
 }
 
-/* On short screens the result opens under the toast. Keep the save
-   announcement without covering the title or the reason the game ended. */
-@media (max-height: 30rem) {
+/* On phones and in low windows the result opens under the toast. Keep the
+   save announcement without covering the title or the reason the game ended. */
+@media (width < 64rem) or (max-height: 48rem) {
   body:has(#victory-title) .sandbox-save-success {
+    clip-path: inset(50%);
+    pointer-events: none;
+  }
+}
+
+/* On phones it can still cover the final board after the player closes the
+   result. Beside the board of a low desktop window it has room. */
+@media (width < 64rem) {
+  body:has(.game-table-guide [data-rematch-choice]) .sandbox-save-success {
     clip-path: inset(50%);
     pointer-events: none;
   }
@@ -659,6 +988,7 @@ body:has(.choice-connection) .room-reconnected {
     display: contents;
   }
 
+  .game-table-guide [data-rematch-choice],
   .sandbox-result-with-review .result-actions button {
     padding: 4px 8px;
     line-height: 1.2;

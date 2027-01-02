@@ -201,3 +201,45 @@ def test_relative_paths_follow_the_caller_when_children_run_from_repo_root(monke
         assert cmd[cmd.index("--game-id") + 1] == "one"
     assert parity[parity.index("--emit-state-bundles-dir") + 1] == str(tmp_path / "bundles")
     assert json.loads(Path("gate.json").read_text(encoding="utf-8"))["db_path"] == "synthetic.db"
+
+
+def test_infer_board_type_reads_closed_wal_database(tmp_path):
+    """Closed WAL databases must still infer board_type instead of returning None on SQLITE_CANTOPEN."""
+    db = tmp_path / "closed_wal.db"
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() == "wal"
+        conn.execute("CREATE TABLE games(board_type TEXT)")
+        conn.execute("INSERT INTO games VALUES ('square19')")
+        conn.commit()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{db}{suffix}")
+        if sidecar.exists():
+            sidecar.unlink()
+    before = db.read_bytes()
+
+    assert gate.infer_board_type(db) == "square19"
+    assert db.read_bytes() == before
+
+
+def test_infer_board_type_preserves_pending_wal_beside_empty_db(tmp_path):
+    """A 0-byte DB beside a non-empty -wal must return None without deleting the -wal."""
+    db = tmp_path / "empty.db"
+    db.write_bytes(b"")
+    wal = Path(f"{db}-wal")
+    wal.write_bytes(b"PENDING-WAL-BYTES")
+
+    assert gate.infer_board_type(db) is None
+    assert wal.exists()
+    assert wal.read_bytes() == b"PENDING-WAL-BYTES"
+
+
+@pytest.mark.parametrize("raw", [None, "", "   "])
+def test_infer_board_type_returns_none_for_null_or_blank_board_type(tmp_path, raw):
+    """SQL NULL or blank board_type must return None instead of 'none' or ''."""
+    db = tmp_path / "null_board.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE games(board_type TEXT)")
+        conn.execute("INSERT INTO games VALUES (?)", (raw,))
+
+    assert gate.infer_board_type(db) is None

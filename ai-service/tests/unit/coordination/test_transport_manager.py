@@ -27,7 +27,10 @@ December 2025 - RingRift AI Service
 """
 
 import asyncio
+import os
+import signal
 import time
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -433,7 +436,7 @@ class TestCircuitBreaker:
         manager._record_transport_success(Transport.P2P_GOSSIP)
         assert manager._circuit_breakers[Transport.P2P_GOSSIP]["failures"] == 0
 
-    def test_circuit_closes_after_timeout(self):
+    def test_circuit_closes_after_timeout(self, manual_clock):
         """Circuit should close after reset time expires."""
         manager = TransportManager()
         manager._circuit_breaker_reset_time = 0.1  # 100ms for test
@@ -444,7 +447,7 @@ class TestCircuitBreaker:
         assert manager._is_circuit_open(Transport.S3) is True
 
         # Wait for reset
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
         assert manager._is_circuit_open(Transport.S3) is False
 
 
@@ -503,7 +506,7 @@ class TestTransferRsync:
         manager = TransportManager()
         manager.config.transfer_timeout = 0.01  # Very short timeout
 
-        async def slow_communicate():
+        async def slow_communicate(_input=None):
             await asyncio.sleep(1)
             return (b"", b"")
 
@@ -927,6 +930,99 @@ class TestTransferFile:
         stats = manager.get_stats()
         assert stats["total_transfers"] == 1
         assert stats["by_transport"]["p2p"] == 1
+
+
+# =============================================================================
+# Test that a stopped transfer does not keep running
+# =============================================================================
+
+
+def _still_running(pids: list[int]) -> list[int]:
+    """The processes that are still there after a short while."""
+    deadline = time.monotonic() + 5
+    while pids and time.monotonic() < deadline:
+        alive = []
+        for pid in pids:
+            with suppress(ProcessLookupError):
+                os.kill(pid, 0)
+                alive.append(pid)
+        pids = alive
+        time.sleep(0.02)
+    return pids
+
+
+@pytest.fixture
+def hanging_commands(tmp_path, monkeypatch):
+    """ssh, scp and rsync that never finish. Returns a function that lists their process numbers."""
+    started = tmp_path / "started"
+    started.mkdir()
+    for name in ("ssh", "scp", "rsync"):
+        command = tmp_path / name
+        command.write_text(f'#!/bin/sh\n: > "{started}/$$"\nexec sleep 60\n')
+        command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    def pids() -> list[int]:
+        return [int(entry.name) for entry in started.iterdir()]
+
+    yield pids
+    for pid in pids():
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+class TestStoppedTransferEnds:
+    """A command that keeps running would write the target file together with the next try."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "method, source, commands",
+        [
+            ("_transfer_rsync", "node-1", 1),
+            ("_transfer_scp", "node-1", 1),
+            ("_transfer_http", "node-1", 1),
+            ("_transfer_s3", "node-1", 1),
+            ("_transfer_s3", "s3", 1),
+            ("_transfer_base64", "node-1", 2),
+            ("_verify_checksum", None, 1),
+        ],
+    )
+    async def test_cancelled(self, hanging_commands, monkeypatch, method, source, commands):
+        monkeypatch.setattr("app.coordination.transport_manager.s3_enabled", lambda: True)
+        manager = TransportManager()
+        monkeypatch.setattr(manager, "_get_ssh_target", lambda _node: "ubuntu@10.0.0.1")
+        monkeypatch.setattr(manager, "_get_node_ip", lambda _node: "10.0.0.1")
+        arguments = (source, "node-2", "/data/a.npz", "/data/a.npz") if source else ("node-2", "/data/a.npz", "abc")
+
+        transfer = asyncio.create_task(getattr(manager, method)(*arguments))
+        deadline = time.monotonic() + 60
+        while len(hanging_commands()) < commands and not transfer.done() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        assert len(hanging_commands()) == commands
+        transfer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await transfer
+
+        assert _still_running(hanging_commands()) == []
+
+    @pytest.mark.asyncio
+    async def test_timeout(self, hanging_commands, monkeypatch):
+        manager = TransportManager(TransportConfig(transfer_timeout=0.05))
+        started = []
+        real_exec = asyncio.create_subprocess_exec
+
+        async def remember(*command, **options):
+            started.append(await real_exec(*command, **options))
+            return started[-1]
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", remember)
+        monkeypatch.setattr(manager, "_get_rsync_spec", lambda node, path: f"{node}:{path}")
+        result = await manager._transfer_rsync("node-1", "node-2", "/data/a.npz", "/data/a.npz")
+
+        assert result.success is False
+        assert "timeout" in result.error.lower()
+        assert len(started) == 1
+        assert _still_running([started[0].pid]) == []
 
 
 # =============================================================================

@@ -39,7 +39,7 @@ import { getReplayService } from '../services/ReplayService';
 import { BoardControlsOverlay } from '../components/BoardControlsOverlay';
 import { ScenarioPickerModal } from '../components/ScenarioPickerModal';
 import { SelfPlayBrowser } from '../components/SelfPlayBrowser';
-import { SaveStateDialog } from '../components/SaveStateDialog';
+import { SandboxSaveDialog } from '../components/sandbox/SandboxSaveDialog';
 import { RingPlacementCountDialog } from '../components/RingPlacementCountDialog';
 import { LastStackDialog } from '../components/LastStackDialog';
 import { MoveChoiceDialog } from '../components/MoveChoiceDialog';
@@ -50,7 +50,9 @@ import { GameTopBar } from '../components/game/GameTopBar';
 import { TurnGuidePanel } from '../components/game/TurnGuidePanel';
 import { namePlayers, spokenName } from '../components/game/playerNames';
 import {
+  describeRecovery,
   describeJumps,
+  describePlacement,
   describeClaimCost,
   areasOnOffer,
   describePicked,
@@ -64,8 +66,9 @@ import { Button } from '../components/ui/Button';
 import { SandboxWarnings } from '../components/sandbox/SandboxWarnings';
 import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
-import { turnAction } from '../components/sandbox/turnAction';
+import { boardSkip, turnAction } from '../components/sandbox/turnAction';
 import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
+import { UndoButton } from '../components/sandbox/UndoButton';
 import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
@@ -78,7 +81,11 @@ import { AIThinkTimeProgress } from '../components/AIThinkTimeProgress';
 import { SandboxGameConfig } from '../components/SandboxGameConfig';
 import { SiteNav } from '../components/SiteNav';
 import { BOARD_CHOICES } from '../components/BoardPicker';
-import { guidedSeats, QUICK_START_PRESETS } from '../config/quickStartPresets';
+import {
+  guidedSeats,
+  QUICK_START_PRESETS,
+  type QuickStartPreset,
+} from '../config/quickStartPresets';
 import type { LoadableScenario } from '../sandbox/scenarioTypes';
 import {
   BoardState,
@@ -129,7 +136,6 @@ import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
 import { usePositionCheck, type PositionCheckOptions } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
-import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
@@ -147,22 +153,17 @@ import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
 import { useSoundOptional } from '../contexts/SoundContext';
 import { AIServiceStatusBanner } from '../components/AIServiceStatusBanner';
 import { getSandboxAiDiagnostics } from '../sandbox/sandboxAiDiagnostics';
-
-interface SandboxSessionRecord {
-  wins: number;
-  losses: number;
-}
+import {
+  loadSandboxSessionRecord,
+  persistSandboxSessionRecord,
+  type SandboxSessionRecord,
+} from '../utils/sandboxSessionRecord';
+import { useUnfinishedGame } from '../hooks/useUnfinishedGame';
 
 interface SandboxAiTimingTotals {
   totalMs: number;
   moveCount: number;
 }
-
-const SANDBOX_SESSION_RECORD_STORAGE_KEY = 'ringrift_sandbox_session_record';
-
-// The navigation entry still reports reload on every route change in this
-// document. Clear the old session only once, before recording new games.
-let resetAfterReload = false;
 
 // SandboxProvider retains the engine across route changes. A rematch or a
 // freshly loaded scenario gets a new engine, even if it reuses a game ID.
@@ -222,55 +223,6 @@ const noReview: TrainingSubmissionState = {
   isSubmitting: false,
   wasSubmitted: false,
 };
-
-function loadSandboxSessionRecord(): SandboxSessionRecord {
-  if (typeof window === 'undefined') {
-    return { wins: 0, losses: 0 };
-  }
-
-  try {
-    const navigationEntries = window.performance?.getEntriesByType?.('navigation') as
-      PerformanceNavigationTiming[] | undefined;
-    const navigationEntry = navigationEntries?.[0];
-
-    if (navigationEntry?.type === 'reload' && !resetAfterReload) {
-      window.sessionStorage.removeItem(SANDBOX_SESSION_RECORD_STORAGE_KEY);
-      resetAfterReload = true;
-      return { wins: 0, losses: 0 };
-    }
-
-    const raw = window.sessionStorage.getItem(SANDBOX_SESSION_RECORD_STORAGE_KEY);
-    if (!raw) {
-      return { wins: 0, losses: 0 };
-    }
-
-    const parsed = JSON.parse(raw) as Partial<SandboxSessionRecord> | null;
-    const wins =
-      typeof parsed?.wins === 'number' && Number.isFinite(parsed.wins) && parsed.wins >= 0
-        ? Math.floor(parsed.wins)
-        : 0;
-    const losses =
-      typeof parsed?.losses === 'number' && Number.isFinite(parsed.losses) && parsed.losses >= 0
-        ? Math.floor(parsed.losses)
-        : 0;
-
-    return { wins, losses };
-  } catch {
-    return { wins: 0, losses: 0 };
-  }
-}
-
-function persistSandboxSessionRecord(record: SandboxSessionRecord): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  try {
-    window.sessionStorage.setItem(SANDBOX_SESSION_RECORD_STORAGE_KEY, JSON.stringify(record));
-  } catch {
-    // Storage might be disabled; ignore.
-  }
-}
 
 /** Marks a payment prompt this page worked out from the board, not one the engine waits for. */
 const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
@@ -646,7 +598,6 @@ export const SandboxGameHost: React.FC = () => {
     setSandboxStateVersion((v) => v + 1);
   }, []);
 
-  // Scenarios hook - manages replay, history, and scenario state
   const position = sandboxEngine && resetPositions.get(sandboxEngine);
   const {
     lastLoadedScenario,
@@ -762,7 +713,7 @@ export const SandboxGameHost: React.FC = () => {
           await engine.takeEmptySteps();
           handleStateVersionChange();
         }
-        toast.success(`Loaded scenario: ${scenario.name}`);
+        toast.success(`Loaded scenario: ${scenario.name}`, { className: 'scenario-loaded' });
       } catch (err) {
         if (archiveSignal?.aborted) return undefined;
         const message = err instanceof RecordingError ? err.message : 'Failed to load scenario';
@@ -950,6 +901,7 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
+  const [historyControl, setHistoryControl] = useState<HTMLSpanElement | null>(null);
   const canUndo = !reviewing && (sandboxEngine?.getUndoIndex?.() ?? null) !== null;
 
   /** Back to the person's last step. The old engine keeps its game, so nothing is half undone. */
@@ -1028,8 +980,7 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     const positions =
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- duck-typing for optional engine method
-      typeof (sandboxEngine as any).consumeRecentLineHighlights === 'function'
+      typeof sandboxEngine.consumeRecentLineHighlights === 'function'
         ? sandboxEngine.consumeRecentLineHighlights()
         : [];
 
@@ -1078,7 +1029,28 @@ export const SandboxGameHost: React.FC = () => {
     });
   };
 
-  const { trackSetup, changeSetup } = useSetupFocus(
+  const unfinished = useUnfinishedGame({
+    engine: sandboxEngine,
+    version: _sandboxStateVersion,
+    position: sandboxGameState,
+    account,
+    clock: sandboxClockEnabled ? { ...sandboxTimeControl, times: sandboxPlayerTimes } : undefined,
+    choosing: !!sandboxPendingChoice,
+    check: (board, count, levels) =>
+      runPosition((signal) => checkLoad(board, count, levels, signal)),
+    setConfig,
+    createHandler: createSandboxInteractionHandler,
+    createEngine: initLocalSandboxEngine,
+    onOpen: (engine, timed) => {
+      clearScenarioContext();
+      resetGameUIState();
+      setSandboxClockEnabled(timed);
+      restorePlacedStack(engine);
+      handleStateVersionChange();
+    },
+  });
+
+  const { setupFieldset, changeSetup } = useSetupFocus(
     setup.fields,
     cancelCheck,
     toBoard,
@@ -1087,8 +1059,7 @@ export const SandboxGameHost: React.FC = () => {
 
   // Depend on the stable preset function since the actions object changes each render.
   const applyQuickStartPreset = lifecycleActions.applyQuickStartPreset;
-
-  const [showIntro, setShowIntro] = useState(false);
+  const [introPreset, setIntroPreset] = useState<QuickStartPreset | null>(null);
   const presetHandledRef = useRef<string | null>(null);
   const linkedPreset = presetParam && QUICK_START_PRESETS.find((p) => p.id === presetParam);
 
@@ -1134,14 +1105,6 @@ export const SandboxGameHost: React.FC = () => {
       active = false;
     };
   }, [presetParam, linkedPreset, setSearchParams, applyQuickStartPreset]);
-
-  const handleStartTutorial = useCallback(() => {
-    const learnBasicsPreset = QUICK_START_PRESETS.find((p) => p.id === 'learn-basics');
-    if (learnBasicsPreset) {
-      setShowIntro(false);
-      applyQuickStartPreset(learnBasicsPreset);
-    }
-  }, [applyQuickStartPreset]);
 
   // AI tracking: timing, diagnostics, ladder health via extracted hook
   const { state: aiTrackingState, actions: aiTrackingActions } = useSandboxAITracking(
@@ -1385,7 +1348,7 @@ export const SandboxGameHost: React.FC = () => {
         gameId: sandboxGameState.id,
         initialState,
         finalState: sandboxGameState,
-        moves: sandboxGameState.moveHistory as unknown as Record<string, unknown>[],
+        moves: sandboxGameState.moveHistory,
         metadata: {
           source: 'human_vs_ai',
           submissionIntent: 'replay_review',
@@ -1421,6 +1384,9 @@ export const SandboxGameHost: React.FC = () => {
   }, [canShareReplay, initialGameStateRef, reviewWinner, sandboxEngine, sandboxGameState]);
 
   function exitHistory() {
+    // If the disappearing Play button still owns focus, leave Home and the
+    // arrow keys with the live board instead of rewinding the timeline.
+    if (historyControl) toBoard(historyControl, null);
     setIsViewingHistory(false);
     if (sandboxGameState) setHistoryViewIndex(sandboxGameState.moveHistory.length);
   }
@@ -2181,21 +2147,20 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
-  const skipCapture =
-    sandboxGameState?.currentPhase === 'capture' &&
-    allValidMoves.find((m) => m.type === 'skip_capture');
-  const skipRecovery =
-    sandboxGameState?.currentPhase === 'movement' &&
-    allValidMoves.find((m) => m.type === 'skip_recovery');
-  const optionalStep: OptionalStep | null = !humanToAct
-    ? null
-    : skipCapture
+  const canSkipPlacement = !selected && !playback.playing && !activePendingChoice;
+  const skipMove = humanToAct
+    ? (boardSkip(sandboxGameState, allValidMoves, canSkipPlacement) ?? restoredTerritorySkip)
+    : undefined;
+  const optionalStep: OptionalStep | null =
+    skipMove?.type === 'skip_capture'
       ? 'capture'
-      : skipRecovery
+      : skipMove?.type === 'skip_recovery'
         ? 'recovery'
-        : canSkipTerritoryProcessing
-          ? 'territory'
-          : null;
+        : skipMove?.type === 'skip_placement'
+          ? 'placement'
+          : humanToAct && canSkipTerritoryProcessing
+            ? 'territory'
+            : null;
 
   const declineTerritory = () => {
     if (!sandboxPendingChoice || sandboxPendingChoice.type !== 'region_order') return;
@@ -2230,14 +2195,13 @@ export const SandboxGameHost: React.FC = () => {
       returnToBoard();
       return;
     }
-    const skipMove = skipCapture || skipRecovery || restoredTerritorySkip;
     if (!sandboxEngine || !skipMove || declining.current === sandboxEngine) return;
     if (restoredTerritorySkip && sandboxChoiceResolverRef.current) return;
     declining.current = sandboxEngine;
     try {
       await sandboxEngine.applyCanonicalMove(skipMove as Move);
       if (declining.current !== sandboxEngine) return;
-      if (optionalStep === 'capture' || optionalStep === 'territory') returnToBoard();
+      if (optionalStep !== 'recovery') returnToBoard();
       setSandboxStateVersion((v) => v + 1);
       clearSandboxSelection();
       maybeRunSandboxAiIfNeeded();
@@ -2246,7 +2210,7 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
-  const canSwapColours =
+  const canSwap =
     humanToAct &&
     sandboxGameState.players.length === 2 &&
     sandboxGameState.rulesOptions?.swapRuleEnabled === true &&
@@ -2296,6 +2260,7 @@ export const SandboxGameHost: React.FC = () => {
   };
 
   const practice = !isInReplayMode && lastLoadedScenario?.onboarding ? lastLoadedScenario : null;
+  const notes = { practice, name: lastLoadedScenario?.name, state: sandboxGameState };
   const { overlay, showTopic, situation, situationButton } = useTurnHelp(
     reviewing ? null : sandboxHudVM,
     {
@@ -2352,7 +2317,7 @@ export const SandboxGameHost: React.FC = () => {
             topic: null,
           }}
           liveTimeMs={running && !positionDialogOpen ? timeLeft : undefined}
-          actions={<Button onClick={backToGame}>Back to the game</Button>}
+          actions={<Button onClick={rematch.guardDismiss(backToGame)}>Back to the game</Button>}
         />
       );
     }
@@ -2377,8 +2342,7 @@ export const SandboxGameHost: React.FC = () => {
     const { playing } = playback;
     const helpOpen = showBoardControls || !!overlay;
     const turn = { state: sandboxGameState, engine: sandboxEngine, nameOf, playing, helpOpen };
-    // Keep the local guide mounted so it can bring the next instruction
-    // back beside the board once the player can act.
+    // Keep the guide mounted to restore the next instruction beside the board.
     const beforeJump = playing && (phase === 'capture' || phase === 'chain_capture');
     if (isPersonsTurn && (shownComputer || beforeJump)) {
       const title = shownComputer
@@ -2401,8 +2365,7 @@ export const SandboxGameHost: React.FC = () => {
       choice: displayedChoice,
       linePaymentWaived,
       restoredLineMoves: lineMoves,
-      canPlace: allValidMoves.some((move) => move.type === 'place_ring'),
-      canMoveNow: phase !== 'ring_placement' || allValidMoves.some((m) => m.type !== 'place_ring'),
+      ...describePlacement(sandboxGameState, allValidMoves),
       ...describePicked(sandboxGameState, nameOf, {
         selected,
         validTargets,
@@ -2412,7 +2375,7 @@ export const SandboxGameHost: React.FC = () => {
         ringToLeave: ringToLeave.shown,
       }),
       showValidTargets: overlays.showValidTargets,
-      mustSlide: allValidMoves.some((move) => move.type === 'recovery_slide'),
+      ...describeRecovery(allValidMoves, selected),
       ...describeJumps(sandboxGameState, allValidMoves, activePendingChoice),
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(displayedChoice), nameOf),
@@ -2424,6 +2387,7 @@ export const SandboxGameHost: React.FC = () => {
       <SandboxTurnGuide
         {...turn}
         placementTargets={placementTargets}
+        swapOffer={canSwap && <SwapOffer onSwap={swapColours} covered={helpOpen || playing} />}
         guide={guide}
         paused={isPaused && !stepping}
         showLastTurn={humanToAct && !selected}
@@ -2469,7 +2433,6 @@ export const SandboxGameHost: React.FC = () => {
             onSelect={answerLineReward}
           />
         )}
-        {canSwapColours && <SwapOffer onSwap={swapColours} covered={helpOpen} />}
         {onlyComputers && (
           <WatchControls
             paused={isPaused}
@@ -2544,13 +2507,14 @@ export const SandboxGameHost: React.FC = () => {
         <main id="main-content">
           <fieldset
             className="m-0 min-w-0 border-0 px-4 py-6 sm:px-6"
-            ref={trackSetup}
+            {...setupFieldset}
             disabled={!!launchStage}
             aria-busy={!!launchStage}
           >
             <SandboxGameConfig
               key={`setup-${session.generation}`}
               config={config}
+              unfinished={unfinished}
               onConfigChange={handleSetupChange}
               onPlayerTypeChange={handlePlayerTypeChange}
               onAIDifficultyChange={handleAIDifficultyChange}
@@ -2563,7 +2527,7 @@ export const SandboxGameHost: React.FC = () => {
               onShowScenarioPicker={() => handleReviewRequest('load')}
               onShowSelfPlayBrowser={() => setShowSelfPlayBrowser(true)}
               onImportScenario={handleLoadScenario}
-              onShowIntro={() => setShowIntro(true)}
+              onShowIntro={setIntroPreset}
               isBeginnerMode={isBeginnerMode}
               onModeChange={setSandboxMode}
               developerToolsEnabled={developerToolsEnabled}
@@ -2594,12 +2558,17 @@ export const SandboxGameHost: React.FC = () => {
 
         {/* The rules in four steps, opened from the setup screen */}
         <OnboardingModal
-          isOpen={showIntro}
+          isOpen={!!introPreset}
+          setup={config}
           onClose={() => {
-            setShowIntro(false);
+            setIntroPreset(null);
             markWelcomeSeen();
           }}
-          onStartTutorial={handleStartTutorial}
+          onStartTutorial={rematch.guardDismiss(() => {
+            if (!introPreset) return;
+            setIntroPreset(null);
+            applyQuickStartPreset(introPreset);
+          })}
         />
       </div>
     );
@@ -2627,17 +2596,12 @@ export const SandboxGameHost: React.FC = () => {
           </Button>
         )}
         {!onlyComputers && !isInReplayMode && (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
-            title="Take back your last move (Ctrl+Z or ⌘Z)"
+          <UndoButton
             disabled={!canUndo}
             onClick={undoLastStep}
-            onKeyDown={preventHeldEnter}
-          >
-            Undo
-          </Button>
+            reviewing={isViewingHistory && showAdvancedSidebarPanels && hasHistorySnapshots}
+            historyRef={setHistoryControl}
+          />
         )}
         <Button
           variant="secondary"
@@ -2782,7 +2746,7 @@ export const SandboxGameHost: React.FC = () => {
             tools={
               <>
                 {byScores && opponentNotice}
-                <PracticeNotes practice={practice} state={sandboxGameState} />
+                {!isInReplayMode && <PracticeNotes {...notes} />}
                 <SandboxGameTools
                   gameState={sandboxGameState}
                   config={config}
@@ -2826,7 +2790,8 @@ export const SandboxGameHost: React.FC = () => {
                       setIsViewingHistory(false);
                     }
                   }}
-                  onExitHistoryView={exitHistory}
+                  historyControl={historyControl}
+                  {...navigation.timeline(rematch.rememberDismiss)}
                   onEnterHistoryView={() => setIsViewingHistory(true)}
                   onToggleMovementGrid={setShowMovementGrid}
                   onToggleValidTargets={setShowValidTargets}
@@ -2866,8 +2831,8 @@ export const SandboxGameHost: React.FC = () => {
       />
 
       <LastStackDialog {...boardDialogs.lastStack} />
-
       <MoveChoiceDialog
+        {...boardDialogs.moveChoice}
         boardType={boardTypeValue}
         choices={sandboxRecoveryChoices}
         onChoose={resolveSandboxRecoveryChoice}
@@ -2894,7 +2859,7 @@ export const SandboxGameHost: React.FC = () => {
         developerToolsEnabled={developerToolsEnabled}
       />
 
-      <SaveStateDialog
+      <SandboxSaveDialog
         key={`save-${session.generation}`}
         isOpen={diagnosticsState.showSaveStateDialog}
         notice={notice}
@@ -2902,7 +2867,7 @@ export const SandboxGameHost: React.FC = () => {
         gameState={reviewPosition ?? sandboxGameState}
         // Only local history shares the live game's opening.
         getOpening={isInReplayMode && replayState ? undefined : getSavedOpening}
-        onSaved={(scenario) => toast.success(`Saved state: ${scenario.name}`)}
+        scope={{ engine: sandboxEngine, showAdvancedSidebarPanels, showScenarioPicker }}
       />
 
       {lesson && <TeachingOverlay {...lesson} position="bottom-right" />}

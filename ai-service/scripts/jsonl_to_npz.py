@@ -1422,18 +1422,30 @@ class CheckpointManager:
             return ConversionStats()
         if not self.progress_file.is_file():
             raise ConversionError("No saved checkpoint for --resume")
-        progress = json.loads(self.progress_file.read_text())
+        try:
+            progress = json.loads(self.progress_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ConversionError("Invalid or unreadable checkpoint progress file") from exc
+        if not isinstance(progress, dict):
+            raise ConversionError("Invalid or incomplete checkpoint")
         if progress.get("job") != job:
             raise ConversionError("Checkpoint inputs, settings, or version do not match")
-        stats = ConversionStats(**progress["stats"])
-        self.chunks = progress["chunks"]
+        raw_stats = progress.get("stats")
+        raw_chunks = progress.get("chunks")
+        if not isinstance(raw_stats, dict) or not isinstance(raw_chunks, dict):
+            raise ConversionError("Invalid or incomplete checkpoint")
+        try:
+            stats = ConversionStats(**raw_stats)
+        except (TypeError, ValueError) as exc:
+            raise ConversionError("Invalid or incomplete checkpoint") from exc
+        self.chunks = raw_chunks
         self.chunk_count = len(self.chunks)
         expected = {f"chunk_{i:04d}.npz" for i in range(self.chunk_count)}
         if (not expected or existing != expected or set(self.chunks) != expected
                 or stats.games_skipped_error or not 0 < stats.files_processed <= len(job["inputs"])):
             raise ConversionError("Invalid or incomplete checkpoint")
         for name, digest in self.chunks.items():
-            if _digest(self.checkpoint_dir / name) != digest:
+            if not isinstance(digest, str) or _digest(self.checkpoint_dir / name) != digest:
                 raise ConversionError("Checkpoint chunk changed")
         return stats
 
@@ -2108,11 +2120,11 @@ def process_jsonl_file(
 
 
 def find_jsonl_files(input_path: Path, recursive: bool = True) -> list[Path]:
-    """Find all JSONL files in the given path."""
+    """Find all JSONL files in the given path, skipping directories only."""
     if input_path.is_file():
         return [input_path]
     pattern = "**/*.jsonl" if recursive else "*.jsonl"
-    return sorted(input_path.glob(pattern))
+    return sorted(p for p in input_path.glob(pattern) if not p.is_dir())
 
 
 def convert_jsonl_to_npz(
@@ -2149,9 +2161,16 @@ def convert_jsonl_to_npz(
     """
     if sample_every < 1 or checkpoint_interval < 1 or (max_games is not None and max_games < 1):
         raise ConversionError("Sampling interval, checkpoint interval and game cap must be positive")
+    if isinstance(history_length, bool) or history_length < 0:
+        raise ConversionError(f"history_length must be non-negative, got {history_length!r}")
     if board_type_str not in BOARD_TYPE_MAP:
         raise ConversionError(f"Unknown board type {board_type_str}")
     input_paths = list(dict.fromkeys(Path(path).resolve() for path in input_paths))
+    if not input_paths:
+        raise ConversionError("At least one input JSONL file is required")
+    for path in input_paths:
+        if not path.is_file():
+            raise ConversionError(f"Input JSONL file does not exist or is not a regular file: {path}")
     if output_path.resolve() in input_paths:
         raise ConversionError("Output would overwrite input")
     if checkpoint_dir and output_path.resolve().parent == checkpoint_dir.resolve() and (

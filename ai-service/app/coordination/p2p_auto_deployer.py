@@ -43,6 +43,8 @@ from typing import Any
 
 import yaml
 
+from app.utils.async_utils import communicate_or_kill
+
 logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -270,10 +272,7 @@ class P2PAutoDeployer:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, _ = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self.config.health_check_timeout_seconds + 5,
-            )
+            stdout, _ = await communicate_or_kill(proc, timeout=self.config.health_check_timeout_seconds + 5)
 
             output = stdout.decode().strip()
             # Check for "healthy": true (not "healthy": false)
@@ -403,10 +402,7 @@ fi
                 stderr=asyncio.subprocess.PIPE,
             )
 
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=self.config.deployment_timeout_seconds,
-            )
+            stdout, stderr = await communicate_or_kill(proc, timeout=self.config.deployment_timeout_seconds)
 
             output = stdout.decode().strip()
 
@@ -628,10 +624,7 @@ fi
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                stdout, _ = await asyncio.wait_for(
-                    proc.communicate(),
-                    timeout=15.0,
-                )
+                stdout, _ = await communicate_or_kill(proc, timeout=15.0)
 
                 output = stdout.decode().strip()
                 if not output:

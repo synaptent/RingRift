@@ -314,14 +314,7 @@
     },
     {
       "name": "Loose files",
-      "paths": [
-        "screenshots/",
-        ".serena/",
-        "ringrift icon.png",
-        "ringrift_favicon.ico",
-        "ssh-cluster.config.example",
-        "setup-ssh-cluster.sh"
-      ],
+      "paths": ["screenshots/", ".serena/", "ssh-cluster.config.example", "setup-ssh-cluster.sh"],
       "use": "Unused",
       "works": "Not checked",
       "verdict": "Delete after a check"

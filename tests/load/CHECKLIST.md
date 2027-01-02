@@ -12,7 +12,7 @@ Use this checklist before running baseline or stress load tests to ensure accura
   curl -f http://localhost:3000/health
   ```
 
-- [ ] **Database Ready** - PostgreSQL is running and accessible
+- [ ] **Database Ready** - PostgreSQL is running and accessible, and may be written to: the load tests create games in the database that the server uses
 
   ```bash
   docker ps | grep postgres
@@ -40,7 +40,9 @@ Use this checklist before running baseline or stress load tests to ensure accura
 - [ ] **Migrations Applied** - Database schema is current
 
   ```bash
-  npm run db:migrate
+  # Set DATABASE_URL in the shell to the staging database first
+  npx prisma migrate status   # lists missing migrations, changes nothing
+  npx prisma migrate deploy   # applies them
   ```
 
 - [ ] **Seed Data Present** - Load test users exist

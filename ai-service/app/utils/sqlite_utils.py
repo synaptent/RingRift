@@ -10,16 +10,17 @@ This caused massive connection leaks (1900+ open FDs) when ``connect_safe()``
 was used with ``with`` statements. _SafeConnection wraps the connection to
 auto-close on context exit.
 """
+
 from __future__ import annotations
 
 import contextlib
+import math
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional, Union
-
 
 SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 _SQLITE_CANTOPEN_CODE = 14
@@ -33,6 +34,24 @@ _READONLY_SQLITE_ERRORS = frozenset(
     )
     if code is not None
 )
+
+
+def _validate_positive_timeout(timeout: float) -> None:
+    """Validate that a SQLite timeout is a finite positive number (not bool)."""
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(f"timeout must be a finite positive number, got {timeout!r}")
+
+
+def _validate_int_bound(name: str, value: int, *, minimum: int) -> None:
+    """Validate an integer parameter (excluding bool) against a lower bound."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        bound_desc = "positive" if minimum == 1 else f">= {minimum}"
+        raise ValueError(f"{name} must be a {bound_desc} integer, got {value!r}")
 
 
 def sqlite_cantopen_error(msg: str) -> sqlite3.OperationalError:
@@ -52,8 +71,25 @@ def is_sqlite_cantopen(exc: BaseException) -> bool:
     return "unable to open database file" in str(exc).lower()
 
 
+def _sidecar_bases(path: Path) -> list[Path]:
+    """Return *path* and, if it is a symlink, its resolved target path."""
+    bases = [path]
+    if os.path.islink(path):
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            resolved = None
+        if resolved is not None and resolved != path:
+            bases.append(resolved)
+    return bases
+
+
 def has_sqlite_sidecar(path: Path) -> bool:
-    return any(os.path.lexists(f"{path}{suffix}") for suffix in SQLITE_SIDECAR_SUFFIXES)
+    return any(
+        os.path.lexists(f"{base}{suffix}")
+        for base in _sidecar_bases(path)
+        for suffix in SQLITE_SIDECAR_SUFFIXES
+    )
 
 
 class _SafeConnection:
@@ -78,26 +114,31 @@ class _SafeConnection:
         return self._conn
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        try:
-            if exc_type is None:
+        if exc_type is None:
+            try:
                 self._conn.commit()
-            else:
-                self._conn.rollback()
-        finally:
-            self._conn.close()
+            finally:
+                self._conn.close()
+        else:
+            try:
+                with contextlib.suppress(sqlite3.Error):
+                    self._conn.rollback()
+            finally:
+                with contextlib.suppress(Exception):
+                    self._conn.close()
 
     def close(self) -> None:
         self._conn.close()
 
 
 def connect_safe(
-    db_path: Union[str, Path],
+    db_path: str | Path,
     *,
     timeout: float = 30.0,
     cache_size_kb: int = 65536,  # 64 MB
     mmap_size: int = 67108864,   # 64 MB
     wal_mode: bool = True,
-    row_factory: Optional[type] = sqlite3.Row,
+    row_factory: type | None = sqlite3.Row,
 ) -> _SafeConnection:
     """Open a SQLite connection with memory-limiting pragmas.
 
@@ -121,6 +162,9 @@ def connect_safe(
     Returns:
         _SafeConnection wrapping configured sqlite3.Connection.
     """
+    _validate_positive_timeout(timeout)
+    _validate_int_bound("cache_size_kb", cache_size_kb, minimum=1)
+    _validate_int_bound("mmap_size", mmap_size, minimum=0)
     conn = sqlite3.connect(str(db_path), timeout=timeout)
     try:
         if row_factory is not None:
@@ -161,45 +205,58 @@ def open_readonly_sqlite(
       ``mode=rw`` before enabling ``PRAGMA query_only=ON`` so training readers
       keep reading the last committed state.
     """
+    _validate_positive_timeout(timeout)
     path = Path(db_path)
-    wal_path = path.with_name(path.name + "-wal")
+    bases = _sidecar_bases(path)
+    wal_paths = [base.with_name(base.name + "-wal") for base in bases]
     try:
         size: int | None = path.stat().st_size
     except OSError:
         size = None
     if size == 0 and (not allow_empty or has_sqlite_sidecar(path)):
-        if wal_path.exists():
-            msg = f"Refusing to open empty database {path} beside WAL file {wal_path.name}"
+        existing_wal = next((wp for wp in wal_paths if wp.exists()), None)
+        if existing_wal is not None:
+            msg = f"Refusing to open empty database {path} beside WAL file {existing_wal.name}"
         else:
             msg = f"Refusing to open empty database {path}"
         raise sqlite_cantopen_error(msg)
 
-    uri = path.resolve().as_uri()
+    try:
+        uri = path.resolve().as_uri()
+    except (OSError, RuntimeError) as e:
+        raise sqlite_cantopen_error(f"Cannot resolve database path {path}: {e}") from e
     needs_journal_recovery = False
     conn = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=timeout)
     try:
         conn.execute("PRAGMA schema_version").fetchone()
         return conn
     except sqlite3.OperationalError as e:
-        conn.close()
+        with contextlib.suppress(Exception):
+            conn.close()
         err_code = getattr(e, "sqlite_errorcode", None)
-        is_closed_wal = is_sqlite_cantopen(e) and not wal_path.exists()
+        is_closed_wal = is_sqlite_cantopen(e) and not any(wp.exists() for wp in wal_paths)
         is_readonly_err = (
             err_code in _READONLY_SQLITE_ERRORS
             if err_code is not None
             else "readonly" in str(e).lower()
         )
-        journal_path = path.with_name(path.name + "-journal")
-        try:
-            has_hot_journal = bool(size) and journal_path.stat().st_size > 0
-        except OSError:
-            has_hot_journal = False
+        has_hot_journal = False
+        if size:
+            for base in bases:
+                journal_path = base.with_name(base.name + "-journal")
+                try:
+                    if journal_path.stat().st_size > 0:
+                        has_hot_journal = True
+                        break
+                except OSError:
+                    continue
         if recover_hot_journal and is_readonly_err and has_hot_journal:
             needs_journal_recovery = True
         elif not is_closed_wal:
             raise
     except BaseException:
-        conn.close()
+        with contextlib.suppress(Exception):
+            conn.close()
         raise
     conn = sqlite3.connect(f"{uri}?mode=rw", uri=True, timeout=timeout)
     try:
@@ -211,7 +268,8 @@ def open_readonly_sqlite(
             conn.execute("PRAGMA schema_version").fetchone()
         return conn
     except BaseException:
-        conn.close()
+        with contextlib.suppress(Exception):
+            conn.close()
         raise
 
 
@@ -219,6 +277,7 @@ def write_sqlite_snapshot(
     source: sqlite3.Connection, target: sqlite3.Connection, *, timeout: float = 30.0
 ) -> None:
     """Copy committed pages into a private, empty database and check it can stand alone."""
+    _validate_positive_timeout(timeout)
     deadline = time.monotonic() + timeout
 
     def give_up_if_locked(status: int, remaining: int, total: int) -> None:
@@ -263,3 +322,92 @@ def backup_sqlite(source: Path, destination: Path) -> Path:
                 continue
             return candidate
         raise FileExistsError(f"No free backup name for {destination}")
+
+
+SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
+
+
+def has_nonempty_sqlite_journal(db_path: Path) -> bool:
+    """Return True if *db_path* is a .db file with a non-empty -wal or -journal sidecar."""
+    bases = _sidecar_bases(db_path)
+    if not any(base.suffix.lower() == ".db" for base in bases):
+        return False
+    for base in bases:
+        for suffix in ("-wal", "-journal"):
+            try:
+                if base.with_name(f"{base.name}{suffix}").stat().st_size > 0:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def sqlite_effective_mtime(db_path: Path) -> float:
+    """Return the newest mtime across *db_path* and any non-empty -wal/-journal sidecars."""
+    effective = db_path.stat().st_mtime
+    bases = _sidecar_bases(db_path)
+    if not any(base.suffix.lower() == ".db" for base in bases):
+        return effective
+    for base in bases:
+        for suffix in ("-wal", "-journal"):
+            try:
+                st = base.with_name(f"{base.name}{suffix}").stat()
+                if st.st_size > 0 and st.st_mtime > effective:
+                    effective = st.st_mtime
+            except OSError:
+                pass
+    return effective
+
+
+def write_sqlite_snapshot_file(
+    source: Path,
+    destination: Path,
+    *,
+    free_space_margin_bytes: int = SNAPSHOT_FREE_SPACE_MARGIN_BYTES,
+) -> int:
+    """Materialize a standalone, WAL-complete, integrity-checked SQLite snapshot at *destination*.
+
+    Checks available space on *destination*'s filesystem before writing so large
+    databases cannot exhaust `/tmp` (often RAM-backed tmpfs on Linux).
+    Returns the snapshot byte size.
+    """
+    _validate_int_bound("free_space_margin_bytes", free_space_margin_bytes, minimum=0)
+    source = Path(source)
+    destination = Path(destination)
+    if not destination.is_symlink() and destination.is_dir():
+        raise IsADirectoryError(f"Snapshot destination is a directory: {destination}")
+    if (
+        not destination.is_symlink()
+        and destination.exists()
+        and source.exists()
+        and os.path.samefile(source, destination)
+    ):
+        raise ValueError(f"Refusing to snapshot database {source} onto itself")
+    if has_sqlite_sidecar(destination):
+        raise FileExistsError(
+            f"Refusing to overwrite snapshot destination {destination} beside existing SQLite sidecar"
+        )
+
+    required_bytes = source.stat().st_size + free_space_margin_bytes
+    for base in _sidecar_bases(source):
+        for suffix in ("-wal", "-journal"):
+            with contextlib.suppress(OSError):
+                required_bytes += base.with_name(f"{base.name}{suffix}").stat().st_size
+    free_bytes = shutil.disk_usage(destination.parent).free
+    if free_bytes < required_bytes:
+        raise OSError(
+            f"Insufficient space in {destination.parent} for snapshot of {source.name}: "
+            f"{free_bytes} bytes free, need at least {required_bytes}"
+        )
+
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".snapshot-") as folder:
+        staged = Path(folder) / "snapshot"
+        staged.touch(mode=0o600)
+        with (
+            contextlib.closing(open_readonly_sqlite(source, recover_hot_journal=True)) as src_conn,
+            contextlib.closing(sqlite3.connect(str(staged))) as dst_conn,
+        ):
+            write_sqlite_snapshot(src_conn, dst_conn)
+        snapshot_size = staged.stat().st_size
+        os.replace(staged, destination)
+    return snapshot_size

@@ -80,7 +80,7 @@ def _policy_entropy_bits(mcts_policy: dict[str, float]) -> float:
 def _load_index(path: Path) -> set[str]:
     if not path.exists():
         return set()
-    return {line.strip() for line in path.read_text().splitlines() if line.strip()}
+    return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
 
 
 def _append_index(path: Path, values: Iterable[str]) -> None:
@@ -93,18 +93,55 @@ def _append_index(path: Path, values: Iterable[str]) -> None:
             handle.write(value + "\n")
 
 
+def _is_directory_checked(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError as exc:
+        raise ValueError(f"Cannot resolve input path {path}: {exc}") from exc
+
+
+def _resolve_input_file(path: Path) -> Path:
+    try:
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Input JSONL path does not exist: {path}") from exc
+    except (RuntimeError, OSError) as exc:
+        raise ValueError(f"Cannot resolve input path {path}: {exc}") from exc
+    if not resolved.is_file():
+        raise ValueError(f"Input path is not a regular file: {path}")
+    return resolved
+
+
 def _iter_input_files(inputs: list[Path]) -> list[Path]:
-    files: list[Path] = []
+    candidates: list[Path] = []
+    existing_inputs = 0
+    missing_inputs: list[Path] = []
     for input_path in inputs:
-        if input_path.is_file():
-            files.append(input_path)
-            continue
-        if input_path.is_dir():
-            files.extend(sorted(input_path.rglob("*.jsonl")))
+        if _is_directory_checked(input_path):
+            existing_inputs += 1
+            for entry in sorted(input_path.rglob("*.jsonl")):
+                if _is_directory_checked(entry):
+                    continue
+                candidates.append(entry)
+        elif input_path.is_symlink():
+            # Broken or cyclic explicit symlinks fail loudly in _resolve_input_file.
+            existing_inputs += 1
+            candidates.append(input_path)
+        elif not input_path.exists():
+            logger.warning("Input path does not exist, skipping: %s", input_path)
+            missing_inputs.append(input_path)
+        else:
+            existing_inputs += 1
+            candidates.append(input_path)
+
+    if inputs and existing_inputs == 0:
+        missing_list = ", ".join(str(p) for p in missing_inputs)
+        raise FileNotFoundError(f"None of the input JSONL paths exist: {missing_list}")
+
     seen: set[Path] = set()
     ordered: list[Path] = []
-    for path in files:
-        resolved = path.resolve()
+    for path in candidates:
+        resolved = _resolve_input_file(path)
         if resolved in seen:
             continue
         seen.add(resolved)
@@ -112,9 +149,60 @@ def _iter_input_files(inputs: list[Path]) -> list[Path]:
     return ordered
 
 
+def _parse_record_num_players(record: dict[str, Any], source_name: str) -> int:
+    raw = record.get("num_players")
+    if raw is None:
+        return 0
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid num_players in {source_name}: {raw!r}")
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if math.isfinite(raw) and raw.is_integer():
+            return int(raw)
+        raise ValueError(f"Invalid num_players in {source_name}: {raw!r}")
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return 0
+        try:
+            return int(stripped)
+        except ValueError as exc:
+            raise ValueError(f"Invalid num_players in {source_name}: {raw!r}") from exc
+    raise ValueError(f"Invalid num_players in {source_name}: {raw!r}")
+
+
+def _validate_quality_limits(
+    *,
+    policy_entropy_threshold: float,
+    completion_rate_threshold: float,
+    min_value_std: float,
+) -> None:
+    for name, value in (
+        ("policy_entropy_threshold", policy_entropy_threshold),
+        ("completion_rate_threshold", completion_rate_threshold),
+        ("min_value_std", min_value_std),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if policy_entropy_threshold < 0.0:
+        raise ValueError(f"policy_entropy_threshold must be >= 0.0, got {policy_entropy_threshold!r}")
+    if not 0.0 <= completion_rate_threshold <= 1.0:
+        raise ValueError(
+            f"completion_rate_threshold must be in [0.0, 1.0], got {completion_rate_threshold!r}"
+        )
+    if min_value_std < 0.0:
+        raise ValueError(f"min_value_std must be >= 0.0, got {min_value_std!r}")
+
+
 def _normalize_policy_target(move: dict[str, Any]) -> bool:
     if "policy_target" in move:
-        return bool(move.get("policy_target"))
+        raw = move.get("policy_target")
+        if raw is None:
+            return False
+        if not isinstance(raw, bool):
+            raise ValueError(f"Invalid policy_target flag: {raw!r}")
+        return raw
     return bool(move.get("mcts_policy"))
 
 
@@ -201,6 +289,11 @@ def ingest_policy_selfplay_files(
     remote_key: str = "",
     remote_port: int = 22,
 ) -> IngestSummary:
+    _validate_quality_limits(
+        policy_entropy_threshold=policy_entropy_threshold,
+        completion_rate_threshold=completion_rate_threshold,
+        min_value_std=min_value_std,
+    )
     files = _iter_input_files(input_paths)
     seen_game_ids = _load_index(state_dir / "seen_game_ids.txt")
     # Files can grow. Only previously committed game IDs identify consumed records.
@@ -236,14 +329,17 @@ def ingest_policy_selfplay_files(
                     raise ValueError(f"Malformed JSONL input in {file_path.name}") from exc
                 if not isinstance(record, dict):
                     raise ValueError(f"Invalid JSONL record in {file_path.name}")
-                if record.get("board_type") != board_type or int(record.get("num_players", 0) or 0) != num_players:
+                if record.get("board_type") != board_type:
+                    continue
+                if _parse_record_num_players(record, file_path.name) != num_players:
                     continue
                 moves = record.get("moves", [])
                 if not isinstance(moves, list) or not moves:
                     raise ValueError("Missing moves in matching record")
-                game_id = str(record.get("game_id", "")).strip()
-                if not game_id:
-                    raise ValueError("Missing game ID in matching record")
+                raw_game_id = record.get("game_id")
+                if not isinstance(raw_game_id, str) or not raw_game_id.strip():
+                    raise ValueError("Missing or invalid game ID in matching record")
+                game_id = raw_game_id.strip()
                 if game_id in seen_game_ids:
                     duplicates_skipped += 1
                     continue
@@ -272,7 +368,10 @@ def ingest_policy_selfplay_files(
                     ("opponent_type", "opponent_types"),
                     ("engine_mode", "engine_modes"),
                 ):
-                    value = str(record_provenance.get(key, "")).strip()
+                    raw_value = record_provenance.get(key)
+                    if raw_value is None:
+                        continue
+                    value = str(raw_value).strip()
                     if value:
                         provenance[target].add(value)
 

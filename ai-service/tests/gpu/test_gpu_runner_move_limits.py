@@ -1,19 +1,6 @@
-import pytest
 import torch
 
-try:
-    from app.ai.gpu_parallel_games import GameStatus, ParallelGameRunner
-
-    GPU_MODULES_AVAILABLE = True
-except Exception as exc:  # pragma: no cover - import guard
-    GPU_MODULES_AVAILABLE = False
-    GPU_IMPORT_ERROR = str(exc)
-
-
-pytestmark = pytest.mark.skipif(
-    not GPU_MODULES_AVAILABLE,
-    reason=f"GPU modules not available: {GPU_IMPORT_ERROR if not GPU_MODULES_AVAILABLE else ''}",
-)
+from app.ai.gpu_parallel_games import GameStatus, ParallelGameRunner
 
 
 def test_gpu_run_games_max_moves_is_move_count_limit() -> None:

@@ -19,9 +19,8 @@ Usage:
     # Show status
     python scripts/unified_promotion_daemon.py --status
 
-    # Elo-based promotion gate with confidence intervals (consolidated)
-    python scripts/unified_promotion_daemon.py elo-gate --candidate model_v5 --baseline model_v4
-    python scripts/unified_promotion_daemon.py elo-gate --candidate model_v5 --threshold 0.55
+    # Estimate how many games show that a model wins more often than the threshold
+    python scripts/unified_promotion_daemon.py elo-gate --estimate-games --target-rate 0.60
 
     # Cross-board parity gate (consolidated)
     python scripts/unified_promotion_daemon.py parity-gate --player1 nn --player2 heuristic
@@ -39,6 +38,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any, Optional
 
 import yaml
@@ -57,6 +57,7 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 from app.config.training_autostart import may_autostart_training
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("unified_promotion_daemon")
@@ -611,7 +612,7 @@ class UnifiedPromotionDaemon:
     def _save_state(self) -> None:
         """Save persistent state."""
         try:
-            with open(STATE_FILE, "w") as f:
+            with atomic_write(STATE_FILE, encoding="utf-8") as f:
                 json.dump(self.state.to_dict(), f, indent=2)
         except Exception as e:
             logger.error(f"Failed to save state: {e}")
@@ -761,28 +762,73 @@ class UnifiedPromotionDaemon:
 
 
 # =============================================================================
-# Elo Gate Subcommand (consolidated from elo_promotion_gate.py)
+# Elo Gate Subcommand
 # =============================================================================
 
-def run_elo_gate(args: argparse.Namespace) -> int:
-    """Run Elo-based promotion gate with Wilson score confidence intervals."""
-    from scripts.elo_promotion_gate import (
-        evaluate_promotion,
-        games_needed_for_significance,
-        run_promotion_tournament,
-    )
+NO_ELO_GATE = """\
+elo-gate can't play games: the module scripts.elo_promotion_gate was removed. Nothing was decided.
 
-    if args.estimate_games:
-        n = games_needed_for_significance(
-            target_win_rate=args.target_rate,
-            threshold=args.threshold,
-            confidence=args.confidence,
-        )
-        print(f"Estimated games needed for {args.target_rate:.0%} true win rate:")
-        print(f"  Threshold: {args.threshold:.0%}")
-        print(f"  Confidence: {args.confidence:.0%}")
-        print(f"  Games needed: ~{n}")
-        return 0
+To compare two models:
+    python scripts/compare_models_elo.py --model-a <new model> --model-b <old model> --games 200
+
+To estimate how many games a decision needs:
+    python scripts/unified_promotion_daemon.py elo-gate --estimate-games --target-rate 0.60"""
+
+
+def games_needed_for_significance(
+    target_win_rate: float = 0.55,
+    threshold: float = 0.55,
+    confidence: float = 0.95,
+) -> int:
+    """Estimate games needed to achieve statistical significance.
+
+    If the true win rate is target_win_rate, approximately how many games
+    are needed for the CI lower bound to exceed threshold?
+    """
+    # Z-score for confidence level
+    z = NormalDist().inv_cdf(0.5 + confidence / 2)
+
+    # For Wilson interval, need approximately:
+    # p - z * sqrt(p(1-p)/n) >= threshold
+    # Solving for n: n >= z^2 * p(1-p) / (p - threshold)^2
+
+    p = target_win_rate
+    margin = p - threshold
+
+    if margin <= 0:
+        return 10000  # Very large number if target <= threshold
+
+    n_approx = (z ** 2) * p * (1 - p) / (margin ** 2)
+    return int(n_approx) + 1
+
+
+def run_elo_gate(args: argparse.Namespace) -> int:
+    """Estimate the number of games, or say that the gate itself is gone."""
+    if not args.estimate_games:
+        print(NO_ELO_GATE, file=sys.stderr)
+        return 2
+
+    n = games_needed_for_significance(
+        target_win_rate=args.target_rate,
+        threshold=args.threshold,
+        confidence=args.confidence,
+    )
+    print(f"Estimated games needed for {args.target_rate:.0%} true win rate:")
+    print(f"  Threshold: {args.threshold:.0%}")
+    print(f"  Confidence: {args.confidence:.0%}")
+    print(f"  Games needed: ~{n}")
+    return 0
+
+
+# Kept on purpose, but run_elo_gate() doesn't call it: scripts.elo_promotion_gate was removed.
+# To repair it, write run_promotion_tournament() again. It plays until the confidence interval is
+# clearly above or below the threshold, and returns the values printed here. The last version is in
+# Git (836082b08^:ai-service/scripts/elo_promotion_gate.py), but it passed the board as text, and
+# run_tournament() in app/training/tournament.py needs a BoardType. Then call this function in
+# run_elo_gate() instead of printing NO_ELO_GATE, and check --candidate here like --baseline.
+def play_elo_gate(args: argparse.Namespace) -> int:
+    """Run Elo-based promotion gate with Wilson score confidence intervals."""
+    from scripts.elo_promotion_gate import run_promotion_tournament
 
     if not args.baseline:
         print("Error: --baseline required for tournament")
@@ -819,8 +865,7 @@ def run_elo_gate(args: argparse.Namespace) -> int:
     print(f"Stop reason: {result['stop_reason']}")
 
     if args.output:
-        import json
-        with open(args.output, "w") as f:
+        with atomic_write(args.output, encoding="utf-8") as f:
             json.dump(result, f, indent=2)
         print(f"\nResults saved to: {args.output}")
 
@@ -880,26 +925,30 @@ def main():
     parser.add_argument("--shard-total", type=int, default=1, help="Total number of shards")
 
     # =========================================================================
-    # elo-gate subcommand (consolidated from elo_promotion_gate.py)
+    # elo-gate subcommand
     # =========================================================================
     elo_parser = subparsers.add_parser(
         "elo-gate",
-        help="Elo-based promotion gate with Wilson score confidence intervals",
-        description="Run adaptive tournament with statistical significance testing",
+        help="Estimate the games needed for a promotion decision",
+        description="Estimate the games needed for a promotion decision. Plays no games.",
     )
-    elo_parser.add_argument("--candidate", required=True, help="Candidate model path or ID")
-    elo_parser.add_argument("--baseline", help="Baseline model path or ID")
-    elo_parser.add_argument("--threshold", type=float, default=0.55, help="Win rate threshold")
-    elo_parser.add_argument("--confidence", type=float, default=0.95, help="Confidence level")
-    elo_parser.add_argument("--min-games", type=int, default=30, help="Minimum games to play")
-    elo_parser.add_argument("--max-games", type=int, default=200, help="Maximum games to play")
-    elo_parser.add_argument("--board", default="square8", help="Board type")
-    elo_parser.add_argument("--players", type=int, default=2, help="Number of players")
     elo_parser.add_argument("--estimate-games", action="store_true",
-                           help="Estimate games needed for given win rate")
+                           help="Estimate games needed for given win rate (required)")
     elo_parser.add_argument("--target-rate", type=float, default=0.60,
                            help="Target win rate for estimation")
-    elo_parser.add_argument("--output", help="Output JSON file")
+    elo_parser.add_argument("--threshold", type=float, default=0.55, help="Win rate threshold")
+    elo_parser.add_argument("--confidence", type=float, default=0.95, help="Confidence level")
+    # Kept for play_elo_gate. --candidate isn't required, so that every old call reaches the message.
+    gate_options = elo_parser.add_argument_group(
+        "options of the gate itself", "The gate can't play games today, so these have no effect."
+    )
+    gate_options.add_argument("--candidate", help="Candidate model path or ID")
+    gate_options.add_argument("--baseline", help="Baseline model path or ID")
+    gate_options.add_argument("--min-games", type=int, default=30, help="Minimum games to play")
+    gate_options.add_argument("--max-games", type=int, default=200, help="Maximum games to play")
+    gate_options.add_argument("--board", default="square8", help="Board type")
+    gate_options.add_argument("--players", type=int, default=2, help="Number of players")
+    gate_options.add_argument("--output", help="Output JSON file")
 
     # =========================================================================
     # parity-gate subcommand (consolidated from run_parity_promotion_gate.py)

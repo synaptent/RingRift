@@ -1,12 +1,12 @@
 # Model Artifacts
 
 Large neural-network checkpoints are intentionally not tracked in git. A fresh
-clone contains this manifest only; production and trainer nodes sync the actual
-`.pth` files from the model artifact store described in
-`docs/REPRODUCIBILITY.md`.
+clone contains this manifest only. The former S3 archive is unavailable. The
+public April release has only the two-player Hex8 and Square8 models, and its
+Hex8 file is for archive verification only, see `docs/REPRODUCIBILITY.md`.
 
-Before running production inference, model-integrity checks, or training jobs
-that require a seed checkpoint, sync these files into this directory:
+Production inference, model-integrity checks, and training jobs that require a
+seed checkpoint expect these files in this directory:
 
 - `canonical_hex8_2p.pth`
 - `canonical_hex8_3p.pth`

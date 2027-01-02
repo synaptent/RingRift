@@ -72,5 +72,5 @@ export function validateSkipPlacement(
   state: GameState,
   action: SkipPlacementAction
 ): ValidationResult {
-  return validateCanonicalSkip(state as unknown as CanonicalGameState, action);
+  return validateCanonicalSkip(state as CanonicalGameState, action);
 }

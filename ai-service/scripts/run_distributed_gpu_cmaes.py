@@ -61,6 +61,7 @@ from app.ai.multi_opponent_fitness import (
 from app.config.cluster_auth import require_cluster_auth_token
 from app.config.cluster_listener import run_private_asgi
 from app.distributed.aria2_transport import data_server_headers
+from app.utils.file_utils import atomic_write
 
 # Optional FastAPI/Pydantic imports for worker mode
 try:
@@ -558,7 +559,7 @@ def run_distributed_cmaes(
         }
         history.append(checkpoint)
 
-        with open(os.path.join(output_dir, f"checkpoint_gen{gen + 1:03d}.json"), "w") as f:
+        with atomic_write(os.path.join(output_dir, f"checkpoint_gen{gen + 1:03d}.json"), mode="w", encoding="utf-8") as f:
             json.dump(checkpoint, f, indent=2)
 
         if es.stop():
@@ -579,7 +580,7 @@ def run_distributed_cmaes(
         "history": history,
     }
 
-    with open(os.path.join(output_dir, "final_results.json"), "w") as f:
+    with atomic_write(os.path.join(output_dir, "final_results.json"), mode="w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
     logger.info("=" * 60)

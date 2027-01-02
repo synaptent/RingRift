@@ -27,6 +27,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import type { Position, GameState, MoveType } from '../../shared/types/game';
 import { positionToString } from '../../shared/types/game';
+import { calculateDistance, getPathPositions } from '../../shared/engine/core';
+import { hasJoinedEdges } from '../../shared/engine/standardRules';
 import { useSoundOptional } from '../contexts/SoundContext';
 import { onlineCellMatch } from '../utils/onlineChoice';
 
@@ -47,6 +49,7 @@ export type InvalidMoveReason =
   | 'opponent_stack'
   | 'jump_landing'
   | 'missed_jump'
+  | 'short_landing'
   | 'out_of_range'
   | 'blocked_path'
   | 'invalid_placement_position'
@@ -138,6 +141,8 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
       return 'To jump that stack, press a space beyond it.';
     case 'missed_jump':
       return 'Press beyond the stack.';
+    case 'short_landing':
+      return 'Too close. Try farther along the same line.';
     case 'out_of_range':
       return 'That stack cannot land there.';
     case 'blocked_path':
@@ -306,8 +311,30 @@ export function analyzeInvalidMove(
           positionToString(m.to) === posKey
       );
       if (!isValidTarget) {
-        // Determine more specific reason
-        // Check if target is simply out of range or blocked
+        // Suggest continuing in this direction only when the engine offers
+        // a landing beyond the tap. On joined boards the route can wrap.
+        const stack = board.stacks.get(selectedKey);
+        if (
+          phase === 'movement' &&
+          !board.edges &&
+          !hasJoinedEdges(gameState.rulesOptions) &&
+          !hasStack &&
+          stack?.controllingPlayer === gameState.currentPlayer &&
+          calculateDistance(board.type, selectedPosition, position) < stack.stackHeight &&
+          validMoves.some(
+            (move) =>
+              move.type === 'move_stack' &&
+              (move.player === undefined || move.player === gameState.currentPlayer) &&
+              move.from &&
+              sameCell(move.from, selectedPosition) &&
+              move.to &&
+              getPathPositions(move.from, move.to)
+                .slice(1, -1)
+                .some((cell) => sameCell(cell, position))
+          )
+        ) {
+          return 'short_landing';
+        }
         return 'out_of_range';
       }
     }

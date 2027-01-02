@@ -42,13 +42,15 @@ RingRift uses a comprehensive CI/CD pipeline to ensure code quality, automated t
 
 **What it does**:
 
-- Executes all unit and integration tests
-- Generates code coverage reports
+- Executes all unit and integration tests, split into five parts that run at the same time
+- Merges the coverage of the parts into one report (`scripts/merge_lcov.py`)
 - Uploads coverage to Codecov (optional)
 - Archives coverage reports as artifacts
-- Fails if coverage thresholds (80%) are not met
+- Doesn't fail on low coverage: GitHub sets the thresholds to 0
 
-**Command**: `npm run test:ci`
+**Command**: `npm run test:ci -- --shard=1/5` (then `2/5` up to `5/5`)
+
+On your own computer, `npm run test:ci` does fail below the thresholds in `jest.config.js`.
 
 **Coverage Artifacts**:
 
@@ -88,23 +90,25 @@ RingRift uses a comprehensive CI/CD pipeline to ensure code quality, automated t
 
 ## Pre-commit Hooks
 
-Git pre-commit hooks run automatically before every commit to catch issues early.
+After `npm install`, the Git hook `.husky/pre-commit` runs before every commit. In a new worktree it doesn't run by itself,
+see [CONTRIBUTING.md](/CONTRIBUTING.md#commit-hook).
 
 ### What runs on pre-commit:
 
-1. **Lint-Staged**
+1. **Protected files**
+   - Warns if the commit changes files that need extra checks
+   - Doesn't stop the commit
+
+2. **Lint-Staged**
    - Runs ESLint with auto-fix on staged `.ts` and `.tsx` files
-   - Runs Prettier formatting on staged files
+   - Runs Prettier on staged TypeScript, JSON, Markdown and YAML files
    - Only processes files being committed
 
-2. **Type Check**
-   - Validates TypeScript types for server and client
-   - Ensures no type errors before commit
+3. **Type Check**
+   - Runs `tsc --noEmit` if the commit contains a TypeScript file
+   - Covers the server and shared code, but not the client
 
-3. **Related Tests**
-   - Runs tests related to changed files
-   - Uses `--bail` to stop on first failure
-   - Fast feedback loop
+The hook runs no tests and doesn't check Python.
 
 ### Skipping Pre-commit Hooks
 
@@ -264,6 +268,8 @@ open coverage/lcov-report/index.html
 - **Lines**: 80%
 - **Statements**: 80%
 
+These apply when you run the tests yourself. GitHub's run sets them to 0.
+
 ### Improving Coverage
 
 1. Identify uncovered code in the HTML report
@@ -298,18 +304,31 @@ with:
 
 ### Parallelization
 
-Every job in `ci.yml` starts at once. Each one checks out and builds what it
-needs, so none waits for another.
+Nearly every job in `ci.yml` starts at once. Each one checks out and builds what it
+needs. Only two jobs wait: `test-coverage` for the parts of `test`, and `all-checks`
+for every other job.
 
-- `e2e-tests` splits the functional browser tests across three machines and runs
-  the move latency contract on a fourth. Playwright divides the tests, so new
-  spec files are included automatically. The latency machine needs no AI service
-  and no extra fonts, so it skips both installs. Its limits are in
+- `test` splits the Jest suite across five machines with Jest's `--shard`. Each part
+  saves its coverage, and `test-coverage` merges the five reports, prints the totals
+  and uploads the result to Codecov. It fails if a part's report is missing.
+- `e2e-tests` splits the functional browser tests across four machines and runs
+  the move latency contract on a fifth. Playwright divides the tests, so new
+  spec files are included automatically. The browsers install in the background
+  from right after the checkout. A later step shows the log and fails the job if the
+  install failed. The test servers and the AI service also start during setup, and the
+  job fails before the tests if one does not answer. The latency machine needs no AI
+  service and no extra fonts, so it skips both installs. Its limits are in
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
   every move does not. If the first 36 moves break a limit, 36 more are measured
   and decide; the first result then shows as a warning on the run.
+- `python-core` runs the top-level `ai-service` test files in three processes, beside
+  the comparison of the compiled turn search and the test that stops the AI service
+  during a move. Each of the five has its own copy of the checkout, `/tmp` and ports
+  (`scripts/run-isolated.sh`). The files are divided by name and every name has a
+  place, so new files are included automatically. A process that ends before pytest's
+  summary fails the job.
 - `python-unit` runs the `ai-service` tests that no other job covers, split across
-  five machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
+  fourteen machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
   so new ones are included automatically, and runs each in its own process with an
   empty `/tmp`, a clean checkout and no outside network. A file that
   fails runs once more by itself and must then pass, which gives a warning. Tests
@@ -318,6 +337,11 @@ needs, so none waits for another.
   that adds a line gets a warning naming the test. A file whose tests were not all
   reached, or a part without files, fails the job. Tests marked `slow`,
   `integration`, `gpu` or `mcts`, and `tests/benchmarks`, are not run.
+- `skipped-tests` writes one table on the run's summary page: how many tests passed,
+  failed and were skipped, with pytest's reasons, and for Jest, which keeps no reasons,
+  the names of the tests. It covers `test`, `ts-parity`, `ts-integration`, `python-core`
+  and `python-unit`. The same Jest test can run in more than one of them. It only
+  reports (`scripts/skipped_tests_summary.py`).
 - `all-checks` waits for every other job in `ci.yml` and fails if any of them did
   not succeed. Add each new job to its `needs` list; a contract test checks this.
 - A newer push to a pull request cancels that pull request's older run. Runs on

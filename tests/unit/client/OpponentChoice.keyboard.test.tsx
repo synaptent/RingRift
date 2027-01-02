@@ -108,6 +108,8 @@ describe('opponent choices over a game', () => {
     const choice = await screen.findByRole('button', { name });
     press(choice, 1100);
     expect(choice).toBeInTheDocument();
+    press(choice, 1150);
+    expect(choice).toBeInTheDocument();
     expect(request).toHaveBeenCalledTimes(1);
     // A different point is deliberate, even inside the double-tap interval.
     press(screen.getByRole('button', { name: /weaker/i }), 1170, 120);
@@ -116,7 +118,7 @@ describe('opponent choices over a game', () => {
   });
 
   it.each(['square8', 'hex8'] as const)(
-    'does not treat the second Play again tap as consent to a weaker opponent on %s',
+    'does not treat repeated Play again taps as consent to a weaker opponent on %s',
     async (board) => {
       global.fetch = jest.fn().mockRejectedValue(new TypeError('offline'));
       let choice!: ReturnType<typeof checkOpponents>;
@@ -130,8 +132,10 @@ describe('opponent choices over a game', () => {
       const weaker = await screen.findByRole('button', { name: /weaker/i });
       press(weaker, 1140);
       expect(weaker).toBeInTheDocument();
+      press(weaker, 1299);
+      expect(weaker).toBeInTheDocument();
       expect(global.fetch).toHaveBeenCalledTimes(1);
-      press(weaker, 1550);
+      press(weaker, 1300);
       await expect(choice).resolves.toBe('local_heuristic');
     }
   );

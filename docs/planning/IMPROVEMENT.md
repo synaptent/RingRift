@@ -640,21 +640,19 @@ All major board configurations have been optimized via CMA-ES:
   - Curated set of recorded games (line+territory, chain capture, pie rule, LPS/multi-player, structural invariants) stored under `ai-service/tests/fixtures/golden_games/` (GameReplayDB) and `tests/fixtures/golden-games/` (GameRecord JSONL).
   - Backed by strict TS and Python tests that replay these traces end-to-end and assert full parity and invariant preservation. Design is captured in `docs/ENGINE_TOOLING_PARITY_RESEARCH_PLAN.md` (Golden Replay Suite section) for implementation in Wave 10+.
 - [x] Checkpoint caching for efficient backward navigation (Dec 4, 2025)
-  - Implemented via `useReplayPlayback` hook's `prefetchAdjacent` function
-  - Prefetches adjacent states (2 ahead, 1 behind) plus key positions (0%, 25%, 50%, 75%, 100%) for long games
-  - Uses React Query for caching with `getCachedState` lookup before fetch
-  - Adaptive prefetch depth based on playback state and speed
+  - Removed in January 2027 together with the second replay panel, which no page used. It fetched each position from the AI service.
+  - `src/client/components/ReplayPanel.tsx` rebuilds positions in the browser with `reconstructStateAtMove`, so it has nothing to fetch ahead.
 - [x] `ReplayControls` UI component with play/pause/step/seek (Dec 4, 2025)
   - Full `PlaybackControls` component in `src/client/components/ReplayPanel/PlaybackControls.tsx`
   - Play/pause, step forward/backward, jump to start/end, speed selector (0.5x/1x/2x/4x)
   - Scrubber slider for random access to any move
-  - Keyboard shortcuts: arrows/h/l step, space play/pause, Home/End jump, [ ] speed
+  - Keyboard shortcuts: arrows step, space play/pause, Home/End jump, Esc exit
 - [x] `MoveList` component with move annotations (Dec 4, 2025)
   - `MoveHistory` component in `src/client/components/MoveHistory.tsx`
   - Compact chess-like notation with player color indicators
   - Click-to-navigate to any move via `onMoveClick` callback
   - Auto-scroll to current move with container-only scrolling
-- [x] Sandbox integration for replay viewing via the `/sandbox` page (Self-Play Browser → `LoadableScenario` Option B path) and the ReplayPanel bridge to the Python `GameReplayDB` (Option A); full GameRecord-based replay system remains planned.
+- [x] Sandbox integration for replay viewing via the `/sandbox` page (Self-Play Browser → `LoadableScenario` Option B path); full GameRecord-based replay system remains planned. The ReplayPanel bridge to the Python `GameReplayDB` (Option A) was removed in January 2027, because no page used it.
 
 ### 10.5 Self-Play Browser UI
 

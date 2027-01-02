@@ -100,6 +100,25 @@ except ImportError:
 # Unified logging setup
 import contextlib
 
+try:
+    from app.utils.file_utils import atomic_write
+except ImportError:
+    @contextlib.contextmanager
+    def atomic_write(path: str | Path, mode: str = "w", encoding: str = "utf-8"):
+        target = Path(path).absolute()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, mode, encoding=None if "b" in mode else encoding) as handle:
+                yield handle
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, target)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
 from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("distributed_nas")
@@ -600,7 +619,7 @@ class SharedFSTaskQueue:
     def submit_task(self, task: EvalTask):
         """Submit a task to the pending queue."""
         task_file = self.pending_dir / f"{task.task_id}.json"
-        with open(task_file, "w") as f:
+        with atomic_write(task_file, mode="w", encoding="utf-8") as f:
             json.dump({
                 "task_id": task.task_id,
                 "arch_id": task.arch.arch_id,
@@ -630,7 +649,7 @@ class SharedFSTaskQueue:
                 task_data["status"] = "running"
                 task_data["started_at"] = datetime.utcnow().isoformat() + "Z"
 
-                with open(running_file, "w") as f:
+                with atomic_write(running_file, mode="w", encoding="utf-8") as f:
                     json.dump(task_data, f, indent=2)
 
                 return task_data
@@ -658,7 +677,7 @@ class SharedFSTaskQueue:
         task_data["completed_at"] = datetime.utcnow().isoformat() + "Z"
         task_data["result"] = result
 
-        with open(target_file, "w") as f:
+        with atomic_write(target_file, mode="w", encoding="utf-8") as f:
             json.dump(task_data, f, indent=2)
 
         # Remove from running
@@ -1527,7 +1546,7 @@ class DistributedNASCoordinator:
         # Save best architecture
         if self.state.best_architecture:
             best_file = output_dir / "best_architecture.json"
-            with open(best_file, "w") as f:
+            with atomic_write(best_file, mode="w", encoding="utf-8") as f:
                 json.dump({
                     "performance": self.state.best_performance,
                     "params": self.state.best_architecture,

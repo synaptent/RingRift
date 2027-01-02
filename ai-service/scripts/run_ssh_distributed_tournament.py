@@ -52,7 +52,11 @@ from scripts.lib.resilience import (
     exponential_backoff_delay,
     is_network_error,
 )
-from scripts.run_distributed_tournament import DistributedTournament, TournamentState
+from scripts.run_distributed_tournament import (
+    DEFAULT_TOURNAMENT_TIMEOUT,
+    DistributedTournament,
+    TournamentState,
+)
 
 logger = setup_script_logging("run_ssh_distributed_tournament")
 
@@ -224,6 +228,9 @@ def build_remote_tournament_command(
         "--output-dir",
         output_dir,
         "--output-checkpoint",
+        output_checkpoint,
+        # A retry waits for an earlier attempt that still runs, and plays only what is missing
+        "--resume",
         output_checkpoint,
         "--output-report",
         output_report,
@@ -406,6 +413,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Optional explicit run id (used for remote shard dir + report naming). "
+            "Each start gets its own folder in the remote shard dir, which the manifest names. "
             "Defaults to a random short uuid."
         ),
     )
@@ -526,7 +534,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     local_shards_dir = local_root / "shards"
     local_shards_dir.mkdir(parents=True, exist_ok=True)
 
-    remote_run_dir = f"{args.remote_output_dir.rstrip('/')}/{run_id}"
+    # A folder for this start only: another tournament with the same run id may not resume its checkpoints
+    remote_run_dir = f"{args.remote_output_dir.rstrip('/')}/{run_id}/{ts}_{uuid.uuid4().hex[:8]}"
 
     manifest = {
         "run_id": run_id,
@@ -563,6 +572,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     logger.info(f"Worker slots: {len(worker_slots)}")
     logger.info(f"Local output: {local_root}")
     logger.info(f"Remote output: {remote_run_dir}")
+    if args.job_timeout_sec < 2 * DEFAULT_TOURNAMENT_TIMEOUT:
+        logger.warning(
+            f"An attempt can wait {DEFAULT_TOURNAMENT_TIMEOUT}s for an earlier one and then play as long or longer, "
+            f"but --job-timeout-sec is {args.job_timeout_sec}. An attempt that takes longer counts as failed. "
+            "Its process can go on, and the next attempt waits for it and plays only what is missing"
+        )
 
     if args.dry_run:
         for slot, tasks in assignments.items():
@@ -686,7 +701,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 slot_failed_matchups.append((tier_a, tier_b))
                 if not args.graceful_degradation:
                     raise RuntimeError(f"[{slot.id}] {matchup_id} failed:\n{last_error}")
-                logger.error(f"[{slot.id}] {matchup_id} failed after {max_retries} attempts")
+                logger.error(
+                    f"[{slot.id}] {matchup_id} failed after {max_retries} attempts. "
+                    f"Games it finished are in {checkpoint_rel} on {slot.host_name}"
+                )
                 continue
 
             # SCP with retries and exponential backoff
@@ -893,6 +911,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     with open(report_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, sort_keys=True)
     logger.info(f"Report saved: {report_path}")
+    if report["summary"]["games_without_result"]:
+        logger.warning(
+            f"{report['summary']['games_without_result']} scheduled games have no result. The report names them")
 
     return 0
 

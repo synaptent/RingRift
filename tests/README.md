@@ -61,7 +61,8 @@ This table mirrors the Jest layer/profile mapping in `../docs/testing/TEST_INFRA
 | Goal / Layer                             | What it runs (high level)                                                                                              | Command                                    |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | **Run all unit tests**                   | All `tests/unit/**` Jest suites (shared-engine, backend, sandbox, middleware, UI unit tests)                           | `npm run test:unit`                        |
-| **Core PR/CI gate (fast core profile)**  | Unit + most integration tests, excluding heavy diagnostics and large parity/scenario suites                            | `npm run test:core`                        |
+| **Jest profile that GitHub runs on PRs** | Almost all Jest tests, with coverage                                                                                   | `npm run test:ci`                          |
+| **Smaller core profile for local use**   | Unit + most integration tests, excluding heavy diagnostics and large parity/scenario suites                            | `npm run test:core`                        |
 | **Check coverage (core focus)**          | All Jest tests except e2e/archive/heavy diagnostics, with coverage thresholds from `jest.config.js`                    | `npm run test:coverage`                    |
 | **Run only heavy diagnostics**           | Heavy suites (`ClientSandboxEngine.territoryDecisionPhases.MoveDriven`, `MovementCaptureParity.RuleEngine_vs_Sandbox`) | `npm run test:diagnostics`                 |
 | **TS rules engine / RulesMatrix focus**  | Shared-engine rules suites: `RefactoredEngine`, `*.rules.*`, `RulesMatrix.*`, FAQ/RulesMatrix scenarios                | `npm run test:ts-rules-engine`             |
@@ -74,6 +75,9 @@ This table mirrors the Jest layer/profile mapping in `../docs/testing/TEST_INFRA
 | **All Jest tests (TS, no Playwright)**   | Everything under Jest except `tests/e2e/**` and archived suites filtered by `jest.config.js`                           | `npm test`                                 |
 | **All Playwright E2E tests**             | Browser-based journeys in `tests/e2e/**`                                                                               | `npm run test:e2e`                         |
 | **Python contract vectors (AI/rules)**   | `ai-service/tests/contracts/test_contract_vectors.py` and related parity/contract tests                                | `cd ai-service && pytest tests/contracts/` |
+
+The Python commands need the environment from `ai-service/setup.sh`. Switch it on first with
+`source ai-service/venv/bin/activate`.
 
 For a more detailed explanation of layers and which suites are semantic gates vs diagnostics, see:
 
@@ -89,21 +93,22 @@ For a more detailed explanation of layers and which suites are semantic gates vs
 
 ### Test Profiles (P0-TEST-001)
 
-The test suite is split into two core profiles to ensure CI reliability:
+GitHub runs `npm run test:ci` on pull requests, with the coverage thresholds set to 0. It has its own list of excluded suites
+in `package.json`. Two more profiles are for your own computer:
 
 #### Core Profile (`npm run test:core`)
 
-- **Purpose**: Fast, reliable tests for PR gates.
+- **Purpose**: A smaller selection for quick local checks.
 - **Runs**: All unit and integration tests EXCEPT heavy suites (see `package.json` and `jest.config.js` for ignore patterns).
 - **Duration**: Should complete in under 5 minutes.
-- **Used by**: `npm run test:ci`.
+- **Used by**: Local runs. No GitHub workflow runs it.
 
 #### Diagnostics Profile (`npm run test:diagnostics`)
 
 - **Purpose**: Heavy combinatorial/enumeration suites.
 - **Runs**: Only the heavy diagnostic suites.
 - **Duration**: May take 10+ minutes and require increased heap size.
-- **Used by**: Nightly CI runs, manual debugging.
+- **Used by**: Manual debugging, and once a night on GitHub (`orchestrator-soak-nightly.yml`).
 
 > **Orchestrator defaults:** Unless explicitly overridden, both profiles are
 > expected to run with `ORCHESTRATOR_ADAPTER_ENABLED=true` and
@@ -120,7 +125,6 @@ The test suite is split into two core profiles to ensure CI reliability:
   - `npm run test:ts-integration` – backend/WebSocket/full game-flow integration tests.
   - `jest --runInBand` on:
     - `tests/contracts/contractVectorRunner.test.ts` (v2 contract vectors, including mixed line+territory sequences),
-    - `tests/parity/Backend_vs_Sandbox.CaptureAndTerritoryParity.test.ts` (advanced capture + single-/multi-region line+territory backend↔sandbox parity),
     - `tests/unit/WebSocketServer.sessionTermination.test.ts` (session termination + decision-phase cancellation, including AI-backed choices).
 - **Recommended use**: Local P0 gate for any change that touches rules, advanced territory behaviour, WebSocket lifecycle, or AI/decision-phase flows. CI can either call this script directly or treat its constituent lanes as required jobs.
 
@@ -130,7 +134,7 @@ The test suite is split into two core profiles to ensure CI reliability:
 > npm run test:p0-robustness
 > ```
 >
-> locally before pushing. This is the canonical “rules + AI + WebSocket robustness” bundle and includes the fixed `Sandbox_vs_Backend.aiHeuristicCoverage` harness and `WebSocketServer.sessionTermination` tests as first-class signals (not flaky diagnostics).
+> locally before pushing. This is the canonical “rules + AI + WebSocket robustness” bundle and includes the `WebSocketServer.sessionTermination` tests as first-class signals (not flaky diagnostics).
 
 #### Heavy Suites (excluded from core)
 
@@ -156,7 +160,10 @@ NODE_OPTIONS="--max-old-space-size=8192" npm run test:diagnostics
 # Run all tests (local development)
 npm test
 
-# Run core tests only (excludes heavy suites) - RECOMMENDED FOR CI
+# Run one test file
+npm test -- tests/unit/board.test.ts
+
+# Run core tests only (excludes heavy suites)
 npm run test:core
 
 # Run heavy diagnostic suites only
@@ -171,7 +178,7 @@ npm run test:coverage
 # Run tests with coverage in watch mode
 npm run test:coverage:watch
 
-# Run tests for CI/CD (uses core profile, optimized)
+# Run the tests that GitHub runs on pull requests
 npm run test:ci
 
 # Run only unit tests
@@ -630,7 +637,9 @@ GAME_PHASES.forEach((phase) => {
 
 The `tests/e2e` directory contains Playwright tests, shared helpers, and
 Page Object Models (POMs) for end‑to‑end coverage of auth, lobby, game
-flows, and the sandbox host:
+flows, and the sandbox host. They sign up users and create games in the
+database that the server uses, which is the one in `.env` unless the shell
+names another:
 
 - `tests/e2e/helpers/test-utils.ts` – canonical E2E helper surface:
   - Auth helpers: `generateTestUser`, `registerUser`, `loginUser`,
@@ -853,7 +862,8 @@ The `npm run test:ci` command is optimized for CI/CD pipelines:
 
 - Runs in CI mode (no watch)
 - Generates coverage reports
-- Limits workers for resource efficiency
+- Limits workers to three, which fits the 4 threads and 16 GB of a GitHub runner (other coverage runs use two, see `jest.config.js`)
+- Runs in five parts in CI (`--shard=1/5` and so on); `scripts/merge_lcov.py` merges their coverage
 - Fails if coverage thresholds not met
 
 ## Best Practices
@@ -873,8 +883,8 @@ The `npm run test:ci` command is optimized for CI/CD pipelines:
 # Run single test file
 npm test -- tests/unit/board.test.ts
 
-# Run tests matching pattern
-npm test -- --testNamePattern="createTestBoard"
+# Run only the tests in it with a matching name
+npm test -- tests/unit/board.test.ts --testNamePattern="square8"
 
 # Run in debug mode
 node --inspect-brk node_modules/.bin/jest --runInBand
@@ -1117,7 +1127,7 @@ To debug a tricky AI/parity failure locally:
 
 ## Sandbox AI simulation diagnostics
 
-A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal.
+A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal. GitHub runs them once a night (`orchestrator-soak-nightly.yml`); see [AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
 RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 npm test -- ClientSandboxEngine.aiSimulation
@@ -1127,33 +1137,31 @@ The harness:
 
 - Uses a deterministic PRNG seed to make runs reproducible.
 - Monitors the shared progress snapshot `S = markers + collapsed + eliminated` and asserts that S is **non-decreasing** over canonical AI actions.
-- Enforces a cap on the number of AI actions per run (`MAX_AI_ACTIONS`) and flags seeds that fail to reach a terminal state within that budget.
-
-Some seeded configurations (including `square8` with 2 AI players and seed `1`) are currently expected to exceed `MAX_AI_ACTIONS`; they are tracked as **diagnostic failures** under P1.4 in `KNOWN_ISSUES.md` rather than as hard CI blockers.
+- Limits the AI actions and the time of each game, per board (`LIMITS`).
+- Fails if a game is still open at the end, and prints the seed and the position of that game. No seed is exempt.
 
 ### AI fuzz harness mid-game plateau regressions
 
-To lock in behaviour around a historically problematic square8/2p plateau (seed `1` around action ~58), there are two additional tests and a small helper harness:
+To lock in behaviour around a historically problematic square8/2p plateau (seed `1` around action ~58), there is one additional test and a small helper harness:
 
-- `tests/utils/aiSeedSnapshots.ts` – seed reproduction utilities, notably `reproduceSquare8TwoAiSeed1AtAction(targetActionIndex)` which:
+- `tests/utils/aiSeedSnapshots.ts` – seed reproduction utilities (no test uses them at the moment), notably `reproduceSquare8TwoAiSeed1AtAction(targetActionIndex)` which:
   - Recreates the sandbox AI configuration used by the heavy fuzz harness (square8 / 2 AI players, deterministic seed).
   - Advances the game via `ClientSandboxEngine.maybeRunAITurn` until a requested action index or until an early stall/termination, enforcing the S-invariant along the way.
   - Returns a full `GameState`, an order-stable `ComparableSnapshot`, the number of actions taken, and a live `ClientSandboxEngine` bound to that checkpoint.
 - `tests/unit/ClientSandboxEngine.aiStallDiagnostics.test.ts` – unit-level stall diagnostics that:
   - Validates stall window lengths and no-op AI turn tracing under sandbox hooks.
   - Ensures no-op AI turns are surfaced in the sandbox trace buffer for debugging.
-- `tests/scenarios/AI_TerminationFromSeed1Plateau.test.ts` – scenario-level termination test that:
-  - Reuses the same plateau and focuses on global S-invariant + eventual termination behaviour.
-  - Asserts that S remains non-decreasing from the plateau and that the game either completes or continues to evolve under additional AI play within a generous bound.
 
-These tests are safe to run in normal CI and serve as targeted, reproducible guards around the fuzz harness findings, without re-running the full heavy aiSimulation suite.
+This test is safe to run in normal CI and serves as a targeted, reproducible guard around the fuzz harness findings, without re-running the full heavy aiSimulation suite.
 
 ## Backend AI-style simulations (diagnostic)
 
 For backend-focused termination and S-invariant diagnostics, there is a
 companion AI-vs-AI harness under `tests/unit/GameEngine.aiSimulation.test.ts`.
 Like the sandbox fuzz harness, it is intended as a **diagnostic** tool rather
-than a default CI gate and is disabled unless explicitly opted in:
+than a default CI gate and is disabled unless explicitly opted in. GitHub runs it
+once a night (`orchestrator-soak-nightly.yml`); see
+[AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
 RINGRIFT_ENABLE_BACKEND_AI_SIM=1 npm run test:ai-backend:quiet
@@ -1163,12 +1171,15 @@ The backend harness:
 
 - Drives `GameEngine` (using the orchestrator adapter when enabled) via
   `getValidMoves` and `makeMove`, across multiple board types and player
-  counts with a deterministic PRNG.
+  counts with a deterministic PRNG. It also makes every choice about a line or a
+  territory, so that the game can go on.
+- Fails if a game is still open at the end, and prints the seed and the position of
+  that game.
 - Enforces global non-decreasing S (`S = markers + collapsed + eliminated`)
   over the lifetime of each game, mirroring the rules-level invariant from
   `computeProgressSnapshot`.
 - Detects stalls and non-terminating games via a combination of:
-  - per-game move caps,
+  - per-game move caps for each board,
   - a stagnant-state detector (no state change for multiple consecutive moves),
   - and time-based guards to prevent runaway simulations.
 
@@ -1191,7 +1202,6 @@ orchestrator S-invariant regression suite.
 >   - `tests/utils/aiSeedSnapshots.ts`
 >   - `tests/unit/ClientSandboxEngine.aiStallDiagnostics.test.ts`
 >   - `tests/unit/ClientSandboxEngine.aiStallNormalization.test.ts`
->   - `tests/scenarios/AI_TerminationFromSeed1Plateau.test.ts`
 > - For a narrative of the original stall investigation and the legacy
 >   `aiStall.seed1` harness, see `archive/AI_STALL_DEBUG_SUMMARY.md`.
 >
@@ -1241,7 +1251,7 @@ This matrix links key sections of `../docs/rules/COMPLETE_RULES.md` and FAQ entr
 
 - **Section 11 (Line Formation & Collapse)**, **FAQ 7, 22**, **Sections 16.5/16.9.4.3**
   - (existing) `tests/unit/lineDecisionHelpers.shared.test.ts` — canonical line‑decision enumeration and application over the shared helpers (`process_line`, `choose_line_option`, and when eliminations are granted).
-  - (existing) `tests/unit/ClientSandboxEngine.lines.test.ts` — sandbox line processing driven by the shared helpers.
+  - (existing) `tests/unit/sandboxLines.test.ts` — sandbox line processing driven by the shared helpers.
   - (existing) `tests/scenarios/RulesMatrix.GameEngine.test.ts` — RulesMatrix line‑reward scenarios (Q7/Q22) for backend.
   - (existing) `tests/unit/GameEngine.lines.scenarios.test.ts` — backend line semantics aligned with Section 11 and FAQ Q7/Q22 on `square8`, using the same shared decision helpers.
 
@@ -1255,7 +1265,6 @@ This matrix links key sections of `../docs/rules/COMPLETE_RULES.md` and FAQ entr
   - (existing) `tests/unit/ClientSandboxEngine.regionOrderChoice.test.ts` — region‑order PlayerChoice in sandbox.
   - (existing) `tests/unit/territoryProcessing.shared.test.ts` — explicit self‑elimination prerequisite and multi‑region chain reactions mapped to Q15, Q20, Q23.
   - (existing, diagnostic; `TerritoryParity` archived) `archive/tests/unit/TerritoryParity.GameEngine_vs_Sandbox.test.ts`, `tests/unit/TerritoryDecisions.GameEngine_vs_Sandbox.test.ts`, and related seed‑based parity suites — backend↔sandbox Q23 parity on larger boards and specific seeds (**diagnostic; canonical semantics live in the shared decision‑helper tests and RulesMatrix/FAQ territory suites such as `RulesMatrix.Territory.MiniRegion.test.ts` and `FAQ_Q22_Q23.test.ts`**).
-  - (existing) `tests/parity/Backend_vs_Sandbox.CaptureAndTerritoryParity.test.ts` — advanced-phase backend↔sandbox parity harness for capture chains, single‑region line→territory, and mixed line+multi‑region territory flows (including Q20/Q23‑style two‑region scenarios on square8/19/hex).
 
 ### Victory conditions & stalemate
 

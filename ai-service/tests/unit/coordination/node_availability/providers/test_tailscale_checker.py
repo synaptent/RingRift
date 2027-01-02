@@ -206,12 +206,13 @@ class TestTailscaleApiAvailability:
         with patch("shutil.which", return_value="/usr/bin/tailscale"):
             checker = TailscaleChecker(timeout_seconds=0.1)
 
-        async def slow_communicate():
+        async def slow_communicate(_input=None):
             await asyncio.sleep(1)
             return (b"", b"")
 
         mock_proc = MagicMock()
         mock_proc.communicate = slow_communicate
+        mock_proc.wait = AsyncMock()
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await checker.check_api_availability()

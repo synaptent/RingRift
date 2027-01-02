@@ -208,10 +208,7 @@ class TestMoveSelectionParity:
         )
         gpu_tree = GPUGumbelMCTS(config)
 
-        try:
-            move1, policy1 = gpu_tree.search(initial_state, mock_nn, valid_moves)
-        except Exception as e:
-            pytest.skip(f"GPU tree failed: {e}")
+        move1, policy1 = gpu_tree.search(initial_state, mock_nn, valid_moves)
 
         # Verify we got a valid result
         assert move1 is not None
@@ -237,10 +234,7 @@ class TestTrainingDataQuality:
         )
         gpu_tree = GPUGumbelMCTS(config)
 
-        try:
-            _, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
-        except Exception as e:
-            pytest.skip(f"GPU tree failed: {e}")
+        _, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
 
         # Policy should sum to ~1.0
         total_prob = sum(policy.values())
@@ -271,10 +265,7 @@ class TestTrainingDataQuality:
         )
 
         gpu_tree = GPUGumbelMCTS(config)
-        try:
-            best_move, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
-        except Exception as e:
-            pytest.skip(f"GPU tree failed: {e}")
+        best_move, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
 
         # All probabilities should be non-negative
         for move_key, prob in policy.items():

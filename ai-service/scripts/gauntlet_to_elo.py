@@ -170,6 +170,7 @@ def process_gauntlet_results(
     db: EloDatabase,
     config_filter: str | None = None,
     dry_run: bool = False,
+    source: Path | None = None,
 ) -> dict[str, Any]:
     """Process gauntlet results and update Elo database.
 
@@ -178,6 +179,7 @@ def process_gauntlet_results(
         db: EloDatabase instance
         config_filter: Optional config key to filter (e.g., "square8_2p")
         dry_run: If True, don't write to database
+        source: File the results come from, named in error messages
 
     Returns:
         Summary dict with processing stats
@@ -220,6 +222,18 @@ def process_gauntlet_results(
         vs_random = result.get("vs_random")
         vs_heuristic = result.get("vs_heuristic")
         vs_mcts = result.get("vs_mcts") or None
+        faulty = [
+            f"{opponent} ({rate!r})"
+            for opponent, rate in (("random", vs_random), ("heuristic", vs_heuristic), ("mcts", vs_mcts))
+            if rate is not None and not (isinstance(rate, (int, float)) and math.isfinite(rate))
+        ]
+        if faulty:
+            logger.error(
+                f"{source or 'Gauntlet results'}: win rate of {model_path} against {', '.join(faulty)} "
+                "is not a number. The model is not rated."
+            )
+            errors += 1
+            continue
         played = [rate for rate in (vs_random, vs_heuristic, vs_mcts) if rate is not None]
         if not played:
             logger.warning(f"No win rates for {model_path}, skipping")
@@ -282,7 +296,7 @@ def process_gauntlet_results(
     }
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description="Convert gauntlet results to Elo ratings")
     parser.add_argument("--process", action="store_true", help="Process gauntlet results")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be updated")
@@ -295,7 +309,7 @@ def main():
 
     if not args.process and not args.dry_run:
         parser.print_help()
-        return
+        return 0
 
     # Load results
     input_path = Path(args.input) if args.input else GAUNTLET_RESULTS_FILE
@@ -303,7 +317,7 @@ def main():
 
     if not results:
         print(f"No gauntlet results found in {input_path}")
-        return
+        return 0
 
     print(f"Loaded {len(results)} gauntlet results")
 
@@ -317,6 +331,7 @@ def main():
         db=db,
         config_filter=args.config,
         dry_run=args.dry_run,
+        source=input_path,
     )
 
     # Print summary
@@ -336,10 +351,16 @@ def main():
         print("-" * 60)
         for u in sorted(summary["updates"], key=lambda x: x["calibrated_elo"], reverse=True)[:20]:
             print(f"  {u['participant_id'][:30]:<32} {u['board_type']}_{u['num_players']}p  Elo: {u['calibrated_elo']:.0f}")
-            print(f"    vs_random: {u['vs_random']:.1%}  vs_heuristic: {u['vs_heuristic']:.1%}  vs_mcts: {u['vs_mcts']:.1%}")
+            rates = (
+                f"{name}: {'missing' if u[name] is None else format(u[name], '.1%')}"
+                for name in ("vs_random", "vs_heuristic", "vs_mcts")
+            )
+            print(f"    {'  '.join(rates)}")
         if len(summary["updates"]) > 20:
             print(f"  ... and {len(summary['updates']) - 20} more")
 
+    return 1 if summary["errors"] else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

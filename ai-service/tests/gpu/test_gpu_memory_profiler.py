@@ -180,10 +180,7 @@ class TestMemoryProfilingIntegration:
 
     def test_profile_batch_state_creation(self):
         """Profile memory during BatchGameState creation."""
-        try:
-            from app.ai.gpu_batch_state import BatchGameState
-        except ImportError:
-            pytest.skip("GPU modules not available")
+        from app.ai.gpu_batch_state import BatchGameState
 
         with profile_memory("batch_state") as prof:
             state = BatchGameState.create_batch(
@@ -204,11 +201,8 @@ class TestMemoryProfilingIntegration:
 
     def test_profile_game_simulation(self):
         """Profile memory during game simulation."""
-        try:
-            from app.ai.gpu_game_types import GameStatus
-            from app.ai.gpu_parallel_games import ParallelGameRunner
-        except ImportError:
-            pytest.skip("GPU modules not available")
+        from app.ai.gpu_game_types import GameStatus
+        from app.ai.gpu_parallel_games import ParallelGameRunner
 
         with profile_memory("game_sim") as prof:
             runner = ParallelGameRunner(

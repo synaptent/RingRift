@@ -394,25 +394,31 @@ def samples_to_npz(samples: list[ExtractedSample], output_path: str, config: Ant
     policy_values = np.array(policy_values_list, dtype=np.float32)
     move_numbers = np.array(move_numbers_list, dtype=np.int32)
 
-    # Create output directory
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    # Create output directory and preserve NumPy's .npz suffix convention
+    out_path = Path(output_path)
+    if out_path.suffix != ".npz":
+        out_path = out_path.with_name(out_path.name + ".npz")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Save
-    np.savez_compressed(
-        output_path,
-        features=features,
-        globals=globals_arr,
-        values=values,
-        policy_indices=policy_indices,
-        policy_values=policy_values,
-        move_numbers=move_numbers,
-        # Metadata
-        board_type=config.board_type,
-        num_players=config.num_players,
-        source="antiheuristic",
-    )
+    from app.utils.file_utils import atomic_write
 
-    logger.info(f"Saved {len(features)} samples to {output_path}")
+    # Save atomically
+    with atomic_write(out_path, mode="wb") as handle:
+        np.savez_compressed(
+            handle,
+            features=features,
+            globals=globals_arr,
+            values=values,
+            policy_indices=policy_indices,
+            policy_values=policy_values,
+            move_numbers=move_numbers,
+            # Metadata
+            board_type=config.board_type,
+            num_players=config.num_players,
+            source="antiheuristic",
+        )
+
+    logger.info(f"Saved {len(features)} samples to {out_path}")
     logger.info(f"  Features shape: {features.shape}")
     logger.info(f"  Values range: [{values.min():.2f}, {values.max():.2f}]")
 

@@ -482,9 +482,12 @@ class TestOWCImportDaemonAsync:
         mock_proc = MagicMock()
         mock_proc.returncode = 0
         mock_proc.communicate = AsyncMock(return_value=(b"", b""))
+        staged_targets: list[Path] = []
 
         async def _fake_rsync(*cmd, **_kwargs):
-            expected_path.write_bytes(b"sqlite-bytes")
+            staged_target = Path(cmd[-1])
+            staged_targets.append(staged_target)
+            staged_target.write_bytes(b"sqlite-bytes")
             return mock_proc
 
         with (
@@ -500,10 +503,13 @@ class TestOWCImportDaemonAsync:
             result = await daemon._sync_database("path/to/db.db")
 
         assert result == expected_path
+        assert expected_path.read_bytes() == b"sqlite-bytes"
         mock_exec.assert_awaited_once()
         assert mock_exec.await_args.args[0] == "rsync"
-        assert str(expected_path) in mock_exec.await_args.args
-        mock_validate.assert_awaited_once_with(expected_path, expected_type="db")
+        assert len(staged_targets) == 1
+        assert staged_targets[0].name == expected_path.name
+        assert staged_targets[0].parent.parent == tmp_path
+        mock_validate.assert_awaited_once_with(staged_targets[0], expected_type="db")
 
     async def test_sync_database_failure(self):
         """Database sync returns None on failure."""

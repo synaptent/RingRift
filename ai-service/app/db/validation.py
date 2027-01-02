@@ -212,10 +212,16 @@ def validate_all_games(
     Returns:
         List of ValidationResult for each game
     """
-    db = GameReplayDB(db_path)
+    if max_games is not None:
+        if isinstance(max_games, bool) or not isinstance(max_games, int) or max_games < 0:
+            raise ValueError(f"max_games must be a non-negative integer or None, got {max_games!r}")
+        if max_games == 0:
+            return []
+
+    db = GameReplayDB(db_path, read_only=True)
     results = []
     try:
-        games = db.query_games(limit=max_games or 10000)
+        games = db.query_games(limit=10000 if max_games is None else max_games)
         for game_meta in games:
             game_id = game_meta["game_id"]
             result = validate_game(db, game_id, stop_on_first_divergence)
@@ -337,6 +343,8 @@ def validate_database_summary(db_path: str, sample_size: int = 100) -> dict:
     Returns:
         Summary dict with validation statistics
     """
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 0:
+        raise ValueError(f"sample_size must be a non-negative integer, got {sample_size!r}")
     results = validate_all_games(db_path, max_games=sample_size)
 
     valid_count = sum(1 for r in results if r.valid)

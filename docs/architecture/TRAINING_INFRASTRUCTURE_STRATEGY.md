@@ -9,12 +9,12 @@ The project should not keep reinventing cluster infrastructure around the minima
 
 ## Current Decision
 
-Use the minimal loop for reproducible proof runs and live canaries.
+Use the minimal loop for reproducible proof runs and, with a training fleet, live canaries. No fleet is running now.
 
 In practice that means:
 
 - use [`scripts/run_proven_experiment.sh`](/scripts/run_proven_experiment.sh) for local reproducibility
-- use [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh) for supported canary rollouts
+- use [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh) for canary rollouts once there is a fleet; it still contains the addresses of the old computers
 - treat `<work-dir>/progress.json` as the live stage-status file and `<work-dir>/metrics.jsonl` as the durable iteration log
 - keep the deploy preflight in place so trainer rollouts prove the minimal-loop path locally before they restart nodes
 
@@ -64,7 +64,7 @@ Those code paths may still be useful historically or after targeted repair, but 
 
 ## Near-Term Plan
 
-1. Keep the current minimal-loop canaries running under safe, process-local supervision.
+1. Run any new minimal-loop canaries under safe, process-local supervision.
 2. Audit the coordinator/P2P training path against the required contracts above.
 3. Reuse the specific mature pieces that solve real problems, starting with health, job lifecycle, candidate transfer, and evaluation scheduling.
 4. Only after the audited path matches the minimal-loop experiment semantics, promote it to a supported training path in the README and architecture docs.

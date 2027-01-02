@@ -64,7 +64,7 @@ const STATIC_PATH_SEGMENTS = new Set([
  */
 export class MetricsService {
   private static instance: MetricsService | null = null;
-  private readonly registry: Registry;
+  private readonly registry: Registry = client.register;
   private initialized = false;
 
   // ===================
@@ -72,114 +72,230 @@ export class MetricsService {
   // ===================
 
   /** Histogram: HTTP request duration in seconds */
-  public readonly httpRequestDuration: Histogram<'method' | 'path' | 'status'>;
+  public readonly httpRequestDuration = new Histogram({
+    name: 'http_request_duration_seconds',
+    help: 'Duration of HTTP requests in seconds',
+    labelNames: ['method', 'path', 'status'] as const,
+    buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+  });
 
   /** Counter: Total HTTP requests */
-  public readonly httpRequestsTotal: Counter<'method' | 'path' | 'status'>;
+  public readonly httpRequestsTotal = new Counter({
+    name: 'http_requests_total',
+    help: 'Total number of HTTP requests',
+    labelNames: ['method', 'path', 'status'] as const,
+  });
 
   /** Histogram: HTTP request body size in bytes */
-  public readonly httpRequestSizeBytes: Histogram<'method' | 'path'>;
+  public readonly httpRequestSizeBytes = new Histogram({
+    name: 'http_request_size_bytes',
+    help: 'Size of HTTP request bodies in bytes',
+    labelNames: ['method', 'path'] as const,
+    buckets: [100, 500, 1000, 5000, 10000, 50000, 100000, 500000, 1000000],
+  });
 
   /** Histogram: HTTP response body size in bytes */
-  public readonly httpResponseSizeBytes: Histogram<'method' | 'path' | 'status'>;
+  public readonly httpResponseSizeBytes = new Histogram({
+    name: 'http_response_size_bytes',
+    help: 'Size of HTTP response bodies in bytes',
+    labelNames: ['method', 'path', 'status'] as const,
+    buckets: [100, 500, 1000, 5000, 10000, 50000, 100000, 500000, 1000000],
+  });
 
   // ===================
   // Business Metrics
   // ===================
 
   /** Counter: Total games created by type */
-  public readonly gamesTotal: Counter<'type'>;
+  public readonly gamesTotal = new Counter({
+    name: 'ringrift_games_total',
+    help: 'Total number of games created by type',
+    labelNames: ['type'] as const,
+  });
 
   /** Gauge: Currently active games */
-  public readonly gamesActive: Gauge<string>;
+  public readonly gamesActive = new Gauge({
+    name: 'ringrift_games_active',
+    help: 'Number of currently active games',
+  });
 
   /** Counter: Total moves made by type */
-  public readonly movesTotal: Counter<'type'>;
+  public readonly movesTotal = new Counter({
+    name: 'ringrift_moves_total',
+    help: 'Total number of moves made by type',
+    labelNames: ['type'] as const,
+  });
 
   /** Histogram: Game duration in seconds */
-  public readonly gameDurationSeconds: Histogram<'type'>;
+  public readonly gameDurationSeconds = new Histogram({
+    name: 'ringrift_game_duration_seconds',
+    help: 'Duration of completed games in seconds',
+    labelNames: ['type'] as const,
+    buckets: [60, 120, 300, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200],
+  });
 
   /** Gauge: Currently connected users */
-  public readonly usersActive: Gauge<string>;
+  public readonly usersActive = new Gauge({
+    name: 'ringrift_users_active',
+    help: 'Number of currently connected users',
+  });
 
   /** Gauge: Active WebSocket connections */
-  public readonly websocketConnections: Gauge<string>;
+  public readonly websocketConnections = new Gauge({
+    name: 'ringrift_websocket_connections',
+    help: 'Number of active WebSocket connections',
+  });
 
   // ===================
   // Service Health Metrics
   // ===================
 
   /** Gauge: Per-service health status (0=down, 1=up) */
-  public readonly serviceStatus: Gauge<'service'>;
+  public readonly serviceStatus = new Gauge({
+    name: 'ringrift_service_status',
+    help: 'Service availability status (0=down, 1=up)',
+    labelNames: ['service'] as const,
+  });
 
   /** Gauge: Current degradation level (0=FULL, 1=DEGRADED, 2=MINIMAL, 3=OFFLINE) */
-  public readonly degradationLevel: Gauge<string>;
+  public readonly degradationLevel = new Gauge({
+    name: 'ringrift_degradation_level',
+    help: 'Current system degradation level (0=FULL, 1=DEGRADED, 2=MINIMAL, 3=OFFLINE)',
+  });
 
   /** Histogram: Service call response times in seconds */
-  public readonly serviceResponseTime: Histogram<'service'>;
+  public readonly serviceResponseTime = new Histogram({
+    name: 'ringrift_service_response_time_seconds',
+    help: 'Service call response times in seconds',
+    labelNames: ['service'] as const,
+    buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
+  });
 
   // ===================
   // AI Service Metrics
   // ===================
 
   /** Counter: AI service requests by outcome */
-  public readonly aiRequestsTotal: Counter<'outcome'>;
+  public readonly aiRequestsTotal = new Counter({
+    name: 'ringrift_ai_requests_total',
+    help: 'Total AI service requests by outcome',
+    labelNames: ['outcome'] as const,
+  });
 
   /** Histogram: AI request duration in seconds */
-  public readonly aiRequestDuration: Histogram<'ai_type' | 'difficulty'>;
+  public readonly aiRequestDuration = new Histogram({
+    name: 'ringrift_ai_request_duration_seconds',
+    help: 'Duration of AI service requests in seconds',
+    labelNames: ['ai_type', 'difficulty'] as const,
+    buckets: [0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8],
+  });
 
   /** Counter: AI fallback occurrences */
-  public readonly aiFallbackTotal: Counter<'reason'>;
+  public readonly aiFallbackTotal = new Counter({
+    name: 'ringrift_ai_fallback_total',
+    help: 'Total number of AI fallbacks by reason',
+    labelNames: ['reason'] as const,
+  });
 
   // ===================
   // Rate Limiting Metrics
   // ===================
 
   /** Counter: Rate limit hits by endpoint and limiter type */
-  public readonly rateLimitHitsTotal: Counter<'endpoint' | 'limiter'>;
+  public readonly rateLimitHitsTotal = new Counter({
+    name: 'ringrift_rate_limit_hits_total',
+    help: 'Total number of rate limit violations',
+    labelNames: ['endpoint', 'limiter'] as const,
+  });
 
   // ===================
   // Game Move Metrics
   // ===================
 
   /** Histogram: Game move processing latency */
-  public readonly gameMoveLatency: Histogram<'board_type' | 'phase'>;
+  public readonly gameMoveLatency = new Histogram({
+    name: 'ringrift_game_move_latency_seconds',
+    help: 'Game move processing latency in seconds',
+    labelNames: ['board_type', 'phase'] as const,
+    buckets: [0.005, 0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56],
+  });
 
   // ===================
   // Game Session / AI Turn Metrics
   // ===================
 
   /** Gauge: Current in-memory game sessions by derived status kind */
-  public readonly gameSessionStatusCurrent: Gauge<'status'>;
+  public readonly gameSessionStatusCurrent = new Gauge({
+    name: 'ringrift_game_session_status_current',
+    help: 'Number of in-memory game sessions by derived status kind',
+    labelNames: ['status'] as const,
+  });
 
   /** Counter: Game session status transitions (from -> to) */
-  public readonly gameSessionStatusTransitions: Counter<'from' | 'to'>;
+  public readonly gameSessionStatusTransitions = new Counter({
+    name: 'ringrift_game_session_status_transitions_total',
+    help: 'Total number of game session status transitions (from -> to)',
+    labelNames: ['from', 'to'] as const,
+  });
 
   /** Counter: AI turn request terminal outcomes keyed by final state */
-  public readonly aiTurnRequestTerminals: Counter<'kind' | 'code' | 'ai_error_type'>;
+  public readonly aiTurnRequestTerminals = new Counter({
+    name: 'ringrift_ai_turn_request_terminal_total',
+    help: 'Total number of AI turn requests reaching a terminal state',
+    labelNames: ['kind', 'code', 'ai_error_type'] as const,
+  });
 
   /** Counter: WebSocket reconnection attempts */
-  public readonly websocketReconnectionTotal: Counter<'result'>;
+  public readonly websocketReconnectionTotal = new Counter({
+    name: 'ringrift_websocket_reconnection_total',
+    help: 'Total number of WebSocket reconnection attempts by result',
+    labelNames: ['result'] as const,
+  });
 
   /** Counter: Game session abnormal terminations by reason */
-  public readonly gameSessionAbnormalTerminationTotal: Counter<'reason'>;
+  public readonly gameSessionAbnormalTerminationTotal = new Counter({
+    name: 'ringrift_game_session_abnormal_termination_total',
+    help: 'Total number of game sessions terminated abnormally by reason',
+    labelNames: ['reason'] as const,
+  });
 
   /** Histogram: AI request latency in milliseconds */
-  public readonly aiRequestLatencyMs: Histogram<'outcome'>;
+  public readonly aiRequestLatencyMs = new Histogram({
+    name: 'ringrift_ai_request_latency_ms',
+    help: 'AI request latency in milliseconds',
+    labelNames: ['outcome'] as const,
+    buckets: [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000],
+  });
 
   /** Counter: AI request timeout occurrences */
-  public readonly aiRequestTimeoutTotal: Counter<string>;
+  public readonly aiRequestTimeoutTotal = new Counter({
+    name: 'ringrift_ai_request_timeout_total',
+    help: 'Total number of AI request timeouts',
+  });
   /** Counter: AI choice requests by choice type and outcome */
-  public readonly aiChoiceRequestsTotal: Counter<'choice_type' | 'outcome'>;
+  public readonly aiChoiceRequestsTotal = new Counter({
+    name: 'ringrift_ai_choice_requests_total',
+    help: 'Total number of AI choice requests by outcome and choice type',
+    labelNames: ['choice_type', 'outcome'] as const,
+  });
   /** Histogram: AI choice latency in milliseconds by choice type and outcome */
-  public readonly aiChoiceLatencyMs: Histogram<'choice_type' | 'outcome'>;
+  public readonly aiChoiceLatencyMs = new Histogram({
+    name: 'ringrift_ai_choice_latency_ms',
+    help: 'AI choice latency in milliseconds by choice type and outcome',
+    labelNames: ['choice_type', 'outcome'] as const,
+    buckets: [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000],
+  });
 
   // ===================
   // Move Rejection Metrics
   // ===================
 
   /** Counter: Total moves rejected by the server, labelled by reason */
-  public readonly movesRejectedTotal: Counter<'reason'>;
+  public readonly movesRejectedTotal = new Counter({
+    name: 'ringrift_moves_rejected_total',
+    help: 'Total number of moves rejected by the server, labelled by reason',
+    labelNames: ['reason'] as const,
+  });
 
   // ===================
   // Rules UX Telemetry Metrics
@@ -198,16 +314,20 @@ export class MetricsService {
    * - is_ranked: "true" / "false" / "unknown"
    * - is_sandbox: "true" / "false" / "unknown"
    */
-  public readonly rulesUxEventsTotal: Counter<
-    | 'event_type'
-    | 'rules_context'
-    | 'source'
-    | 'board_type'
-    | 'num_players'
-    | 'difficulty'
-    | 'is_ranked'
-    | 'is_sandbox'
-  >;
+  public readonly rulesUxEventsTotal = new Counter({
+    name: 'ringrift_rules_ux_events_total',
+    help: 'Total number of rules-UX telemetry events by type and coarse context',
+    labelNames: [
+      'event_type',
+      'rules_context',
+      'source',
+      'board_type',
+      'num_players',
+      'difficulty',
+      'is_ranked',
+      'is_sandbox',
+    ] as const,
+  });
 
   // ===================
   // Difficulty Calibration Telemetry Metrics
@@ -223,25 +343,39 @@ export class MetricsService {
    * - difficulty: primary AI difficulty bucket (1–10) or "unknown"
    * - result: coarse human result ('win' | 'loss' | 'draw' | 'abandoned' | 'none')
    */
-  public readonly difficultyCalibrationEventsTotal: Counter<
-    'type' | 'board_type' | 'num_players' | 'difficulty' | 'result'
-  >;
+  public readonly difficultyCalibrationEventsTotal = new Counter({
+    name: 'ringrift_difficulty_calibration_events_total',
+    help: 'Total number of AI difficulty calibration telemetry events by type and coarse context',
+    labelNames: ['type', 'board_type', 'num_players', 'difficulty', 'result'] as const,
+  });
 
   // ===================
   // Rules Parity Metrics (already exist, re-exported for convenience)
   // ===================
 
   /** Counter: TS vs Python rules validation verdict mismatch */
-  public readonly rulesParityValidMismatch: Counter<string>;
+  public readonly rulesParityValidMismatch = new Counter({
+    name: 'ringrift_rules_parity_valid_mismatch_total',
+    help: 'TS vs Python rules: validation verdict mismatch count',
+  });
 
   /** Counter: TS vs Python rules post-move state hash mismatch */
-  public readonly rulesParityHashMismatch: Counter<string>;
+  public readonly rulesParityHashMismatch = new Counter({
+    name: 'ringrift_rules_parity_hash_mismatch_total',
+    help: 'TS vs Python rules: post-move state hash mismatch count',
+  });
 
   /** Counter: TS vs Python rules S-invariant mismatch */
-  public readonly rulesParitySMismatch: Counter<string>;
+  public readonly rulesParitySMismatch = new Counter({
+    name: 'ringrift_rules_parity_s_mismatch_total',
+    help: 'TS vs Python rules: S-invariant mismatch count',
+  });
 
   /** Counter: TS vs Python rules gameStatus mismatch */
-  public readonly rulesParityGameStatusMismatch: Counter<string>;
+  public readonly rulesParityGameStatusMismatch = new Counter({
+    name: 'ringrift_rules_parity_game_status_mismatch_total',
+    help: 'TS vs Python rules: gameStatus mismatch count',
+  });
 
   /**
    * Unified counter: TS vs Python rules mismatches by mismatch type and
@@ -255,456 +389,146 @@ export class MetricsService {
    *   'runtime_ts', 'contract_vectors_v2'). Legacy labels like 'runtime_shadow'
    *   may appear in historical fixtures but are not emitted at runtime.
    */
-  public readonly rulesParityMismatchesTotal: Counter<'mismatch_type' | 'suite'>;
+  public readonly rulesParityMismatchesTotal = new Counter({
+    name: 'ringrift_rules_parity_mismatches_total',
+    help: 'Unified TS vs Python rules mismatches by mismatch type and suite',
+    labelNames: ['mismatch_type', 'suite'] as const,
+  });
 
   // ===================
   // Orchestrator Rollout Metrics
   // ===================
 
   /** Counter: Total game sessions by engine selection and reason */
-  public readonly orchestratorSessionsTotal: Counter<'engine' | 'selection_reason'>;
+  public readonly orchestratorSessionsTotal = new Counter({
+    name: 'ringrift_orchestrator_sessions_total',
+    help: 'Total number of game sessions by engine selection and reason',
+    labelNames: ['engine', 'selection_reason'] as const,
+  });
 
   /** Counter: Total moves processed by engine and outcome */
-  public readonly orchestratorMovesTotal: Counter<'engine' | 'outcome'>;
+  public readonly orchestratorMovesTotal = new Counter({
+    name: 'ringrift_orchestrator_moves_total',
+    help: 'Total number of moves processed by engine and outcome',
+    labelNames: ['engine', 'outcome'] as const,
+  });
 
   /** Gauge: Orchestrator circuit breaker state (0=closed, 1=open) */
-  public readonly orchestratorCircuitBreakerState: Gauge<string>;
+  public readonly orchestratorCircuitBreakerState = new Gauge({
+    name: 'ringrift_orchestrator_circuit_breaker_state',
+    help: 'Orchestrator circuit breaker state (0=closed, 1=open)',
+  });
 
   /** Gauge: Current orchestrator error rate (0.0–1.0) */
-  public readonly orchestratorErrorRate: Gauge<string>;
+  public readonly orchestratorErrorRate = new Gauge({
+    name: 'ringrift_orchestrator_error_rate',
+    help: 'Current orchestrator error rate (0.0–1.0)',
+  });
 
   /** Gauge: Configured orchestrator rollout percentage (0–100) */
-  public readonly orchestratorRolloutPercentage: Gauge<string>;
+  public readonly orchestratorRolloutPercentage = new Gauge({
+    name: 'ringrift_orchestrator_rollout_percentage',
+    help: 'Configured orchestrator rollout percentage (0–100)',
+  });
 
   /** Counter: Total orchestrator-related invariant violations by type */
-  public readonly orchestratorInvariantViolationsTotal: Counter<'type' | 'invariant_id'>;
+  public readonly orchestratorInvariantViolationsTotal = new Counter({
+    name: 'ringrift_orchestrator_invariant_violations_total',
+    help: 'Total number of orchestrator-related invariant violations observed by backend hosts',
+    // NOTE: `type` is a low-level violation identifier (e.g. S_INVARIANT_DECREASED),
+    // while `invariant_id` is a high-level invariant from
+    // docs/rules/INVARIANTS_AND_PARITY_FRAMEWORK.md (e.g. INV-S-MONOTONIC).
+    labelNames: ['type', 'invariant_id'] as const,
+  });
 
   // ===================
   // Rules Correctness Dashboard Metrics
   // ===================
 
   /** Counter: Parity checks between TS and Python implementations */
-  private parityChecks: Counter<'result'>;
+  private readonly parityChecks = new Counter({
+    name: 'ringrift_parity_checks_total',
+    help: 'Total parity checks between TS and Python implementations',
+    labelNames: ['result'] as const,
+  });
 
   /** Gauge: Number of contract test vectors currently passing */
-  private contractTestsPassing: Gauge<string>;
+  private readonly contractTestsPassing = new Gauge({
+    name: 'ringrift_contract_tests_passing',
+    help: 'Number of contract test vectors currently passing',
+  });
 
   /** Gauge: Total number of contract test vectors */
-  private contractTestsTotal: Gauge<string>;
+  private readonly contractTestsTotal = new Gauge({
+    name: 'ringrift_contract_tests_total',
+    help: 'Total number of contract test vectors',
+  });
 
   /** Counter: Rules engine validation/mutation errors by type */
-  private rulesErrors: Counter<'error_type'>;
+  private readonly rulesErrors = new Counter({
+    name: 'ringrift_rules_errors_total',
+    help: 'Total rules engine validation/mutation errors',
+    labelNames: ['error_type'] as const,
+  });
 
   /** Histogram: Line detection processing time in milliseconds */
-  private lineDetectionDuration: Histogram<string>;
+  private readonly lineDetectionDuration = new Histogram({
+    name: 'ringrift_line_detection_duration_ms',
+    help: 'Line detection processing time in milliseconds',
+    buckets: [10, 25, 50, 100, 250, 500, 1000],
+  });
 
   /** Histogram: Capture chain depth (segments per chain) */
-  private captureChainDepth: Histogram<string>;
+  private readonly captureChainDepth = new Histogram({
+    name: 'ringrift_capture_chain_depth',
+    help: 'Distribution of capture chain depths (number of segments in a chain)',
+    buckets: [1, 2, 3, 4, 5, 6, 8, 10],
+  });
 
   // ===================
   // System Health Dashboard Metrics
   // ===================
 
   /** Counter: Redis cache hits */
-  private cacheHits: Counter<string>;
+  private readonly cacheHits = new Counter({
+    name: 'ringrift_cache_hits_total',
+    help: 'Total Redis cache hits',
+  });
 
   /** Counter: Redis cache misses */
-  private cacheMisses: Counter<string>;
+  private readonly cacheMisses = new Counter({
+    name: 'ringrift_cache_misses_total',
+    help: 'Total Redis cache misses',
+  });
 
   // ===================
   // Distributed Lock Metrics
   // ===================
 
   /** Counter: Lock acquisition attempts by outcome (acquired, contention, failed) */
-  private lockAcquisitionsTotal: Counter<'outcome'>;
+  private readonly lockAcquisitionsTotal = new Counter({
+    name: 'ringrift_lock_acquisitions_total',
+    help: 'Total distributed lock acquisition attempts by outcome',
+    labelNames: ['outcome'] as const,
+  });
 
   /** Histogram: Lock hold duration in milliseconds */
-  private lockHoldDurationMs: Histogram<string>;
+  private readonly lockHoldDurationMs = new Histogram({
+    name: 'ringrift_lock_hold_duration_ms',
+    help: 'Duration locks are held in milliseconds',
+    buckets: [10, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 15000],
+  });
 
   /** Counter: Lock contention retries (when initial acquire fails but eventually succeeds) */
-  private lockContentionRetries: Counter<string>;
+  private readonly lockContentionRetries = new Counter({
+    name: 'ringrift_lock_contention_retries_total',
+    help: 'Total lock contention retries (attempts beyond the first)',
+  });
 
   /**
    * Private constructor - use getInstance() instead.
    */
   private constructor() {
-    // Use the default registry
-    this.registry = client.register;
-
-    // ===================
-    // HTTP Request Metrics
-    // ===================
-
-    this.httpRequestDuration = new Histogram({
-      name: 'http_request_duration_seconds',
-      help: 'Duration of HTTP requests in seconds',
-      labelNames: ['method', 'path', 'status'] as const,
-      buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
-    });
-
-    this.httpRequestsTotal = new Counter({
-      name: 'http_requests_total',
-      help: 'Total number of HTTP requests',
-      labelNames: ['method', 'path', 'status'] as const,
-    });
-
-    this.httpRequestSizeBytes = new Histogram({
-      name: 'http_request_size_bytes',
-      help: 'Size of HTTP request bodies in bytes',
-      labelNames: ['method', 'path'] as const,
-      buckets: [100, 500, 1000, 5000, 10000, 50000, 100000, 500000, 1000000],
-    });
-
-    this.httpResponseSizeBytes = new Histogram({
-      name: 'http_response_size_bytes',
-      help: 'Size of HTTP response bodies in bytes',
-      labelNames: ['method', 'path', 'status'] as const,
-      buckets: [100, 500, 1000, 5000, 10000, 50000, 100000, 500000, 1000000],
-    });
-
-    // ===================
-    // Business Metrics
-    // ===================
-
-    this.gamesTotal = new Counter({
-      name: 'ringrift_games_total',
-      help: 'Total number of games created by type',
-      labelNames: ['type'] as const,
-    });
-
-    this.gamesActive = new Gauge({
-      name: 'ringrift_games_active',
-      help: 'Number of currently active games',
-    });
-
-    this.movesTotal = new Counter({
-      name: 'ringrift_moves_total',
-      help: 'Total number of moves made by type',
-      labelNames: ['type'] as const,
-    });
-
-    this.gameDurationSeconds = new Histogram({
-      name: 'ringrift_game_duration_seconds',
-      help: 'Duration of completed games in seconds',
-      labelNames: ['type'] as const,
-      buckets: [60, 120, 300, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200],
-    });
-
-    this.usersActive = new Gauge({
-      name: 'ringrift_users_active',
-      help: 'Number of currently connected users',
-    });
-
-    this.websocketConnections = new Gauge({
-      name: 'ringrift_websocket_connections',
-      help: 'Number of active WebSocket connections',
-    });
-
-    // ===================
-    // Service Health Metrics
-    // ===================
-
-    this.serviceStatus = new Gauge({
-      name: 'ringrift_service_status',
-      help: 'Service availability status (0=down, 1=up)',
-      labelNames: ['service'] as const,
-    });
-
-    this.degradationLevel = new Gauge({
-      name: 'ringrift_degradation_level',
-      help: 'Current system degradation level (0=FULL, 1=DEGRADED, 2=MINIMAL, 3=OFFLINE)',
-    });
-
-    this.serviceResponseTime = new Histogram({
-      name: 'ringrift_service_response_time_seconds',
-      help: 'Service call response times in seconds',
-      labelNames: ['service'] as const,
-      buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
-    });
-
-    // ===================
-    // AI Service Metrics
-    // ===================
-
-    this.aiRequestsTotal = new Counter({
-      name: 'ringrift_ai_requests_total',
-      help: 'Total AI service requests by outcome',
-      labelNames: ['outcome'] as const,
-    });
-
-    this.aiRequestDuration = new Histogram({
-      name: 'ringrift_ai_request_duration_seconds',
-      help: 'Duration of AI service requests in seconds',
-      labelNames: ['ai_type', 'difficulty'] as const,
-      buckets: [0.025, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8],
-    });
-
-    this.aiFallbackTotal = new Counter({
-      name: 'ringrift_ai_fallback_total',
-      help: 'Total number of AI fallbacks by reason',
-      labelNames: ['reason'] as const,
-    });
-
-    // ===================
-    // Rate Limiting Metrics
-    // ===================
-
-    this.rateLimitHitsTotal = new Counter({
-      name: 'ringrift_rate_limit_hits_total',
-      help: 'Total number of rate limit violations',
-      labelNames: ['endpoint', 'limiter'] as const,
-    });
-
-    // ===================
-    // Game Move Metrics
-    // ===================
-
-    this.gameMoveLatency = new Histogram({
-      name: 'ringrift_game_move_latency_seconds',
-      help: 'Game move processing latency in seconds',
-      labelNames: ['board_type', 'phase'] as const,
-      buckets: [0.005, 0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56],
-    });
-
-    // ===================
-    // Game Session / AI Turn Metrics
-    // ===================
-
-    this.gameSessionStatusCurrent = new Gauge({
-      name: 'ringrift_game_session_status_current',
-      help: 'Number of in-memory game sessions by derived status kind',
-      labelNames: ['status'] as const,
-    });
-
-    this.gameSessionStatusTransitions = new Counter({
-      name: 'ringrift_game_session_status_transitions_total',
-      help: 'Total number of game session status transitions (from -> to)',
-      labelNames: ['from', 'to'] as const,
-    });
-
-    this.aiTurnRequestTerminals = new Counter({
-      name: 'ringrift_ai_turn_request_terminal_total',
-      help: 'Total number of AI turn requests reaching a terminal state',
-      labelNames: ['kind', 'code', 'ai_error_type'] as const,
-    });
-
-    this.websocketReconnectionTotal = new Counter({
-      name: 'ringrift_websocket_reconnection_total',
-      help: 'Total number of WebSocket reconnection attempts by result',
-      labelNames: ['result'] as const,
-    });
-
-    this.gameSessionAbnormalTerminationTotal = new Counter({
-      name: 'ringrift_game_session_abnormal_termination_total',
-      help: 'Total number of game sessions terminated abnormally by reason',
-      labelNames: ['reason'] as const,
-    });
-
-    this.aiRequestLatencyMs = new Histogram({
-      name: 'ringrift_ai_request_latency_ms',
-      help: 'AI request latency in milliseconds',
-      labelNames: ['outcome'] as const,
-      buckets: [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000],
-    });
-
-    this.aiRequestTimeoutTotal = new Counter({
-      name: 'ringrift_ai_request_timeout_total',
-      help: 'Total number of AI request timeouts',
-    });
-    this.aiChoiceRequestsTotal = new Counter({
-      name: 'ringrift_ai_choice_requests_total',
-      help: 'Total number of AI choice requests by outcome and choice type',
-      labelNames: ['choice_type', 'outcome'] as const,
-    });
-    this.aiChoiceLatencyMs = new Histogram({
-      name: 'ringrift_ai_choice_latency_ms',
-      help: 'AI choice latency in milliseconds by choice type and outcome',
-      labelNames: ['choice_type', 'outcome'] as const,
-      buckets: [50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000],
-    });
-
-    // ===================
-    // Move Rejection Metrics
-    // ===================
-
-    this.movesRejectedTotal = new Counter({
-      name: 'ringrift_moves_rejected_total',
-      help: 'Total number of moves rejected by the server, labelled by reason',
-      labelNames: ['reason'] as const,
-    });
-
-    // ===================
-    // Rules UX Telemetry Metrics
-    // ===================
-
-    this.rulesUxEventsTotal = new Counter({
-      name: 'ringrift_rules_ux_events_total',
-      help: 'Total number of rules-UX telemetry events by type and coarse context',
-      labelNames: [
-        'event_type',
-        'rules_context',
-        'source',
-        'board_type',
-        'num_players',
-        'difficulty',
-        'is_ranked',
-        'is_sandbox',
-      ] as const,
-    });
-
-    // ===================
-    // Difficulty Calibration Telemetry Metrics
-    // ===================
-
-    this.difficultyCalibrationEventsTotal = new Counter({
-      name: 'ringrift_difficulty_calibration_events_total',
-      help: 'Total number of AI difficulty calibration telemetry events by type and coarse context',
-      labelNames: ['type', 'board_type', 'num_players', 'difficulty', 'result'] as const,
-    });
-
-    // ===================
-    // Rules Parity Metrics
-    // ===================
-
-    this.rulesParityValidMismatch = new Counter({
-      name: 'ringrift_rules_parity_valid_mismatch_total',
-      help: 'TS vs Python rules: validation verdict mismatch count',
-    });
-
-    this.rulesParityHashMismatch = new Counter({
-      name: 'ringrift_rules_parity_hash_mismatch_total',
-      help: 'TS vs Python rules: post-move state hash mismatch count',
-    });
-
-    this.rulesParitySMismatch = new Counter({
-      name: 'ringrift_rules_parity_s_mismatch_total',
-      help: 'TS vs Python rules: S-invariant mismatch count',
-    });
-
-    this.rulesParityGameStatusMismatch = new Counter({
-      name: 'ringrift_rules_parity_game_status_mismatch_total',
-      help: 'TS vs Python rules: gameStatus mismatch count',
-    });
-
-    this.rulesParityMismatchesTotal = new Counter({
-      name: 'ringrift_rules_parity_mismatches_total',
-      help: 'Unified TS vs Python rules mismatches by mismatch type and suite',
-      labelNames: ['mismatch_type', 'suite'] as const,
-    });
-
-    // ===================
-    // Orchestrator Rollout Metrics
-    // ===================
-
-    this.orchestratorSessionsTotal = new Counter({
-      name: 'ringrift_orchestrator_sessions_total',
-      help: 'Total number of game sessions by engine selection and reason',
-      labelNames: ['engine', 'selection_reason'] as const,
-    });
-
-    this.orchestratorMovesTotal = new Counter({
-      name: 'ringrift_orchestrator_moves_total',
-      help: 'Total number of moves processed by engine and outcome',
-      labelNames: ['engine', 'outcome'] as const,
-    });
-
-    this.orchestratorCircuitBreakerState = new Gauge({
-      name: 'ringrift_orchestrator_circuit_breaker_state',
-      help: 'Orchestrator circuit breaker state (0=closed, 1=open)',
-    });
-
-    this.orchestratorErrorRate = new Gauge({
-      name: 'ringrift_orchestrator_error_rate',
-      help: 'Current orchestrator error rate (0.0–1.0)',
-    });
-
-    this.orchestratorRolloutPercentage = new Gauge({
-      name: 'ringrift_orchestrator_rollout_percentage',
-      help: 'Configured orchestrator rollout percentage (0–100)',
-    });
-
-    this.orchestratorInvariantViolationsTotal = new Counter({
-      name: 'ringrift_orchestrator_invariant_violations_total',
-      help: 'Total number of orchestrator-related invariant violations observed by backend hosts',
-      // NOTE: `type` is a low-level violation identifier (e.g. S_INVARIANT_DECREASED),
-      // while `invariant_id` is a high-level invariant from
-      // docs/rules/INVARIANTS_AND_PARITY_FRAMEWORK.md (e.g. INV-S-MONOTONIC).
-      labelNames: ['type', 'invariant_id'] as const,
-    });
-
-    // ===================
-    // Rules Correctness Dashboard Metrics
-    // ===================
-
-    this.parityChecks = new Counter({
-      name: 'ringrift_parity_checks_total',
-      help: 'Total parity checks between TS and Python implementations',
-      labelNames: ['result'] as const,
-    });
-
-    this.contractTestsPassing = new Gauge({
-      name: 'ringrift_contract_tests_passing',
-      help: 'Number of contract test vectors currently passing',
-    });
-
-    this.contractTestsTotal = new Gauge({
-      name: 'ringrift_contract_tests_total',
-      help: 'Total number of contract test vectors',
-    });
-
-    this.rulesErrors = new Counter({
-      name: 'ringrift_rules_errors_total',
-      help: 'Total rules engine validation/mutation errors',
-      labelNames: ['error_type'] as const,
-    });
-
-    this.lineDetectionDuration = new Histogram({
-      name: 'ringrift_line_detection_duration_ms',
-      help: 'Line detection processing time in milliseconds',
-      buckets: [10, 25, 50, 100, 250, 500, 1000],
-    });
-
-    this.captureChainDepth = new Histogram({
-      name: 'ringrift_capture_chain_depth',
-      help: 'Distribution of capture chain depths (number of segments in a chain)',
-      buckets: [1, 2, 3, 4, 5, 6, 8, 10],
-    });
-
-    // ===================
-    // System Health Dashboard Metrics
-    // ===================
-
-    this.cacheHits = new Counter({
-      name: 'ringrift_cache_hits_total',
-      help: 'Total Redis cache hits',
-    });
-
-    this.cacheMisses = new Counter({
-      name: 'ringrift_cache_misses_total',
-      help: 'Total Redis cache misses',
-    });
-
-    // ===================
-    // Distributed Lock Metrics
-    // ===================
-
-    this.lockAcquisitionsTotal = new Counter({
-      name: 'ringrift_lock_acquisitions_total',
-      help: 'Total distributed lock acquisition attempts by outcome',
-      labelNames: ['outcome'] as const,
-    });
-
-    this.lockHoldDurationMs = new Histogram({
-      name: 'ringrift_lock_hold_duration_ms',
-      help: 'Duration locks are held in milliseconds',
-      buckets: [10, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 15000],
-    });
-
-    this.lockContentionRetries = new Counter({
-      name: 'ringrift_lock_contention_retries_total',
-      help: 'Total lock contention retries (attempts beyond the first)',
-    });
-
     this.initialized = true;
     logger.info('MetricsService initialized');
   }

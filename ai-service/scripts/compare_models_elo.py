@@ -46,6 +46,7 @@ SCRIPT_DIR = Path(__file__).parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import (
     get_logger,
     get_metrics_logger,
@@ -275,10 +276,16 @@ class ModelComparator:
             model_a_path: Path to first model
             model_b_path: Path to second model (baseline)
             board_type: Board type for games
-            num_players: Number of players
+            num_players: Number of players, must be 2
             mcts_simulations: MCTS simulations per move
             parallel_games: Number of games to run in parallel
+
+        Raises:
+            ValueError: If num_players isn't 2. Only two seats are assigned to the models.
         """
+        if num_players != 2:
+            raise ValueError(f"Model comparison supports two-player games only, got {num_players} players")
+
         self.model_a_path = model_a_path
         self.model_b_path = model_b_path
         self.board_type = board_type
@@ -511,7 +518,7 @@ class ComparisonReporter:
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(output_path, "w") as f:
+        with atomic_write(output_path, mode="w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
         logger.info(f"Result saved to: {output_path}")
@@ -526,7 +533,7 @@ def parse_args() -> argparse.Namespace:
 Examples:
   %(prog)s --model-a new.pt --model-b best.pt --games 100
   %(prog)s --model-a new.pt --model-b best.pt --quick
-  %(prog)s --model-a new.pt --model-b best.pt --board-type hex8 --num-players 3
+  %(prog)s --model-a new.pt --model-b best.pt --board-type hex8
         """,
     )
 
@@ -549,7 +556,7 @@ Examples:
         "--num-players",
         type=int,
         default=2,
-        help="Number of players (default: 2)",
+        help="Number of players (only 2 is supported)",
     )
     parser.add_argument(
         "--games",
@@ -627,14 +634,18 @@ def main() -> int:
         logger.info("Quick mode enabled: 50 sims, max 20 games")
 
     # Run comparison
-    comparator = ModelComparator(
-        model_a_path=model_a,
-        model_b_path=model_b,
-        board_type=args.board_type,
-        num_players=args.num_players,
-        mcts_simulations=mcts_sims,
-        parallel_games=args.parallel,
-    )
+    try:
+        comparator = ModelComparator(
+            model_a_path=model_a,
+            model_b_path=model_b,
+            board_type=args.board_type,
+            num_players=args.num_players,
+            mcts_simulations=mcts_sims,
+            parallel_games=args.parallel,
+        )
+    except ValueError as e:
+        logger.error(str(e))
+        return 1
 
     try:
         result = comparator.run(num_games)

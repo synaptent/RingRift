@@ -260,11 +260,9 @@ python scripts/quick_gauntlet.py \
   --board-type hex8 --num-players 4 \
   --games 50
 
-# Full gauntlet (100 games per baseline)
-python -m app.gauntlet.runner \
-  --model models/hex8_4p_from_2p.pth \
-  --board-type hex8 --num-players 4 \
-  --games 100
+# More games (100 per baseline). Reads the number of players from the model
+python scripts/baseline_gauntlet.py models/hex8_4p_from_2p.pth \
+  --board hex8 --games 100
 ```
 
 **Promotion Thresholds:**

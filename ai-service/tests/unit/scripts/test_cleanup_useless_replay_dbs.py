@@ -258,3 +258,22 @@ def test_a_program_can_save_its_first_game_after_the_report(run, tmp_path, mode)
     db.close()
     with GameReplayDB(str(path)) as reopened:
         assert len(reopened.get_moves("first")) == 8
+
+
+def test_empty_discovery_still_writes_summary_json(run, capsys):
+    rows = run([])
+    assert rows == []
+    assert "No GameReplayDB databases found." in capsys.readouterr().out
+
+
+def test_directory_summary_json_rejected_before_discovery(tmp_path, monkeypatch, capsys):
+    summary_dir = tmp_path / "existing_dir"
+    summary_dir.mkdir()
+    find_dbs = Mock(side_effect=AssertionError("find_dbs must not run when --summary-json is a directory"))
+    monkeypatch.setattr(cleanup, "find_dbs", find_dbs)
+    monkeypatch.setattr(sys, "argv", ["cleanup", "--summary-json", str(summary_dir)])
+    with pytest.raises(SystemExit) as error:
+        cleanup.main()
+    assert error.value.code == 2
+    assert "directory" in capsys.readouterr().err.lower()
+    find_dbs.assert_not_called()

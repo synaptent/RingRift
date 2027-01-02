@@ -4,7 +4,8 @@
  *
  * Verifies that the core CI jobs present in .github/workflows/ci.yml are
  * also mentioned in the supply-chain/security documentation, and that
- * the key operational configs exist.
+ * the key operational configs exist. Also verifies that the Jest commands in
+ * package.json don't ask for test files that no longer exist.
  *
  * This is a conservative drift guard: adding/removing CI jobs or core
  * monitoring/compose files without updating docs will start failing this
@@ -27,6 +28,85 @@ function expectFile(relativePath: string, projectRoot: string, problems: string[
   const fullPath = path.join(projectRoot, relativePath);
   if (!fs.existsSync(fullPath)) {
     problems.push(`Expected file not found: ${relativePath}`);
+  }
+}
+
+/** Writes out every combination: `a(b|c)|d` becomes `ab`, `ac` and `d`. */
+function expandAlternatives(pattern: string): string[] {
+  const group = /\(([^()]*)\)/.exec(pattern);
+  if (!group) return pattern.split('|');
+  const before = pattern.slice(0, group.index);
+  const after = pattern.slice(group.index + group[0].length);
+  return group[1].split('|').flatMap((option) => expandAlternatives(before + option + after));
+}
+
+/**
+ * Jest stays green when one part of a --testPathPattern matches nothing, as
+ * long as another part still does, so a typo or a deleted file can silently
+ * drop a whole group of tests.
+ *
+ * This compares file names only. It does not notice a file that matches here
+ * but that Jest leaves out because of its testPathIgnorePatterns.
+ */
+function checkTestSelection(projectRoot: string, problems: string[]): void {
+  const testFiles = ['src', 'tests'].flatMap((dir) =>
+    fs
+      .readdirSync(path.join(projectRoot, dir), { recursive: true, encoding: 'utf8' })
+      .filter((file) => /\.(test|spec)\.[jt]sx?$/.test(file))
+      .map((file) => `/${dir}/${file.split(path.sep).join('/')}`)
+  );
+  const { scripts } = JSON.parse(readFileSafe(path.join(projectRoot, 'package.json'))) as {
+    scripts: Record<string, string>;
+  };
+  const advice = 'Correct it, or remove it if those tests were deleted on purpose.';
+  let patternCount = 0;
+
+  for (const [name, command] of Object.entries(scripts)) {
+    const options = command.match(/--testPathPatterns?(?![A-Za-z])/g) ?? [];
+    const patterns = [
+      ...command.matchAll(
+        /--testPathPatterns?[= ](?:'([^']+)'|"([^"\\$]+)"|([^\s'"\\$]+))(?=\s|$)/g
+      ),
+    ].map((match) => match[1] ?? match[2] ?? match[3]);
+    patternCount += patterns.length;
+
+    // Escaped brackets, (?...) groups and repeated groups can't be split safely.
+    if (
+      patterns.length !== options.length ||
+      patterns.some((pattern) => /\\[()]|\(\?|\)[?*+{]/.test(pattern))
+    ) {
+      problems.push(
+        `package.json script "${name}": this check can't read its --testPathPattern. ` +
+          `Put it in single quotes with plain (a|b) groups, or extend checkTestSelection.`
+      );
+      continue;
+    }
+
+    for (const part of new Set(patterns.flatMap(expandAlternatives))) {
+      const regex = new RegExp(part, 'i');
+      if (!testFiles.some((file) => regex.test(file))) {
+        problems.push(
+          `package.json script "${name}": the part "${part}" of its --testPathPattern matches no test file. ${advice}`
+        );
+      }
+    }
+
+    for (const [, file] of command.matchAll(
+      /\s((?:src|tests)\/\S+\.(?:test|spec)\.[jt]sx?)(?=\s|$)/g
+    )) {
+      if (!testFiles.includes(`/${file}`)) {
+        problems.push(
+          `package.json script "${name}": the test file "${file}" does not exist. ${advice}`
+        );
+      }
+    }
+  }
+
+  if (patternCount === 0) {
+    problems.push(
+      'package.json has no --testPathPattern that this check can read. ' +
+        'If the commands now select their tests in another way, update checkTestSelection.'
+    );
   }
 }
 
@@ -168,6 +248,8 @@ export async function runCiAndConfigSsotCheck(): Promise<CheckResult> {
         }
       }
     }
+
+    checkTestSelection(projectRoot, problems);
 
     if (problems.length === 0) {
       return {

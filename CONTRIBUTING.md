@@ -43,7 +43,7 @@ These are the best contribution targets for most engineers:
 
 These areas exist but are not the best first stop:
 
-- `archive/`
+- `ai-service/archive/`
 - `docs/archive/`
 - older cluster orchestration and daemon surfaces
 - internal assistant memory files such as `CLAUDE.md`
@@ -52,16 +52,21 @@ These areas exist but are not the best first stop:
 
 ### Web app
 
+**Read this before `npm run db:migrate`:** it changes the database that `DATABASE_URL` names in your shell, and it doesn't read `.env`. The example settings name `ringrift`, which you may already have. The commands below use a separate database, `ringrift_dev`. `npm run play:full` applies migrations to `ringrift` if `DATABASE_URL` isn't set in the shell. See [QUICKSTART.md](/QUICKSTART.md#run-the-web-app) for the details.
+
 ```bash
 git clone https://github.com/synaptent/RingRift.git
 cd RingRift
 npm install
 cp .env.example .env
 docker compose up -d postgres redis
+export DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev"
 npm run db:migrate
 npm run db:generate
 npm run dev
 ```
+
+Put the same address in `.env` too. The server reads `.env`, so it then finds this database from a new terminal as well.
 
 ### AI service
 
@@ -71,10 +76,35 @@ cd ai-service
 ./run.sh
 ```
 
+`setup.sh` creates the Python environment `ai-service/venv`. Switch it on once in each terminal before you run `python`, `pytest` or a script that uses them. From the repo root:
+
+```bash
+source ai-service/venv/bin/activate
+```
+
+If you still have an older `ai-service/.venv`, some scripts use that one instead.
+
 For the supported training entry point, use:
 
 ```bash
 ./scripts/run_proven_experiment.sh square8_2p --print-only
+```
+
+### Commit hook
+
+`npm install` sets up a Git hook that runs before each commit. It only looks at the files in the commit:
+
+- TypeScript: ESLint and Prettier correct the files, then `tsc --noEmit` checks the types of the server and shared code. It doesn't check the types of the client.
+- JSON, Markdown and YAML: Prettier formats the files.
+
+The hook runs no tests and doesn't check Python, so run those checks yourself.
+
+In a new Git worktree the hook doesn't run until you install the packages there, and Git doesn't tell you. `npm install` switches it on. It also sets `core.hooksPath` in the Git settings that all worktrees of your clone share. To leave those settings alone, use this instead:
+
+```bash
+npm ci --ignore-scripts
+npx prisma generate
+git -c core.hooksPath=.husky commit
 ```
 
 ## Change Expectations
@@ -118,6 +148,13 @@ python3 scripts/check_reviewer_surface.py
 
 ### TypeScript product or rules-engine changes
 
+One test file, or only the tests in it with a matching name:
+
+```bash
+npm test -- tests/unit/board.test.ts
+npm test -- tests/unit/board.test.ts -t "square8"
+```
+
 Core checks:
 
 ```bash
@@ -132,20 +169,24 @@ If you touched rules, AI integration, WebSocket lifecycle, or backend turn execu
 npm run test:p0-robustness
 ```
 
+On pull requests GitHub runs `npm run test:ci`, next to other checks. `npm run test:core` is a smaller selection for local use.
+
 ### Python AI or training changes
 
 Run focused pytest coverage near the files you changed. Common examples:
 
 ```bash
 cd ai-service
-PYTHONPATH=. .venv/bin/pytest tests/unit/scripts/test_minimal_alphazero_loop.py
-PYTHONPATH=. .venv/bin/pytest tests/unit/training/test_train_cli.py
+source venv/bin/activate
+PYTHONPATH=. pytest tests/unit/scripts/test_minimal_alphazero_loop.py
+PYTHONPATH=. pytest tests/unit/training/test_train_cli.py
 ```
 
 For replay correctness or parity work, use:
 
 ```bash
 cd ai-service
+source venv/bin/activate
 PYTHONPATH=. python scripts/check_ts_python_replay_parity.py --db <path-to-db>
 ```
 
@@ -157,7 +198,7 @@ Good PRs in this repo are narrow and explicit.
 - State whether the change affects canonical rules, parity, training, or only docs/UI.
 - List the exact validation you ran.
 - If the behavior is non-obvious, link the relevant rules or architecture docs.
-- For supported-path or reviewer-facing changes, run `bash scripts/check_supported_path.sh`.
+- For supported-path or reviewer-facing changes, run `bash scripts/check_supported_path.sh` with the Python environment switched on.
 
 ## Documentation And Reader Experience
 

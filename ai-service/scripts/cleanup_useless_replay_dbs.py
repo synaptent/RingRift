@@ -269,42 +269,42 @@ def main() -> None:
 
     if args.limit_games_per_db < 0:
         parser.error("--limit-games-per-db must be non-negative")
+    if args.summary_json and Path(args.summary_json).is_dir():
+        parser.error(f"--summary-json path is a directory: {args.summary_json}")
 
     db_paths = find_dbs()
+    per_db_summaries: list[dict[str, object]] = []
     if not db_paths:
         print("No GameReplayDB databases found.")
-        return
+    else:
+        for db_path in db_paths:
+            row: dict[str, object] = {
+                "db_path": str(db_path),
+                "total_games": 0,
+                "games_inspected": 0,
+                "structure_counts": {},
+                "board_type_counts": {},
+                "num_players_counts": {},
+                "source_counts": {},
+                "termination_reason_counts": {},
+                "marked_useless": False,
+            }
+            per_db_summaries.append(row)
+            try:
+                _require_closed_file(db_path)
+            except (OSError, ValueError, RuntimeError) as exc:
+                reason = str(exc)
+            else:
+                reason = _inspect_db(db_path, args.limit_games_per_db, row)
+                if row["marked_useless"]:
+                    found = "no structurally good games" if row["total_games"] else "no games"
+                    print(f"[cleanup-useless-replay-dbs] {db_path}: {found}")
+            if reason:
+                row["retained_reason"] = reason
+                print(f"[cleanup-useless-replay-dbs] Not judged useless: {db_path}: {reason}")
 
-    per_db_summaries: list[dict[str, object]] = []
-
-    for db_path in db_paths:
-        row: dict[str, object] = {
-            "db_path": str(db_path),
-            "total_games": 0,
-            "games_inspected": 0,
-            "structure_counts": {},
-            "board_type_counts": {},
-            "num_players_counts": {},
-            "source_counts": {},
-            "termination_reason_counts": {},
-            "marked_useless": False,
-        }
-        per_db_summaries.append(row)
-        try:
-            _require_closed_file(db_path)
-        except (OSError, ValueError, RuntimeError) as exc:
-            reason = str(exc)
-        else:
-            reason = _inspect_db(db_path, args.limit_games_per_db, row)
-            if row["marked_useless"]:
-                found = "no structurally good games" if row["total_games"] else "no games"
-                print(f"[cleanup-useless-replay-dbs] {db_path}: {found}")
-        if reason:
-            row["retained_reason"] = reason
-            print(f"[cleanup-useless-replay-dbs] Not judged useless: {db_path}: {reason}")
-
-    if not any(entry["marked_useless"] for entry in per_db_summaries):
-        print("[cleanup-useless-replay-dbs] No DBs proven useless.")
+        if not any(entry["marked_useless"] for entry in per_db_summaries):
+            print("[cleanup-useless-replay-dbs] No DBs proven useless.")
 
     if args.summary_json:
         summary = {

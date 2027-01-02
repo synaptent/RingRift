@@ -3,64 +3,44 @@ import {
   announceReconnection,
   chatPayload,
   observePreview,
-  offerRematch,
   restoreRematch,
   socketPlayer,
 } from './roomEvents';
+import { ReconnectionRegistry } from './ReconnectionRegistry';
 import { subscribeToRoom } from './roomSubscription';
-import { personalLobbyRoom, notifyPersonalLobbies } from './personalLobby';
+import { LOBBY_ROOM, notifyPersonalLobbies } from './personalLobby';
+import { registerChatHandlers } from './handlers/chat';
+import { registerMatchmakingHandlers } from './handlers/matchmaking';
+import { registerMoveHandlers } from './handlers/moves';
+import { registerRematchHandlers } from './handlers/rematch';
+import { registerRoomHandlers } from './handlers/rooms';
+import { emitError } from './socketErrors';
 import { Server as SocketIOServer } from 'socket.io';
 import { Server as HTTPServer } from 'http';
 import { Socket } from 'socket.io';
-import { ZodError } from 'zod';
 import { getDatabaseClient } from '../database/connection';
-import {
-  checkChatRateLimit,
-  checkMatchmakingRateLimit,
-  checkDiagnosticRateLimit,
-  sweepExpiredInMemoryRateLimitCounters,
-} from './rateLimits';
+import { checkChatRateLimit, sweepExpiredInMemoryRateLimitCounters } from './rateLimits';
 export { sweepExpiredInMemoryRateLimitCounters, __testInMemoryCounters } from './rateLimits';
-import { withDisplayName } from '../utils/deletedUsers';
 import { logger } from '../utils/logger';
-import { PlayerChoiceResponse, GameState } from '../../shared/types/game';
-import { GameSaveError } from '../game/GameSaveError';
-import { isBeatenSeat } from '../game/seatStatus';
 import { GameSessionManager } from '../game/GameSessionManager';
 import type { RulesResult } from '../game/RulesBackendFacade';
 import { config } from '../config';
+import { PlayerMovePayload, ChatMessagePayload } from '../../shared/validation/websocketSchemas';
 import {
-  WebSocketPayloadSchemas,
-  rematchIdForAttempt,
-  PlayerMovePayload,
-  ChatMessagePayload,
-} from '../../shared/validation/websocketSchemas';
-import {
-  WebSocketErrorCode,
   WebSocketErrorPayload,
   ClientToServerEvents,
   ServerToClientEvents,
-  DiagnosticPongPayload,
 } from '../../shared/types/websocket';
 import { webSocketConnectionsGauge } from '../utils/rulesParityMetrics';
 import { getMetricsService } from '../services/MetricsService';
 import { verifyToken, validateUser } from '../middleware/auth';
-import {
-  type PlayerConnectionState,
-  markConnected,
-  markDisconnectedExpired,
-  markDisconnectedPendingReconnect,
-} from '../../shared/stateMachines/connection';
+import type { PlayerConnectionState } from '../../shared/stateMachines/connection';
 import { getChatPersistenceService } from '../services/ChatPersistenceService';
-import { getRematchService } from '../services/RematchService';
-import { rematchSetup, seatSelection } from '../services/rematchSetup';
-import { hostedTimeControl } from '../services/hostedTimeControl';
-import { generateGameSeed } from '../../shared/utils/rng';
+import { seatSelection } from '../services/rematchSetup';
 import { SOCKET_PING_INTERVAL_MS } from '../../shared/utils/socketTimings';
 import { PersistentMatchmakingService } from '../services/PersistentMatchmakingService';
 import { isPlayersTurn, toClientState } from '../game/clientState';
 import { sendGameState } from '../game/sendGameState';
-import { playsOnAfterDeparture } from '../../shared/engine/departures';
 
 /**
  * Extract only the keys from ServerToClientEvents that have defined (non-optional) handlers.
@@ -91,28 +71,9 @@ export class WebSocketServer {
   private userSockets: Map<string, string> = new Map();
   private sessionManager: GameSessionManager;
   private matchmakingService: PersistentMatchmakingService;
-  private static LOBBY_ROOM = 'lobby';
 
-  // Track users who have disconnected but might reconnect
-  // Key: `${gameId}:${userId}`, Value: { timeout, playerNumber, gameId, userId }
-  private pendingReconnections: Map<
-    string,
-    {
-      timeout: NodeJS.Timeout;
-      playerNumber: number;
-      gameId: string;
-      userId: string;
-      /** The sockets that asked for the game, if the first one asked in time. */
-      returning?: Set<AuthenticatedSocket>;
-    }
-  > = new Map();
-
-  /**
-   * Diagnostic view of per-player connection state for each game. This is
-   * keyed by `${gameId}:${userId}` and is primarily used for tests and
-   * incident debugging rather than gameplay logic.
-   */
-  private readonly playerConnectionStates = new Map<string, PlayerConnectionState>();
+  /** Who is away from a game, and how long they have to come back. */
+  private readonly reconnections: ReconnectionRegistry;
 
   constructor(httpServer: HTTPServer) {
     // Align WebSocket CORS with the HTTP API CORS configuration. Prefer an
@@ -139,6 +100,10 @@ export class WebSocketServer {
 
     this.sessionManager = new GameSessionManager(this.io, this.userSockets);
     this.matchmakingService = new PersistentMatchmakingService(this);
+    this.reconnections = new ReconnectionRegistry(this.io, this.sessionManager, {
+      isDraining: () => this.draining,
+      findLiveSocketId: (...user) => this.findLiveSocketIdForUser(...user),
+    });
 
     this.setupMiddleware();
     this.setupEventHandlers();
@@ -158,35 +123,7 @@ export class WebSocketServer {
 
     this.cleanupTimer = setInterval(() => {
       sweepExpiredInMemoryRateLimitCounters();
-      let cleanedConnectionStates = 0;
-      let cleanedPendingReconnections = 0;
-
-      // Clean up playerConnectionStates for games that no longer exist
-      for (const key of this.playerConnectionStates.keys()) {
-        const gameId = key.split(':')[0];
-        if (gameId && !this.sessionManager.hasSession(gameId)) {
-          this.playerConnectionStates.delete(key);
-          cleanedConnectionStates++;
-        }
-      }
-
-      // Clean up pendingReconnections for games that no longer exist
-      for (const [key, pending] of this.pendingReconnections.entries()) {
-        if (!this.sessionManager.hasSession(pending.gameId)) {
-          clearTimeout(pending.timeout);
-          this.pendingReconnections.delete(key);
-          cleanedPendingReconnections++;
-        }
-      }
-
-      if (cleanedConnectionStates > 0 || cleanedPendingReconnections > 0) {
-        logger.info('Cleaned up stale WebSocket state entries', {
-          cleanedConnectionStates,
-          cleanedPendingReconnections,
-          remainingConnectionStates: this.playerConnectionStates.size,
-          remainingPendingReconnections: this.pendingReconnections.size,
-        });
-      }
+      this.reconnections.forgetClosedGames();
     }, CLEANUP_INTERVAL_MS);
     // Don't keep the process alive just for cleanup (unref absent under Jest fake timers)
     this.cleanupTimer.unref?.();
@@ -227,8 +164,7 @@ export class WebSocketServer {
     this.draining = true;
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
-    for (const { timeout } of this.pendingReconnections.values()) clearTimeout(timeout);
-    this.pendingReconnections.clear();
+    this.reconnections.stopWindows();
     this.shutdownPromise = this.closeHost();
     return this.shutdownPromise;
   }
@@ -245,7 +181,7 @@ export class WebSocketServer {
     ]);
     this.userSockets.clear();
     this.gameRooms.clear();
-    this.playerConnectionStates.clear();
+    this.reconnections.playerConnectionStates.clear();
     const [first, ...others] = results.filter((result) => result.status === 'rejected');
     // The caller logs the failure thrown here, so log the others now.
     for (const { reason } of others) logger.error('Part of the shutdown failed', { error: reason });
@@ -368,781 +304,23 @@ export class WebSocketServer {
         this.userSockets.set(socket.userId, socket.id);
       }
 
-      // Join game room
-      socket.on('join_game', async (data: unknown) => {
-        try {
-          const { gameId, rematchRequestId } = WebSocketPayloadSchemas.join_game.parse(data);
-          await this.handleJoinGame(socket, gameId, rematchRequestId);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'join_game', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (message === 'Game not found') {
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'join_game');
-          } else if (message === 'Access denied') {
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to join this game',
-              'join_game'
-            );
-          } else {
-            logger.error('Error joining game', {
-              gameId: socket.gameId,
-              socketId: socket.id,
-              userId: socket.userId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            this.emitError(socket, 'INTERNAL_ERROR', 'Failed to join game', 'join_game');
-          }
-        }
+      registerRoomHandlers(socket, {
+        join: (gameId, rematchRequestId) => this.handleJoinGame(socket, gameId, rematchRequestId),
+        leave: (gameId) => this.leaveGame(socket, gameId),
       });
-
-      // Leave game room
-      socket.on('leave_game', async (data: unknown) => {
-        try {
-          const { gameId } = WebSocketPayloadSchemas.leave_game.parse(data);
-          await this.leaveGame(socket, gameId);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'leave_game', error);
-            return;
-          }
-          logger.error('Error leaving game', {
-            gameId: socket.gameId,
-            socketId: socket.id,
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          this.emitError(socket, 'INTERNAL_ERROR', 'Failed to leave game', 'leave_game');
-        }
+      registerMatchmakingHandlers(socket, this.matchmakingService);
+      registerMoveHandlers(socket, this.sessionManager, {
+        play: (payload) => this.handlePlayerMove(socket, payload),
+        playById: (payload) => this.handlePlayerMoveById(socket, payload),
       });
-
-      // Lobby subscription handlers
-      socket.on('lobby:subscribe', () => {
-        socket.join(WebSocketServer.LOBBY_ROOM);
-        if (socket.userId) socket.join(personalLobbyRoom(socket.userId));
-        logger.info('Client subscribed to lobby updates', {
-          socketId: socket.id,
-          userId: socket.userId,
-        });
-      });
-
-      socket.on('lobby:unsubscribe', () => {
-        socket.leave(WebSocketServer.LOBBY_ROOM);
-        if (socket.userId) socket.leave(personalLobbyRoom(socket.userId));
-        logger.info('Client unsubscribed from lobby updates', {
-          socketId: socket.id,
-          userId: socket.userId,
-        });
-      });
-
-      // A leave can arrive while the rating query is pending.
-      let searchRequest = 0;
-      socket.on('matchmaking:join', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas['matchmaking:join'].parse(data);
-          const request = ++searchRequest;
-
-          if (!socket.userId) {
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'Authentication required to join matchmaking',
-              'matchmaking:join'
-            );
-            return;
-          }
-
-          // Rate limit matchmaking join attempts to prevent queue flooding
-          const allowed = await checkMatchmakingRateLimit(socket);
-          if (!allowed) {
-            this.emitError(
-              socket,
-              'RATE_LIMITED',
-              'Too many matchmaking attempts. Please wait before trying again.',
-              'matchmaking:join'
-            );
-            return;
-          }
-
-          // Get user rating from database with timeout protection.
-          // Falls back to default rating (1200) if DB is slow or unavailable.
-          const DB_QUERY_TIMEOUT_MS = 5000;
-          const prisma = getDatabaseClient();
-          let rating = 1200; // Default rating
-
-          if (prisma) {
-            const DB_QUERY_TIMED_OUT = Symbol('db_query_timed_out');
-            let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-            try {
-              const timeoutPromise = new Promise<typeof DB_QUERY_TIMED_OUT>((resolve) => {
-                timeoutHandle = setTimeout(() => resolve(DB_QUERY_TIMED_OUT), DB_QUERY_TIMEOUT_MS);
-              });
-              const queryPromise = prisma.user.findUnique({
-                where: { id: socket.userId },
-                select: { rating: true },
-              });
-
-              const user = await Promise.race([queryPromise, timeoutPromise]);
-              if (user === DB_QUERY_TIMED_OUT) {
-                logger.warn('Matchmaking DB query timed out, using default rating', {
-                  userId: socket.userId,
-                  timeoutMs: DB_QUERY_TIMEOUT_MS,
-                });
-              } else if (typeof user?.rating === 'number' && Number.isFinite(user.rating)) {
-                rating = user.rating;
-              }
-            } catch (dbError) {
-              logger.warn('Matchmaking DB query failed, using default rating', {
-                userId: socket.userId,
-                error: dbError instanceof Error ? dbError.message : String(dbError),
-              });
-            } finally {
-              if (timeoutHandle !== undefined) {
-                clearTimeout(timeoutHandle);
-              }
-            }
-          }
-
-          if (request !== searchRequest || socket.connected === false) return;
-          await this.matchmakingService.addToQueue(
-            socket.userId,
-            socket.id,
-            payload.preferences,
-            rating
-          );
-
-          logger.info('User joined matchmaking queue', {
-            userId: socket.userId,
-            preferences: payload.preferences,
-          });
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'matchmaking:join', error);
-            return;
-          }
-
-          logger.error('Failed to join matchmaking queue', {
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          this.emitError(
-            socket,
-            'INTERNAL_ERROR',
-            'Failed to join matchmaking queue',
-            'matchmaking:join'
-          );
-        }
-      });
-
-      socket.on('matchmaking:leave', async () => {
-        if (socket.userId) {
-          searchRequest++;
-          try {
-            await this.matchmakingService.removeFromQueue(socket.userId, socket.id);
-          } catch (error) {
-            logger.warn('Queue cancellation failed', { error });
-            this.emitError(
-              socket,
-              'INTERNAL_ERROR',
-              'Queue cancellation could not be confirmed.',
-              'matchmaking:leave'
-            );
-            return;
-          }
-          logger.info('User left matchmaking queue', { userId: socket.userId });
-        }
-      });
-
-      socket.on('ai_fallback_response', async (data: unknown) => {
-        const parsed = WebSocketPayloadSchemas.ai_fallback_response.safeParse(data);
-        if (!parsed.success || !socket.userId || socket.gameId !== parsed.data.gameId) {
-          this.emitError(
-            socket,
-            'ACCESS_DENIED',
-            'Invalid opponent response',
-            'ai_fallback_response'
-          );
-          return;
-        }
-        const { gameId, offerId, action } = parsed.data;
-        const userId = socket.userId;
-        try {
-          await this.sessionManager.withGameLock(gameId, async () => {
-            const session = this.sessionManager.getSession(gameId);
-            if (!session || !(await session.respondToAIFallback(userId, offerId, action))) {
-              this.emitError(
-                socket,
-                'ACCESS_DENIED',
-                'Opponent offer expired or unavailable',
-                'ai_fallback_response'
-              );
-            }
-          });
-        } catch (err) {
-          logger.error('Failed to resume AI turn', { gameId, err });
-          this.emitError(
-            socket,
-            'INTERNAL_ERROR',
-            'Unable to resume AI turn',
-            'ai_fallback_response'
-          );
-        }
-      });
-
-      // Handle player moves (geometry-based)
-      socket.on('player_move', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas.player_move.parse(data);
-          await this.handlePlayerMove(socket, payload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'player_move', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (error instanceof GameSaveError) return; // The session notified the entire room.
-          if (message === 'Database not available') {
-            logger.error('Error handling player move (database not available)', {
-              gameId: socket.gameId,
-              socketId: socket.id,
-              userId: socket.userId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            getMetricsService().recordMoveRejected('db_unavailable');
-            this.emitError(socket, 'INTERNAL_ERROR', 'Unable to process move', 'player_move');
-          } else if (message === 'Game not found') {
-            getMetricsService().recordMoveRejected('game_not_found');
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'player_move');
-          } else if (message === 'Game is not active') {
-            getMetricsService().recordMoveRejected('game_not_active');
-            this.emitError(socket, 'INTERNAL_ERROR', 'Game is not active', 'player_move');
-          } else if (
-            message === 'Spectators cannot make moves' ||
-            message === 'Current socket user is not a player in this game' ||
-            message === 'Not in game room'
-          ) {
-            getMetricsService().recordMoveRejected('authz');
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to make moves in this game',
-              'player_move'
-            );
-          } else if (
-            message === 'Invalid move position payload' ||
-            message === 'Move destination is required'
-          ) {
-            getMetricsService().recordMoveRejected('invalid_payload');
-            this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid move payload', 'player_move');
-          } else {
-            // Default: treat as a rules-engine rejection of an illegal move.
-            logger.warn('Engine rejected move', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              message,
-            });
-            getMetricsService().recordMoveRejected('rules_invalid');
-            this.emitError(
-              socket,
-              'MOVE_REJECTED',
-              'Move was not valid in the current game state',
-              'player_move'
-            );
-          }
-        }
-      });
-
-      // Handle canonical Move selection by id. This allows clients to:
-      //   1. Fetch legal moves via game_state.validMoves (including advanced
-      //      decision phases such as line_processing / territory_processing),
-      //   2. Choose a Move.id on the client,
-      //   3. Send { gameId, moveId } to have the backend resolve and apply
-      //      the selected Move via GameEngine.makeMoveById.
-      socket.on('player_move_by_id', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas.player_move_by_id.parse(data);
-          await this.handlePlayerMoveById(socket, payload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'player_move_by_id', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (error instanceof GameSaveError) return; // The session notified the entire room.
-          if (message === 'Database not available') {
-            logger.error('Error handling player move by id (database not available)', {
-              gameId: socket.gameId,
-              socketId: socket.id,
-              userId: socket.userId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            getMetricsService().recordMoveRejected('db_unavailable');
-            this.emitError(
-              socket,
-              'INTERNAL_ERROR',
-              'Unable to process move selection',
-              'player_move_by_id'
-            );
-          } else if (message === 'Game not found') {
-            getMetricsService().recordMoveRejected('game_not_found');
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'player_move_by_id');
-          } else if (message === 'Game is not active') {
-            getMetricsService().recordMoveRejected('game_not_active');
-            this.emitError(socket, 'INTERNAL_ERROR', 'Game is not active', 'player_move_by_id');
-          } else if (
-            message === 'Spectators cannot make moves' ||
-            message === 'Current socket user is not a player in this game' ||
-            message === 'Not in game room'
-          ) {
-            getMetricsService().recordMoveRejected('authz');
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to make moves in this game',
-              'player_move_by_id'
-            );
-          } else {
-            // Default: treat as a rules-engine rejection of an illegal move selection.
-            logger.warn('Engine rejected move by id', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              message,
-            });
-            getMetricsService().recordMoveRejected('rules_invalid');
-            this.emitError(
-              socket,
-              'MOVE_REJECTED',
-              'Move selection was not valid in the current game state',
-              'player_move_by_id'
-            );
-          }
-        }
-      });
-
-      // Handle chat messages
-      socket.on('chat_message', async (data: unknown) => {
-        try {
-          const payload = WebSocketPayloadSchemas.chat_message.parse(data);
-          await this.handleChatMessage(socket, payload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'chat_message', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (message === 'User not in game room') {
-            // Authorization invariant: only sockets that have successfully joined
-            // the game room (via join_game) may send chat messages for that game.
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'You are not allowed to chat in this game',
-              'chat_message'
-            );
-          } else {
-            logger.error('Error handling chat message', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              error: message,
-            });
-            this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid chat message', 'chat_message');
-          }
-        }
-      });
-
-      // Lightweight diagnostic ping/pong channel used by load tests.
-      // This is intentionally transport-only and does not touch game
-      // state, the rules engine, or the database.
-      socket.on('diagnostic:ping', (data: unknown) => {
-        // Rate limit to prevent abuse while allowing legitimate load testing
-        if (!checkDiagnosticRateLimit(socket)) {
-          this.emitError(
-            socket,
-            'RATE_LIMITED',
-            'Too many diagnostic pings. Please slow down.',
-            'diagnostic:ping'
-          );
-          return;
-        }
-
-        try {
-          const payload = WebSocketPayloadSchemas['diagnostic:ping'].parse(data);
-
-          // Echo the payload back with a server-side timestamp so clients
-          // (including k6) can compute round-trip latency.
-          const pongPayload: DiagnosticPongPayload = {
-            timestamp: payload.timestamp,
-            serverTimestamp: new Date().toISOString(),
-            ...(payload.vu !== undefined && { vu: payload.vu }),
-            ...(typeof payload.sequence === 'number' && { sequence: payload.sequence }),
-          };
-
-          socket.emit('diagnostic:pong', pongPayload);
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'diagnostic:ping', error);
-            return;
-          }
-
-          logger.warn('Error handling diagnostic:ping', {
-            socketId: socket.id,
-            userId: socket.userId,
-            gameId: socket.gameId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-
-          this.emitError(
-            socket,
-            'INVALID_PAYLOAD',
-            'Invalid diagnostic ping payload',
-            'diagnostic:ping'
-          );
-        }
-      });
-
-      // Handle player choice responses
-      socket.on('player_choice_response', (data: unknown) => {
-        try {
-          const response = WebSocketPayloadSchemas.player_choice_response.parse(
-            data
-          ) as PlayerChoiceResponse<unknown>;
-
-          const gameId = socket.gameId;
-          if (!gameId) {
-            throw new Error('player_choice_response received without an active gameId');
-          }
-
-          const session = this.sessionManager.getSession(gameId);
-          if (!session) {
-            throw new Error(`No active session found for gameId=${gameId}`);
-          }
-
-          // Game-level authorization: ensure that the responding socket
-          // belongs to the human player associated with response.playerNumber.
-          const gameState = session.getGameState();
-
-          if (gameState.gameStatus !== 'active') {
-            throw new Error('Game is not active');
-          }
-
-          // Spectator enforcement: strictly reject choice responses from spectators
-          if (socket.userId && gameState.spectators.includes(socket.userId)) {
-            throw new Error('Spectators cannot respond to player choices');
-          }
-
-          const player = gameState.players.find((p) => p.playerNumber === response.playerNumber);
-
-          if (!player || player.type !== 'human' || player.id !== socket.userId) {
-            throw new Error('Current socket user is not the player for this choice');
-          }
-
-          if (!session.getInteractionHandler().handleChoiceResponse(response, socket.id)) {
-            this.emitError(
-              socket,
-              'CHOICE_REJECTED',
-              'This reply does not match your current choice.',
-              'player_choice_response'
-            );
-          }
-        } catch (error) {
-          if (error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'player_choice_response', error);
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-
-          if (message === 'Spectators cannot respond to player choices') {
-            this.emitError(
-              socket,
-              'ACCESS_DENIED',
-              'Spectators cannot respond to player choices',
-              'player_choice_response'
-            );
-          } else if (
-            message === 'Game is not active' ||
-            message.startsWith('playerNumber mismatch for choice') ||
-            message.startsWith('Invalid selectedOption for choice')
-          ) {
-            this.emitError(
-              socket,
-              'CHOICE_REJECTED',
-              'Choice response was not valid for the current game state',
-              'player_choice_response'
-            );
-          } else if (message === 'Current socket user is not the player for this choice') {
-            this.emitError(
-              socket,
-              'CHOICE_REJECTED',
-              'You are not allowed to respond to this choice',
-              'player_choice_response'
-            );
-          } else if (message.includes('No active session found')) {
-            this.emitError(socket, 'GAME_NOT_FOUND', 'Game not found', 'player_choice_response');
-          } else {
-            logger.error('Error handling player_choice_response', {
-              socketId: socket.id,
-              userId: socket.userId,
-              gameId: socket.gameId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            this.emitError(
-              socket,
-              'INTERNAL_ERROR',
-              'Invalid choice response',
-              'player_choice_response'
-            );
-          }
-        }
-      });
-
-      // Handle rematch requests
-      socket.on('rematch_request', async (data: unknown) => {
-        let requestId: string | undefined;
-        const rejectRequest = (code: WebSocketErrorCode, message: string) =>
-          this.emitError(socket, code, message, 'rematch_request', requestId);
-        try {
-          const { gameId, attemptId } = WebSocketPayloadSchemas.rematch_request.parse(data);
-
-          if (!socket.userId) {
-            rejectRequest('ACCESS_DENIED', 'User not authenticated');
-            return;
-          }
-
-          if (attemptId) requestId = rematchIdForAttempt(socket.userId, attemptId);
-          const service = getRematchService();
-          const result = await service.createRematchRequest(gameId, socket.userId, attemptId);
-
-          if (!result.success || !result.request) {
-            rejectRequest('INVALID_PAYLOAD', result.error || 'Failed to create rematch request');
-            return;
-          }
-
-          // Broadcast to all players in the game room
-          offerRematch(this.io.to(gameId), result.request);
-
-          logger.info('Rematch request broadcast', {
-            requestId: result.request.id,
-            gameId,
-            requesterId: socket.userId,
-          });
-        } catch (error) {
-          if (!requestId && error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'rematch_request', error);
-            return;
-          }
-
-          logger.error('Error handling rematch_request', {
-            socketId: socket.id,
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          rejectRequest('INTERNAL_ERROR', 'Failed to process rematch request');
-        }
-      });
-
-      // Handle rematch responses (accept/decline)
-      socket.on('rematch_respond', async (data: unknown) => {
-        let requestId: string | undefined;
-        const rejectVote = (code: WebSocketErrorCode, message: string) =>
-          this.emitError(socket, code, message, 'rematch_respond', requestId);
-        try {
-          const payload = WebSocketPayloadSchemas.rematch_respond.parse(data);
-          requestId = payload.requestId;
-
-          if (!socket.userId) {
-            rejectVote('ACCESS_DENIED', 'User not authenticated');
-            return;
-          }
-
-          const rematchService = getRematchService();
-
-          if (payload.accept) {
-            // The last required reply creates the new game.
-            const result = await rematchService.acceptRematch(
-              payload.requestId,
-              socket.userId,
-              async (originalGameId, prisma) => {
-                // Use the same transaction that claims the rematch.
-                const originalGame = await prisma.game.findUnique({
-                  where: { id: originalGameId },
-                  select: {
-                    boardType: true,
-                    maxPlayers: true,
-                    timeControl: true,
-                    gameState: true,
-                    isRated: true,
-                    allowSpectators: true,
-                    ...seatSelection,
-                  },
-                });
-
-                if (!originalGame) {
-                  throw new Error('Original game not found');
-                }
-
-                const setup = rematchSetup(originalGame);
-                if (!setup) throw new Error('Original rematch lineup is no longer available');
-                const newGame = await prisma.game.create({
-                  data: {
-                    boardType: originalGame.boardType,
-                    maxPlayers: originalGame.maxPlayers,
-                    timeControl: { ...hostedTimeControl(originalGame.timeControl, 'rematch') },
-                    isRated: originalGame.isRated,
-                    allowSpectators: originalGame.allowSpectators,
-                    status: 'waiting',
-                    ...setup,
-                    rngSeed: generateGameSeed(),
-                  },
-                });
-
-                return newGame.id;
-              }
-            );
-
-            if (!result.success || !result.request) {
-              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to accept rematch');
-              return;
-            }
-
-            if (!result.newGameId) return offerRematch(socket, result.request); // Confirm this vote only.
-            this.io.to(result.request.gameId).emit('rematch_response', {
-              requestId: payload.requestId,
-              gameId: result.request.gameId,
-              status: 'accepted' as const,
-              newGameId: result.newGameId,
-            });
-
-            logger.info('Rematch accepted', {
-              requestId: payload.requestId,
-              accepterId: socket.userId,
-              newGameId: result.newGameId,
-            });
-          } else {
-            // Decline rematch
-            const result = await rematchService.declineRematch(payload.requestId, socket.userId);
-
-            if (!result.success || !result.request) {
-              rejectVote('INVALID_PAYLOAD', result.error || 'Failed to decline rematch');
-              return;
-            }
-
-            // Broadcast decline to all players
-            this.io.to(result.request.gameId).emit('rematch_response', {
-              requestId: payload.requestId,
-              gameId: result.request.gameId,
-              status: 'declined' as const,
-            });
-
-            logger.info('Rematch declined', {
-              requestId: payload.requestId,
-              declinerId: socket.userId,
-            });
-          }
-        } catch (error) {
-          if (requestId === undefined && error instanceof ZodError) {
-            this.handleWebSocketValidationError(socket, 'rematch_respond', error);
-            return;
-          }
-
-          logger.error('Error handling rematch_respond', {
-            socketId: socket.id,
-            userId: socket.userId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          rejectVote('INTERNAL_ERROR', 'Failed to process rematch response');
-        }
-      });
+      registerChatHandlers(socket, (payload) => this.handleChatMessage(socket, payload));
+      registerRematchHandlers(this.io, socket);
 
       // Handle disconnection
       socket.on('disconnect', () => {
         this.handleDisconnect(socket);
       });
     });
-  }
-
-  private emitError(
-    socket: AuthenticatedSocket,
-    code: WebSocketErrorCode,
-    message: string,
-    event?: string,
-    rematchRequestId?: string
-  ): void {
-    logger.warn('WebSocket error', {
-      code,
-      event,
-      socketId: socket.id,
-      userId: socket.userId,
-      gameId: socket.gameId,
-    });
-
-    const payload: WebSocketErrorPayload = {
-      type: 'error',
-      code,
-      message,
-      ...(event ? { event } : {}),
-      ...(rematchRequestId !== undefined && { rematchRequestId }),
-    };
-
-    socket.emit('error', payload);
-  }
-
-  private handleWebSocketValidationError(
-    socket: AuthenticatedSocket,
-    eventName: string,
-    error: unknown
-  ) {
-    logger.warn('Rejected WebSocket payload due to validation error', {
-      eventName,
-      socketId: socket.id,
-      userId: socket.userId,
-      gameId: socket.gameId,
-      error: error instanceof Error ? { name: error.name, message: error.message } : error,
-    });
-
-    this.emitError(socket, 'INVALID_PAYLOAD', 'Invalid payload', eventName);
-  }
-
-  /** Reconstruct missed presence events only for the joining socket.
-   * Reading another seat's deadline must never renew its grace period. */
-  private sendPendingAbsences(socket: AuthenticatedSocket, gameId: string, state: GameState): void {
-    if (state.gameStatus !== 'active') return;
-    const now = Date.now();
-    for (const player of state.players) {
-      if (player.type !== 'human' || player.id === socket.userId) continue;
-      const key = `${gameId}:${player.id}`;
-      const presence = this.playerConnectionStates.get(key);
-      if (
-        presence?.kind !== 'disconnected_pending_reconnect' ||
-        presence.deadlineAt <= now ||
-        !this.pendingReconnections.has(key)
-      )
-        continue;
-      socket.emit('player_disconnected', {
-        type: 'player_disconnected',
-        data: {
-          gameId,
-          player: withDisplayName({ id: player.id, username: player.username }),
-          reconnectionWindowMs: presence.deadlineAt - now,
-        },
-        timestamp: new Date(now).toISOString(),
-      });
-    }
   }
 
   /**
@@ -1167,13 +345,13 @@ export class WebSocketServer {
     const seat = state.players.find((p) => p.id === userId && p.type === 'human');
     if (!seat) return false;
     const key = `${gameId}:${userId}`;
-    const grace = this.pendingReconnections.get(key);
+    const grace = this.reconnections.pendingReconnections.get(key);
     const number = seat.playerNumber;
     const withinGrace = () => {
-      const presence = this.playerConnectionStates.get(key);
+      const presence = this.reconnections.playerConnectionStates.get(key);
       return (
         grace?.playerNumber === number &&
-        this.pendingReconnections.get(key) === grace &&
+        this.reconnections.pendingReconnections.get(key) === grace &&
         presence?.kind === 'disconnected_pending_reconnect' &&
         presence.deadlineAt > Date.now()
       );
@@ -1184,8 +362,8 @@ export class WebSocketServer {
     const canResume = () =>
       grace
         ? withinGrace()
-        : !this.pendingReconnections.has(key) &&
-          this.playerConnectionStates.get(key)?.kind !== 'disconnected_expired';
+        : !this.reconnections.pendingReconnections.has(key) &&
+          this.reconnections.playerConnectionStates.get(key)?.kind !== 'disconnected_expired';
     if (!canResume()) return false;
     let pending = handler.pendingForPlayer(number);
     let decider = number;
@@ -1291,15 +469,8 @@ export class WebSocketServer {
     }
     const { latest, live } = preview;
     this.userSockets.set(userId, socket.id);
-    const reconnect = this.pendingReconnections.get(key);
-    if (reconnect) {
-      clearTimeout(reconnect.timeout);
-      this.pendingReconnections.delete(key);
-      getMetricsService().recordWebsocketReconnection('success');
-      announceReconnection(socket, gameId, number);
-    }
-    const previous = this.playerConnectionStates.get(key);
-    this.playerConnectionStates.set(key, markConnected(gameId, userId, number, previous));
+    const { absence, wasAway } = this.reconnections.arrive(gameId, userId, number);
+    if (absence) announceReconnection(socket, gameId, number);
     const intermediate = live.intermediateState ?? latest;
     sendGameState(socket, {
       type: 'game_update',
@@ -1310,12 +481,12 @@ export class WebSocketServer {
       },
       timestamp: new Date().toISOString(),
     });
-    this.renewReconnectionWindows(socket, gameId, latest, previous?.kind !== 'connected');
-    this.sendPendingAbsences(socket, gameId, latest);
+    this.reconnections.renewReconnectionWindows(socket, gameId, latest, wasAway);
+    this.reconnections.sendPendingAbsences(socket, gameId, latest);
     // The choice can expire between the preview and the final deadline check.
     // The seat has already joined, so only refresh its settled board in that case.
     if (watching || !handler.resumeChoice(number, live.choice.id, socket.id)) {
-      return observePreview(socket, gameId, !!reconnect);
+      return observePreview(socket, gameId, !!absence);
     }
     return true;
   }
@@ -1337,7 +508,7 @@ export class WebSocketServer {
 
   private cancelJoin(socket: AuthenticatedSocket, gameId: string) {
     socket.joiningGames?.delete(gameId);
-    this.pendingReconnections.get(`${gameId}:${socket.userId}`)?.returning?.delete(socket);
+    this.reconnections.cancelReturn(socket, gameId);
   }
 
   private async handleJoinGame(
@@ -1358,7 +529,7 @@ export class WebSocketServer {
     }
     if (pending) return;
     const owner = socket.userId;
-    this.noteReturn(socket, gameId);
+    this.reconnections.noteReturn(socket, gameId);
     const current = () => joins.get(gameId) === attempt && socket.userId === owner;
     let canRollBack = false;
     try {
@@ -1366,7 +537,7 @@ export class WebSocketServer {
       if (socket.gameId === gameId && socket.leavingGame) {
         await socket.leavingGame;
         if (!current() || socket.disconnected) return;
-        this.noteReturn(socket, gameId);
+        this.reconnections.noteReturn(socket, gameId);
       }
       // A canceled join may still hold a provisional adapter subscription.
       // Only an established membership predates this attempt.
@@ -1382,76 +553,21 @@ export class WebSocketServer {
         this.gameRooms.get(gameId)?.has(socket.id)
       ) {
         const key = gameId + ':' + owner;
-        const presence = this.playerConnectionStates.get(key);
+        const presence = this.reconnections.playerConnectionStates.get(key);
         await this.handleLeaveGame(socket, gameId);
         if (
           owner &&
           presence?.kind === 'connected' &&
-          this.playerConnectionStates.get(key) === presence &&
+          this.reconnections.playerConnectionStates.get(key) === presence &&
           !this.findLiveSocketIdForUser(owner, socket.id, gameId)
         ) {
-          this.playerConnectionStates.delete(key);
+          this.reconnections.playerConnectionStates.delete(key);
         }
       }
       throw error;
     } finally {
       if (joins.get(gameId) === attempt) joins.delete(gameId);
     }
-  }
-
-  /**
-   * Remember that an absent player asked for the game again. A busy game can keep
-   * them waiting or refuse them, but what counts is when they came back. If the
-   * first request was in time, asking again later is too.
-   */
-  private noteReturn(socket: AuthenticatedSocket, gameId: string): void {
-    const key = `${gameId}:${socket.userId}`;
-    const absence = this.pendingReconnections.get(key);
-    const presence = this.playerConnectionStates.get(key);
-    const inTime =
-      presence?.kind === 'disconnected_pending_reconnect' && presence.deadlineAt > Date.now();
-    if (absence && (absence.returning || inTime)) (absence.returning ??= new Set()).add(socket);
-  }
-
-  /**
-   * Back in time and still connected, but not let into the busy game yet. Any of
-   * their sockets will do: it can take a while to notice that one has died.
-   */
-  private isWaitingToRejoin(absence: {
-    userId: string;
-    returning?: Set<AuthenticatedSocket>;
-  }): boolean {
-    return [...(absence.returning ?? [])].some(
-      (socket) =>
-        socket.userId === absence.userId &&
-        socket.connected !== false &&
-        this.io.sockets.sockets.get(socket.id) === socket
-    );
-  }
-
-  /**
-   * Whoever came back in time must not lose because the game was too busy to
-   * let them in. They get a new window, which their join closes as usual. If
-   * they go away again instead, it runs out like any other.
-   */
-  private renewForWaitingPlayer(absence: {
-    gameId: string;
-    userId: string;
-    playerNumber: number;
-    returning?: Set<AuthenticatedSocket>;
-  }): boolean {
-    const { gameId, userId, playerNumber, returning } = absence;
-    if (!this.isWaitingToRejoin(absence)) return false;
-    const state = this.sessionManager.getSession(gameId)?.getGameState();
-    const player = state?.players.find(
-      (p) => p.type === 'human' && p.playerNumber === playerNumber && p.id === userId
-    );
-    if (state?.gameStatus !== 'active' || !player || isBeatenSeat(state, playerNumber))
-      return false;
-    this.startReconnectionWindow(gameId, player, this.io.to(gameId));
-    const renewed = this.pendingReconnections.get(`${gameId}:${userId}`);
-    if (renewed && returning) renewed.returning = returning;
-    return true;
   }
 
   private async joinGameOnce(
@@ -1512,36 +628,21 @@ export class WebSocketServer {
       }
 
       // Check if this is a reconnection - clear any pending disconnect timeout
-      const reconnectionKey = socket.userId ? `${gameId}:${socket.userId}` : undefined;
-      const pendingReconnection = reconnectionKey
-        ? this.pendingReconnections.get(reconnectionKey)
+      const arrival = socket.userId
+        ? this.reconnections.arrive(
+            gameId,
+            socket.userId,
+            gameState.players.find((p) => p.id === socket.userId)?.playerNumber
+          )
         : undefined;
-
-      if (pendingReconnection && reconnectionKey) {
-        clearTimeout(pendingReconnection.timeout);
-        this.pendingReconnections.delete(reconnectionKey);
-
-        // Record successful reconnection metric
-        getMetricsService().recordWebsocketReconnection('success');
-
+      const pendingReconnection = arrival?.absence;
+      if (pendingReconnection) {
         logger.info('Player reconnected within window', {
           userId: socket.userId,
           gameId,
           socketId: socket.id,
           playerNumber: pendingReconnection.playerNumber,
         });
-      }
-
-      // Update per-player connection state diagnostics for this game.
-      let wasAway = false;
-      if (socket.userId) {
-        const key = `${gameId}:${socket.userId}`;
-        const previous = this.playerConnectionStates.get(key);
-        wasAway = previous?.kind !== 'connected';
-        const player = gameState.players.find((p) => p.id === socket.userId);
-        const playerNumber = player?.playerNumber;
-        const nextState = markConnected(gameId, socket.userId, playerNumber, previous);
-        this.playerConnectionStates.set(key, nextState);
       }
 
       // Send current game state with full RingRift state
@@ -1574,8 +675,8 @@ export class WebSocketServer {
       // A returning peer already received the absences with the preview.
       // Subsequent disconnects and returns reach that socket through the room.
       if (!resumed) {
-        this.renewReconnectionWindows(socket, gameId, gameState, wasAway);
-        this.sendPendingAbsences(socket, gameId, gameState);
+        this.reconnections.renewReconnectionWindows(socket, gameId, gameState, !!arrival?.wasAway);
+        this.reconnections.sendPendingAbsences(socket, gameId, gameState);
       }
 
       // A replacement session may have a final result without a room broadcast.
@@ -1686,7 +787,7 @@ export class WebSocketServer {
       delete socket.gameId;
 
     // Publish the absence before a waiting join can inspect the pending choice.
-    if (openWindow) this.startWindowIfGone(socket, gameId);
+    if (openWindow) this.reconnections.startWindowIfGone(socket, gameId);
     logger.info('Player left game room', {
       userId: socket.userId,
       gameId,
@@ -1775,7 +876,7 @@ export class WebSocketServer {
     // abuse without impacting normal play.
     const allowed = await checkChatRateLimit(socket, gameId);
     if (!allowed) {
-      this.emitError(socket, 'RATE_LIMITED', 'Chat rate limit exceeded', 'chat_message');
+      emitError(socket, 'RATE_LIMITED', 'Chat rate limit exceeded', 'chat_message');
       return;
     }
 
@@ -1873,161 +974,7 @@ export class WebSocketServer {
         }
       }
 
-      this.startWindowIfGone(socket, socket.gameId, socket.id);
-    }
-  }
-
-  /** Start the time to return for a player who has just gone from a game. */
-  private startWindowIfGone(
-    socket: AuthenticatedSocket,
-    gameId: string,
-    closedSocketId = ''
-  ): void {
-    const userId = socket.userId;
-    if (!userId) return;
-
-    // The same user still has another tab open in this game: closing one
-    // tab is not leaving the game, so no reconnection window starts.
-    if (this.findLiveSocketIdForUser(userId, closedSocketId, gameId) !== undefined) return;
-
-    const session = this.sessionManager.getSession(gameId);
-    if (!session) return;
-    const gameState = session.getGameState();
-    const player = gameState.players.find((p) => p.id === userId);
-    const isSpectator = gameState.spectators.includes(userId);
-    const key = `${gameId}:${userId}`;
-
-    // A player leaving the results screen cannot abandon a finished game.
-    if (['completed', 'finished', 'abandoned'].includes(gameState.gameStatus)) {
-      this.playerConnectionStates.delete(key);
-      return;
-    }
-
-    // Spectators do not participate in the reconnection timeout / abandonment
-    // flow. Clear their diagnostics entry (if any) without a window.
-    if (!player && isSpectator) {
-      if (this.playerConnectionStates.delete(key)) {
-        logger.info('Spectator disconnected without reconnection window', { userId, gameId });
-      }
-      return;
-    }
-
-    // A beaten player is only watching: nobody waits for them to return.
-    if (player && isBeatenSeat(gameState, player.playerNumber)) {
-      this.playerConnectionStates.delete(key);
-      return;
-    }
-
-    // Only set up reconnection window for actual players, not spectators
-    if (player && !isSpectator) {
-      this.startReconnectionWindow(
-        gameId,
-        { ...player, username: player.username ?? socket.username ?? '' },
-        socket.to(gameId)
-      );
-    }
-  }
-
-  /** Give an absent player time to come back, and tell the room until when. */
-  private startReconnectionWindow(
-    gameId: string,
-    player: { id: string; username: string; playerNumber: number },
-    room: Pick<ReturnType<AuthenticatedSocket['to']>, 'emit'>
-  ): void {
-    const { id: userId, username, playerNumber } = player;
-    const timeoutMs = config.server.wsReconnectionTimeoutMs;
-    const key = `${gameId}:${userId}`;
-
-    // Clear any existing timeout for this user/game combo
-    const existing = this.pendingReconnections.get(key);
-    if (existing) clearTimeout(existing.timeout);
-
-    const timeout = setTimeout(() => {
-      // A subsequent disconnect can install a newer window for this player.
-      if (this.pendingReconnections.get(key)?.timeout === timeout)
-        this.handleReconnectionTimeout(gameId, userId, playerNumber);
-    }, timeoutMs);
-    this.pendingReconnections.set(key, { timeout, playerNumber, gameId, userId });
-
-    // Update connection state diagnostics to reflect a pending reconnect window.
-    this.playerConnectionStates.set(
-      key,
-      markDisconnectedPendingReconnect(
-        this.playerConnectionStates.get(key),
-        gameId,
-        userId,
-        playerNumber,
-        timeoutMs
-      )
-    );
-
-    room.emit('player_disconnected', {
-      type: 'player_disconnected',
-      data: {
-        gameId,
-        player: withDisplayName({ id: userId, username }),
-        reconnectionWindowMs: timeoutMs,
-      },
-      timestamp: new Date().toISOString(),
-    });
-
-    logger.info('Reconnection window started', { userId, gameId, playerNumber, timeoutMs });
-  }
-
-  /**
-   * The people still playing against this user: not beaten, and not already
-   * leaving. Computer players and spectators do not count.
-   */
-  private humanOpponents(gameId: string, state: GameState, userId: string) {
-    const session = this.sessionManager.getSession(gameId);
-    return state.players.filter(
-      (p) =>
-        p.type === 'human' &&
-        p.id !== userId &&
-        !isBeatenSeat(state, p.playerNumber) &&
-        !session?.isLeaving(p.playerNumber)
-    );
-  }
-
-  /**
-   * Someone is back in a game where nobody was connected. Those still missing get
-   * a new window, also if their old one has not quite ended: after a fault on our
-   * side, whoever happens to return first must not win at once. If an opponent was
-   * there all along, windows that are still running are left alone. The returning
-   * player hears of them from sendPendingAbsences.
-   *
-   * After a restart the server has no record of who was there. In a game that it
-   * interrupted, everyone who has not come back is missing too. A player who has
-   * yet to arrive in a new game is not. With several hosts, a player without a
-   * record here may be connected to another one, so there it is left to the clock.
-   */
-  private renewReconnectionWindows(
-    socket: AuthenticatedSocket,
-    gameId: string,
-    state: GameState,
-    wasAway: boolean
-  ): void {
-    if (state.gameStatus !== 'active') return;
-    const seat = state.players.find((p) => p.id === socket.userId && p.type === 'human');
-    if (!seat || isBeatenSeat(state, seat.playerNumber)) return;
-    const opponents = this.humanOpponents(gameId, state, seat.id);
-    const nobodyWasHere =
-      wasAway &&
-      opponents.every((p) => this.findLiveSocketIdForUser(p.id, '', gameId) === undefined);
-    for (const player of opponents) {
-      const key = `${gameId}:${player.id}`;
-      const kind = this.playerConnectionStates.get(key)?.kind;
-      if (kind === 'connected') continue;
-      if (!kind) {
-        const missingSinceRestart =
-          config.app.topology === 'single' &&
-          this.findLiveSocketIdForUser(player.id, '', gameId) === undefined &&
-          this.sessionManager.wasInterrupted(gameId);
-        if (!missingSinceRestart) continue;
-      }
-      // Still running, or ended and waiting for the game lock.
-      if (this.pendingReconnections.has(key) && !nobodyWasHere) continue;
-      this.startReconnectionWindow(gameId, player, socket.to(gameId));
+      this.reconnections.startWindowIfGone(socket, socket.gameId, socket.id);
     }
   }
 
@@ -2053,120 +1000,6 @@ export class WebSocketServer {
     return undefined;
   }
 
-  private handleReconnectionTimeout(gameId: string, userId: string, playerNumber: number): void {
-    const reconnectionKey = `${gameId}:${userId}`;
-    let pending = this.pendingReconnections.get(reconnectionKey);
-
-    // The player came back on another socket that never sent join_game
-    // again (or the window was started by a second tab): not abandoned.
-    if (this.findLiveSocketIdForUser(userId, '', gameId) !== undefined) {
-      this.pendingReconnections.delete(reconnectionKey);
-      this.playerConnectionStates.set(
-        reconnectionKey,
-        markConnected(
-          gameId,
-          userId,
-          playerNumber,
-          this.playerConnectionStates.get(reconnectionKey)
-        )
-      );
-      logger.info('Reconnection window expired but player has a live socket in the room', {
-        userId,
-        gameId,
-        playerNumber,
-      });
-      return;
-    }
-
-    // Update connection state diagnostics to reflect an expired reconnection window.
-    const key = `${gameId}:${userId}`;
-    const previous = this.playerConnectionStates.get(key);
-    const nextState = markDisconnectedExpired(previous, gameId, userId, playerNumber);
-    this.playerConnectionStates.set(key, nextState);
-
-    // A queued timeout belongs to this absence only. Recheck ownership
-    // under the lock, including on a second attempt after contention.
-    const stillExpired = () =>
-      !this.draining &&
-      this.playerConnectionStates.get(key) === nextState &&
-      this.pendingReconnections.get(key) === pending;
-    let entered = false;
-    const expire = () =>
-      this.sessionManager.withGameLock(gameId, async () => {
-        entered = true;
-        if (!stillExpired()) return;
-        this.pendingReconnections.delete(key);
-        if (this.findLiveSocketIdForUser(userId, '', gameId) !== undefined) {
-          this.playerConnectionStates.set(
-            key,
-            markConnected(gameId, userId, playerNumber, nextState)
-          );
-          return;
-        }
-        if (pending && this.renewForWaitingPlayer(pending)) return;
-        const lockedSession = this.sessionManager.getSession(gameId);
-        if (!lockedSession) return;
-        const state = lockedSession.getGameState();
-        const humanPlayers = state.players.filter((p) => p.type === 'human');
-        const disconnectingPlayer = humanPlayers.find(
-          (p) => p.playerNumber === playerNumber && p.id === userId
-        );
-        if (!disconnectingPlayer) return;
-        getMetricsService().recordWebsocketReconnection('timeout');
-        lockedSession.getInteractionHandler().cancelAllChoicesForPlayer(playerNumber);
-        if (state.gameStatus !== 'active') return;
-
-        // The seat may have been beaten while its reconnect window was open.
-        if (isBeatenSeat(state, playerNumber)) return;
-        // A missing player loses to somebody who is really there. A player who is
-        // still within their own window is missing too: after a fault on our side,
-        // whoever happened to drop last must not win for that.
-        const opponentConnected = this.humanOpponents(gameId, state, userId).some(
-          (p) => this.findLiveSocketIdForUser(p.id, '', gameId) !== undefined
-        );
-
-        // Nobody is waiting on this player: keep the game open so that people can
-        // return (a closed laptop lid or locked phone used to end a game against
-        // computers after 30 s). The clock keeps running, so if nobody returns the
-        // player to move runs out of time. See renewReconnectionWindows for a return.
-        if (!opponentConnected) {
-          logger.info('Reconnection window expired with no opponent connected; game kept open', {
-            userId,
-            gameId,
-            playerNumber,
-          });
-          return;
-        }
-
-        // Unrated games of three or four that were started before the others could
-        // play on keep the ending without a winner that they were given.
-        const shouldAwardWin =
-          state.isRated || state.players.length === 2 || playsOnAfterDeparture(state);
-
-        await lockedSession.handleAbandonmentForDisconnectedPlayer(playerNumber, shouldAwardWin);
-      });
-
-    void expire()
-      .catch((err) => {
-        // The first wait may expire behind a long move. Retire the fired
-        // timer so a late join cannot claim an in-window return. Queue only
-        // once more, and never repeat cancellation or persistence.
-        if (entered || !pending || !stillExpired()) throw err;
-        if (this.renewForWaitingPlayer(pending)) return;
-        this.pendingReconnections.delete(key);
-        pending = undefined;
-        return expire();
-      })
-      .catch((err) => {
-        logger.error('Failed to handle reconnection timeout', {
-          gameId,
-          userId,
-          playerNumber,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
-  }
-
   /**
    * See GameSessionManager.refreshSeatsAfterJoin. Returns the live session's
    * game status afterwards, or undefined when no session is open.
@@ -2188,11 +1021,7 @@ export class WebSocketServer {
         const socket = this.io.sockets.sockets.get(id) as AuthenticatedSocket | undefined;
         if (socket?.userId === userId) await this.handleLeaveGame(socket, gameId);
       }
-      const key = gameId + ':' + userId;
-      this.playerConnectionStates.delete(key);
-      const pending = this.pendingReconnections.get(key);
-      if (pending) clearTimeout(pending.timeout);
-      this.pendingReconnections.delete(key);
+      this.reconnections.forget(gameId, userId);
     });
   }
 
@@ -2249,15 +1078,7 @@ export class WebSocketServer {
 
       // Also scan connection state diagnostics for any games where this user
       // has a recorded connection snapshot.
-      const suffix = `:${userId}`;
-      for (const key of this.playerConnectionStates.keys()) {
-        if (key.endsWith(suffix)) {
-          const gameId = key.slice(0, -suffix.length);
-          if (gameId) {
-            gameIds.add(gameId);
-          }
-        }
-      }
+      for (const gameId of this.reconnections.gamesOf(userId)) gameIds.add(gameId);
 
       for (const gameId of gameIds) {
         const session = this.sessionManager.getSession(gameId);
@@ -2339,16 +1160,7 @@ export class WebSocketServer {
     // disconnect() can synchronously start a window. Keep that deadline (or
     // one already running in another game) while a human opponent is waiting.
     // The normal timeout rechecks the seat and result policy under the game lock.
-    for (const [key, pending] of this.pendingReconnections.entries()) {
-      if (pending.userId === userId && !activeMultiplayerGames.has(pending.gameId)) {
-        clearTimeout(pending.timeout);
-        this.pendingReconnections.delete(key);
-        logger.info('Cleared pending reconnection for terminated user', {
-          userId,
-          gameId: pending.gameId,
-        });
-      }
-    }
+    this.reconnections.endWindowsOf(userId, activeMultiplayerGames);
 
     const terminatedCount = targetSockets.size;
     logger.info('WebSocket session terminated', {
@@ -2390,8 +1202,7 @@ export class WebSocketServer {
     gameId: string,
     userId: string
   ): PlayerConnectionState | undefined {
-    const key = `${gameId}:${userId}`;
-    return this.playerConnectionStates.get(key);
+    return this.reconnections.playerConnectionStates.get(`${gameId}:${userId}`);
   }
 
   /**
@@ -2411,14 +1222,7 @@ export class WebSocketServer {
   } {
     const session = this.sessionManager.getSession(gameId);
 
-    const connections: Record<string, PlayerConnectionState> = {};
-    const prefix = `${gameId}:`;
-    for (const [key, state] of this.playerConnectionStates.entries()) {
-      if (key.startsWith(prefix)) {
-        const userId = key.slice(prefix.length);
-        connections[userId] = state;
-      }
-    }
+    const connections = this.reconnections.connectionsOf(gameId);
 
     if (!session) {
       return {
@@ -2462,11 +1266,8 @@ export class WebSocketServer {
     data: Parameters<ServerToClientEvents[E]>[0]
   ) {
     // Type assertion needed due to socket.io's complex DecorateAcknowledgements type
-    (this.io.to(WebSocketServer.LOBBY_ROOM) as { emit: (ev: E, d: typeof data) => void }).emit(
-      event,
-      data
-    );
-    logger.debug('Broadcast lobby event', { event, lobbyRoom: WebSocketServer.LOBBY_ROOM });
+    (this.io.to(LOBBY_ROOM) as { emit: (ev: E, d: typeof data) => void }).emit(event, data);
+    logger.debug('Broadcast lobby event', { event, lobbyRoom: LOBBY_ROOM });
   }
 
   /** Returns lightweight stats for the public /api/stats endpoint. */

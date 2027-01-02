@@ -27,6 +27,7 @@ from typing import Any, Optional
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from app.utils.file_utils import atomic_write
 from scripts.lib.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -163,7 +164,7 @@ def save_state(state: dict[str, IdleGPUState]) -> None:
             }
             for node_id, s in state.items()
         }
-        with open(STATE_FILE, 'w') as f:
+        with atomic_write(STATE_FILE, encoding="utf-8") as f:
             json.dump(data, f, indent=2)
     except Exception as e:
         logger.warning(f"Failed to save state: {e}")

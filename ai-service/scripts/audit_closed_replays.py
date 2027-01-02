@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import tempfile
+import zlib
 from collections import Counter
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -210,7 +211,7 @@ def inspect_game(db, path, meta, bundles):
             saved = _deserialize_state(
                 _decompress_json(raw) if snap["compressed"] else raw
             )
-        except (ValueError, TypeError, OSError, EOFError):
+        except (ValueError, TypeError, OSError, EOFError, zlib.error):
             reject("snapshot_unreadable", idx + 1)
             return
         _check_snapshot(saved, actual, idx + 1, reject)
@@ -277,21 +278,25 @@ def inspect_game(db, path, meta, bundles):
 
 
 def audit(source, bundles=None):
-    source = source.resolve(strict=True)
-    sha = closed_digest(source)
+    source = Path(source)
+    resolved_source = closed_snapshot_path(source)
+    sha = digest(resolved_source)
     results = []
     with tempfile.TemporaryDirectory(prefix="rr-audit-") as tmp:
         path = Path(tmp) / "experimental_snapshot.db"
-        shutil.copyfile(source, path)
+        shutil.copyfile(resolved_source, path)
         if closed_digest(source) != sha or digest(path) != sha:
             raise RuntimeError("source changed while copying")
         with GameReplayDB(str(path), read_only_snapshot=True) as db:
             with db._get_conn() as conn:
                 if conn.execute("PRAGMA quick_check").fetchall()[0][0] != "ok":
                     raise ValueError("SQLite integrity check failed")
-                version = conn.execute(
+                version_row = conn.execute(
                     "SELECT value FROM schema_metadata WHERE key='schema_version'"
-                ).fetchone()[0]
+                ).fetchone()
+                if version_row is None:
+                    raise ValueError("Missing schema_version in schema_metadata")
+                version = version_row[0]
                 ids = [
                     r[0]
                     for r in conn.execute("SELECT game_id FROM games ORDER BY game_id")

@@ -19,8 +19,10 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -54,6 +56,18 @@ ENOSPC_PATTERNS = (
 )
 
 
+def _validate_min_bytes(min_bytes: int | float) -> int | float:
+    """Validate min_bytes is a finite non-negative number (not bool)."""
+    if (
+        isinstance(min_bytes, bool)
+        or not isinstance(min_bytes, (int, float))
+        or not math.isfinite(min_bytes)
+        or min_bytes < 0
+    ):
+        raise ValueError(f"min_bytes must be a finite non-negative number, got {min_bytes!r}")
+    return min_bytes
+
+
 def get_available_disk_space(path: str | Path) -> int:
     """Get available disk space in bytes for the filesystem containing path.
 
@@ -64,12 +78,16 @@ def get_available_disk_space(path: str | Path) -> int:
         Available space in bytes.
 
     Raises:
-        OSError: If the path doesn't exist and parent directory can't be found.
+        OSError: If the path cannot be resolved or no existing parent can be found.
     """
     path = Path(path)
 
-    # Find the actual path to check (file, directory, or nearest existing parent)
-    check_path = path
+    # Surface symlink-loop (ELOOP) or permission errors rather than swallowing them via exists().
+    with contextlib.suppress(FileNotFoundError):
+        path.stat()
+
+    # Follow symlinks (including broken symlinks) so disk space is checked on the target mount.
+    check_path = Path(os.path.realpath(path))
     while not check_path.exists():
         parent = check_path.parent
         if parent == check_path:
@@ -114,6 +132,7 @@ def check_disk_space_available(
         else:
             logger.error("Disk full, cannot store game")
     """
+    _validate_min_bytes(min_bytes)
     try:
         available = get_available_disk_space(path)
         if available < min_bytes:
@@ -159,6 +178,7 @@ def ensure_disk_space(
     """
     from app.errors import DiskSpaceError
 
+    _validate_min_bytes(min_bytes)
     try:
         available = get_available_disk_space(path)
     except OSError as e:

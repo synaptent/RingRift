@@ -358,7 +358,7 @@ class TestMonitorBaseDeduplication:
         assert not monitor._is_duplicate_event(event)
         assert not monitor._is_duplicate_event(event)
 
-    def test_dedup_ttl_expiry(self):
+    def test_dedup_ttl_expiry(self, manual_clock):
         """Test deduplication entries expire."""
         config = MonitorConfig(dedup_ttl_seconds=0.1)
         monitor = TestMonitor(config)
@@ -367,7 +367,7 @@ class TestMonitorBaseDeduplication:
         assert not monitor._is_duplicate_event(event)
 
         # Wait for TTL
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         # Should not be a duplicate anymore
         assert not monitor._is_duplicate_event(event)

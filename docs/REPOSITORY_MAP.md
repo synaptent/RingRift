@@ -113,7 +113,7 @@ This is the path that keeps training and inference aligned with the canonical TS
 - [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh)
 - [`ai-service/scripts/training_status.py`](/ai-service/scripts/training_status.py)
 
-If your goal is to reproduce the current research results, this is the path to follow. For supported live canaries, use `deploy_minimal_loops.sh`; it preflights the minimal-loop test slice locally before restarting trainer nodes. During a run, treat `<work-dir>/progress.json` as the live stage-status file and `<work-dir>/metrics.jsonl` as the durable iteration log.
+If your goal is to reproduce the current research results, this is the path to follow. No training fleet is running now, see the [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). With a fleet, use `deploy_minimal_loops.sh` for live canaries; it preflights the minimal-loop test slice locally before restarting trainer nodes. During a run, treat `<work-dir>/progress.json` as the live stage-status file and `<work-dir>/metrics.jsonl` as the durable iteration log.
 
 ## Useful But Secondary
 

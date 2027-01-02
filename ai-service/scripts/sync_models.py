@@ -50,9 +50,12 @@ import logging
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -62,6 +65,8 @@ from typing import Optional
 # Add ai-service to path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+from app.utils.file_utils import atomic_write
 
 # Use canonical host configuration module
 try:
@@ -402,8 +407,7 @@ class ClusterModelState:
         return state
 
     def save(self, path: Path = SYNC_STATE_PATH):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
+        with atomic_write(path, encoding="utf-8") as f:
             json.dump(self.to_dict(), f, indent=2)
 
     @classmethod
@@ -437,8 +441,7 @@ def load_model_hashes() -> dict[str, str]:
 
 def save_model_hashes(hashes: dict[str, str]):
     """Save model hashes to cache."""
-    MODEL_HASHES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(MODEL_HASHES_PATH, "w") as f:
+    with atomic_write(MODEL_HASHES_PATH, encoding="utf-8") as f:
         json.dump(hashes, f, indent=2)
 
 
@@ -925,13 +928,14 @@ def collect_model_from_host(
             logger.warning(f"{host.name}: Bandwidth request error: {e}")
 
     try:
-        # Use SCP via SSHExecutor with temp file + validation pattern
-        temp_path = local_path.with_suffix('.pth.tmp')
+        # Use SCP via SSHExecutor with unique sibling temp file + validation + fsync + atomic replace
+        temp_path = local_path.with_name(
+            f".{local_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        )
         try:
             executor = SSHExecutor(host)
             result = executor.scp_from(remote_path, str(temp_path), timeout=RSYNC_TIMEOUT)
             if result.returncode != 0:
-                temp_path.unlink(missing_ok=True)
                 return False, (result.stderr or "Unknown error")[:200]
 
             # Validate downloaded file before finalizing
@@ -939,19 +943,24 @@ def collect_model_from_host(
                 from app.utils.torch_utils import safe_load_checkpoint
                 test_load = safe_load_checkpoint(temp_path, map_location='cpu')
                 if test_load is None:
-                    temp_path.unlink(missing_ok=True)
                     return False, "Downloaded model is corrupt (loads as None)"
             except Exception as e:
-                temp_path.unlink(missing_ok=True)
                 return False, f"Downloaded model is corrupt: {str(e)[:100]}"
 
-            # Atomic rename to final path
-            temp_path.rename(local_path)
+            # Preserve existing file mode (or keep kernel umask for new files) and fsync
+            if local_path.exists() and not local_path.is_symlink():
+                os.chmod(temp_path, stat.S_IMODE(local_path.stat().st_mode))
+            with open(temp_path, "rb") as f:
+                os.fsync(f.fileno())
+
+            # Atomic replace to final path
+            os.replace(temp_path, local_path)
             return True, f"Collected and validated {model_name} from {host.name}"
 
         except Exception as e:
-            temp_path.unlink(missing_ok=True)
             return False, str(e)[:200]
+        finally:
+            temp_path.unlink(missing_ok=True)
     finally:
         # Release bandwidth and sync_lock
         if bandwidth_allocated and HAS_BANDWIDTH_MANAGER:
@@ -989,18 +998,17 @@ def load_cluster_cull_manifests(hosts: dict[str, HostConfig]) -> set[str]:
             if not executor:
                 continue
 
-            # Try to fetch cull_manifest.json
+            # Try to fetch cull_manifest.json into a private temporary directory
             remote_path = f"{host.work_dir}/ai-service/models/cull_manifest.json"
-            local_tmp = Path(f"/tmp/cull_manifest_{host_name}.json")
-
-            result = executor.scp_from(remote_path, str(local_tmp), host=host, timeout=10)
-            if result.returncode == 0 and local_tmp.exists():
-                with open(local_tmp) as f:
-                    data = json.load(f)
-                    remote_culled = set(data.get("archived_ids", []))
-                    culled_ids.update(remote_culled)
-                    logger.debug(f"Loaded {len(remote_culled)} culled models from {host_name}")
-                local_tmp.unlink()
+            with tempfile.TemporaryDirectory(prefix="cull_manifest_") as tmp_dir:
+                local_tmp = Path(tmp_dir) / "cull_manifest.json"
+                result = executor.scp_from(remote_path, str(local_tmp), host=host, timeout=10)
+                if result.returncode == 0 and local_tmp.exists():
+                    with open(local_tmp) as f:
+                        data = json.load(f)
+                        remote_culled = set(data.get("archived_ids", []))
+                        culled_ids.update(remote_culled)
+                        logger.debug(f"Loaded {len(remote_culled)} culled models from {host_name}")
         except Exception as e:
             logger.debug(f"Could not load cull manifest from {host_name}: {e}")
 

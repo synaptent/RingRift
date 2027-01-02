@@ -43,6 +43,7 @@ Typical usage:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -839,6 +840,19 @@ class ModelVersionManager:
             memory_tier=config.get("memory_tier"),
         )
 
+    @staticmethod
+    def _sync_checksum_sidecar(path_obj: Path) -> None:
+        """Write an updated .sha256 sidecar, or remove any stale sidecar if writing fails."""
+        try:
+            from app.utils.torch_utils import write_checksum_file
+            write_checksum_file(path_obj)
+        except (ImportError, OSError) as e:
+            sidecar_path = Path(f"{path_obj}.sha256")
+            if os.path.lexists(sidecar_path):
+                with contextlib.suppress(OSError):
+                    sidecar_path.unlink()
+            logger.warning(f"Failed to write checksum sidecar: {e}")
+
     def save_checkpoint(
         self,
         model: nn.Module,
@@ -938,17 +952,15 @@ class ModelVersionManager:
 
             # Dec 2025: Generate SHA256 sidecar file for transfer verification
             # This enables checksum verification on cluster nodes
-            try:
-                from app.utils.torch_utils import write_checksum_file
-                write_checksum_file(path_obj)
-            except (ImportError, OSError) as e:
-                # Best-effort - don't fail save if checksum file fails
-                logger.warning(f"Failed to write checksum sidecar: {e}")
+            self._sync_checksum_sidecar(path_obj)
 
         except Exception as e:
             # Clean up temp file on failure
             temp_path.unlink(missing_ok=True)
-            raise RuntimeError(f"Failed to save checkpoint: {e}")
+            raise RuntimeError(f"Failed to save checkpoint: {e}") from e
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
 
         logger.info(
             f"Saved versioned checkpoint to {path}\n"
@@ -1312,7 +1324,7 @@ class ModelVersionManager:
         ):
             state_dict = checkpoint
         else:
-            for key in ['state_dict', 'model', 'net']:
+            for key in ['state_dict', 'model', 'net', 'best_state']:
                 if key in checkpoint:
                     state_dict = checkpoint[key]
                     break
@@ -1375,13 +1387,17 @@ class ModelVersionManager:
 
             # Validate before finalizing
             test_load = safe_load_checkpoint(temp_path, map_location='cpu', warn_on_unsafe=False)
-            if not isinstance(test_load, dict):
-                raise ValueError("Migrated checkpoint is invalid")
+            if not isinstance(test_load, dict) or self.STATE_DICT_KEY not in test_load:
+                raise ValueError("Migrated checkpoint is invalid or missing state_dict")
 
             os.replace(temp_path, output_path_obj)
+            self._sync_checksum_sidecar(output_path_obj)
         except Exception as e:
             temp_path.unlink(missing_ok=True)
-            raise RuntimeError(f"Failed to migrate checkpoint: {e}")
+            raise RuntimeError(f"Failed to migrate checkpoint: {e}") from e
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
 
         logger.info(
             f"Migrated legacy checkpoint to versioned format:\n"

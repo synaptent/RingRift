@@ -12,8 +12,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-pytest.importorskip("app.coordination.dead_letter_queue")
-
 
 class TestFailedEvent:
     """Tests for FailedEvent dataclass."""

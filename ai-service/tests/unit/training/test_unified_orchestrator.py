@@ -176,8 +176,11 @@ class TestHotBufferWrapper:
         )
 
         wrapper = HotBufferWrapper(OrchestratorConfig())
-        # Should not raise
-        wrapper.add_game({"test": "game"})
+        result = wrapper.add_game({"test": "game"})
+
+        assert result is None
+        assert wrapper.available is False
+        assert wrapper.get_batch(32) is None
 
     def test_get_batch_returns_none_when_unavailable(self):
         """Test get_batch returns None when unavailable."""

@@ -27,7 +27,6 @@ This runs:
 - `npm run test:ts-integration` (backend/WebSocket/full game-flow integration)
 - A focused parity/cancellation bundle:
   - `tests/contracts/contractVectorRunner.test.ts` (v2 contract vectors, including forced-elimination and territory-line endgames)
-  - `tests/parity/Backend_vs_Sandbox.CaptureAndTerritoryParity.test.ts` (advanced capture + single-/multi-region line+territory backend↔sandbox parity)
   - `tests/unit/WebSocketServer.sessionTermination.test.ts` (WebSocket session termination + decision/AI cancellation, including AI-backed `region_order` and `line_reward_option` flows)
 
 ### General

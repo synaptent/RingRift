@@ -1,6 +1,7 @@
-# Pre-commit and CI Hooks
+# Python Check Scripts
 
-Python scripts for validation hooks in CI/CD pipelines and pre-commit checks.
+Two checks for Python files. Nothing runs them automatically: the repository's Git hook checks no Python, and no GitHub
+workflow calls them.
 
 ## Scripts
 
@@ -11,17 +12,21 @@ Python scripts for validation hooks in CI/CD pipelines and pre-commit checks.
 
 ## Usage
 
-These hooks are typically run automatically by pre-commit or CI:
+Run them from `ai-service` on the files you changed:
 
 ```bash
-# Manual execution
-python scripts/hooks/check_file_size.py
-python scripts/hooks/check_resource_thresholds.py
+source venv/bin/activate
+python scripts/hooks/check_file_size.py app/models/core.py
+python scripts/hooks/check_resource_thresholds.py app/models/core.py
 ```
+
+Without file names, `check_file_size.py` checks nothing. `check_resource_thresholds.py` then checks every Python file in
+`ai-service`, including the installed packages in `venv`.
 
 ## Configuration
 
-See `.pre-commit-config.yaml` for hook configuration.
+`.pre-commit-config.yaml` lists both scripts for the `pre-commit` program. That doesn't work at the moment: `pre-commit`
+starts in the repo root and doesn't find `scripts/hooks/` there.
 
 ## See Also
 

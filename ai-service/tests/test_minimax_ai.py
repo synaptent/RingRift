@@ -346,15 +346,12 @@ class TestMinimaxAIIncrementalSearch(unittest.TestCase):
         config = AIConfig(difficulty=5)
         ai = MinimaxAI(player_number=1, config=config)
 
-        move1 = MagicMock()
-        move1.type = "move_stack"
-        move1.to = Position(x=3, y=4)
-        move1.from_pos = Position(x=1, y=2)
-
-        move2 = MagicMock()
-        move2.type = "move_stack"
-        move2.to = Position(x=3, y=4)
-        move2.from_pos = Position(x=1, y=2)
+        move1 = Move(
+            id="one", type="move_stack", player=1, to=Position(x=3, y=4), from_pos=Position(x=1, y=2)
+        )
+        move2 = Move(
+            id="two", type="move_stack", player=1, to=Position(x=3, y=4), from_pos=Position(x=1, y=2)
+        )
 
         self.assertTrue(ai._moves_equal(move1, move2))
 
@@ -363,15 +360,12 @@ class TestMinimaxAIIncrementalSearch(unittest.TestCase):
         config = AIConfig(difficulty=5)
         ai = MinimaxAI(player_number=1, config=config)
 
-        move1 = MagicMock()
-        move1.type = "move_stack"
-        move1.to = Position(x=3, y=4)
-        move1.from_pos = Position(x=1, y=2)
-
-        move2 = MagicMock()
-        move2.type = "move_stack"
-        move2.to = Position(x=5, y=6)
-        move2.from_pos = Position(x=1, y=2)
+        move1 = Move(
+            id="one", type="move_stack", player=1, to=Position(x=3, y=4), from_pos=Position(x=1, y=2)
+        )
+        move2 = Move(
+            id="two", type="move_stack", player=1, to=Position(x=5, y=6), from_pos=Position(x=1, y=2)
+        )
 
         self.assertFalse(ai._moves_equal(move1, move2))
 
@@ -407,9 +401,9 @@ class TestMinimaxAIIncrementalSearch(unittest.TestCase):
         config = AIConfig(difficulty=5)
         ai = MinimaxAI(player_number=1, config=config)
 
-        move1 = MagicMock()
-        move2 = MagicMock()
-        move3 = MagicMock()
+        move1, move2, move3 = [
+            Move(id=str(x), type="place_ring", player=1, to=Position(x=x, y=0)) for x in range(3)
+        ]
 
         depth = 3
         ai._store_killer_move(move1, depth)
@@ -418,7 +412,7 @@ class TestMinimaxAIIncrementalSearch(unittest.TestCase):
 
         killer_list = ai.killer_moves.get(depth)
         self.assertIsNotNone(killer_list)
-        self.assertLessEqual(len(killer_list), 2)
+        self.assertEqual(killer_list, [move3, move2])
 
 
 class TestMinimaxAISearchEquivalence(unittest.TestCase):

@@ -29,16 +29,17 @@ Useful endpoints:
 
 ### 2. Reproduce the proven training path
 
-From the repo root:
+From the repo root, with the environment that `setup.sh` created:
 
 ```bash
+source ai-service/venv/bin/activate
 ./scripts/run_proven_experiment.sh hex8_2p
 ./scripts/run_proven_experiment.sh square8_2p
 ```
 
 Those wrappers call [`scripts/minimal_alphazero_loop.py`](/ai-service/scripts/minimal_alphazero_loop.py), which is the supported training engine for the published results.
 
-For supported trainer canaries on the GH200 fleet, deploy with:
+No training fleet is running now, see the [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). With a fleet, trainer canaries are deployed with:
 
 ```bash
 cd ai-service
@@ -46,12 +47,13 @@ bash scripts/deploy_minimal_loops.sh --dry-run
 bash scripts/deploy_minimal_loops.sh
 ```
 
-That deploy path now runs a local minimal-loop preflight before it restarts trainer nodes. Live stage state is written to each work directory's `progress.json`, while durable iteration history is written to `metrics.jsonl`.
+That deploy path runs a local minimal-loop preflight before it restarts trainer nodes. Live stage state is written to each work directory's `progress.json`, while durable iteration history is written to `metrics.jsonl`.
 
 ### 3. Verify TypeScript ↔ Python parity
 
 ```bash
 cd ai-service
+source venv/bin/activate
 PYTHONPATH=. python scripts/check_ts_python_replay_parity.py --db <path-to-db>
 ```
 

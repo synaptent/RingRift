@@ -1128,6 +1128,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
     claim && new Map(claim.cells.map((cell, i) => [positionToString(cell), fillDelay(claim, i)]));
 
   const renderSpace = ({ position: pos, key, x, y }: (typeof layout.spaces)[number]) => {
+    const roomAbove = y - layout.view.y;
     const cellVM = cellByKey?.get(key);
     const stack = cellVM?.stack ?? board.stacks.get(key);
     const rings = cellVM?.stack
@@ -1266,6 +1267,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
             ? 'true'
             : undefined
         }
+        data-board-choice={
+          isEliminationTarget || isTerritoryOption || isCaptureLanding
+            ? decisionChoiceKind
+            : undefined
+        }
         data-decision-highlight={intensity}
         data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
         data-line-overlay-player={lineOverlayPlayer}
@@ -1367,7 +1373,11 @@ export const BoardView: React.FC<BoardViewProps> = ({
                       : undefined
                 }
               >
-                <StackArt rings={leaving?.goes.rings ?? rings} mode={colorVisionMode} />
+                <StackArt
+                  rings={leaving?.goes.rings ?? rings}
+                  mode={colorVisionMode}
+                  roomAbove={roomAbove}
+                />
               </g>
             )}
             {leaving && (
@@ -1384,6 +1394,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 <StackArt
                   rings={Array<number>(pendingRings.count).fill(pendingRings.playerNumber)}
                   mode={colorVisionMode}
+                  roomAbove={roomAbove}
                 />
               </g>
             )}

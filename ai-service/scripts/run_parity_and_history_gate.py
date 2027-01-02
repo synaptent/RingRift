@@ -45,6 +45,7 @@ Notes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sqlite3
@@ -64,6 +65,7 @@ if _AI_SERVICE_ROOT not in sys.path:
     sys.path.insert(0, _AI_SERVICE_ROOT)
 
 from app.utils.file_utils import atomic_write
+from app.utils.sqlite_utils import open_readonly_sqlite
 
 
 def run_cmd(
@@ -86,19 +88,14 @@ def run_cmd(
 def infer_board_type(db_path: Path) -> str | None:
     """Best-effort board_type inference from the replay DB."""
     try:
-        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1.0)
+        with contextlib.closing(open_readonly_sqlite(db_path, timeout=1.0)) as conn:
+            row = conn.execute("SELECT board_type FROM games LIMIT 1").fetchone()
     except (sqlite3.Error, OSError, PermissionError):
         return None
-
-    try:
-        row = conn.execute("SELECT board_type FROM games LIMIT 1").fetchone()
-        if not row:
-            return None
-        return str(row[0]).strip().lower()
-    except sqlite3.Error:
+    if not row or row[0] is None:
         return None
-    finally:
-        conn.close()
+    board_type = str(row[0]).strip().lower()
+    return board_type or None
 
 
 def canonical_gate_env(board_type: str | None) -> dict[str, str]:

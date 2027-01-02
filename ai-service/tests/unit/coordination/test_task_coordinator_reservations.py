@@ -215,22 +215,22 @@ class TestReservationManagerTraining:
         assert count == 2
         assert self.manager.get_training_reserved() == set()
 
-    def test_training_reservation_expiry(self) -> None:
+    def test_training_reservation_expiry(self, manual_clock) -> None:
         """Test that expired training reservations are cleaned up."""
         # Reserve with very short duration
         self.manager.reserve_for_training(["gpu-1"], duration_seconds=0.1)
         assert self.manager.is_reserved_for_training("gpu-1")
 
         # Wait for expiry
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
 
         # Should be expired now
         assert not self.manager.is_reserved_for_training("gpu-1")
 
-    def test_get_training_reserved_cleans_expired(self) -> None:
+    def test_get_training_reserved_cleans_expired(self, manual_clock) -> None:
         """Test that get_training_reserved cleans up expired reservations."""
         self.manager.reserve_for_training(["gpu-1"], duration_seconds=0.1)
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
         reserved = self.manager.get_training_reserved()
         assert reserved == set()
 
@@ -318,10 +318,10 @@ class TestReservationManagerCombined:
         assert stats.training_nodes == {"gpu-1", "gpu-2", "gpu-3"}
         assert stats.total_reserved == 5
 
-    def test_get_stats_with_expired_training(self) -> None:
+    def test_get_stats_with_expired_training(self, manual_clock) -> None:
         """Test that stats excludes expired training reservations."""
         self.manager.reserve_for_training(["gpu-1"], duration_seconds=0.1)
-        time.sleep(0.15)
+        manual_clock.advance(0.15)
         stats = self.manager.get_stats()
         assert stats.training_count == 0
         assert "gpu-1" not in stats.training_nodes

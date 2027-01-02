@@ -2,7 +2,7 @@
 
 This file provides context for AI assistants working on this codebase.
 
-**Last Updated**: April 12, 2026
+**Last Updated**: January 1, 2027
 
 ## What is RingRift?
 
@@ -56,37 +56,41 @@ If you are orienting in the repo rather than changing one known file, start here
 
 ```bash
 # Frontend development
-cd src/client && npm run dev
+npm run dev:client
 
 # Backend server
-cd src/server && npm run dev
+npm run dev:server
 
-# AI service (Python)
+# AI service (Python), after ./setup.sh in ai-service
 cd ai-service
+source venv/bin/activate
 python -m app.training.train --help
 
 # Run tests
 npm test                           # TypeScript tests
-cd ai-service && pytest           # Python tests
+npm test -- tests/unit/board.test.ts  # One TypeScript test file
+cd ai-service && pytest           # Python tests, with the environment switched on
 ```
 
 ## Current Supported Runtime
 
-The live training path is now narrower than the historical automation surface.
-
 - TypeScript remains the rules source of truth.
-- The supported Python runtime is a role-based GH200 fleet:
-  - 4 trainer nodes running `minimal_alphazero_loop.py`
-  - 2 policy selfplay-worker nodes producing supplemental shards
-  - 1 evaluator node
-- P2P remains active on all nodes as the control plane for sync, health, and job coordination.
-- The current supported trainer baseline uses fixed learning rate `5e-5`.
-- `hex8_2p` has reached `1979.8` Elo on the current minimal-loop path.
+- The Python AI service (`ai-service/app/main.py`) chooses the computer players' moves for the website.
+- **No training fleet is running.** The seven GH200 computers are no longer available, and no other fleet has replaced
+  them. Don't plan work that needs them. See `docs/operations/TRAINING_FLEET_RUNBOOK.md`.
+- The supported training loop is `ai-service/scripts/minimal_alphazero_loop.py`. It needs only one machine with a
+  GPU and a starting network, which isn't in the repository. `scripts/run_proven_experiment.sh` starts it, but only
+  for `hex8_2p` and `square8_2p`. `docs/REPRODUCIBILITY.md` says how to get a starting network for `square8_2p`; the
+  published `hex8_2p` file is quarantined. The loop's baseline uses the fixed learning rate `5e-5`.
+- Training supports only the classic rules, while new games are decided by points.
+- Published ratings and their dates are in `docs/RESULTS.md`.
 - The core Python `tests/unit + tests/contracts` surface is in the `33k+` passing range locally.
 
 ## Cluster Automation
 
-For the current fleet, use the role-aware deploy and health scripts first:
+There is no cluster to run this on at the moment. These instructions are kept for the case that computers are rented
+again. `docs/operations/TRAINING_FLEET_RUNBOOK.md` says what has to change first. For a role-based fleet, use the
+role-aware deploy and health scripts:
 
 ```bash
 cd ai-service
@@ -98,7 +102,7 @@ bash scripts/deploy_training_service.sh
 PYTHONPATH=. python scripts/autonomy_fleet_check.py
 ```
 
-Historical broad automation still exists, but it is not the first-line supported path:
+Historical broad automation still exists, but it is not the first-line path:
 
 ```bash
 cd ai-service
@@ -183,13 +187,10 @@ python scripts/check_ts_python_replay_parity.py --db data/games/my_games.db
 
 ## Cluster Infrastructure
 
-RingRift uses a P2P-backed distributed training/runtime layer. The current active deployment is a 7-node GH200 role-based fleet.
+RingRift has a P2P-backed layer for training on several computers. It is not in use now. On April 16, 2026, the fleet
+had five trainers and two selfplay workers on GH200 computers, which are no longer available, and one evaluator.
 
-| Role            | Nodes | Status |
-| --------------- | ----- | ------ |
-| Trainer         | 4     | Active |
-| Selfplay worker | 2     | Active |
-| Evaluator       | 1     | Active |
+With a running fleet:
 
 ```bash
 # Check cluster status via P2P
@@ -214,12 +215,12 @@ cd ai-service && PYTHONPATH=. python scripts/autonomy_fleet_check.py
 - **Gumbel MCTS**: Quality-focused tree search for training data
 - **Transfer Learning**: Train 4-player models from 2-player checkpoints
 - **Parity Testing**: Verify Python engine matches TypeScript rules
-- **48-Hour Autonomous Operation**: Cluster runs unattended with automatic recovery
+- **48-Hour Autonomous Operation**: A cluster can run unattended with automatic recovery
 - **5 Feedback Loops**: Quality->Training, Elo->Selfplay, Regression->Curriculum, Loss->Exploration, Promotion->Curriculum
 
 ## 48-Hour Autonomous Operation
 
-The cluster runs 48+ hours unattended with comprehensive resilience:
+No cluster is running now. These daemons let one run unattended for 48 hours or more:
 
 | Daemon              | Purpose                                      |
 | ------------------- | -------------------------------------------- |

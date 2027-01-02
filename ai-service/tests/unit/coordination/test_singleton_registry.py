@@ -172,8 +172,10 @@ class TestResetAllSync:
         assert count == 1
         assert SingletonRegistry.get_singleton_count() == 0
 
-    def test_handles_errors_gracefully(self, clean_singletons):
-        """Test that reset_all_sync handles errors without raising."""
+    def test_handles_errors_gracefully(self, clean_singletons, caplog):
+        """Test that reset_all_sync logs and swallows reset errors without raising."""
+        import logging
+
         from app.coordination.singleton_mixin import SingletonMixin
 
         # Create a class that raises on reset
@@ -189,10 +191,14 @@ class TestResetAllSync:
                 return RLock()
 
         SingletonMixin._instances[BadSingleton] = object()
+        try:
+            with caplog.at_level(logging.WARNING, logger="app.coordination.singleton_registry"):
+                count = SingletonRegistry.reset_all_sync()
+        finally:
+            SingletonMixin._instances.pop(BadSingleton, None)
 
-        # Should not raise
-        count = SingletonRegistry.reset_all_sync()
-        # May or may not have reset depending on fallback path
+        assert count == 0
+        assert "Failed to reset BadSingleton: intentional error" in caplog.text
 
 
 # =============================================================================

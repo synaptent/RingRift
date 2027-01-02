@@ -209,3 +209,36 @@ def test_cli_report_logs_could_not_check_without_mutating_db(
     assert rc == 0
     assert db.read_bytes() == before
     assert "Could not check: 1" in caplog.text
+
+
+@pytest.mark.parametrize("bad_limit", [-1, True, False, 1.5])
+def test_validate_database_rejects_invalid_max_games(tmp_path: Path, bad_limit) -> None:
+    db = _create_ordinary_valid_game_db(tmp_path / "limit_check.db")
+    with pytest.raises(ValueError, match="max_games"):
+        validator.validate_database(str(db), max_games=bad_limit)
+
+
+def test_cli_rejects_negative_max_games_and_directory_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = _create_ordinary_valid_game_db(tmp_path / "valid.db")
+    with pytest.raises(SystemExit) as exc_info:
+        _run_cli(monkeypatch, "--db", str(db), "--max-games", "-1")
+    assert exc_info.value.code == 2
+    assert "--max-games" in capsys.readouterr().err
+
+    db_dir = tmp_path / "not_a_db"
+    db_dir.mkdir()
+    with pytest.raises(SystemExit) as exc_info:
+        _run_cli(monkeypatch, "--db", str(db_dir))
+    assert exc_info.value.code == 2
+    assert "directory" in capsys.readouterr().err.lower()
+
+
+def test_cli_returns_nonzero_on_unreadable_corrupt_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"not sqlite data" * 16)
+    rc = _run_cli(monkeypatch, "--db", str(corrupt))
+    assert rc == 1

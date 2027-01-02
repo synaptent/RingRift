@@ -8,6 +8,7 @@ import {
   BOARD_CONFIGS,
 } from '../../src/shared/types/game';
 import { computeProgressSnapshot } from '../../src/shared/engine/core';
+import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import { logAiDiagnostic } from '../utils/aiTestLogger';
 import {
   createSimulationStepSnapshot,
@@ -37,19 +38,15 @@ import {
  * using a seeded PRNG so that any discovered stall or S-invariant violation
  * is reproducible and classifiable via the shared aiSimulationPolicy helper.
  *
- * NOTE: Jest timeout set to 60 seconds. Each individual game also has a
- * MAX_TIME_PER_GAME_MS guard to prevent runaway simulations from blocking the suite.
+ * Each board has its own limits for the moves and the time of one game.
  */
-
-// Set generous timeout for the entire test file - these are simulation tests
-jest.setTimeout(60000);
 
 const BACKEND_AI_SIM_ENABLED = process.env.RINGRIFT_ENABLE_BACKEND_AI_SIM === '1';
 const maybeDescribe = BACKEND_AI_SIM_ENABLED ? describe : describe.skip;
 
 /**
- * These AI-style simulation tests run extensive random games (10 runs x 500
- * moves each) across multiple board types and player counts. They are treated
+ * These AI-style simulation tests run extensive random games (10 per test)
+ * across multiple board types and player counts. They are treated
  * as a **diagnostic harness**, not a default CI gate, and are enabled only
  * when `RINGRIFT_ENABLE_BACKEND_AI_SIM=1` is set in the environment (see
  * `tests/README.md` and the `test:ai-backend:quiet` npm script).
@@ -59,23 +56,30 @@ const maybeDescribe = BACKEND_AI_SIM_ENABLED ? describe : describe.skip;
  *   - S = markers + collapsed + eliminated (computeProgressSnapshot),
  *   - Stall windows of STALL_WINDOW_STEPS with unchanged hashGameState and
  *     gameStatus === 'active',
- *   - A per-game action budget. Here we use MAX_MOVES_PER_GAME for backend
- *     moves, which is slightly higher than the canonical MAX_AI_ACTIONS_PER_GAME
- *     used by sandbox diagnostics but wired through classifySeedRun via an
- *     explicit override.
+ *   - A per-game action budget. Here we use the maxMoves of the board, wired
+ *     through classifySeedRun via an explicit override.
  */
 maybeDescribe(
   'GameEngine AI-style simulations (backend termination / stall classification)',
   () => {
     const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
 
-    const boardTypes: BoardType[] = ['square8', 'square19', 'hexagonal'];
+    const boardTypes = ['square8', 'square19', 'hexagonal'] as const;
     const playerCounts: number[] = [2, 3, 4];
     // Reduced for faster CI: still enough fuzzing to catch regressions, but
     // without the original 100 * 10_000 move bound per scenario.
     const RUNS_PER_SCENARIO = 10; // Reduced from 20 to prevent timeout
-    const MAX_MOVES_PER_GAME = 500; // Slightly higher than sandbox's MAX_AI_ACTIONS_PER_GAME (400)
-    const MAX_TIME_PER_GAME_MS = 5000; // Maximum 5 seconds per individual game
+    // At least twice the longest game of these seeds (587 moves on square19, 946 on
+    // hexagonal) and about three times the slowest on GitHub or more (an estimated 1
+    // and 5 seconds: GitHub shows only the time of a whole test).
+    const LIMITS = {
+      square8: { maxMoves: 500, maxTimeMs: 5_000 },
+      square19: { maxMoves: 2000, maxTimeMs: 5_000 },
+      hexagonal: { maxMoves: 2000, maxTimeMs: 15_000 },
+    };
+    // Longer than all games of a test at their time limit, so that no game goes on
+    // beside the next test.
+    jest.setTimeout(RUNS_PER_SCENARIO * LIMITS.hexagonal.maxTimeMs + 10_000);
 
     function createEngineWithPlayers(boardType: BoardType, numPlayers: number): GameEngine {
       const boardConfig = BOARD_CONFIGS[boardType];
@@ -119,31 +123,50 @@ maybeDescribe(
       };
     }
 
+    /**
+     * Seed and position for the failure output. deserializeGameState loads the
+     * position again. Only the last two moves are kept. In the middle of a capture or
+     * an elimination the engine needs the last one to offer moves. After a recovery
+     * slide it looks back through the whole turn to choose the kind of elimination, so
+     * there it needs at least two (recovery_slide, no_line_action). Later in such a
+     * turn two aren't always enough, and the engine may still offer no moves. The seed
+     * always brings back the exact game. recordedMoves also counts the moves that the
+     * server adds by itself.
+     */
+    function describeGame(seed: number, steps: number, state: GameState): string {
+      const serialized = serializeGameState(state);
+      const position = { ...serialized, moveHistory: serialized.moveHistory.slice(-2) };
+      return (
+        `seed=${seed} steps=${steps} recordedMoves=${state.moveHistory.length} ` +
+        `position=${JSON.stringify(position)}`
+      );
+    }
+
     for (const boardType of boardTypes) {
       for (const numPlayers of playerCounts) {
         const scenarioLabel = `${boardType} with ${numPlayers} AI players`;
+        const { maxMoves, maxTimeMs } = LIMITS[boardType];
 
-        test(`${scenarioLabel}: seeded backend games classify seeds by S-invariant / stall / termination within ${MAX_MOVES_PER_GAME} moves`, async () => {
+        test(`${scenarioLabel}: seeded backend games classify seeds by S-invariant / stall / termination within ${maxMoves} moves`, async () => {
           const boardIndex = boardTypes.indexOf(boardType);
           const playerCountIndex = playerCounts.indexOf(numPlayers);
 
           const scenarioClassifications: SeedRunClassification[] = [];
+          const failedGames: string[] = [];
+          let steps = 0;
 
-          for (let run = 0; run < RUNS_PER_SCENARIO; run++) {
-            // Derive a reproducible seed for this scenario + run.
-            const seed = 1 + run + playerCountIndex * 1000 + boardIndex * 100000;
+          const playGame = async (run: number, seed: number, engine: GameEngine): Promise<void> => {
+            steps = 0;
             const rng = makePrng(seed);
-
-            const engine = createEngineWithPlayers(boardType, numPlayers);
 
             const snapshots: SimulationStepSnapshot[] = [];
             let lastProgress = computeProgressSnapshot(engine.getGameState());
             const gameStartTime = Date.now();
 
-            for (let i = 0; i < MAX_MOVES_PER_GAME; i++) {
+            for (let i = 0; i < maxMoves; i++) {
               // Time-based guard: break out if this individual game is taking too long.
               const elapsed = Date.now() - gameStartTime;
-              if (elapsed > MAX_TIME_PER_GAME_MS) {
+              if (elapsed > maxTimeMs) {
                 logAiDiagnostic(
                   'backend-time-limit-reached',
                   {
@@ -152,13 +175,13 @@ maybeDescribe(
                     seed,
                     step: i,
                     elapsedMs: elapsed,
-                    maxTimeMs: MAX_TIME_PER_GAME_MS,
+                    maxTimeMs,
                   },
                   'backend-ai-sim'
                 );
-                // Consider this run complete (time limit reached, not a failure).
                 break;
               }
+              steps = i + 1;
 
               const before = engine.getGameState();
               const beforeProgress = computeProgressSnapshot(before);
@@ -172,15 +195,17 @@ maybeDescribe(
                 break;
               }
 
-              // Auto-advance through non-interactive phases before asking
-              // for a player move. During line_processing and
-              // territory_processing there are no legal moves to choose
-              // from; they are internal bookkeeping phases.
+              const moves = engine.getValidMoves(before.currentPlayer);
+
+              // line_processing and territory_processing advance by themselves only
+              // while there is nothing to choose. stepAutomaticPhasesForTesting leaves
+              // a pending choice alone, so it has to be made below like any other move.
               if (
-                before.currentPhase === 'line_processing' ||
-                before.currentPhase === 'territory_processing'
+                moves.length === 0 &&
+                (before.currentPhase === 'line_processing' ||
+                  before.currentPhase === 'territory_processing')
               ) {
-                engine.stepAutomaticPhasesForTesting();
+                await engine.stepAutomaticPhasesForTesting();
                 const afterAuto = engine.getGameState();
                 const afterAutoProgress = computeProgressSnapshot(afterAuto);
 
@@ -194,8 +219,6 @@ maybeDescribe(
                 // Re-evaluate from the new state on the next loop.
                 continue;
               }
-
-              const moves = engine.getValidMoves(before.currentPlayer);
 
               if (!moves.length) {
                 // Diagnostic: we have an active game, in an interactive
@@ -314,17 +337,24 @@ maybeDescribe(
               numPlayers,
               seed,
               {
-                maxActionsPerGame: MAX_MOVES_PER_GAME,
+                maxActionsPerGame: maxMoves,
                 stallWindowSteps: STALL_WINDOW_STEPS,
               }
             );
 
             scenarioClassifications.push(classification);
 
-            // For clearly non-terminating runs (exhausted move budget while still
-            // active), log a detailed snapshot to aid debugging. The shared
-            // classification helper will surface these as non_terminating seeds.
-            if (classification.nonTerminating) {
+            // classifySeedRun counts recorded moves, so it misses a game that ran out
+            // of time or loops without making a move.
+            const unfinished = finalState.gameStatus === 'active';
+            if (unfinished || getSeedRunStatus(classification) !== 'ok') {
+              failedGames.push(
+                `${unfinished ? 'still open' : 'finished'} after ${Date.now() - gameStartTime} ms: ` +
+                  describeGame(seed, steps, finalState)
+              );
+            }
+
+            if (unfinished) {
               logAiDiagnostic(
                 'backend-non-terminating-game',
                 {
@@ -356,6 +386,18 @@ maybeDescribe(
                 },
                 'backend-ai-sim'
               );
+            }
+          };
+
+          for (let run = 0; run < RUNS_PER_SCENARIO; run++) {
+            // Derive a reproducible seed for this scenario + run.
+            const seed = 1 + run + playerCountIndex * 1000 + boardIndex * 100000;
+            const engine = createEngineWithPlayers(boardType, numPlayers);
+            try {
+              await playGame(run, seed, engine);
+            } catch (error) {
+              const stopped = `Game stopped: ${describeGame(seed, steps, engine.getGameState())}`;
+              throw new Error([stopped, ...failedGames].join('\n'), { cause: error });
             }
           }
 
@@ -403,8 +445,14 @@ maybeDescribe(
             throw new Error(
               `Backend AI-style simulation reported actionable seeds for scenario "${scenarioLabel}" ` +
                 `(S-invariant decreases, stalls of ${STALL_WINDOW_STEPS}+ moves, or non-terminating games ` +
-                `within ${MAX_MOVES_PER_GAME} moves): ${summary}. ` +
-                'See logs/ai/backend-ai-sim.log for detailed diagnostics.'
+                `within ${maxMoves} moves): ${summary}. ` +
+                `See logs/ai/backend-ai-sim.log for detailed diagnostics.\n${failedGames.join('\n')}`
+            );
+          }
+
+          if (failedGames.length > 0) {
+            throw new Error(
+              `Games still open at the end of "${scenarioLabel}":\n${failedGames.join('\n')}`
             );
           }
         });

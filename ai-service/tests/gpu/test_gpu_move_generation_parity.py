@@ -15,49 +15,15 @@ See Also:
 """
 
 
-import pytest
 import torch
 
+from app.ai.gpu_parallel_games import BatchGameState
+from app.ai.shadow_validation import ShadowValidator
 from app.game_engine import GameEngine
 from app.models import BoardType, GamePhase, MoveType
 
 # Import fixtures from conftest
 from .conftest import create_empty_game_state
-
-# Conditional imports - tests skip if GPU modules unavailable
-try:
-    from app.ai.gpu_parallel_games import BatchGameState
-    from app.ai.shadow_validation import ShadowValidator
-    GPU_MODULES_AVAILABLE = True
-except ImportError as e:
-    GPU_MODULES_AVAILABLE = False
-    GPU_IMPORT_ERROR = str(e)
-
-# Check if from_single_game is functional (requires correct model API)
-FROM_SINGLE_GAME_AVAILABLE = False
-FROM_SINGLE_GAME_ERROR = ""
-if GPU_MODULES_AVAILABLE:
-    try:
-        import inspect
-        source = inspect.getsource(BatchGameState.from_game_states)
-        if "CellContent" in source or "game_state.rules" in source:
-            FROM_SINGLE_GAME_ERROR = "from_single_game uses deprecated API"
-        else:
-            FROM_SINGLE_GAME_AVAILABLE = True
-    except Exception as e:
-        FROM_SINGLE_GAME_ERROR = str(e)
-
-pytestmark = [
-    pytest.mark.skipif(
-        not GPU_MODULES_AVAILABLE,
-        reason=f"GPU modules not available: {GPU_IMPORT_ERROR if not GPU_MODULES_AVAILABLE else ''}"
-    ),
-    pytest.mark.skipif(
-        GPU_MODULES_AVAILABLE and not FROM_SINGLE_GAME_AVAILABLE,
-        reason=f"BatchGameState.from_single_game not available: {FROM_SINGLE_GAME_ERROR}"
-    ),
-]
-
 
 # =============================================================================
 # Helper Functions

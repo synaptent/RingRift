@@ -2,6 +2,9 @@ import { logger } from '../utils/logger';
 import type { Server } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '../../shared/types/websocket';
 
+/** Everyone who looks at the list of open games. */
+export const LOBBY_ROOM = 'lobby';
+
 export function personalLobbyRoom(userId: string) {
   return 'lobby:account:' + userId;
 }

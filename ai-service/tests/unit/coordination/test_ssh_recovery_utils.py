@@ -188,7 +188,7 @@ class TestSSHRecoveryHelper:
         # First call fails with exit code 255 (SSH failure), second succeeds
         call_count = 0
 
-        async def mock_communicate():
+        async def mock_communicate(_input=None):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -235,12 +235,13 @@ class TestSSHRecoveryHelper:
         """Test execution timeout."""
         config = SSHConfig(host="test-host", command_timeout=1)
 
-        async def slow_communicate():
+        async def slow_communicate(_input=None):
             await asyncio.sleep(10)
             return b"", b""
 
         mock_proc = MagicMock()
         mock_proc.communicate = slow_communicate
+        mock_proc.wait = AsyncMock()
 
         with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
             result = await helper.execute_ssh_command(

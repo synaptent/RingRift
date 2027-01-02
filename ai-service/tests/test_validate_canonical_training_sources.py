@@ -196,3 +196,72 @@ def test_validate_canonical_sources_rejects_parity_gate_fallback(tmp_path: Path)
     assert result["ok"] is False
     problems = "\n".join(result.get("problems", []))
     assert "failed parity gate" in problems
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+def test_stable_database_digest_rejects_symlink_target_sidecars(tmp_path: Path, suffix: str) -> None:
+    """A symlinked DB whose resolved target has a non-empty -wal/-journal must fail closed."""
+    target_dir = tmp_path / "target"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_db = target_dir / "real.db"
+    with sqlite3.connect(real_db) as conn:
+        conn.execute("CREATE TABLE games (id INTEGER)")
+        conn.execute("INSERT INTO games VALUES (1)")
+    alias = link_dir / "alias.db"
+    alias.symlink_to(real_db)
+
+    assert stable_database_digest(alias) is not None
+    Path(f"{real_db}{suffix}").write_bytes(b"PENDING-DATA")
+    assert stable_database_digest(alias) is None
+
+
+def test_load_gate_summary_handles_non_utf8_and_non_dict_json(tmp_path: Path) -> None:
+    from app.training.canonical_sources import load_gate_summary
+
+    bad_utf8 = tmp_path / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe\x00invalid")
+    assert load_gate_summary(tmp_path, bad_utf8.name) is None
+
+    list_json = tmp_path / "list.json"
+    list_json.write_text("[1, 2, 3]", encoding="utf-8")
+    assert load_gate_summary(tmp_path, list_json.name) is None
+
+
+def test_parse_registry_handles_directory_and_non_utf8(tmp_path: Path) -> None:
+    from app.training.canonical_sources import parse_registry
+
+    dir_reg = tmp_path / "reg_dir"
+    dir_reg.mkdir()
+    assert parse_registry(dir_reg) == {}
+
+    bad_reg = tmp_path / "bad_reg.md"
+    bad_reg.write_bytes(b"\xff\xfe\x00")
+    assert parse_registry(bad_reg) == {}
+
+
+def test_check_database_parity_status_closes_connection_on_query_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.training import canonical_sources
+
+    closed = False
+
+    class _FailingConn:
+        def cursor(self):
+            return self
+
+        def execute(self, *_args, **_kwargs):
+            raise sqlite3.OperationalError("boom")
+
+        def close(self):
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr(canonical_sources, "open_readonly_sqlite", lambda _p: _FailingConn())
+    passed, reason = canonical_sources.check_database_parity_status(tmp_path / "any.db")
+    assert passed is False
+    assert "boom" in reason
+    assert closed is True

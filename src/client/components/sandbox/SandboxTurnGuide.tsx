@@ -68,7 +68,8 @@ function takeoverMove(state: GameState, engine: NonNullable<Props['engine']>) {
   return stack?.controllingPlayer === you ? move : null;
 }
 
-const SIDE_BY_SIDE = '(35rem <= width < 64rem) and (orientation: landscape)';
+const SIDE_BY_SIDE = '(30rem <= width < 64rem) and (orientation: landscape)';
+const READER_INPUT = ['wheel', 'touchmove', 'keydown', 'mousedown'] as const;
 
 // A player can keep tapping the pinned board after scrolling past
 // the next instruction or the next player's name and clock.
@@ -157,32 +158,51 @@ function useLocalGuide(
     }
   }, [engine, helpOpen, history, human, jump, moves, phase, playing, seat, title]);
 
+  // An exact line goes straight to payment, without a menu. Show that
+  // instruction too, keeping the markers or paying stacks on screen.
+  const payingLine = history[moves - 1]?.type === 'process_line';
+  useLayoutEffect(() => {
+    const prompt = panel.current;
+    if (!engine || !human || helpOpen || phase !== 'line_processing' || !prompt) return;
+    const lineChoice = () => payingLine || prompt.querySelector('[data-line-reward]');
+    if (!lineChoice()) return;
+    // Don't move a new cell under a repeat tap or interrupt a player who scrolled.
+    const start = window.scrollY;
+    const timer = window.setTimeout(() => {
+      if (window.scrollY === start && lineChoice()) revealInstruction(prompt, true);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [engine, human, helpOpen, payingLine, phase, title]);
+
   // Turning upright can keep a long reply or hint in view but lose the
   // board beside it, including a marked area or a choice of payment stacks.
   const scoring = phase === 'line_processing' || phase === 'territory_processing';
+  // Choosing between lines changes the instruction and mounts the reward
+  // menu without leaving line processing. Observe the new prompt on that step.
+  const linePrompt = phase === 'line_processing' ? title : null;
   const choosing =
     !!engine &&
     human &&
     // Line choices already accept input while the landing finishes.
     (!playing || phase === 'line_processing') &&
     !helpOpen &&
-    (jump ||
-      scoring ||
-      phase === 'ring_placement' ||
-      (phase === 'movement' && history[moves - 1]?.type === 'place_ring'));
+    // A player can also reach movement by skipping placement to slide a marker.
+    (jump || scoring || phase === 'ring_placement' || phase === 'movement');
   useLayoutEffect(() => {
     if (!choosing) return;
     const layout = window.matchMedia(SIDE_BY_SIDE);
     // The board can push an offer entirely below the screen on rotation.
     // Only follow that offer if it was in view beside the board.
-    const offer = scoring
-      ? panel.current?.closest('.game-table-guide')?.querySelector('[data-line-reward]')
-      : null;
+    const offer =
+      linePrompt !== null
+        ? panel.current?.closest('.game-table-guide')?.querySelector('[data-line-reward]')
+        : null;
     let visibleBesideBoard = false;
     let visibility: IntersectionObserver | undefined;
     if (offer && typeof IntersectionObserver !== 'undefined') {
-      visibility = new IntersectionObserver(([entry]) => {
-        if (layout.matches) visibleBesideBoard = entry.isIntersecting;
+      visibility = new IntersectionObserver((entries) => {
+        // Two quick changes can arrive together, the latest one last.
+        if (layout.matches) visibleBesideBoard = entries[entries.length - 1].isIntersecting;
       });
       visibility.observe(offer);
     }
@@ -219,24 +239,10 @@ function useLocalGuide(
           // The labels can still span an extra row after both frames.
           // Recheck the same offer once it fits, unless the reader moved.
           if (typeof ResizeObserver === 'undefined') return;
-          let scroll = window.scrollY;
-          let documentTop = top + scroll;
           resize = new ResizeObserver((_, observer) => {
-            // The browser may anchor the board while the heading also wraps.
-            // A reader scrolling leaves the menu in the same place on the page.
-            const bounds = menu.getBoundingClientRect();
-            const y = window.scrollY;
-            const nextTop = bounds.top + y;
-            const readerMoved = Math.abs(y - scroll) > 1 && Math.abs(nextTop - documentTop) <= 1;
-            if (!menu.isConnected || readerMoved) {
-              observer.disconnect();
-            } else if (bounds.height <= window.innerHeight) {
-              observer.disconnect();
-              restore();
-            } else {
-              scroll = y;
-              documentTop = nextTop;
-            }
+            if (menu.getBoundingClientRect().height > window.innerHeight) return;
+            observer.disconnect();
+            if (menu.isConnected) restore();
           });
           resize.observe(menu);
           // The board can finish resizing before the labels wrap.
@@ -262,22 +268,33 @@ function useLocalGuide(
     // The first frame can still use the landscape board height. Let
     // portrait layout and browser scroll anchoring finish before aligning.
     let frame: number | undefined;
-    const rotate = () => {
+    const cancelRestore = () => {
       resize?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+    const rotate = () => {
+      cancelRestore();
       if (layout.matches) return;
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(restore);
+        frame = requestAnimationFrame(() => {
+          // At large text the menu can already fit while its heading is
+          // still wrapping. Measure below the final heading before scrolling.
+          if (offer) frame = requestAnimationFrame(restore);
+          else restore();
+        });
       });
     };
+    // The browser also scrolls by itself while labels wrap, so the scroll
+    // position cannot tell who moved. Only the reader's own input can.
     layout.addEventListener('change', rotate);
+    READER_INPUT.forEach((type) => window.addEventListener(type, cancelRestore, { passive: true }));
     return () => {
       layout.removeEventListener('change', rotate);
+      READER_INPUT.forEach((type) => window.removeEventListener(type, cancelRestore));
       visibility?.disconnect();
-      resize?.disconnect();
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      cancelRestore();
     };
-  }, [choosing, scoring]);
+  }, [choosing, scoring, linePrompt]);
   return panel;
 }
 
@@ -307,9 +324,14 @@ export function SandboxTurnGuide({
     [explain, engine, state]
   );
   let instruction = guide;
-  if (playing && showLastTurn && state.currentPhase === 'ring_placement') {
-    // The next player's clock is running, but the first press only finishes
-    // the previous move. The board shows placement targets once it settles.
+  const waitingForChoice =
+    playing &&
+    showLastTurn &&
+    (state.currentPhase === 'territory_processing' ||
+      (state.currentPhase === 'line_processing' && guide.linePayment));
+  if (waitingForChoice || (playing && showLastTurn && state.currentPhase === 'ring_placement')) {
+    // Board presses skip playback until the landing, region or payment
+    // targets are ready. Show the price and the choice to decline together.
     instruction = {
       ...guide,
       title: nameOf(state.currentPlayer),
@@ -349,7 +371,8 @@ export function SandboxTurnGuide({
     <TurnGuidePanel
       {...panel}
       jumpOffer={offerJump ? actions : null}
-      actions={offerJump ? null : actions}
+      actions={offerJump || waitingForChoice ? null : actions}
+      onHelp={waitingForChoice ? undefined : panel.onHelp}
       panelRef={panelRef}
       phase={state.currentPhase}
       guide={

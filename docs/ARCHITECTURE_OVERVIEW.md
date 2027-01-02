@@ -53,7 +53,7 @@ That script owns the end-to-end self-improvement cycle on a single worker:
 
 The minimal loop is the training engine used for the current reported results. It is also the path wrapped by [`scripts/run_proven_experiment.sh`](/scripts/run_proven_experiment.sh).
 
-For supported live canaries, the operator entrypoint is [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh). That rollout path preflights `tests/unit/scripts/test_minimal_alphazero_loop.py` locally before it restarts trainer nodes unless an operator explicitly bypasses the guard. During a run, treat `<work-dir>/progress.json` as the live stage-status file and `<work-dir>/metrics.jsonl` as the durable iteration log.
+No training fleet is running now, see the [fleet runbook](/docs/operations/TRAINING_FLEET_RUNBOOK.md). With a fleet, the operator entrypoint for live canaries is [`ai-service/scripts/deploy_minimal_loops.sh`](/ai-service/scripts/deploy_minimal_loops.sh). That rollout path preflights `tests/unit/scripts/test_minimal_alphazero_loop.py` locally before it restarts trainer nodes unless an operator explicitly bypasses the guard. During a run, treat `<work-dir>/progress.json` as the live stage-status file and `<work-dir>/metrics.jsonl` as the durable iteration log.
 
 The minimal loop also owns several training-contract checks that are part of
 the supported architecture, not optional diagnostics:
@@ -118,25 +118,23 @@ As of April 26, 2026, the public result claims should still be read from
 Live operator context is useful for debugging, but it is not automatically a
 published result.
 
-Current operational picture:
+Operational picture at that time:
 
-- `square8_2p`, `square8_3p`, and `hex8_2p` remain the most useful supported
+- `square8_2p`, `square8_3p`, and `hex8_2p` were the most useful supported
   improvement lanes.
-- `hex8_2p` v4 has evidence of useful 2-player learning and a second-seed
+- `hex8_2p` v4 had evidence of useful 2-player learning and a second-seed
   replication lane.
-- v5-heavy/fv3 is an active architecture experiment. Recent work fixed a FiLM
-  initialization failure and improved probe diagnostics, but it should not be
-  presented as a settled headline lane.
-- v4 multiplayer on `hex8_3p` and `hex8_4p` is under active investigation.
-  Final-state rank-aware targets are now firing, but training dynamics are
-  still being validated with lower LR and richer probe diagnostics.
+- v5-heavy/fv3 was an architecture experiment. It later produced the published
+  `hex8_2p` result, see [RESULTS.md](/docs/RESULTS.md).
+- v4 multiplayer on `hex8_3p` and `hex8_4p` was under investigation. The
+  `hex8_3p` retry was stopped on April 30, 2026 with a weak evaluation.
 
 Older checked-in snapshot context:
 
-- `hex8_2p` is the strongest result at `1979.8` and remains the main headline path
-- `square8_2p` is the second clear improvement path at `1601.8`
-- `square8_3p` now has one corrected-threshold multiplayer promotion, but the evidence is still weak
-- `square8_4p` is still baseline and unproven
+- `hex8_2p` was the strongest result at `1979.8`, later `2583.9`
+- `square8_2p` was the second clear improvement path at `1601.8`, later `1782.0`
+- `square8_3p` had one corrected-threshold multiplayer promotion, but the evidence was weak
+- `square8_4p` was still baseline and unproven
 
 Large-board and some multiplayer configurations remain slower and less mature.
 
@@ -163,7 +161,7 @@ There are three main trust boundaries in the codebase:
 
 These areas are real, but they are not the best entry point:
 
-- `archive/`
+- `ai-service/archive/`
 - `docs/archive/`
 - most cluster-wide orchestration scripts under `ai-service/scripts`
 - internal planning and assistant-facing notes such as `CLAUDE.md`
@@ -182,9 +180,8 @@ That distinction matters. The broader infrastructure is becoming usable again, b
 The near-term architecture work should stay narrow:
 
 - consolidate duplicated outcome-ranking code into one canonical training helper
-  after the current v4 multiplayer LR test settles
 - keep absolute victory metrics such as territory spaces, eliminated rings,
   markers, victory type, and elimination-turn state as auxiliary signals or
   metadata before making them part of any headline value target
-- avoid broad cleanup sweeps while live training gates are pending; the most
-  valuable code changes have been small contract fixes with direct validation
+- avoid broad cleanup sweeps; the most valuable code changes have been small
+  contract fixes with direct validation

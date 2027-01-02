@@ -748,7 +748,7 @@ describe('WebSocket Server - Error Paths', () => {
       (wsServer as any).userSockets.set(userId, socket.id);
 
       const timeout = setTimeout(() => {}, 30000);
-      (wsServer as any).pendingReconnections.set(`${gameId}:${userId}`, {
+      (wsServer as any).reconnections.pendingReconnections.set(`${gameId}:${userId}`, {
         timeout,
         playerNumber: 1,
         gameId,
@@ -758,7 +758,9 @@ describe('WebSocket Server - Error Paths', () => {
       const count = wsServer.terminateUserSessions(userId);
 
       expect(count).toBe(1);
-      expect((wsServer as any).pendingReconnections.has(`${gameId}:${userId}`)).toBe(false);
+      expect((wsServer as any).reconnections.pendingReconnections.has(`${gameId}:${userId}`)).toBe(
+        false
+      );
 
       clearTimeout(timeout);
     });
@@ -1661,13 +1663,13 @@ describe('WebSocket Server - Server-Initiated Close Scenarios', () => {
     const timeout1 = setTimeout(() => {}, 30000);
     const timeout2 = setTimeout(() => {}, 30000);
 
-    (wsServer as any).pendingReconnections.set(`game1:${userId}`, {
+    (wsServer as any).reconnections.pendingReconnections.set(`game1:${userId}`, {
       timeout: timeout1,
       playerNumber: 1,
       gameId: 'game1',
       userId,
     });
-    (wsServer as any).pendingReconnections.set(`game2:${userId}`, {
+    (wsServer as any).reconnections.pendingReconnections.set(`game2:${userId}`, {
       timeout: timeout2,
       playerNumber: 2,
       gameId: 'game2',
@@ -1676,8 +1678,8 @@ describe('WebSocket Server - Server-Initiated Close Scenarios', () => {
 
     wsServer.terminateUserSessions(userId);
 
-    expect((wsServer as any).pendingReconnections.has(`game1:${userId}`)).toBe(false);
-    expect((wsServer as any).pendingReconnections.has(`game2:${userId}`)).toBe(false);
+    expect((wsServer as any).reconnections.pendingReconnections.has(`game1:${userId}`)).toBe(false);
+    expect((wsServer as any).reconnections.pendingReconnections.has(`game2:${userId}`)).toBe(false);
 
     clearTimeout(timeout1);
     clearTimeout(timeout2);
@@ -1775,7 +1777,10 @@ describe('WebSocket Server - Concurrent Event Handling', () => {
 
     // Verify only one pending reconnection exists for the user
     // (each disconnect should clear the previous timeout)
-    const pendingReconnections = (wsServer as any).pendingReconnections as Map<string, unknown>;
+    const pendingReconnections = (wsServer as any).reconnections.pendingReconnections as Map<
+      string,
+      unknown
+    >;
     const userReconnections = Array.from(pendingReconnections.keys()).filter((key) =>
       key.includes(userId)
     );

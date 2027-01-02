@@ -53,6 +53,19 @@ from run_cmaes_optimization import (
 )
 
 
+@pytest.fixture(autouse=True)
+def results_stay_in_tmp_path(tmp_path, monkeypatch):
+    """A whole run saves its best weights as trained profiles and registers them as a model."""
+    monkeypatch.setattr(
+        "run_cmaes_optimization.TRAINED_PROFILES_PATH",
+        str(tmp_path / "trained_heuristic_profiles.json"),
+    )
+    monkeypatch.setattr(
+        "app.training.cmaes_registry_integration.DEFAULT_REGISTRY_DIR",
+        tmp_path / "model_registry",
+    )
+
+
 class TestWeightConversion:
     """Tests for weight flattening and unflattening."""
 

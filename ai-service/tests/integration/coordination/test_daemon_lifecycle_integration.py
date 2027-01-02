@@ -205,8 +205,6 @@ class TestDaemonStartupEvents:
     @pytest.mark.asyncio
     async def test_daemon_started_event_emitted(self, manager: DaemonManager):
         """Verify DAEMON_STARTED event is emitted on startup."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Verify event type exists
@@ -227,8 +225,6 @@ class TestDaemonStartupEvents:
     @pytest.mark.asyncio
     async def test_daemon_stopped_event_emitted(self, manager: DaemonManager):
         """Verify DAEMON_STOPPED event is emitted on shutdown."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Verify event type exists

@@ -1,3 +1,4 @@
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { formatPosition } from '../../shared/engine/notation';
 import {
   positionsEqual,
@@ -7,22 +8,57 @@ import {
   type BoardType,
 } from '../../shared/types/game';
 import { preventRepeatedChoice, useMoveChoiceControls } from '../hooks/useChoiceRevision';
-import { Dialog } from './ui/Dialog';
+import { Dialog, type DialogProps } from './ui/Dialog';
 import { Button } from './ui/Button';
 import { SpacesPicture, eachSpaceOnce } from './SpacesPicture';
 
 export interface RecoveryLineChoiceDialogProps {
   boardType: BoardType;
   choices: Move[];
+  openingGuard?: DialogProps['openingGuard'];
+  onDismissPress?: (event?: React.MouseEvent) => void;
   onChoose: (move: Move | null) => void;
 }
 
 export function RecoveryLineChoiceDialog({
   boardType,
   choices,
+  openingGuard,
+  onDismissPress,
   onChoose,
 }: RecoveryLineChoiceDialogProps) {
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const { revision, firstRef } = useMoveChoiceControls(choices);
+  const initialFocus = useRef<HTMLElement | null>(null);
+
+  // Dialog focuses its initial target after layout. Keep the free shortcut
+  // only when focusing it won't scroll the question and price out of view.
+  useLayoutEffect(() => {
+    initialFocus.current = titleRef.current;
+    const first = firstRef.current;
+    if (!first || !choices?.some((choice) => choice.recoveryOption === 2)) return;
+    const dialog = first.closest('[role="dialog"]');
+    if (!dialog) return;
+    const frame = dialog.getBoundingClientRect();
+    const button = first.getBoundingClientRect();
+    if (button.top >= frame.top && button.bottom <= frame.bottom) initialFocus.current = first;
+  }, [choices, firstRef]);
+
+  useEffect(() => {
+    const dialog = titleRef.current?.closest('[role="dialog"]');
+    if (!dialog || typeof ResizeObserver === 'undefined') return;
+    // The dialog can finish resizing after the window does. Keep the
+    // keyboard choice in sight without moving someone reading by touch.
+    const size = new ResizeObserver(() => {
+      const button = document.activeElement;
+      if (button?.matches('button:focus-visible') && dialog.contains(button)) {
+        button.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+    });
+    size.observe(dialog);
+    return () => size.disconnect();
+  }, [choices?.length]);
+
   if (!choices?.length) return null;
   const coord = (pos: Position) => formatPosition(pos, { boardType, squareRankFromBottom: true });
   const ordered = [...choices].sort(
@@ -33,19 +69,30 @@ export function RecoveryLineChoiceDialog({
   const severalLines = ordered.some((c) => c.recoveryOption === 1 && c.collapsePositions?.length);
   const all = eachSpaceOnce(ordered.map((c) => c.collapsePositions));
 
+  function answer(move: Move | null, event?: React.MouseEvent) {
+    onDismissPress?.(event);
+    onChoose(move);
+  }
+
   return (
     <Dialog
+      openingGuard={openingGuard}
       isOpen
-      onClose={() => onChoose(null)}
+      onClose={(event) => answer(null, event)}
       labelledBy="recovery-choice-title"
       describedBy="recovery-choice-description"
-      initialFocusRef={firstRef}
+      initialFocusRef={initialFocus}
       onKeyDown={preventRepeatedChoice}
-      className="mx-4 max-h-[calc(100dvh-2rem)] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-raised p-6 text-ink"
+      className="mx-[min(4vw,1rem)] max-h-[92dvh] w-full min-w-0 max-w-lg space-y-4 overflow-y-auto overscroll-contain rounded-2xl bg-raised p-[min(4vw,4dvh,1.5rem)] wrap-anywhere text-ink"
       overlayTestId="recovery-choice-overlay"
     >
       <div className="space-y-1">
-        <h2 id="recovery-choice-title" className="font-display text-xl font-bold">
+        <h2
+          ref={titleRef}
+          tabIndex={-1}
+          id="recovery-choice-title"
+          className="font-display text-xl font-bold focus:outline-none"
+        >
           How do you want to pay?
         </h2>
         <p id="recovery-choice-description" className="text-soft">
@@ -84,9 +131,9 @@ export function RecoveryLineChoiceDialog({
             <button
               key={choice.id}
               type="button"
-              onClick={() => onChoose(choice)}
+              onClick={(event) => answer(choice, event)}
               ref={index === 0 ? firstRef : undefined}
-              className="flex items-center gap-4 rounded-xl border-2 border-line px-4 py-3 text-left hover:border-accent"
+              className="flex min-h-[44px] w-full flex-wrap items-center gap-[min(3vw,1rem)] rounded-xl border-2 border-line px-[min(3vw,1rem)] py-3 text-left hover:border-accent"
             >
               {severalLines && choice.collapsePositions && (
                 <SpacesPicture spaces={choice.collapsePositions} all={all} />
@@ -109,7 +156,7 @@ export function RecoveryLineChoiceDialog({
         key={'back-' + revision}
         type="button"
         variant="secondary"
-        onClick={() => onChoose(null)}
+        onClick={(event) => answer(null, event)}
       >
         Back to the board
       </Button>
