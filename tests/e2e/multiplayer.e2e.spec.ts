@@ -41,6 +41,10 @@ import {
  * RUN COMMAND: npx playwright test multiplayer.e2e.spec.ts
  */
 
+// Each test makes its own users and games. Run one after another, they would keep
+// one worker busy long after the others in the same CI part have finished.
+test.describe.configure({ mode: 'parallel' });
+
 test.describe('Multiplayer Game E2E', () => {
   // Mark all tests as slow since they involve multiple browsers and WebSocket coordination
   test.slow();

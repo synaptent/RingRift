@@ -42,13 +42,13 @@ RingRift uses a comprehensive CI/CD pipeline to ensure code quality, automated t
 
 **What it does**:
 
-- Executes all unit and integration tests
-- Generates code coverage reports
+- Executes all unit and integration tests, split into five parts that run at the same time
+- Merges the coverage of the parts into one report (`scripts/merge_lcov.py`)
 - Uploads coverage to Codecov (optional)
 - Archives coverage reports as artifacts
 - Fails if coverage thresholds (80%) are not met
 
-**Command**: `npm run test:ci`
+**Command**: `npm run test:ci -- --shard=1/5` (then `2/5` up to `5/5`)
 
 **Coverage Artifacts**:
 
@@ -298,18 +298,31 @@ with:
 
 ### Parallelization
 
-Every job in `ci.yml` starts at once. Each one checks out and builds what it
-needs, so none waits for another.
+Nearly every job in `ci.yml` starts at once. Each one checks out and builds what it
+needs. Only two jobs wait: `test-coverage` for the parts of `test`, and `all-checks`
+for every other job.
 
-- `e2e-tests` splits the functional browser tests across three machines and runs
-  the move latency contract on a fourth. Playwright divides the tests, so new
-  spec files are included automatically. The latency machine needs no AI service
-  and no extra fonts, so it skips both installs. Its limits are in
+- `test` splits the Jest suite across five machines with Jest's `--shard`. Each part
+  saves its coverage, and `test-coverage` merges the five reports, prints the totals
+  and uploads the result to Codecov. It fails if a part's report is missing.
+- `e2e-tests` splits the functional browser tests across four machines and runs
+  the move latency contract on a fifth. Playwright divides the tests, so new
+  spec files are included automatically. The browsers install in the background
+  from right after the checkout. A later step shows the log and fails the job if the
+  install failed. The test servers and the AI service also start during setup, and the
+  job fails before the tests if one does not answer. The latency machine needs no AI
+  service and no extra fonts, so it skips both installs. Its limits are in
   `tests/e2e/helpers/moveLatency.ts`: one slow move in 36 passes, a delay on
   every move does not. If the first 36 moves break a limit, 36 more are measured
   and decide; the first result then shows as a warning on the run.
+- `python-core` runs the top-level `ai-service` test files in three processes, beside
+  the comparison of the compiled turn search and the test that stops the AI service
+  during a move. Each of the five has its own copy of the checkout, `/tmp` and ports
+  (`scripts/run-isolated.sh`). The files are divided by name and every name has a
+  place, so new files are included automatically. A process that ends before pytest's
+  summary fails the job.
 - `python-unit` runs the `ai-service` tests that no other job covers, split across
-  five machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
+  fourteen machines by `scripts/run-python-unit-tests.sh`. The script finds the files,
   so new ones are included automatically, and runs each in its own process with an
   empty `/tmp`, a clean checkout and no outside network. A file that
   fails runs once more by itself and must then pass, which gives a warning. Tests

@@ -20,7 +20,7 @@ In practice:
 
 Coverage runs are intentionally clamped to avoid runaway resource usage:
 
-- **Worker cap for coverage:** When Jest is invoked with `--coverage`, the shared configuration in `jest.config.js` forces `maxWorkers` to `2` via an `isCoverageRun` guard. This ensures coverage runs can’t fan out into dozens of `jest-worker` processes.
+- **Worker cap for coverage:** When Jest is invoked with `--coverage`, the shared configuration in `jest.config.js` forces `maxWorkers` to `2` via an `isCoverageRun` guard. This ensures coverage runs can’t fan out into dozens of `jest-worker` processes. `npm run test:ci` passes `--maxWorkers=3` instead, which fits the 4 threads and 16 GB of a GitHub runner.
 - **Finite coverage timeout:** Coverage runs use a higher but **finite** global Jest timeout (30 minutes), while non-coverage runs keep the 30s safety net:
   - Non-coverage: `testTimeout = 30_000ms`
   - Coverage: `testTimeout = 30 * 60 * 1000` (30 minutes)

@@ -4,7 +4,7 @@ name: RingRift CI/CD
 #
 # Current state:
 # - lint-and-typecheck: ESLint + TS compilation for server/client.
-# - test: npm run test:coverage (all Jest suites together).
+# - test: npm run test:ci (all Jest suites together, in five parts).
 # - build, security-scan, docker-build: packaging and security.
 #
 # Target state (to be implemented in a future workflow refactor):
@@ -54,8 +54,9 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Jobs do not wait for each other: each checks out and builds what it needs, and
-# none downloads another job's output. Only all-checks waits, for every job.
+# Jobs do not wait for each other: each checks out and builds what it needs. Only
+# test-coverage waits, for the parts of the test job whose reports it merges, and
+# all-checks, for every job.
 jobs:
   lint-and-typecheck:
     name: Lint and Type Check
@@ -88,11 +89,15 @@ jobs:
         run: npx tsc -p tsconfig.client.json --noEmit
 
   test:
-    name: Run Tests
+    name: Run Tests (part ${{ matrix.part }} of 5)
     runs-on: ubuntu-latest
     # CI Safety: Prevent test jobs from hanging indefinitely
     # 30 minutes allows for full test suite execution while catching hangs
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     env:
       # TS shared engine is authoritative; orchestrator adapter is ON by default.
       # FSM is now canonical (shadow mode removed).
@@ -110,14 +115,45 @@ jobs:
         with:
           run-prisma-generate: 'true'
 
+      # One part covers too little to judge, so it prints no coverage table.
       - name: Run tests with coverage report
         run: |
-          npm run test:ci -- --coverageThreshold='{"global":{"branches":0,"functions":0,"lines":0,"statements":0}}'
+          npm run test:ci -- --shard=${{ matrix.part }}/5 --coverageReporters=lcovonly --coverageThreshold='{"global":{"branches":0,"functions":0,"lines":0,"statements":0}}'
+
+      - name: Save the coverage of this part
+        uses: actions/upload-artifact@v7
+        with:
+          name: jest-coverage-part-${{ matrix.part }}
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 7
+
+  test-coverage:
+    name: Merge Test Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Download the coverage of every part
+        uses: actions/download-artifact@v8
+        with:
+          pattern: jest-coverage-part-*
+          path: coverage-parts
+
+      # Naming each part makes a missing one an error.
+      - name: Merge the coverage
+        run: python3 scripts/merge_lcov.py coverage/lcov.info coverage-parts/jest-coverage-part-{1,2,3,4,5}/lcov.info
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v6
         with:
           files: ./coverage/lcov.info
+          # The search would add the reports of the single parts.
+          disable_search: true
           flags: unittests
           name: codecov-umbrella
           fail_ci_if_error: false
@@ -464,9 +500,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
+      # Docker's own builder puts the image straight into Docker. A separate Buildx
+      # builder would have to copy the 6 GB image over, which took about a minute.
       - name: Build ai-service Docker image (no push)
         uses: docker/build-push-action@v7
         with:
@@ -588,20 +623,6 @@ jobs:
           python scripts/mine_chain_capture_puzzles.py --validate ../src/shared/puzzles/hex8_2p_chain_capture.json
           python -m pytest tests/unit/scripts/test_anchor_gauntlet.py tests/unit/training/test_val_split_by_game.py
 
-      # turn_search.cpp is a second copy of the rules. A rules change that misses it fails here.
-      - name: Compare the compiled turn search with GameEngine
-        working-directory: ai-service
-        env:
-          PYTHONPATH: .
-        run: |
-          python -m pytest tests/unit/ai/test_fast_turn_search.py tests/unit/ai/test_search_move_lists.py tests/unit/ai/test_turn_guard.py
-
-      - name: Stop the AI service during a move
-        working-directory: ai-service
-        env:
-          PYTHONPATH: .
-        run: python -m pytest tests/integration/test_service_stop.py
-
       # It takes four minutes, so it runs only when one of its programs changed.
       # Its limits are set by systemd, which needs a session of the user.
       - name: Run the small trial at its smallest size
@@ -654,23 +675,67 @@ jobs:
           fi
           python -m pytest tests/integration/test_games_to_network.py -rA --durations=0
 
-      - name: Run bounded Python core suite
+      # turn_search.cpp is a second copy of the rules. A rules change that misses it fails here.
+      # Much of the time in these tests is waiting, so five processes run side by side, each
+      # with its own copy of the checkout, /tmp and ports. Every top-level test file goes to
+      # exactly one of the three core processes, and so does a new one. The transfer tests
+      # have their own because they wait the most.
+      - name: Run bounded Python core suite, compare the compiled turn search with GameEngine and stop the AI service during a move
         working-directory: ai-service
         env:
           PYTHONPATH: .
         run: |
-          python -m pytest tests/test_*.py -m "not slow and not integration and not gpu and not mcts"
+          processes=()
+          logs=$(mktemp -d)
+          start() {
+            local name=$1
+            shift
+            ../scripts/run-isolated.sh python -m pytest -p no:cacheprovider "$@" > "$logs/$name.log" 2>&1 &
+            processes+=("$name=$!")
+          }
+          bounded="not slow and not integration and not gpu and not mcts"
+          start turn-search tests/unit/ai/test_fast_turn_search.py \
+            tests/unit/ai/test_search_move_lists.py tests/unit/ai/test_turn_guard.py
+          start service-stop tests/integration/test_service_stop.py
+          a_to_m=() transfer=() others=()
+          for file in tests/test_*.py; do
+            case $file in
+              tests/test_[a-m]*) a_to_m+=("$file") ;;
+              tests/test_tr*) transfer+=("$file") ;;
+              *) others+=("$file") ;;
+            esac
+          done
+          start core-a-to-m "${a_to_m[@]}" -m "$bounded"
+          start core-transfer "${transfer[@]}" -m "$bounded"
+          start core-others "${others[@]}" -m "$bounded"
+
+          failed=0
+          for process in "${processes[@]}"; do
+            name=${process%=*} status=0 result=passed
+            wait "${process#*=}" || status=$?
+            if [ "$status" != 0 ] || ! ../scripts/check-pytest-log.sh "$logs/$name.log"; then
+              result=failed
+            fi
+            echo "::group::$name ended with exit code $status"
+            cat "$logs/$name.log"
+            echo "::endgroup::"
+            if [ "$result" = failed ]; then
+              echo "::error::The tests in $name failed or did not finish (exit code $status)."
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   # Every other ai-service test file: tests/unit, rules, parity, gpu and integration.
   # The script finds them, so a new file is included automatically.
   python-unit:
-    name: Python Unit Tests (part ${{ matrix.part }} of 5)
+    name: Python Unit Tests (part ${{ matrix.part }} of 14)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 
     steps:
       - name: Checkout code
@@ -693,7 +758,7 @@ jobs:
           # The cluster update tests look up a local main branch.
           git show-ref --verify --quiet refs/heads/main || git branch main
           # HEAD^1 is main in a pull request and the commit before in the merge queue.
-          scripts/run-python-unit-tests.sh ${{ matrix.part }} 5 HEAD^1
+          scripts/run-python-unit-tests.sh ${{ matrix.part }} 14 HEAD^1
 
   python-ai-healthcheck:
     name: Python AI Self-Play Healthcheck
@@ -988,19 +1053,24 @@ jobs:
         # number of parts. The latency contract gets a machine to itself.
         include:
           - {
-              name: 'part 1 of 3',
+              name: 'part 1 of 4',
               slug: 'part-1',
-              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=1/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=1/4',
             }
           - {
-              name: 'part 2 of 3',
+              name: 'part 2 of 4',
               slug: 'part-2',
-              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=2/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=2/4',
             }
           - {
-              name: 'part 3 of 3',
+              name: 'part 3 of 4',
               slug: 'part-3',
-              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=3/3',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=3/4',
+            }
+          - {
+              name: 'part 4 of 4',
+              slug: 'part-4',
+              args: '--grep-invert "WebSocket move latency E2E" --max-failures=25 --shard=4/4',
             }
           - {
               name: 'move latency',
@@ -1019,8 +1089,9 @@ jobs:
       ORCHESTRATOR_ROLLOUT_PERCENTAGE: 100
       # The functional Chromium gate excludes the dedicated latency SLO
       # contract below. One worker consistently exhausts the
-      # 30-minute job timeout on main, while Playwright still keeps tests
-      # sequential within each file when using this bounded file-level pool.
+      # 30-minute job timeout on main. Playwright keeps the tests of a file in
+      # sequence, except in files that set parallel mode, and never runs more
+      # than this many at once.
       PLAYWRIGHT_WORKERS: 4
       # Database and Redis URLs for E2E tests
       DATABASE_URL: postgresql://ringrift:ringrift@localhost:5432/ringrift_test
@@ -1062,22 +1133,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Setup Node toolchain
-        uses: ./.github/actions/setup-node
-        with:
-          run-prisma-generate: 'true'
-
-      - name: Run database migrations
-        run: npx prisma migrate deploy
-
-      - name: Setup Python AI toolchain
-        # The latency contract never reaches the opponent's turn.
-        if: matrix.slug != 'latency'
-        uses: ./.github/actions/setup-python-ai
-        with:
-          python-version: '3.11'
-
-      - name: Install Playwright browsers
+      - name: Start the browser install
         # For CI stability and speed, we default to Chromium only.
         # Multi-browser testing (Firefox, WebKit) is available locally:
         #   npx playwright install firefox webkit
@@ -1086,28 +1142,125 @@ jobs:
         #
         # Only the visual tests need the extra system packages, mostly fonts.
         # They normally take seconds, but Ubuntu's Azure mirror sometimes slows to
-        # 25 kB/s, which held up pull requests for 8 to 19 minutes. Each try has
-        # two minutes; later tries use Ubuntu's main archive instead.
+        # 25 kB/s, which held up pull requests for 8 to 19 minutes. So the step first
+        # downloads 6 MB. In 270 installs that much took at most 3 seconds from a
+        # healthy mirror and at least 26 from a slow one. If it takes over 10, the
+        # packages come from Ubuntu's main archive. Each try has two minutes; later
+        # tries use the main archive too.
+        #
+        # The install goes on while the next steps run. "Wait for the browsers" shows
+        # its log and result. This is a plain shell command because GitHub's background
+        # and parallel steps can fail at random (actions/runner issue 4789).
+        #
+        # `npm ci` has not run yet, so the install has its own copy of Playwright, in
+        # the version of the lock file and with its checksums. Each version looks for
+        # its own browser builds.
         env:
           SUITE: ${{ matrix.slug }}
+          npm_config_cache: ${{ runner.temp }}/playwright-npm-cache
         run: |
-          retry() {
-            for try in 1 2 3; do
-              "$@" && return
-              echo "::warning::Try $try failed or ran out of time: $*"
+          install_browsers() (
+            trap 'echo $? > "$RUNNER_TEMP/browsers.status"' EXIT
+            retry() {
+              for try in 1 2 3; do
+                "$@" && return
+                echo "::warning::Try $try failed or ran out of time: $*"
+                sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
+                sleep 5 # Let a stopped dpkg finish, then repair what it left half done.
+                sudo dpkg --configure -a || true
+              done
+              echo "::error::The browser install failed three times: $*"
+              return 1
+            }
+            # A lock file with only Playwright, so that npm checks the same checksums.
+            copy=$RUNNER_TEMP/playwright
+            mkdir "$copy"
+            jq '.packages |= ({"": {dependencies: {playwright: .["node_modules/playwright"].version}}}
+              + with_entries(select(.key == "node_modules/playwright" or .key == "node_modules/playwright-core")))' \
+              package-lock.json > "$copy/package-lock.json"
+            jq '.packages[""]' "$copy/package-lock.json" > "$copy/package.json"
+            retry timeout -k 10 120 npm ci --prefix "$copy" --ignore-scripts --no-audit --no-fund || {
+              echo "::error::Playwright was not installed. EINTEGRITY in the log means that its checksum differs from package-lock.json."
+              exit 1
+            }
+            playwright=$copy/node_modules/.bin/playwright
+            if [ "$SUITE" = latency ]; then
+              retry timeout -k 10 120 "$playwright" install chromium --only-shell
+              exit
+            fi
+            index=ubuntu/dists/$(lsb_release -cs)/universe/binary-amd64/Packages.gz
+            if ! curl -sf -m 10 -r 0-5999999 -o /dev/null "http://azure.archive.ubuntu.com/$index"; then
+              echo "::warning::Ubuntu's Azure mirror is slow or down, so the packages come from the main archive."
               sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
-              sleep 5 # Let a stopped dpkg finish, then repair what it left half done.
-              sudo dpkg --configure -a || true
-            done
-            return 1
-          }
-          if [ "$SUITE" = latency ]; then
-            retry timeout -k 10 120 npx playwright install chromium --only-shell
-            exit
+            fi
+            # timeout runs as root here, or it could not stop apt.
+            retry sudo timeout -k 10 120 env "PATH=$PATH" "$playwright" install-deps chromium
+            retry timeout -k 10 120 "$playwright" install chromium
+          )
+          install_browsers > "$RUNNER_TEMP/browsers.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/browsers.pid"
+
+      - name: Setup Node toolchain
+        uses: ./.github/actions/setup-node
+        with:
+          run-prisma-generate: 'true'
+
+      - name: Run database migrations
+        run: npx prisma migrate deploy
+
+      - name: Start the test servers
+        # They keep running in the background. For the latency contract Playwright
+        # starts them itself.
+        if: matrix.slug != 'latency'
+        env:
+          AI_SERVICE_URL: http://127.0.0.1:8001
+        run: |
+          npm run dev:e2e -- --kill-others-on-fail > "$RUNNER_TEMP/test-servers.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/test-servers.pid"
+
+      - name: Setup Python AI toolchain
+        # The latency contract never reaches the opponent's turn.
+        if: matrix.slug != 'latency'
+        uses: ./.github/actions/setup-python-ai
+        with:
+          python-version: '3.11'
+
+      - name: Start the AI service
+        # Serve real model-free opponents without starting background training jobs.
+        if: matrix.slug != 'latency'
+        working-directory: ai-service
+        env:
+          RINGRIFT_INFERENCE_ONLY: '1'
+          RINGRIFT_ORCHESTRATION: '0'
+          RINGRIFT_FORCE_CPU: '1'
+          OMP_NUM_THREADS: '1'
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --lifespan off > "$RUNNER_TEMP/ai-service.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/ai-service.pid"
+
+      - name: Wait for the browsers
+        run: |
+          tail --pid="$(cat "$RUNNER_TEMP/browsers.pid")" -s 0.5 -n +1 -f "$RUNNER_TEMP/browsers.log"
+          status=$(cat "$RUNNER_TEMP/browsers.status" || echo none)
+          if [ "$status" != 0 ]; then
+            echo "::error::The browsers are not installed (exit code $status). See the log of this step."
+            exit 1
           fi
-          # timeout runs as root here, or it could not stop apt.
-          retry sudo timeout -k 10 120 env "PATH=$PATH" node_modules/.bin/playwright install-deps chromium
-          retry timeout -k 10 120 npx playwright install chromium
+
+      - name: Wait for the servers
+        if: matrix.slug != 'latency'
+        run: |
+          answers() {
+            local name=$1 seconds=$2 url=$3 pid
+            pid=$(cat "$RUNNER_TEMP/$4.pid")
+            timeout "$seconds" bash -c 'until curl --fail --silent --max-time 5 --output /dev/null "$1"; do kill -0 "$2" || exit; sleep 0.5; done' _ "$url" "$pid" || {
+              echo "::error::$name stopped or did not answer within $seconds s at $url. See the step 'Show the server logs'."
+              return 1
+            }
+          }
+          answers 'The AI service' 30 "http://127.0.0.1:8001/internal/ladder/health?board_type=square8&num_players=2&difficulty=2" ai-service
+          # Vite passes this on to the API, so both servers must answer.
+          answers 'The test servers' 120 http://localhost:5173/api/health test-servers
 
       - name: Run Playwright E2E tests
         # Runs only Chromium in CI by default
@@ -1122,30 +1275,16 @@ jobs:
         # mistaken for WebSocket path latency, and a retry from hiding an SLO
         # breach. The limits are in tests/e2e/helpers/moveLatency.ts.
         env:
-          SUITE: ${{ matrix.slug }}
           RR_ATTEMPTS_FILE: ${{ runner.temp }}/playwright-attempts.json
           AI_SERVICE_URL: http://127.0.0.1:8001
-          RINGRIFT_INFERENCE_ONLY: '1'
-          RINGRIFT_ORCHESTRATION: '0'
-          RINGRIFT_FORCE_CPU: '1'
-          OMP_NUM_THREADS: '1'
-        run: |
-          if [ "$SUITE" = latency ]; then
-            npm run test:e2e:chromium -- ${{ matrix.args }}
-            exit
-          fi
-          # Serve real model-free opponents without starting background training jobs.
-          (cd ai-service && exec python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --lifespan off) > "$RUNNER_TEMP/ai-e2e.log" 2>&1 &
-          ai_pid=$!
-          trap 'kill "$ai_pid" 2>/dev/null || true' EXIT
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
-            "$AI_SERVICE_URL/internal/ladder/health?board_type=square8&num_players=2&difficulty=2" > /dev/null || {
-            tail -50 "$RUNNER_TEMP/ai-e2e.log"
-            exit 1
-          }
-          # Collect the full visual suite on layout changes. A single failing
-          # assertion still fails this job. Keep the cap for systemic outages.
-          npm run test:e2e:chromium -- ${{ matrix.args }}
+          E2E_SERVERS_RUNNING: ${{ matrix.slug != 'latency' }}
+        # Collect the full visual suite on layout changes. A single failing
+        # assertion still fails this job. Keep the cap for systemic outages.
+        run: npm run test:e2e:chromium -- ${{ matrix.args }}
+
+      - name: Show the server logs
+        if: always() && matrix.slug != 'latency'
+        run: tail -n +1 "$RUNNER_TEMP/test-servers.log" "$RUNNER_TEMP/ai-service.log" || true
 
       - name: Show first attempts and retry-assisted passes
         if: always()
@@ -1282,6 +1421,7 @@ jobs:
     needs:
       - lint-and-typecheck
       - test
+      - test-coverage
       - ts-rules-engine
       - ts-orchestrator-parity
       - ts-parity

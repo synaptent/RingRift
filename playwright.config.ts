@@ -13,6 +13,7 @@ import { defineConfig, devices, type ReporterDescription } from '@playwright/tes
  * - CI: Set to 'true' in CI environments (auto-set by GitHub Actions)
  * - E2E_BASE_URL: Override the base URL (default: http://localhost:5173)
  * - PLAYWRIGHT_WORKERS: Override worker count (default: 1 in CI, auto locally)
+ * - E2E_SERVERS_RUNNING: Set to 'true' in CI when the job has already started the servers
  *
  * Prerequisites:
  * - PostgreSQL + Redis running locally (see QUICKSTART.md)
@@ -129,7 +130,8 @@ export default defineConfig({
     // so even a shard that starts with sign-ups waits for both servers.
     url: CI ? new URL('/api/health', BASE_URL).href : BASE_URL,
     timeout: 120_000, // 2 minutes to start (includes build time)
-    reuseExistingServer: !CI, // Reuse running dev server locally
+    // Reuse a running dev server locally, and in CI jobs that start the servers during setup
+    reuseExistingServer: !CI || process.env.E2E_SERVERS_RUNNING === 'true',
     stdout: 'pipe', // Capture stdout for debugging
     stderr: 'pipe', // Capture stderr for debugging
   },

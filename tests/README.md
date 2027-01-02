@@ -853,7 +853,8 @@ The `npm run test:ci` command is optimized for CI/CD pipelines:
 
 - Runs in CI mode (no watch)
 - Generates coverage reports
-- Limits workers for resource efficiency
+- Limits workers to three, which fits the 4 threads and 16 GB of a GitHub runner (other coverage runs use two, see `jest.config.js`)
+- Runs in five parts in CI (`--shard=1/5` and so on); `scripts/merge_lcov.py` merges their coverage
 - Fails if coverage thresholds not met
 
 ## Best Practices

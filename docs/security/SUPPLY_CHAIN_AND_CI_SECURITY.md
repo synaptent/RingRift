@@ -82,7 +82,8 @@ For reference when working on S‑05.F.x tracks, this is the current CI job set 
 The CI workflow currently defines the following human‑readable job display names (as they appear under `name:` in `.github/workflows/ci.yml`):
 
 - Lint and Type Check
-- Run Tests
+- Run Tests (five parts)
+- Merge Test Coverage
 - TS Rules Engine (rules-level)
 - TS Orchestrator Parity (adapter-ON)
 - TS Parity (trace-level & host parity)
@@ -95,10 +96,10 @@ The CI workflow currently defines the following human‑readable job display nam
 - Orchestrator Parity (TS orchestrator + Python contracts)
 - Python Rules Parity (fixture-based)
 - Python Core Tests (non-parity)
-- Python Unit Tests (five parts)
+- Python Unit Tests (fourteen parts)
 - Python AI Self-Play Healthcheck
 - Python Dependency Audit
-- Playwright E2E Tests (three functional parts plus the move latency contract)
+- Playwright E2E Tests (four functional parts plus the move latency contract)
 - All CI checks (passes only when every other job in this list and file passed)
 
 In addition, two separate scheduled workflows define nightly jobs:
@@ -115,7 +116,8 @@ The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **
 - **Lint & type safety**
   - `lint-and-typecheck` (**"Lint and Type Check" job**) – ESLint plus TypeScript compilation for root, server, and client (`npx tsc`, `npx tsc -p tsconfig.server.json`, `npx tsc -p tsconfig.client.json`).
 - **General Jest tests & coverage**
-  - `test` (**"Run Tests" job**) – `npm run test:ci` over the Jest suite with coverage enabled (see `tests/README.md`, `tests/TEST_LAYERS.md`, and `tests/TEST_SUITE_PARITY_PLAN.md` for the core vs diagnostics split and rules/trace/integration taxonomy). The full test is gating; coverage uploads to Codecov as non-gating reporting, with no separate LCOV comment action.
+  - `test` (**"Run Tests" job**) – `npm run test:ci` over the Jest suite with coverage enabled, split into five parts with Jest's `--shard` (see `tests/README.md`, `tests/TEST_LAYERS.md`, and `tests/TEST_SUITE_PARITY_PLAN.md` for the core vs diagnostics split and rules/trace/integration taxonomy). The full test is gating.
+  - `test-coverage` (**"Merge Test Coverage" job**) – adds up the coverage of the five parts with `scripts/merge_lcov.py` and fails if a part is missing. The upload to Codecov is non-gating reporting, with no separate LCOV comment action.
 - **Rules-level Jest focus**
   - `ts-rules-engine` (**"TS Rules Engine (rules-level)" job**) – `npm run test:ts-rules-engine` targeting the shared‑engine / rules‑level suites (helpers → aggregates → orchestrator → contracts). This job is the primary TS rules semantics signal for CI.
 - **Orchestrator & parity-focused Jest jobs**
@@ -156,7 +158,7 @@ The [`parity-ci.yml`](../../.github/workflows/parity-ci.yml) workflow defines **
     ```
 
 - **E2E/browser‐level tests (required)**
-  - `e2e-tests` (**"Playwright E2E Tests" job**) – stands up Postgres and Redis via CI services, then runs the complete Chromium Playwright surface against the app. Functional tests are split across three machines with bounded file-level concurrency; the unchanged WebSocket p95/p99 contract has its own machine and runs three times with one worker and no retries so suite contention cannot masquerade as application latency or be hidden by a retry. The job is blocking and uploads its Playwright report plus failure artefacts for inspection.
+  - `e2e-tests` (**"Playwright E2E Tests" job**) – stands up Postgres and Redis via CI services, then runs the complete Chromium Playwright surface against the app. Functional tests are split across four machines with bounded file-level concurrency; the unchanged WebSocket p95/p99 contract has its own machine and runs three times with one worker and no retries so suite contention cannot masquerade as application latency or be hidden by a retry. The job is blocking and uploads its Playwright report plus failure artefacts for inspection.
 
 When S‑05.F.1 is implemented, this job map should be used to define which jobs are **required gates** for `main`/`develop` merges (for example `lint-and-typecheck`, `test`, `ts-rules-engine`, `security-scan`, `docker-build`, `python-rules-parity`, `python-dependency-audit`, and `e2e-tests`) and which are optional or diagnostic.
 
