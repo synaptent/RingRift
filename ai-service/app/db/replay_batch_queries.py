@@ -29,6 +29,14 @@ logger = logging.getLogger("app.db.game_replay")
 _SQL_IN_CHUNK_SIZE = 500
 
 
+def _reject_nonfinite_json(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+def _loads_strict_json(raw: str | bytes) -> Any:
+    return json.loads(raw, parse_constant=_reject_nonfinite_json)
+
+
 def validate_replay_limit(value: int, name: str) -> None:
     """Only the integer zero explicitly requests an unlimited parity check."""
     if type(value) is not int or value < 0:
@@ -320,13 +328,19 @@ class ReplayBatchQueriesMixin:
         end: int | None = None,
     ) -> list[dict[str, Any]]:
         """Get move records with full metadata including v2 fields."""
+        move_field = getattr(self, "_move_json_field", "move_json")
+        pv_field = (
+            "CAST(engine_pv AS BLOB) AS engine_pv"
+            if "BLOB" in move_field
+            else "engine_pv"
+        )
         with self._get_conn() as conn:
             if end is None:
                 rows = conn.execute(
-                    """
-                    SELECT move_number, turn_number, player, phase, move_type, move_json,
+                    f"""
+                    SELECT move_number, turn_number, player, phase, move_type, {move_field},
                            timestamp, think_time_ms, time_remaining_ms, engine_eval,
-                           engine_eval_type, engine_depth, engine_nodes, engine_pv,
+                           engine_eval_type, engine_depth, engine_nodes, {pv_field},
                            engine_time_ms
                     FROM game_moves
                     WHERE game_id = ? AND move_number >= ?
@@ -336,10 +350,10 @@ class ReplayBatchQueriesMixin:
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
-                    SELECT move_number, turn_number, player, phase, move_type, move_json,
+                    f"""
+                    SELECT move_number, turn_number, player, phase, move_type, {move_field},
                            timestamp, think_time_ms, time_remaining_ms, engine_eval,
-                           engine_eval_type, engine_depth, engine_nodes, engine_pv,
+                           engine_eval_type, engine_depth, engine_nodes, {pv_field},
                            engine_time_ms
                     FROM game_moves
                     WHERE game_id = ? AND move_number >= ? AND move_number < ?
@@ -357,7 +371,7 @@ class ReplayBatchQueriesMixin:
                     "player": row["player"],
                     "phase": row["phase"],
                     "moveType": row["move_type"],
-                    "move": json.loads(row["move_json"]) if row["move_json"] else None,
+                    "move": _loads_strict_json(row["move_json"]) if row["move_json"] else None,
                     "timestamp": row["timestamp"],
                     "thinkTimeMs": row["think_time_ms"],
                     "timeRemainingMs": row["time_remaining_ms"],
@@ -365,7 +379,7 @@ class ReplayBatchQueriesMixin:
                     "engineEvalType": row["engine_eval_type"],
                     "engineDepth": row["engine_depth"],
                     "engineNodes": row["engine_nodes"],
-                    "enginePV": json.loads(row["engine_pv"]) if row["engine_pv"] else None,
+                    "enginePV": _loads_strict_json(row["engine_pv"]) if row["engine_pv"] else None,
                     "engineTimeMs": row["engine_time_ms"],
                 }
             )
