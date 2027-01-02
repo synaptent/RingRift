@@ -354,6 +354,15 @@
         row-gap: 2px;
       }
 
+      /* Keep Clear in reach before a second tap commits the ring.
+         Lattice's body face fits the same instruction on two lines. */
+      html[data-look='lattice']
+        .game-table:has([data-turn-clock])
+        [data-phase='ring_placement']:has([data-clear-selection])
+        h2 {
+        font-family: var(--font-sans);
+      }
+
       [data-local-game]
         .game-table:has(
           [data-phase='capture'],
@@ -400,10 +409,13 @@
 }
 
 @media (35rem <= width < 64rem) and (orientation: landscape) {
-  /* The board is pinned here. A long hint can still separate the marked
-     area from the option to leave it, or hide an optional marker slide. */
+  /* The board is pinned here. Keep Clear and optional actions above
+     a long hint so players can cancel without scrolling past the board. */
   [data-local-game]
-    .game-table-guide:has([data-optional-step]:not([data-optional-step='capture'])) {
+    .game-table-guide:has(
+      [data-clear-selection],
+      [data-optional-step]:not([data-optional-step='capture'])
+    ) {
     container-name: local-guide local-actions;
   }
 }

@@ -1065,10 +1065,20 @@ test.describe('Keeping the opening cell under a finger', () => {
       bottom
     );
 
-    await page.setViewportSize({ width: 320, height: 480 });
+    // Rotating the phone must leave a way to cancel before another tap adds a ring.
+    await page.setViewportSize({ width: 568, height: 320 });
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '200%';
     });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+    await expect(title).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('player-clock-2')).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 320, height: 480 });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await expect(board).toBeInViewport({ ratio: 1 });
+
     // Scroll as far as possible without losing any of the board.
     await board.evaluate((el) => {
       window.scrollBy({ top: Math.floor(el.getBoundingClientRect().top), behavior: 'instant' });
