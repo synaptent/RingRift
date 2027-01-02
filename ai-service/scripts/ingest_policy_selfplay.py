@@ -197,7 +197,12 @@ def _validate_quality_limits(
 
 def _normalize_policy_target(move: dict[str, Any]) -> bool:
     if "policy_target" in move:
-        return bool(move.get("policy_target"))
+        raw = move.get("policy_target")
+        if raw is None:
+            return False
+        if not isinstance(raw, bool):
+            raise ValueError(f"Invalid policy_target flag: {raw!r}")
+        return raw
     return bool(move.get("mcts_policy"))
 
 
@@ -331,9 +336,10 @@ def ingest_policy_selfplay_files(
                 moves = record.get("moves", [])
                 if not isinstance(moves, list) or not moves:
                     raise ValueError("Missing moves in matching record")
-                game_id = str(record.get("game_id", "")).strip()
-                if not game_id:
-                    raise ValueError("Missing game ID in matching record")
+                raw_game_id = record.get("game_id")
+                if not isinstance(raw_game_id, str) or not raw_game_id.strip():
+                    raise ValueError("Missing or invalid game ID in matching record")
+                game_id = raw_game_id.strip()
                 if game_id in seen_game_ids:
                     duplicates_skipped += 1
                     continue
@@ -362,7 +368,10 @@ def ingest_policy_selfplay_files(
                     ("opponent_type", "opponent_types"),
                     ("engine_mode", "engine_modes"),
                 ):
-                    value = str(record_provenance.get(key, "")).strip()
+                    raw_value = record_provenance.get(key)
+                    if raw_value is None:
+                        continue
+                    value = str(raw_value).strip()
                     if value:
                         provenance[target].add(value)
 
