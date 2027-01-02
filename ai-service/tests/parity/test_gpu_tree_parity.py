@@ -109,10 +109,7 @@ class TestGPUCPUPolicyParity:
 
         mock_nn = MockNeuralNet()
 
-        try:
-            _, gpu_policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
-        except Exception as e:
-            pytest.skip(f"GPU tree failed: {e}")
+        _, gpu_policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
 
         # Verify policy is valid distribution
         total_prob = sum(gpu_policy.values())
@@ -141,10 +138,7 @@ class TestGPUCPUPolicyParity:
         gpu_tree = GPUGumbelMCTS(config)
         mock_nn = MockNeuralNet()
 
-        try:
-            best_move, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
-        except Exception as e:
-            pytest.skip(f"GPU tree failed: {e}")
+        best_move, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
 
         best_key = gpu_tree._move_to_key(best_move)
         assert best_key in policy, f"Best move {best_key} not in policy"
@@ -309,10 +303,7 @@ class TestTrainingDataQuality:
         gpu_tree = GPUGumbelMCTS(config)
         mock_nn = MockNeuralNet()
 
-        try:
-            _, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
-        except Exception as e:
-            pytest.skip(f"GPU tree failed: {e}")
+        _, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
 
         # Policy should sum to ~1.0
         total_prob = sum(policy.values())
@@ -339,10 +330,7 @@ class TestTrainingDataQuality:
         gpu_tree = GPUGumbelMCTS(config)
         mock_nn = MockNeuralNet()
 
-        try:
-            _, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
-        except Exception as e:
-            pytest.skip(f"GPU tree failed: {e}")
+        _, policy = gpu_tree.search(initial_state, mock_nn, valid_moves)
 
         # Compute entropy: -sum(p * log(p))
         entropy = 0.0
