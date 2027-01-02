@@ -52,9 +52,33 @@
     container: local-guide / inline-size;
   }
 
-  /* On narrow guides the calculation can be below the screen after a
-     reply. Show the gain beside the clock and keep the full explanation. */
   @container local-guide (width < 16rem) {
+    /* At double text size, keep the rematch visible below or beside the
+       final board. Leave the board, clock and active turn guide alone. */
+    .game-table-guide section:has([data-rematch-choice]) {
+      row-gap: 2px;
+
+      & > div {
+        row-gap: inherit;
+      }
+
+      & h2 {
+        font-size: clamp(1rem, 11cqi, 1.6rem);
+        line-height: 1;
+      }
+
+      & p {
+        line-height: 1.1;
+      }
+
+      & [data-rematch-choice] {
+        padding: 2px 8px;
+        min-height: 44px;
+        line-height: 1.2;
+      }
+    }
+
+    /* Show the gain beside the clock and keep the full explanation. */
     .game-table-guide [data-turn-gain] {
       display: block;
     }

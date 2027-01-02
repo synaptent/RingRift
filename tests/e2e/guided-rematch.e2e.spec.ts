@@ -223,6 +223,24 @@ test.describe('Reading the result on a short phone', () => {
         expect(clear, `Obstructed result: ${await target.textContent()}`).toBe(true);
       }
       await expect(notice).toHaveText('Game saved on this device');
+
+      await result.getByRole('button', { name: 'See the board' }).tap();
+      await expect(result).toBeHidden();
+      const guide = page.getByTestId('turn-guide');
+      const again = guide.getByRole('button', { name: 'Play again' });
+      // A tap can scroll its target into view and conceal a missing rematch.
+      for (const viewport of [
+        { width: 320, height: 568 },
+        { width: 568, height: 320 },
+        { width: 844, height: 390 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect(page.getByTestId('board-view')).toBeInViewport({ ratio: 1 });
+        await expect(guide.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
+        await expect(again).toBeInViewport({ ratio: 1 });
+      }
+      await again.tap();
+      await expect(guide).toContainText('Your turn: place a ring');
     });
   }
 
