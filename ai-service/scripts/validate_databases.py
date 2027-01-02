@@ -103,6 +103,8 @@ def validate_db_structure(db_path: str, sample_size: int = 3) -> tuple[int | Non
     game replay. For thorough invariant checking, use the TypeScript
     replay tools (scripts/selfplay-db-ts-replay.ts).
     """
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 0:
+        raise ValueError(f"sample_size must be a non-negative integer, got {sample_size!r}")
     errors = []
     try:
         with contextlib.closing(open_readonly_sqlite(db_path)) as conn:
@@ -153,6 +155,13 @@ def validate_db_structure(db_path: str, sample_size: int = 3) -> tuple[int | Non
         return None, None, [str(e)]
 
 
+def _is_directory(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def scan_directory(
     base_path: str,
     check_structure: bool = False,
@@ -182,10 +191,13 @@ def scan_directory(
         print("Using unified GameDiscovery to find all databases...")
         discovery = GameDiscovery()
         db_files = [db_info.path for db_info in discovery.find_all_databases()]
-    elif base.is_file():
-        db_files = [base]
     else:
-        db_files = sorted(base.rglob("*.db"))
+        if not base.exists():
+            raise FileNotFoundError(f"Path not found: {base_path}")
+        if base.is_dir():
+            db_files = sorted(p for p in base.rglob("*.db") if not _is_directory(p))
+        else:
+            db_files = [base]
 
     print(f"Scanning {len(db_files)} database files...")
 
@@ -274,14 +286,17 @@ TypeScript tools: npx ts-node scripts/selfplay-db-ts-replay.ts --db <path>
         print(_DELETE_REFUSAL_MSG, file=sys.stderr)
         sys.exit(2)
 
-    _results, failing = scan_directory(
-        args.path,
-        check_structure=args.check_structure,
-        delete_failing=False,
-        dry_run=True,
-        verbose=args.verbose,
-        use_discovery=args.use_discovery,
-    )
+    try:
+        _results, failing = scan_directory(
+            args.path,
+            check_structure=args.check_structure,
+            delete_failing=False,
+            dry_run=True,
+            verbose=args.verbose,
+            use_discovery=args.use_discovery,
+        )
+    except FileNotFoundError as exc:
+        parser.error(str(exc))
 
     # Exit with error code if there are failing databases
     if failing:
