@@ -654,22 +654,51 @@ def build_pool(
     recheck_existing: bool,
     parallel_workers: int = 1,
 ) -> int:
+    if type(parallel_workers) is not int or parallel_workers < 1:
+        raise ValueError(f"parallel_workers must be a positive integer, got {parallel_workers!r}")
+
+    for label, candidate in (
+        ("--output-db", output_db),
+        ("--holdout-db", holdout_db),
+        ("--quarantine-db", quarantine_db),
+        ("--report-json", report_json),
+    ):
+        if candidate is not None and candidate.exists() and candidate.is_dir():
+            raise SystemExit(f"{label} must be a file path, not a directory: {candidate}")
+    for db_path in input_dbs:
+        if db_path.exists() and db_path.is_dir():
+            raise SystemExit(f"Input DB must be a file path, not a directory: {db_path}")
+
+    resolved_output = output_db.resolve()
+    resolved_holdout = holdout_db.resolve() if holdout_db is not None else None
+    resolved_quarantine = quarantine_db.resolve() if quarantine_db is not None else None
+    if resolved_holdout is not None and resolved_holdout == resolved_output:
+        raise SystemExit("--holdout-db must be different from --output-db")
+    if resolved_quarantine is not None and resolved_quarantine == resolved_output:
+        raise SystemExit("--quarantine-db must be different from --output-db")
+    if (
+        resolved_holdout is not None
+        and resolved_quarantine is not None
+        and resolved_holdout == resolved_quarantine
+    ):
+        raise SystemExit("--quarantine-db must be different from --holdout-db")
+    if report_json is not None:
+        resolved_report = report_json.resolve()
+        db_targets = {resolved_output, *(p.resolve() for p in input_dbs)}
+        if resolved_holdout is not None:
+            db_targets.add(resolved_holdout)
+        if resolved_quarantine is not None:
+            db_targets.add(resolved_quarantine)
+        if resolved_report in db_targets:
+            raise SystemExit(
+                f"--report-json must not point to an input or output database: {report_json}"
+            )
+
     _ensure_db_initialized(output_db)
     if holdout_db is not None:
         _ensure_db_initialized(holdout_db)
     if quarantine_db is not None:
         _ensure_db_initialized(quarantine_db)
-
-    if holdout_db is not None and holdout_db.resolve() == output_db.resolve():
-        raise SystemExit("--holdout-db must be different from --output-db")
-    if quarantine_db is not None and quarantine_db.resolve() == output_db.resolve():
-        raise SystemExit("--quarantine-db must be different from --output-db")
-    if (
-        holdout_db is not None
-        and quarantine_db is not None
-        and holdout_db.resolve() == quarantine_db.resolve()
-    ):
-        raise SystemExit("--quarantine-db must be different from --holdout-db")
 
     # Collect reservations across all inputs before copying the first row.
     # A self-play copy can otherwise win simply by appearing first.
@@ -993,6 +1022,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.include_tournament:
         parser.error("--include-tournament cannot admit evaluation games to a training pool")
+    if args.parallel_workers < 1:
+        parser.error("--parallel-workers must be at least 1")
 
     input_dbs: list[Path] = []
     for raw in args.input_db or []:
@@ -1002,7 +1033,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         base = _resolve_path(raw)
         if not base.exists() or not base.is_dir():
             raise SystemExit(f"--scan-dir is not a directory: {base}")
-        for candidate in base.rglob("*.db"):
+        for candidate in sorted(base.rglob("*.db")):
+            if candidate.is_dir():
+                continue
             candidate = candidate.resolve()
             if _looks_like_game_replay_db(candidate):
                 input_dbs.append(candidate)
@@ -1014,6 +1047,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     holdout_db = _resolve_path(args.holdout_db) if args.holdout_db else None
     quarantine_db = _resolve_path(args.quarantine_db) if args.quarantine_db else None
     report_json = _resolve_path(args.report_json) if args.report_json else None
+
+    for label, target in (
+        ("--output-db", output_db),
+        ("--holdout-db", holdout_db),
+        ("--quarantine-db", quarantine_db),
+        ("--report-json", report_json),
+    ):
+        if target is not None and target.exists() and target.is_dir():
+            parser.error(f"{label} must be a file path, not a directory: {target}")
 
     # De-dupe and avoid ingesting the output/holdout/quarantine DBs as inputs.
     excluded: set[Path] = {output_db.resolve()}
@@ -1030,6 +1072,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             continue
         if not resolved.exists():
             raise SystemExit(f"Input DB not found: {resolved}")
+        if resolved.is_dir():
+            parser.error(f"--input-db must be a file path, not a directory: {resolved}")
         seen_paths.add(resolved)
         uniq_inputs.append(resolved)
 
