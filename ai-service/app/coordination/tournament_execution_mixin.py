@@ -268,9 +268,11 @@ class TournamentExecutionMixin:
                         )
 
             results["configs_tested"] = len(tested)
-            results["success"] = errors == 0
+            results["success"] = errors == 0 and results["games_played"] > 0
             if errors:
                 results["error"] = f"Cross-NN tournament had {errors} failed loads, games or rating updates"
+            elif not results["success"]:
+                results["error"] = "No game was finished: no two versions to compare"
 
         except ImportError as e:
             logger.warning(f"Cross-NN tournament dependencies not available: {e}")
@@ -281,7 +283,10 @@ class TournamentExecutionMixin:
             self._tournament_stats.errors.append(str(e))
 
         results["duration_seconds"] = time.time() - start_time
-        logger.info(f"Cross-NN tournament completed: {results.get('games_played', 0)} games")
+        if results["games_played"]:
+            logger.info(f"Cross-NN tournament completed: {results['games_played']} games")
+        else:
+            logger.warning(f"Cross-NN tournament finished no game, nothing stored: {results['error']}")
         return results
 
     async def _run_cross_config_tournament(self) -> dict[str, Any]:
@@ -309,6 +314,7 @@ class TournamentExecutionMixin:
             models = find_tournament_models()
             elo_service = get_elo_service()
             games_per_matchup = self.config.cross_config_games_per_matchup
+            failed_games = 0
 
             for family in self.config.cross_config_families:
                 family_models = []
@@ -348,7 +354,7 @@ class TournamentExecutionMixin:
                         num_players = max(model_a["num_players"], model_b["num_players"])
                         board_type = model_a["board_type"]
 
-                        wins_a = 0
+                        wins_a = finished = 0
                         for game_num in range(games_per_matchup):
                             try:
                                 # Alternate starting positions
@@ -400,6 +406,7 @@ class TournamentExecutionMixin:
                                 if winner == model_a_player:
                                     wins_a += 1
 
+                                finished += 1
                                 family_result["games_played"] += 1
                                 results["total_games"] += 1
                                 self._tournament_stats.games_played += 1
@@ -407,12 +414,19 @@ class TournamentExecutionMixin:
                             except Exception as e:
                                 logger.warning(f"Cross-config game failed: {e}")
 
+                        failed = games_per_matchup - finished
+                        failed_games += failed
+                        if failed:
+                            logger.warning(f"Cross-config {matchup_key}: {failed} of {games_per_matchup} games failed")
+
+                        # Per planned game: the self-play scheduler raises a weight above 60%,
+                        # which one win and nine failed games must not reach.
                         win_rate_a = wins_a / games_per_matchup if games_per_matchup > 0 else 0
                         family_result["matchups"][matchup_key] = {
                             "model_a": model_a["config_key"],
                             "model_b": model_b["config_key"],
                             "wins_a": wins_a,
-                            "games": games_per_matchup,
+                            "games": finished,
                             "win_rate_a": win_rate_a,
                         }
 
@@ -429,6 +443,10 @@ class TournamentExecutionMixin:
 
                 results["family_results"][family_key] = family_result
                 results["families_evaluated"] += 1
+
+            if not results["total_games"]:
+                results["error"] = f"No game was finished, {failed_games} games failed"
+                return results
 
             results["success"] = True
 
@@ -488,6 +506,7 @@ class TournamentExecutionMixin:
             games_per_matchup = self.config.topn_roundrobin_games_per_matchup
             top_n = self.config.topn_roundrobin_n
             min_games = self.config.topn_roundrobin_min_elo_games
+            failed_games = 0
 
             # Get configs to evaluate
             configs_to_evaluate = self.config.topn_roundrobin_configs
@@ -563,7 +582,7 @@ class TournamentExecutionMixin:
                 for i, model_a in enumerate(top_models):
                     for model_b in top_models[i + 1:]:
                         matchup_key = f"{model_a['participant_id']}_vs_{model_b['participant_id']}"
-                        wins_a = 0
+                        wins_a = wins_b = finished = 0
 
                         for game_num in range(games_per_matchup):
                             try:
@@ -601,7 +620,10 @@ class TournamentExecutionMixin:
                                 winner = game_result.get("winner")
                                 if winner == model_a_player:
                                     wins_a += 1
+                                elif winner is not None:
+                                    wins_b += 1
 
+                                finished += 1
                                 config_result["games_played"] += 1
                                 results["total_games"] += 1
                                 self._tournament_stats.games_played += 1
@@ -609,13 +631,21 @@ class TournamentExecutionMixin:
                             except Exception as e:
                                 logger.warning(f"Top-N game failed: {e}")
 
+                        failed = games_per_matchup - finished
+                        failed_games += failed
+                        if failed:
+                            logger.warning(
+                                f"Top-N {matchup_key} ({config_key}): {failed} of {games_per_matchup} "
+                                "games failed, nothing stored for them"
+                            )
+
                         # Record matchup results
-                        win_rate_a = wins_a / games_per_matchup if games_per_matchup > 0 else 0
+                        win_rate_a = wins_a / finished if finished else None
                         config_result["matchups"][matchup_key] = {
                             "model_a": model_a["participant_id"],
                             "model_b": model_b["participant_id"],
                             "wins_a": wins_a,
-                            "games": games_per_matchup,
+                            "games": finished,
                             "win_rate_a": win_rate_a,
                         }
 
@@ -623,21 +653,13 @@ class TournamentExecutionMixin:
                         try:
                             # January 2026: Default to gumbel_mcts for legacy model names
                             harness_type = extract_harness_type(model_a["participant_id"]) or "gumbel_mcts"
-                            for _ in range(wins_a):
+                            winners = [model_a["participant_id"]] * wins_a + [model_b["participant_id"]] * wins_b
+                            winners += [None] * (finished - len(winners))
+                            for winner_id in winners:
                                 elo_service.record_match(
                                     participant_a=model_a["participant_id"],
                                     participant_b=model_b["participant_id"],
-                                    winner=model_a["participant_id"],
-                                    board_type=board_type,
-                                    num_players=num_players,
-                                    tournament_id=f"topn_roundrobin_{config_key}",
-                                    harness_type=harness_type,
-                                )
-                            for _ in range(games_per_matchup - wins_a):
-                                elo_service.record_match(
-                                    participant_a=model_a["participant_id"],
-                                    participant_b=model_b["participant_id"],
-                                    winner=model_b["participant_id"],
+                                    winner=winner_id,
                                     board_type=board_type,
                                     num_players=num_players,
                                     tournament_id=f"topn_roundrobin_{config_key}",
@@ -648,6 +670,10 @@ class TournamentExecutionMixin:
 
                 results["config_results"][config_key] = config_result
                 results["configs_evaluated"] += 1
+
+            if not results["total_games"]:
+                results["error"] = f"No game was finished, {failed_games} games failed, nothing stored"
+                return results
 
             results["success"] = True
 
