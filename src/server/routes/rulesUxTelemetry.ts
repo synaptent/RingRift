@@ -78,6 +78,57 @@ function sanitizeNestedPayload(raw: unknown, depth = 0): Record<string, unknown>
   return sanitized;
 }
 
+type FieldRule<T> = (value: unknown) => T | undefined;
+
+const text: FieldRule<string> = (value) =>
+  typeof value === 'string' && value.length > 0 ? truncateString(value) : undefined;
+const flag: FieldRule<boolean> = (value) => (typeof value === 'boolean' ? value : undefined);
+const numberWhere =
+  (allowed: (value: number) => boolean): FieldRule<number> =>
+  (value) =>
+    typeof value === 'number' && Number.isFinite(value) && allowed(value) ? value : undefined;
+const seat = numberWhere((value) => Number.isInteger(value) && value >= 1 && value <= 4);
+const positive = numberWhere((value) => value > 0);
+
+type RequiredField = 'type' | 'boardType' | 'numPlayers';
+/** No metric uses the fsm fields, so the server leaves them out. */
+type OptionalField = Exclude<keyof RulesUxEventPayload, RequiredField | `fsm${string}`>;
+
+/** How each optional field is read. The type asks for a rule when an event gets a new field. */
+const OPTIONAL_FIELDS: {
+  [K in OptionalField]-?: FieldRule<NonNullable<RulesUxEventPayload[K]>>;
+} = {
+  aiDifficulty: numberWhere(() => true),
+  difficulty: text,
+  rulesContext: text,
+  source: text,
+  gameId: text,
+  isRanked: flag,
+  isCalibrationGame: flag,
+  isSandbox: flag,
+  aiProfile: text,
+  seatIndex: seat,
+  perspectivePlayerCount: seat,
+  ts: text,
+  clientBuild: text,
+  clientPlatform: text,
+  locale: text,
+  sessionId: text,
+  helpSessionId: text,
+  overlaySessionId: text,
+  teachingFlowId: text,
+  topic: text,
+  rulesConcept: text,
+  scenarioId: text,
+  weirdStateType: text,
+  reasonCode: text,
+  undoStreak: positive,
+  repeatCount: positive,
+  secondsSinceWeirdState: numberWhere((value) => value >= 0),
+  // Depth and size limits prevent abuse.
+  payload: (value) => sanitizeNestedPayload(value) ?? undefined,
+};
+
 /**
  * Coerce and validate an arbitrary payload into a RulesUxEventPayload.
  *
@@ -87,40 +138,7 @@ function sanitizeNestedPayload(raw: unknown, depth = 0): Record<string, unknown>
  */
 function coerceRulesUxEventPayload(raw: unknown): RulesUxEventPayload {
   const body = (raw ?? {}) as Record<string, unknown>;
-
-  const {
-    type,
-    boardType,
-    numPlayers,
-    aiDifficulty,
-    difficulty,
-    rulesContext,
-    source,
-    gameId,
-    isRanked,
-    isCalibrationGame,
-    isSandbox,
-    aiProfile,
-    seatIndex,
-    perspectivePlayerCount,
-    ts,
-    clientBuild,
-    clientPlatform,
-    locale,
-    sessionId,
-    helpSessionId,
-    overlaySessionId,
-    teachingFlowId,
-    topic,
-    rulesConcept,
-    scenarioId,
-    weirdStateType,
-    reasonCode,
-    undoStreak,
-    repeatCount,
-    secondsSinceWeirdState,
-    payload: rawPayload,
-  } = body;
+  const { type, boardType, numPlayers } = body;
 
   if (!isRulesUxEventType(type)) {
     throw createError('Invalid rules UX telemetry type', 400, 'INVALID_RULES_UX_EVENT_TYPE');
@@ -148,143 +166,13 @@ function coerceRulesUxEventPayload(raw: unknown): RulesUxEventPayload {
     );
   }
 
-  const payload: RulesUxEventPayload = {
-    type,
-    boardType: trimmedBoardType as BoardType,
-    numPlayers,
-  };
-
-  if (typeof aiDifficulty === 'number' && Number.isFinite(aiDifficulty)) {
-    payload.aiDifficulty = aiDifficulty;
+  const optional: Record<string, unknown> = {};
+  for (const [field, read] of Object.entries(OPTIONAL_FIELDS)) {
+    const value = read(body[field]);
+    if (value !== undefined) optional[field] = value;
   }
 
-  if (typeof difficulty === 'string' && difficulty.length > 0) {
-    payload.difficulty = truncateString(difficulty);
-  }
-
-  if (typeof rulesContext === 'string' && rulesContext.length > 0) {
-    payload.rulesContext = truncateString(rulesContext);
-  }
-
-  if (typeof source === 'string' && source.length > 0) {
-    payload.source = truncateString(source);
-  }
-
-  if (typeof gameId === 'string' && gameId.length > 0) {
-    payload.gameId = truncateString(gameId);
-  }
-
-  if (typeof isRanked === 'boolean') {
-    payload.isRanked = isRanked;
-  }
-
-  if (typeof isCalibrationGame === 'boolean') {
-    payload.isCalibrationGame = isCalibrationGame;
-  }
-
-  if (typeof isSandbox === 'boolean') {
-    payload.isSandbox = isSandbox;
-  }
-
-  if (typeof aiProfile === 'string' && aiProfile.length > 0) {
-    payload.aiProfile = truncateString(aiProfile);
-  }
-
-  if (
-    typeof seatIndex === 'number' &&
-    Number.isInteger(seatIndex) &&
-    seatIndex >= 1 &&
-    seatIndex <= 4
-  ) {
-    payload.seatIndex = seatIndex;
-  }
-
-  if (
-    typeof perspectivePlayerCount === 'number' &&
-    Number.isInteger(perspectivePlayerCount) &&
-    perspectivePlayerCount >= 1 &&
-    perspectivePlayerCount <= 4
-  ) {
-    payload.perspectivePlayerCount = perspectivePlayerCount;
-  }
-
-  if (typeof ts === 'string' && ts.length > 0) {
-    payload.ts = truncateString(ts);
-  }
-
-  if (typeof clientBuild === 'string' && clientBuild.length > 0) {
-    payload.clientBuild = truncateString(clientBuild);
-  }
-
-  if (typeof clientPlatform === 'string' && clientPlatform.length > 0) {
-    payload.clientPlatform = truncateString(clientPlatform);
-  }
-
-  if (typeof locale === 'string' && locale.length > 0) {
-    payload.locale = truncateString(locale);
-  }
-
-  if (typeof sessionId === 'string' && sessionId.length > 0) {
-    payload.sessionId = truncateString(sessionId);
-  }
-
-  if (typeof helpSessionId === 'string' && helpSessionId.length > 0) {
-    payload.helpSessionId = truncateString(helpSessionId);
-  }
-
-  if (typeof overlaySessionId === 'string' && overlaySessionId.length > 0) {
-    payload.overlaySessionId = truncateString(overlaySessionId);
-  }
-
-  if (typeof teachingFlowId === 'string' && teachingFlowId.length > 0) {
-    payload.teachingFlowId = truncateString(teachingFlowId);
-  }
-
-  if (typeof topic === 'string' && topic.length > 0) {
-    payload.topic = truncateString(topic);
-  }
-
-  if (typeof rulesConcept === 'string' && rulesConcept.length > 0) {
-    payload.rulesConcept = truncateString(rulesConcept);
-  }
-
-  if (typeof scenarioId === 'string' && scenarioId.length > 0) {
-    payload.scenarioId = truncateString(scenarioId);
-  }
-
-  if (typeof weirdStateType === 'string' && weirdStateType.length > 0) {
-    payload.weirdStateType = truncateString(weirdStateType);
-  }
-
-  if (typeof reasonCode === 'string' && reasonCode.length > 0) {
-    payload.reasonCode = truncateString(reasonCode);
-  }
-
-  if (typeof undoStreak === 'number' && Number.isFinite(undoStreak) && undoStreak > 0) {
-    payload.undoStreak = undoStreak;
-  }
-
-  if (typeof repeatCount === 'number' && Number.isFinite(repeatCount) && repeatCount > 0) {
-    payload.repeatCount = repeatCount;
-  }
-
-  if (
-    typeof secondsSinceWeirdState === 'number' &&
-    Number.isFinite(secondsSinceWeirdState) &&
-    secondsSinceWeirdState >= 0
-  ) {
-    payload.secondsSinceWeirdState = secondsSinceWeirdState;
-  }
-
-  // Sanitize nested payload with depth/size limits to prevent abuse
-  if (rawPayload && typeof rawPayload === 'object') {
-    const sanitized = sanitizeNestedPayload(rawPayload);
-    if (sanitized !== null) {
-      payload.payload = sanitized;
-    }
-  }
-
-  return payload;
+  return { type, boardType: trimmedBoardType as BoardType, numPlayers, ...optional };
 }
 
 // Maximum request body size for telemetry (8KB - larger than nested payload limit to allow metadata)
