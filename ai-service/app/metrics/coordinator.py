@@ -169,14 +169,38 @@ STATUS_MAP = {
 # Update Functions
 # =============================================================================
 
+def _normalize_status(status: Any) -> str:
+    """Normalize coordinator status strings and Enums without raising on unhashable inputs."""
+    raw = status.value if hasattr(status, "value") else status
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized:
+            return normalized
+    return "unknown"
+
+
+def _finite_number(value: Any) -> float | None:
+    """Return finite float for numeric non-bool values, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if math.isfinite(result) else None
+
+
+def _finite_nonnegative(value: Any) -> float | None:
+    """Return finite non-negative float for numeric non-bool values, else None."""
+    num = _finite_number(value)
+    return num if num is not None and num >= 0.0 else None
+
+
 def update_coordinator_status(name: str, status: str) -> None:
     """Update coordinator status metric.
 
     Args:
         name: Coordinator name
-        status: Status string (initializing, ready, running, paused, draining, error, stopped)
+        status: Status string or Enum (initializing, ready, running, paused, draining, error, stopped)
     """
-    numeric_status = STATUS_MAP.get(status, 0)
+    numeric_status = STATUS_MAP.get(_normalize_status(status), 0)
     COORDINATOR_STATUS.labels(coordinator_name=name).set(numeric_status)
 
 
@@ -185,9 +209,12 @@ def update_coordinator_uptime(name: str, uptime_seconds: float) -> None:
 
     Args:
         name: Coordinator name
-        uptime_seconds: Uptime in seconds
+        uptime_seconds: Uptime in seconds (must be finite and non-negative)
     """
-    COORDINATOR_UPTIME.labels(coordinator_name=name).set(uptime_seconds)
+    valid_uptime = _finite_nonnegative(uptime_seconds)
+    if valid_uptime is None:
+        return
+    COORDINATOR_UPTIME.labels(coordinator_name=name).set(valid_uptime)
 
 
 def record_coordinator_operation(
@@ -236,14 +263,6 @@ def _reset_snapshot_baselines() -> None:
     with _SNAPSHOT_LOCK:
         _LAST_RECOVERY_HOURLY.clear()
         _LAST_BANDWIDTH_TRANSFERS.clear()
-
-
-def _finite_number(value: Any) -> float | None:
-    """Return finite float for numeric non-bool values, else None."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    result = float(value)
-    return result if math.isfinite(result) else None
 
 
 def _counter_delta(tracker: dict[str, float], key: str, observed: float) -> float:
@@ -408,6 +427,25 @@ def update_sync_stats(stats: dict[str, Any]) -> None:
 # Aggregation Function
 # =============================================================================
 
+_COORDINATOR_COLLECT_ERRORS = (
+    ImportError,
+    AttributeError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+    OSError,
+)
+
+
+def _extract_uptime(stats: dict[str, Any], manager: Any) -> float | None:
+    """Return a finite non-negative uptime from stats or manager attribute."""
+    uptime = _finite_nonnegative(stats.get("uptime_seconds"))
+    if uptime is not None:
+        return round(uptime, 2)
+    attr_uptime = _finite_nonnegative(getattr(manager, "uptime_seconds", None))
+    return round(attr_uptime, 2) if attr_uptime is not None else None
+
+
 async def collect_all_coordinator_metrics() -> dict[str, Any]:
     """Collect metrics from all coordinators.
 
@@ -426,21 +464,27 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
 
         uhm = running_health_manager()
         if uhm is not None:
-            stats = await uhm.get_stats()
+            raw_stats = await uhm.get_stats()
+            stats = raw_stats if isinstance(raw_stats, dict) else {}
+            status = _normalize_status(stats.get("status", "unknown"))
+            uptime = _extract_uptime(stats, uhm)
+            safe_uptime = uptime if uptime is not None else 0.0
+            recovery_rate = _finite_number(stats.get("recovery_rate"))
             metrics["coordinators"]["UnifiedHealthManager"] = {
-                "status": stats.get("status", "unknown"),
+                "status": status,
                 "total_errors": stats.get("total_errors", 0),
                 "errors_by_severity": stats.get("errors_by_severity", {}),
                 "recovery_attempts": stats.get("recovery_attempts", 0),
                 "successful_recoveries": stats.get("successful_recoveries", 0),
                 "failed_recoveries": stats.get("failed_recoveries", 0),
-                "recovery_rate": stats.get("recovery_rate", 0.0),
-                "uptime_seconds": stats.get("uptime_seconds", 0),
+                "recovery_rate": recovery_rate if recovery_rate is not None else 0.0,
+                "uptime_seconds": safe_uptime,
             }
-            update_coordinator_status("UnifiedHealthManager", stats.get("status", "unknown"))
-            update_coordinator_uptime("UnifiedHealthManager", stats.get("uptime_seconds", 0))
+            update_coordinator_status("UnifiedHealthManager", status)
+            if uptime is not None:
+                update_coordinator_uptime("UnifiedHealthManager", uptime)
             update_recovery_stats(stats)
-    except (ImportError, AttributeError, RuntimeError, TypeError) as e:
+    except _COORDINATOR_COLLECT_ERRORS as e:
         logger.debug(f"Could not collect UnifiedHealthManager metrics: {e}")
 
     # Try to get BandwidthManager stats (only if already running)
@@ -452,14 +496,17 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
             get_stats_fn = getattr(bm, "get_stats", None)
             if callable(get_stats_fn):
                 maybe_stats = get_stats_fn()
-                stats = await maybe_stats if inspect.isawaitable(maybe_stats) else maybe_stats
+                raw_stats = await maybe_stats if inspect.isawaitable(maybe_stats) else maybe_stats
             else:
-                stats = bm.get_stats_sync()
+                raw_stats = bm.get_stats_sync()
+            stats = raw_stats if isinstance(raw_stats, dict) else {}
             metrics["coordinators"]["BandwidthManager"] = stats
             update_coordinator_status("BandwidthManager", stats.get("status", "unknown"))
-            update_coordinator_uptime("BandwidthManager", stats.get("uptime_seconds", 0))
+            bm_uptime = _extract_uptime(stats, bm)
+            if bm_uptime is not None:
+                update_coordinator_uptime("BandwidthManager", bm_uptime)
             update_bandwidth_stats(stats)
-    except (ImportError, AttributeError, RuntimeError, TypeError) as e:
+    except _COORDINATOR_COLLECT_ERRORS as e:
         logger.debug(f"Could not collect BandwidthManager metrics: {e}")
 
     # Try to get SyncFacade stats (only if already running)
@@ -471,9 +518,11 @@ async def collect_all_coordinator_metrics() -> dict[str, Any]:
             stats = _collect_sync_facade_stats(sf)  # Sync method, safe to call in async context
             metrics["coordinators"]["SyncFacade"] = stats
             update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
-            update_coordinator_uptime("SyncFacade", stats.get("uptime_seconds", 0))
+            sf_uptime = _extract_uptime(stats, sf)
+            if sf_uptime is not None:
+                update_coordinator_uptime("SyncFacade", sf_uptime)
             update_sync_stats(stats)
-    except (ImportError, AttributeError, RuntimeError, TypeError) as e:
+    except _COORDINATOR_COLLECT_ERRORS as e:
         logger.debug(f"Could not collect SyncFacade metrics: {e}")
 
     return metrics
@@ -493,22 +542,27 @@ def _collect_sync() -> dict[str, Any]:
 
         uhm = running_health_manager()
         if uhm is not None:
-            stats = uhm.get_status()
-            uptime = round(float(getattr(uhm, "uptime_seconds", 0.0) or 0.0), 2)
+            raw_stats = uhm.get_status()
+            stats = raw_stats if isinstance(raw_stats, dict) else {}
+            status = _normalize_status(stats.get("status", "unknown"))
+            uptime = _extract_uptime(stats, uhm)
+            safe_uptime = uptime if uptime is not None else 0.0
+            recovery_rate = _finite_number(stats.get("recovery_rate"))
             metrics["coordinators"]["UnifiedHealthManager"] = {
-                "status": stats.get("status", "unknown"),
+                "status": status,
                 "total_errors": stats.get("total_errors", 0),
                 "errors_by_severity": stats.get("errors_by_severity", {}),
                 "recovery_attempts": stats.get("recovery_attempts", 0),
                 "successful_recoveries": stats.get("successful_recoveries", 0),
                 "failed_recoveries": stats.get("failed_recoveries", 0),
-                "recovery_rate": stats.get("recovery_rate", 0.0),
-                "uptime_seconds": uptime,
+                "recovery_rate": recovery_rate if recovery_rate is not None else 0.0,
+                "uptime_seconds": safe_uptime,
             }
-            update_coordinator_status("UnifiedHealthManager", stats.get("status", "unknown"))
-            update_coordinator_uptime("UnifiedHealthManager", uptime)
+            update_coordinator_status("UnifiedHealthManager", status)
+            if uptime is not None:
+                update_coordinator_uptime("UnifiedHealthManager", uptime)
             update_recovery_stats(stats)
-    except (ImportError, AttributeError, RuntimeError, TypeError) as e:
+    except _COORDINATOR_COLLECT_ERRORS as e:
         logger.debug(f"Could not collect UnifiedHealthManager metrics (sync): {e}")
 
     try:
@@ -516,11 +570,15 @@ def _collect_sync() -> dict[str, Any]:
 
         bm = running_bandwidth_manager()
         if bm is not None:
-            stats = bm.get_stats_sync()
+            raw_stats = bm.get_stats_sync()
+            stats = raw_stats if isinstance(raw_stats, dict) else {}
             metrics["coordinators"]["BandwidthManager"] = stats
             update_coordinator_status("BandwidthManager", stats.get("status", "unknown"))
+            bm_uptime = _extract_uptime(stats, bm)
+            if bm_uptime is not None:
+                update_coordinator_uptime("BandwidthManager", bm_uptime)
             update_bandwidth_stats(stats)
-    except (ImportError, AttributeError, RuntimeError, TypeError) as e:
+    except _COORDINATOR_COLLECT_ERRORS as e:
         logger.debug(f"Could not collect BandwidthManager metrics (sync): {e}")
 
     try:
@@ -531,8 +589,11 @@ def _collect_sync() -> dict[str, Any]:
             stats = _collect_sync_facade_stats(sf)
             metrics["coordinators"]["SyncFacade"] = stats
             update_coordinator_status("SyncFacade", stats.get("status", "unknown"))
+            sf_uptime = _extract_uptime(stats, sf)
+            if sf_uptime is not None:
+                update_coordinator_uptime("SyncFacade", sf_uptime)
             update_sync_stats(stats)
-    except (ImportError, AttributeError, RuntimeError, TypeError) as e:
+    except _COORDINATOR_COLLECT_ERRORS as e:
         logger.debug(f"Could not collect SyncFacade metrics (sync): {e}")
 
     return metrics
