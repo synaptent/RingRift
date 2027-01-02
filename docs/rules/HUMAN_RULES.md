@@ -34,7 +34,7 @@ During the game you:
 You win by achieving **any one** of three victory conditions:
 
 1. Scoring enough points for eliminated rings: in each turn, the rings you eliminated times the stacks you control when it ends.
-2. Controlling enough territory to dominate the board (at least floor(totalSpaces/numPlayers)+1 AND more than all opponents combined).
+2. Owning enough territory: more than 1/2 of the board with two players, 2/5 with three, 1/3 with four.
 3. Becoming the **Last Player Standing** in terms of "real actions".
 
 If nobody can move at all (including forced eliminations), the game ends in a
@@ -51,25 +51,25 @@ There are four standard boards:
 - **8×8 square** (simplified version)
   - 64 spaces.
   - Each player has **24 rings**.
-  - Territory victory: minimum **33** (2p), **22** (3p), **17** (4p) AND more than opponents combined.
+  - Territory victory: **33** (2p), **26** (3p), **22** (4p) spaces.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
 - **Hex8** (small hex, radius 4; 5 cells per side, 9 across the middle)
   - 61 spaces.
-  - Each player has **24 rings**.
-  - Territory victory: minimum **31** (2p), **21** (3p), **16** (4p) AND more than opponents combined.
+  - Each player has **24 rings** with two players, **15** with three or four.
+  - Territory victory: **31** (2p), **25** (3p), **21** (4p) spaces.
   - Lines: **4+** markers (2-player) or **3+** markers (3–4 player).
 
 - **19×19 square** (full version)
   - 361 spaces.
   - **72 rings** per player.
-  - Territory victory: minimum **181** (2p), **121** (3p), **91** (4p) AND more than opponents combined.
+  - Territory victory: **181** (2p), **145** (3p), **121** (4p) spaces.
   - Lines: **4+** markers in a row.
 
 - **Hexagonal** (radius 12; 13 cells per side, 25 across the middle)
   - 469 spaces.
   - **96 rings** per player.
-  - Territory victory: minimum **235** (2p), **157** (3p), **118** (4p) AND more than opponents combined.
+  - Territory victory: **235** (2p), **188** (3p), **157** (4p) spaces.
   - Lines: **4+** markers along hex directions.
 
 These parameters (size, rings per player, line length, adjacency) come from
@@ -321,9 +321,9 @@ After lines, inspect the board for **disconnected regions**:
 
 You can only process a disconnected region if you can afford self elimination for it. A region is eligible for processing when it lacks representation from at least one active player (meaning at least one player with rings on the board controls no stack in that region). A player whose only rings are buried counts as active but controls nothing, so they are missing from every region. **Empty regions** (containing no stacks at all, only empty cells and/or markers) automatically lack representation from all players and are thus fully eligible for processing.
 
-> **Decided on 29 December 2026, not yet in the game (RR-CANON-R147).** You will
-> be able to claim a region only if **at most one player** has stacks in it.
-> With two players nothing changes. Classic games are unchanged.
+**With three or four players, on every board except the large hexagon,** you
+can claim a region only if **at most one player** has stacks in it (RR-CANON-R147).
+Classic games do not have this limit.
 
 When you process a disconnected region:
 
@@ -367,9 +367,9 @@ When your turn ends you score **the rings you eliminated in it times the stacks
 you control**. Three rings and four stacks score 12. Without a stack you score
 nothing. You win when your points reach the target:
 
-- 8×8: **48** (2p, the default game), **24** (3p and 4p).
-- Hex8: **60** (2p, the default game), **36** (3p), **30** (4p).
-- 19×19: **120** (2p), **60** (3p), **48** (4p).
+- 8×8: **48** (2p, the default game), **30** (3p), **27** (4p).
+- Hex8: **60** (2p, the default game), **30** (3p), **29** (4p).
+- 19×19: **120** (2p and 3p), **108** (4p).
 - Hexagonal: **336** (2p), **240** (3p), **168** (4p).
 
 Some targets are provisional; [STANDARD_RULES.md](STANDARD_RULES.md) says
@@ -406,26 +406,20 @@ ends at the end of the turn on which the target is reached,
 
 ### 5.2 Territory Victory
 
-You win by satisfying **both** conditions:
+You win when you own **more than 2 / (players + 2) of the board**: more than
+1/2 with two players, 2/5 with three, 1/3 with four. It does not matter what
+the others hold (RR-CANON-R064). In spaces:
 
-1. **Minimum threshold:** Your territory >= floor(totalSpaces / numPlayers) + 1
-2. **Dominance:** Your territory > all opponents' territories combined
+- 8×8 (64 spaces): 33 (2p), 26 (3p), 22 (4p)
+- Hex8 (61 spaces): 31 (2p), 21 (3p), 17 (4p). With three or four players it has its own numbers, below the formula.
+- 19×19 (361 spaces): 181 (2p), 145 (3p), 121 (4p)
+- Hexagonal (469 spaces): 235 (2p), 188 (3p), 157 (4p)
 
-Minimum thresholds by board and player count:
+Only the player on turn gains spaces and the game ends at once, so only one
+player can reach this at a time.
 
-- 8×8 (64 spaces): 33 (2p), 22 (3p), 17 (4p)
-- Hex8 (61 spaces): 31 (2p), 21 (3p), 16 (4p)
-- 19×19 (361 spaces): 181 (2p), 121 (3p), 91 (4p)
-- Hexagonal (469 spaces): 235 (2p), 157 (3p), 118 (4p)
-
-Because the dominance condition requires strictly more territory than all
-opponents combined, only one player can satisfy this at a time.
-
-> **Decided on 29 December 2026, not yet in the game (RR-CANON-R064).** You
-> will need only one thing: more than 2 / (players + 2) of the board. That is
-> more than 1/2 with two players (as today), 2/5 with three and 1/3 with four:
-> 26 / 22 spaces on 8×8, 25 / 21 on Hex8, 145 / 121 on 19×19 and 188 / 157 on
-> the large hexagon with 3 / 4 players. Classic games are unchanged.
+**Classic games** need two things: at least floor(totalSpaces / numPlayers) + 1
+spaces, and more than all opponents together. With two players that is the same.
 
 ### 5.3 Last Player Standing (LPS)
 
@@ -507,10 +501,12 @@ If any temporarily inactive player regains a real action before **all three
 rounds** in the LPS condition have been completed, the LPS condition is
 not met and must be re‑established over fresh rounds.
 
-> **Decided on 29 December 2026, not yet in the game.** LPS will count the
-> real moves that are **played**. Placing one ring on an empty space and
-> losing it on a marker will not be one, unless the turn also forms a line or claims a region.
-> See the end of 5.4.
+**With three or four players** LPS counts the real moves that are **played**
+(not in classic games). You win at the start of your turn if you made one on
+each of your last three turns, nobody else has made one since the first of
+them, and you can make another. Placing one ring on an empty space and losing
+it on a marker is not a real move, unless the turn also forms a line or claims
+a region. See the end of 5.4.
 
 ### 5.4 Global stalemate and tiebreakers
 
@@ -544,12 +540,12 @@ When this happens:
       (placement, movement, capture, recovery slide, line or territory
       processing, or ring elimination; no-action moves and skips do not count).
 
-> **Decided on 29 December 2026, not yet in the game (RR-CANON-R174).** The
-> game will also end after a full round in which nobody makes a real move,
-> with the same tiebreakers. If you place one ring on an empty space and
-> lose it on a marker, without forming a line or claiming a region, that turn counts toward this ending **only if you had no real move**. If you
-> had one, the count starts again. It also starts again after a forced
-> elimination. Classic games are unchanged.
+**With three or four players** the game also ends after a full round in which
+nobody makes a real move, with the same tiebreakers (RR-CANON-R174). If you
+place one ring on an empty space and lose it on a marker, without forming a
+line or claiming a region, that turn counts toward this ending **only if you
+had no real move**. If you had one, the count starts again. It also starts
+again after a forced elimination. Classic games do not have this ending.
 
 This ensures that even in a stalemate, there is a **single, well‑defined
 winner**.

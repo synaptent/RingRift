@@ -470,7 +470,7 @@ Status legend:
 - **Primary implementation**
   - Victory evaluation in [`TypeScript.VictoryAggregate.evaluateVictory`](../../src/shared/engine/aggregates/VictoryAggregate.ts), which:
     - Checks ring-elimination thresholds (`victoryThreshold`) in classic games. In standard games points win (`pointsWinner` in `multiplierScoring.ts`, R063).
-    - Checks `territorySpaces` vs the territory minimum, and that the player holds more than all opponents combined (R171).
+    - Checks `territorySpaces` vs the territory minimum, and that the player holds more than all opponents combined (R171). With the land target the minimum alone decides (R064).
     - Has no immediate win for the last player with rings (spec §12.6). The three-round last-player-standing rule is tracked in `lpsTracking.ts`.
   - Backend usage:
     - `RuleEngine.checkGameEnd()` in [`TypeScript.RuleEngine.checkGameEnd`](../../src/server/game/RuleEngine.ts).
@@ -491,15 +491,15 @@ Status legend:
 - **Supporting / tests**
   - FAQ-style stalemate tests and invariants under `tests/scenarios/**` and `ai-service/tests/invariants/**`.
 
-**R174 Round without a real move (decided 29 December 2026, off by default)**
+**R174 Round without a real move (standard games with three or four players)**
 
-- **Switch:** `rulesOptions.realMoves = 'played'`. Games without it keep R172 and R173. `rulesForNewGame(..., { realMoves: true })` in `standardRules.ts` writes it; nothing does so by default.
+- **Switch:** `rulesOptions.realMoves = 'played'`. Games without it keep R172 and R173. `rulesForNewGame` in `standardRules.ts` writes it for three and four players, and for two only with `{ realMoves: true }`.
 - **Primary implementation:** `realMoves.ts`, called by the turn orchestrator at the end of each turn, with the count in `GameState.realMoves`. The ladder is `stalemateLadder` in `VictoryAggregate.ts`, and `lpsTracking.ts` stands aside. In Python: `app/rules/real_moves.py`, for the engine and for the search state in `mutable_state.py`.
 - **Supporting / tests:** `tests/unit/realMoves.test.ts`, `ai-service/tests/unit/rules/test_real_moves.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py --real-moves`.
 
-**R064 Land target and R147 At most one player's stacks in a claimed region (decided 29 December 2026, off by default)**
+**R064 Land target and R147 At most one player's stacks in a claimed region (three or four players; R147 on every board except `hexagonal`)**
 
-- **Switches:** `rulesOptions.landTarget = 'alone'` for R064 and `rulesOptions.claimStacks = 'one-player'` for R147. The older `rulesOptions.territoryRules = 'land-target'` still means both. Games without them keep R062 and R142. `rulesForNewGame(..., { landTarget: true, claimStacks: true })` in `standardRules.ts` writes them with their points targets; nothing does so by default.
+- **Switches:** `rulesOptions.landTarget = 'alone'` for R064 and `rulesOptions.claimStacks = 'one-player'` for R147. `rulesOptions.landSpaces` replaces the number of R064's formula, on `hex8` for now. The older `rulesOptions.territoryRules = 'land-target'` still means both. Games without them keep R062 and R142. `rulesForNewGame` in `standardRules.ts` writes the first for three and four players, and the second on the boards that `claimsNeedOneOwner` names, unless the choice `claimStacks` says otherwise.
 - **Primary implementation:** `computeTerritoryVictoryMinimum` and `usesLandTarget` in `core.ts`, `territoryWinner` in `VictoryAggregate.ts`, and `claimLimits.ts` with `canProcessTerritoryRegion` in `TerritoryAggregate.ts`. In Python: `app/rules/core.py`, `app/rules/multiplier_scoring.py`, and the territory generator and mutator.
 - **Supporting / tests:** `tests/unit/landTarget.test.ts`, `ai-service/tests/unit/rules/test_land_target.py`, and whole games of both engines with `ai-service/scripts/check_optional_rules_parity.py`, with `--land-target`, `--claim-stacks` or both.
 

@@ -56,6 +56,22 @@ def test_the_numbers():
 
     assert table(LAND) == [[33, 26, 22], [31, 25, 21], [181, 145, 121], [235, 188, 157]]
     assert table(None) == [[33, 22, 17], [31, 21, 16], [181, 121, 91], [235, 157, 118]]
+    own = {"landSpaces": 21}
+    assert get_territory_victory_minimum(BoardType.HEX8, 3, {**LAND, **own}) == 21
+    assert get_territory_victory_minimum(BoardType.HEX8, 4, own) == 16  # not without the land target
+
+
+@pytest.mark.parametrize("players, spaces, before", [(3, 21, 25), (4, 17, 21)])
+def test_hex8_has_its_own_number_in_new_games(players, spaces, before):
+    state = create_initial_state(BoardType.HEX8, players, rules="standard")
+    assert state.rules_options["landSpaces"] == state.territory_victory_minimum == spaces
+    older = {key: value for key, value in state.rules_options.items() if key != "landSpaces"}
+    assert get_territory_victory_minimum(BoardType.HEX8, players, older) == before
+    cells = [f"{x},{y},{-x - y}" for x in range(-4, 5) for y in range(max(-4, -4 - x), min(4, 4 - x) + 1)]
+    for own in (spaces - 1, spaces):  # player 2 owns them, and the others together own more
+        land = [2] * own + [1] * 14 + [3] * 10
+        state.board.collapsed_spaces = dict(zip(cells, land))
+        assert territory_winner(state) == (2 if own == spaces else None)
 
 
 @pytest.mark.parametrize("saved", [True, False])

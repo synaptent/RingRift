@@ -13,6 +13,7 @@
  */
 
 import { WebSocketServer } from '../../src/server/websocket/server';
+import { rulesForNewGame } from '../../src/shared/engine/standardRules';
 
 type AuthenticatedTestSocket = any;
 
@@ -1044,6 +1045,12 @@ describe('WebSocket Server - Error Paths', () => {
       );
     });
 
+    /** The seats after the first two, all taken by people. */
+    const people = (players: number) => ({
+      ...(players > 2 && { player3Id: 'third' }),
+      ...(players > 3 && { player4Id: 'fourth' }),
+    });
+
     async function acceptFrom(
       gameState: unknown,
       maxPlayers = 2,
@@ -1053,14 +1060,15 @@ describe('WebSocket Server - Error Paths', () => {
         player2Id?: string | null;
         player3Id?: string | null;
         player4Id?: string | null;
-      } = {}
+      } = {},
+      boardType: 'square8' | 'square19' | 'hex8' | 'hexagonal' = 'square8'
     ) {
       const tx = {
         game: {
           findUnique: jest.fn(
             async ({ select }: { select: { gameState?: boolean; timeControl?: boolean } }) => ({
               ...(select.timeControl && { timeControl }),
-              boardType: 'square8',
+              boardType,
               maxPlayers,
               isRated,
               allowSpectators: true,
@@ -1235,6 +1243,75 @@ describe('WebSocket Server - Error Paths', () => {
       const rulesOptions = { swapRuleEnabled: false, ringsPerPlayer: 12, lpsRoundsRequired: 3 };
       const create = await acceptFrom(JSON.stringify({ rulesOptions }));
       expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+    });
+
+    describe.each(['square8', 'square19', 'hex8', 'hexagonal'] as const)('rules on %s', (board) => {
+      it.each([2, 3, 4])('keeps the rules of a new game with %i players', async (players) => {
+        for (const choice of [{}, { claim: 'last-stack' }, { classic: true }] as const) {
+          const rulesOptions = rulesForNewGame(board, players, choice);
+          const create = await acceptFrom(
+            { rulesOptions },
+            players,
+            false,
+            null,
+            people(players),
+            board
+          );
+          expect(create.mock.calls[0][0].data).toMatchObject({
+            boardType: board,
+            maxPlayers: players,
+          });
+          expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+        }
+      });
+
+      it.each([3, 4])('refuses another claim rule with %i players', async (players) => {
+        const { claimStacks } = rulesForNewGame(board, players);
+        const rulesOptions = rulesForNewGame(board, players, { claimStacks: !claimStacks });
+        const create = await acceptFrom(
+          { rulesOptions },
+          players,
+          false,
+          null,
+          people(players),
+          board
+        );
+        expect(create).not.toHaveBeenCalled();
+      });
+    });
+
+    it('keeps the land target of a hex8 game from before its own number of spaces', async () => {
+      const { landSpaces: _, ...now } = rulesForNewGame('hex8', 3);
+      const rulesOptions = { ...now, ringsPerPlayer: 18, pointsTarget: 36 };
+      const create = await acceptFrom({ rulesOptions }, 3, false, null, people(3), 'hex8');
+      expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+    });
+
+    it('keeps a points game of three players from before the land target', async () => {
+      const rulesOptions = {
+        scoring: 'multiplier',
+        pointsTarget: 36,
+        ringsPerPlayer: 24,
+        territoryClaim: 'keep-a-stack',
+        departureProtocol: 'play-on-v1',
+      };
+      const create = await acceptFrom({ rulesOptions }, 3, false, null, people(3));
+      expect(create.mock.calls[0][0].data.gameState).toStrictEqual({ rulesOptions });
+    });
+
+    it.each([
+      [2, { landTarget: 'alone' }],
+      [2, { claimStacks: 'one-player' }],
+      [2, { realMoves: 'played' }],
+      [2, { leaveRing: 'either' }],
+      [2, { boardEdges: 'joined' }],
+      [2, { boardEdges: 'joined', territoryJoins: 'corners' }],
+      [3, { leaveRing: 'either' }],
+      [4, { territoryRules: 'land-target' }],
+    ])('refuses practice rules with %i players: %j', async (players, practice) => {
+      const rulesOptions = { ...rulesForNewGame('square8', players), ...practice };
+      const create = await acceptFrom({ rulesOptions }, players, false, null, people(players));
+      expect(create).not.toHaveBeenCalled();
     });
 
     it('persists a fresh replay seed per rematch, including zero', async () => {

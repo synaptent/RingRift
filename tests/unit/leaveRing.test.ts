@@ -425,7 +425,7 @@ describe('the option in a new game', () => {
     expect(plain).not.toHaveProperty('leaveRing');
     const rules = rulesForNewGame('square8', 2, { leaveRing: true });
     expect(rules).toEqual({ ...plain, leaveRing: 'either', pointsTarget: 72 });
-    expect(hasTrialRules(rules) && staysOnDevice('square8', rules)).toBe(true);
+    expect(hasTrialRules('square8', rules) && staysOnDevice('square8', rules)).toBe(true);
     for (const [board, players] of [
       ['square8', 3],
       ['square10', 2],

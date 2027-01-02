@@ -137,7 +137,40 @@ describe('practice games with the standard rules', () => {
     expect(screen.queryByText('Board edges')).toBeNull();
   });
 
-  it('offer the new land rules only in a local copy that asks for them', () => {
+  it('have a land target and count real moves with three or four players, also online', () => {
+    const picker = (players: number, boardType: GameState['boardType'], value?: RulesChoice) => (
+      <RulesPicker
+        boardType={boardType}
+        numPlayers={players}
+        value={value}
+        online
+        onChange={jest.fn()}
+      />
+    );
+    const { rerender } = render(picker(3, 'square8'));
+    const says = (text: string | RegExp) => expect(screen.getByText(text)).toBeInTheDocument();
+    says(/30 points win/);
+    says('26 spaces win, whatever the others hold.');
+    says(/only if at most one player has stacks/);
+    says(/A full round without a real move ends/);
+    rerender(picker(4, 'square8'));
+    says(/27 points win/);
+    rerender(picker(4, 'hex8'));
+    says('Each player has 15 rings.');
+    says(/29 points win/);
+    says('17 spaces win, whatever the others hold.');
+    expect(rulesName('hex8', 4)).toBeNull();
+    for (const [players, value] of [
+      [2, undefined],
+      [3, { classic: true }],
+    ] as const) {
+      rerender(picker(players, 'square8', value));
+      expect(screen.queryByText(/whatever the others hold/)).toBeNull();
+      expect(screen.queryByText(/real move/)).toBeNull();
+    }
+  });
+
+  it('offer real moves for two players only in a local copy that asks for it', () => {
     const onChange = jest.fn();
     const picker = (players: number, value?: RulesChoice, online = false) => (
       <RulesPicker
@@ -148,43 +181,37 @@ describe('practice games with the standard rules', () => {
         online={online}
       />
     );
-    const box = () => screen.queryByLabelText('Land target: enough spaces win alone');
-    const { rerender } = render(picker(3));
+    const box = () => screen.queryByLabelText('A lost single ring is no real move');
+    const { rerender } = render(picker(2));
     expect(box()).toBeNull();
     getClientEnv().VITE_TRIAL_RULES = '1';
     try {
-      rerender(picker(2));
-      expect(box()).toBeNull();
-      rerender(picker(3, undefined, true));
-      expect(box()).toBeNull();
-      rerender(picker(3, { classic: true }));
-      expect(box()).toBeNull();
       rerender(picker(3));
-      expect(box()).not.toBeChecked();
-      fireEvent.click(box()!);
-      expect(onChange).toHaveBeenLastCalledWith({ landTarget: true });
-      rerender(picker(3, { landTarget: true }));
-      expect(screen.getByText(/30 points win/)).toBeInTheDocument();
-      expect(screen.getByText('26 spaces win, whatever the others hold.')).toBeInTheDocument();
-      expect(rulesName('square8', 3, { landTarget: true })).toBe('new land target');
-      const note = /tested only with the new land target and the claim rule/;
+      expect(box()).toBeNull();
       const oneOwner = 'You may claim an area only if at most one player has stacks in it.';
-      expect(screen.getByText(note)).toBeInTheDocument();
-      expect(screen.queryByText(oneOwner)).toBeNull();
-      fireEvent.click(screen.getByLabelText('Claims: stacks of one player at most'));
-      expect(onChange).toHaveBeenLastCalledWith({ landTarget: true, claimStacks: true });
-      rerender(picker(3, { claimStacks: true }));
-      expect(screen.getByText(note)).toBeInTheDocument();
       expect(screen.getByText(oneOwner)).toBeInTheDocument();
-      expect(screen.queryByText(/spaces win, whatever/)).toBeNull();
-      expect(rulesName('square8', 3, { claimStacks: true })).toBe('stricter claims');
-      rerender(picker(3, { landTarget: true, claimStacks: true }));
-      expect(screen.queryByText(note)).toBeNull();
-      expect(rulesName('square8', 2, { landTarget: true })).toBeNull();
-      rerender(picker(4, { landTarget: true }));
-      expect(screen.getByText(/27 points win/)).toBeInTheDocument();
-      fireEvent.click(box()!);
-      expect(onChange).toHaveBeenLastCalledWith({ landTarget: undefined });
+      expect(screen.getByText('26 spaces win, whatever the others hold.')).toBeInTheDocument();
+      expect(rulesName('square8', 3)).toBeNull();
+      const claims = () => screen.getByLabelText('Claims: stacks of one player at most');
+      expect(claims()).toBeChecked();
+      fireEvent.click(claims());
+      expect(onChange).toHaveBeenLastCalledWith({ claimStacks: false });
+      rerender(picker(3, { claimStacks: false }));
+      expect(claims()).not.toBeChecked();
+      expect(screen.queryByText(oneOwner)).toBeNull();
+      expect(screen.getByText(/30 points win/)).toBeInTheDocument();
+      fireEvent.click(claims());
+      expect(onChange).toHaveBeenLastCalledWith({ claimStacks: undefined });
+      expect(rulesName('square8', 3, { claimStacks: true })).toBeNull();
+      expect(rulesName('square8', 3, { claimStacks: false })).toBe('looser claims');
+      expect(rulesName('hexagonal', 3, { claimStacks: true })).toBe('stricter claims');
+      expect(rulesName('hexagonal', 3, { claimStacks: false })).toBeNull();
+      expect(rulesName('square8', 2, { claimStacks: true })).toBeNull();
+      expect(rulesName('square8', 3, { classic: true })).toBe('classic rules');
+      rerender(picker(2, undefined, true));
+      expect(box()).toBeNull();
+      rerender(picker(2, { classic: true }));
+      expect(box()).toBeNull();
       rerender(picker(2));
       fireEvent.click(screen.getByLabelText('A lost single ring is no real move'));
       expect(onChange).toHaveBeenLastCalledWith({ realMoves: true });
@@ -236,10 +263,14 @@ describe('joined edges stay on the practice board', () => {
     expect(localOnly(rulesForNewGame('square8', 2))).toBe(false);
     expect(localOnly(rulesForNewGame('square8', 2, { edges: 'corners' }))).toBe(true);
     expect(localOnly({ boardEdges: 'joined' })).toBe(true);
-    expect(localOnly({ landTarget: 'alone' })).toBe(true);
     expect(localOnly({ claimStacks: 'one-player' })).toBe(true);
     expect(localOnly({ territoryRules: 'land-target' })).toBe(true);
     expect(localOnly({ realMoves: 'played' })).toBe(true);
+    // The claim rule is part of the standard game on this board.
+    expect(localOnly({ landTarget: 'alone', realMoves: 'played' })).toBe(true);
+    expect(localOnly({ landTarget: 'alone', claimStacks: 'one-player', realMoves: 'played' })).toBe(
+      false
+    );
     expect(localOnly({ leaveRing: 'either' })).toBe(true);
     expect(localOnly(undefined)).toBe(false);
   });

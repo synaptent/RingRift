@@ -411,7 +411,7 @@ For region `R`, define `RegionColors` = set of players that control at least one
 
 - At least one active player has no stack in `R`.
 
-> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R147, `|RegionColors| ≤ 1` is needed as well: at most one player may control stacks in `R`. With two players nothing changes. Classic games are unchanged.
+**Standard games with 3 or 4 players, on every board except `hexagonal` (RR-CANON-R147):** `|RegionColors| ≤ 1` is needed as well: at most one player may control stacks in `R`.
 
 **Empty regions:** If a region contains no stacks at all (only empty cells and/or markers), then `RegionColors = {}` (empty set). Since the empty set is always a proper subset of any non-empty `ActiveColors` set, an empty region automatically satisfies the color-disconnection criterion. Such regions are fully eligible for processing, subject to physical disconnection (Section 6.1) and the self-elimination prerequisite (Section 6.3).
 
@@ -477,7 +477,7 @@ The game ends immediately if **any** of these is true after a full turn (includi
 
 **Standard games (RR-CANON-R063, R170).** When `P`'s turn is over, `P` scores the rings credited to `P` in that turn × the stacks `P` controls then. No stack and forced elimination score 0. If `P`'s points ≥ `pointsTarget`, `P` wins.
 
-- Targets for 2 / 3 / 4 players: square8 48 / 24 / 24, square19 120 / 60 / 48, hex8 60 / 36 / 30, hexagonal 336 / 240 / 168. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
+- Targets for 2 / 3 / 4 players: square8 48 / 30 / 27, square19 120 / 120 / 108, hex8 60 / 30 / 29, hexagonal 336 / 240 / 168. Rings: 24, 72, 24 (15 with 3 or 4 players) and 96. Some are provisional ([STANDARD_RULES.md](STANDARD_RULES.md)).
 
 **Classic games** (without `rulesOptions.scoring`). For player `P`:
 
@@ -493,18 +493,18 @@ The game ends immediately if **any** of these is true after a full turn (includi
   - hexagonal (96 rings/player): 2P = 96, 3P = 128, 4P = 160
 - Two players cannot reach it together: only the player whose turn it is gains eliminated rings, and the game ends at the end of that turn.
 
-### 7.2 Territory-control victory (RR-CANON-R062-v2)
+### 7.2 Territory-control victory (RR-CANON-R062-v2, R064)
 
-For player `P`:
+**Standard games with 3 or 4 players (RR-CANON-R064):** `P` wins with `territorySpaces[P] >= floor(2 * totalSpaces / (numPlayers + 2)) + 1`, or on hex8 with 21 spaces (3 players) or 17 (4 players), which such a game stores in `rulesOptions.landSpaces`. Nothing else is needed.
+
+**Classic games, and every game of two** (with two players both rules are the same):
 
 - Let `territorySpaces[P]` = number of cells where `collapsedSpaces[pos] == P`.
 - Let `opponentTerritory` = sum of `territorySpaces[Q]` for all opponents Q ≠ P.
-- Player `P` wins by territory when BOTH conditions are met:
+- `P` wins by territory when BOTH conditions are met:
   1. `territorySpaces[P] >= territoryVictoryMinimum` (i.e., `>= floor(totalSpaces / numPlayers) + 1`)
   2. `territorySpaces[P] > opponentTerritory` (strict dominance over all opponents combined)
 - This dual-condition rule makes territory victory achievable in multiplayer games while requiring clear dominance.
-
-> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R064 one condition is left: `territorySpaces[P] >= floor(2 * totalSpaces / (numPlayers + 2)) + 1`. With two players nothing changes. Classic games are unchanged.
 
 ### 7.3 Last-player-standing victory
 
@@ -544,7 +544,7 @@ A player is **permanently eliminated** (removed from turn rotation) when:
 - They have no stacks or rings anywhere on the board AND
 - They have `ringsInHand == 0`
 
-> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R174, last-player-standing counts real moves that are **played**: `P` wins at the start of a turn if `P` made a real move on each of the last three turns, nobody else has made one since the first of them, and `P` has one available. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region.
+**Standard games with 3 or 4 players (RR-CANON-R174):** last-player-standing counts real moves that are **played**: `P` wins at the start of a turn if `P` made a real move on each of the last three turns, nobody else has made one since the first of them, and `P` has one available. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region.
 
 ### 7.4 Stalemate resolution
 
@@ -560,7 +560,7 @@ If **no** player has any legal placement, movement, capture, or forced eliminati
    4. If still tied, the **tied player who most recently completed a turn action** (placement, movement, capture, recovery slide, line or Territory processing, or ring elimination; no-action bookkeeping moves and skips do not count).
 3. Highest rank wins.
 
-> **Decided on 29 December 2026, not yet in the game.** With RR-CANON-R174, a full round without a real move also ends the game by this ranking. A single ring placed and lost on a marker counts toward that ending only if the player had no real move available; otherwise the count starts again. A forced elimination starts it again too. Classic games are unchanged.
+**Standard games with 3 or 4 players (RR-CANON-R174):** a full round without a real move also ends the game by this ranking. A single ring placed and lost on a marker counts toward that ending only if the player had no real move available; otherwise the count starts again. A forced elimination starts it again too.
 
 ### 7.5 Players who leave
 
@@ -740,7 +740,7 @@ function computeFinalRanks(winner: PlayerId, players: PlayerRankingData[]): Map<
 - Player 1 reaches the target (48 points on square8, or 18 rings in a classic game) on turn 45.
 - Result: Player 1 is 1st (winner), Player 2 is 2nd (sole loser).
 
-#### Example 2: 3-player territory victory with tiebreaker
+#### Example 2: 3-player territory victory with tiebreaker (classic game)
 
 - On turn 60, Player 2 has 30 territory on 64-space board: 30 >= floor(64/3)+1 = 22 (meets minimum), and 30 > 15+12 = 27 (dominates opponents combined).
 - At game end: Player 1 has 15 territory, 10 eliminations; Player 3 has 12 territory, 14 eliminations.
