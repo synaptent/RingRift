@@ -8,10 +8,11 @@ cannot establish the strength of a current playable level.
 All of them were measured with the [classic rules](rules/STANDARD_RULES.md), not with the points of new games since
 December 2026.
 
-## Replay check on January 1, 2027
+## Replay check on January 2, 2027
 
-The [paired replay test](../tests/unit/verifySearchPair.test.ts) reproduced
-all 466 recorded continuation states across four games from an empty board.
+GitHub's check replayed the games on that day. The
+[paired replay test](../tests/unit/verifySearchPair.test.ts) reproduced all 466 recorded
+continuation states across four games from an empty board.
 Hex8 took 140 and 148 actions and square8 took 90 and 88, with seats reversed
 on each board. This checks historical legacy-v1 fingerprints. Those fingerprints
 omit ring order, so new evidence also requires ordered state verification.

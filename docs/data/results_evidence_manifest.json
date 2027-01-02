@@ -1,8 +1,8 @@
 {
-  "as_of": "2027-01-01",
+  "as_of": "2027-01-02",
   "training_as_of": "2026-05-12",
   "replay_check": {
-    "date": "2027-01-01",
+    "date": "2027-01-02",
     "test": "tests/unit/verifySearchPair.test.ts",
     "format": "legacy-v1",
     "scope": "Empty-board historical fixtures, reversed seats. Replay agreement only.",
