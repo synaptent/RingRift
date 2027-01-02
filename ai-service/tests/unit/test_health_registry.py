@@ -249,3 +249,104 @@ def test_registry_tracks_counts_cleans_history_on_unregister_and_honors_nonposit
 
     assert registry.get_check_history(name) == []
     assert name not in registry._check_history
+
+
+def test_health_registry_concurrent_init_waits_for_full_initialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent /health and /ready threads must never observe a half-initialized HealthRegistry."""
+    saved_instance = HealthRegistry._instance
+    saved_registry = health_registry._registry
+    entered_builtin = threading.Event()
+    allow_builtin_finish = threading.Event()
+    orig_register_builtin = HealthRegistry._register_builtin_checks
+
+    def slow_register_builtin(self: HealthRegistry) -> None:
+        entered_builtin.set()
+        assert allow_builtin_finish.wait(timeout=5.0)
+        orig_register_builtin(self)
+
+    HealthRegistry._instance = None
+    health_registry._registry = None
+    monkeypatch.setattr(HealthRegistry, "_register_builtin_checks", slow_register_builtin)
+
+    errors: list[BaseException] = []
+    checks_seen_by_second_thread: list[list[str]] = []
+    second_thread_finished = threading.Event()
+
+    def init_first() -> None:
+        try:
+            health_registry.get_registry()
+        except BaseException as exc:  # noqa: BLE001 - captured for assertion
+            errors.append(exc)
+
+    def init_second() -> None:
+        try:
+            assert entered_builtin.wait(timeout=5.0)
+            reg = health_registry.get_registry()
+            checks_seen_by_second_thread.append(reg.list_checks())
+        except BaseException as exc:  # noqa: BLE001 - captured for assertion
+            errors.append(exc)
+        finally:
+            second_thread_finished.set()
+
+    try:
+        t1 = threading.Thread(target=init_first)
+        t2 = threading.Thread(target=init_second)
+        t1.start()
+        t2.start()
+        assert entered_builtin.wait(timeout=5.0)
+        # While thread 1 is still initializing built-in checks, thread 2 must
+        # block on the class lock rather than returning a partial singleton.
+        returned_early = second_thread_finished.wait(timeout=0.15)
+        allow_builtin_finish.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+    finally:
+        allow_builtin_finish.set()
+        HealthRegistry._instance = saved_instance
+        health_registry._registry = saved_registry
+
+    assert not errors, f"Concurrent HealthRegistry init raised: {errors!r}"
+    assert returned_early is False
+    assert checks_seen_by_second_thread == [["system_resources", "database_connectivity"]]
+
+
+def test_health_registry_resource_checks_flag_nonfinite_psutil_readings_and_stay_json_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Non-finite psutil readings must produce WARNING with strict RFC 8259 JSON-safe details."""
+    import json
+
+    monkeypatch.setattr("app.utils.paths.DATA_DIR", tmp_path)
+    bad_mem = MagicMock(percent=float("nan"), available=float("inf"))
+    bad_disk = MagicMock(percent=float("nan"), free=float("-inf"))
+
+    with (
+        patch("psutil.cpu_percent", return_value=float("nan")),
+        patch("psutil.virtual_memory", return_value=bad_mem),
+        patch("psutil.disk_usage", return_value=bad_disk),
+    ):
+        sys_status = HealthRegistry()._check_system_resources()
+        mem_status = health_registry.check_memory()
+        disk_status = health_registry.check_disk()
+
+    assert sys_status.level == HealthLevel.WARNING
+    assert "CPU" in sys_status.message
+    assert "memory" in sys_status.message.lower()
+    assert "disk" in sys_status.message.lower()
+    assert mem_status.level == HealthLevel.WARNING
+    assert disk_status.level == HealthLevel.WARNING
+
+    # All details must serialize cleanly under strict JSON (no NaN / Infinity).
+    for status in (sys_status, mem_status, disk_status):
+        json.dumps(status.to_dict(), allow_nan=False)
+    assert sys_status.details["cpu_percent"] is None
+    assert sys_status.details["memory_percent"] is None
+    assert sys_status.details["memory_available_gb"] is None
+    assert sys_status.details["disk_percent"] is None
+    assert sys_status.details["disk_free_gb"] is None
+    assert mem_status.details["percent"] is None
+    assert mem_status.details["available_mb"] is None
+    assert disk_status.details["percent"] is None
+    assert disk_status.details["free_gb"] is None
