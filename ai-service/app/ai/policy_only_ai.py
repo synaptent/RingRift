@@ -30,6 +30,7 @@ from .base import BaseAI
 from .inference_evidence import record_fallback
 from .neural_net import INVALID_MOVE_INDEX, NeuralNetAI
 from .nnue_move_indices import pos_to_flat_index
+from .turn_budget import check_search_cancelled
 
 logger = logging.getLogger(__name__)
 
@@ -279,6 +280,7 @@ class PolicyOnlyAI(BaseAI):
             return swap_move
 
         # Get move scores from policy
+        check_search_cancelled()
         move_scores = self._get_policy_scores(game_state, valid_moves)
 
         # Select move based on temperature
@@ -362,6 +364,8 @@ class PolicyOnlyAI(BaseAI):
 
             return np.array(scores, dtype=np.float32)
 
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.warning(f"PolicyOnlyAI: policy evaluation failed ({e})")
             record_fallback()

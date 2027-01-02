@@ -715,8 +715,11 @@ class DescentAI(BaseAI):
         from .turn_tactics import turn_end_verdict
 
         def verdict(candidate: Move, until: float) -> bool | None:
+            check_search_cancelled()
             try:
                 after = self.rules_engine.apply_move(game_state, candidate)
+            except TimeoutError:
+                raise
             except Exception:  # noqa: BLE001 - keep the searched move
                 return None
             return turn_end_verdict(after, self.player_number, until, judge=self.turn_safety_judge)
@@ -1057,6 +1060,8 @@ class DescentAI(BaseAI):
             prior = project_policy(rows[0], moves, state.board, network)
             if self.require_neural_net and prior.source in ("neural_inference_failed", "policy_shape_mismatch"):
                 raise ValueError(prior.source)
+        except TimeoutError:
+            raise
         except Exception as exc:
             record_fallback("policy_shape_mismatch" if str(exc) == "policy_shape_mismatch" else "neural_inference_failed")
             if self.require_neural_net:
@@ -2245,6 +2250,8 @@ class DescentAI(BaseAI):
                 raw_score = self._heuristic_evaluator.evaluate(game_state)
                 # Clamp and normalize: typical heuristic scores range ~(-100, 100)
                 return max(-0.99, min(0.99, raw_score / 100.0))
+            except TimeoutError:
+                raise
             except Exception as e:
                 # Fall through to simple heuristic on any failure
                 logger.debug("Heuristic evaluation failed, using simple fallback: %s", e)

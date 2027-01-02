@@ -1508,7 +1508,7 @@ class GumbelMCTSAI(BaseAI):
                                     validated = checked_values(values, len(batch_states))
                                     all_values.extend((v, False) for v in validated)
                                     continue  # Success after recovery
-                                except Exception as retry_err:
+                                except (RuntimeError, ValueError, TypeError, AttributeError, IndexError) as retry_err:
                                     logger.warning(f"Retry after recovery failed: {retry_err}")
                         except ImportError:
                             pass
