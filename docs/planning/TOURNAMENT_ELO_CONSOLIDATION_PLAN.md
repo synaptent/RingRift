@@ -29,7 +29,7 @@
 - `app/tournament/distributed_gauntlet.py`: parallelized gauntlet with worker support
 - `app/tournament/composite_gauntlet.py`: model+algorithm cross evaluation
 - `scripts/run_tournament.py`: unified CLI wrapper
-- `scripts/run_distributed_tournament.py`: resumable distributed ladder + training ingest
+- `scripts/run_distributed_tournament.py`: resumable distributed ladder
 - `scripts/auto_elo_tournament.py`: scheduled tournaments with alerts
 - `scripts/unified_loop/tournament.py`: remote host selection + orchestration
 - `scripts/aria2_data_sync.py`: fast sync across nodes
