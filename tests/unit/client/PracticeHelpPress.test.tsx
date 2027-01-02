@@ -48,6 +48,39 @@ function tap(target: Element, time: number, x = 325) {
   }
 }
 
+it.each(['Continue the game', 'Play again'])(
+  'keeps a second tap on %s from placing a ring on the newly exposed board',
+  (label) => {
+    const place = jest.fn();
+    function Game() {
+      const [playing, start] = useState(false);
+      const { guard, playAgain } = useRematchPress(() => start(true), playing);
+      if (playing) {
+        return (
+          <main {...guard}>
+            <button onClick={place}>Place</button>
+          </main>
+        );
+      }
+      return label === 'Play again' ? (
+        <button onClick={playAgain}>{label}</button>
+      ) : (
+        <button data-game-start="" onClick={() => start(true)}>
+          {label}
+        </button>
+      );
+    }
+
+    render(<Game />);
+    tap(screen.getByText(label), 1000);
+    const cell = screen.getByText('Place');
+    tap(cell, 1076, 332);
+    expect(place).not.toHaveBeenCalled();
+    tap(cell, 1150, 333);
+    expect(place).toHaveBeenCalledTimes(1);
+  }
+);
+
 it.each(['lesson', 'controls', 'backdrop'])('protects a cell exposed by closing %s', (kind) => {
   const play = practice(kind === 'lesson');
   const close =

@@ -2,12 +2,16 @@ import { useEffect, useRef, type MouseEvent, type PointerEvent, type TouchEvent 
 import type { ClientSandboxEngine } from '../sandbox/ClientSandboxEngine';
 import { remember, repeats } from '../utils/repeatPress';
 
+// Opening or dismissing a panel can put a legal move under the same finger.
+// Allow for 6–7 CSS pixels of touch drift without changing board gestures.
+const CONTROL_REPEAT_RADIUS = 8;
+
 /** A repeated press can land on a choice or on a newly exposed board. */
 export function useRematchPress(start: () => void, playing: boolean) {
   const { last, guard, guardDismiss, rememberDismiss } = usePressGuard(playing);
 
   function playAgain(event: MouseEvent<HTMLButtonElement>) {
-    last.current = remember(event);
+    last.current = remember(event, CONTROL_REPEAT_RADIUS);
     start();
   }
 
@@ -58,7 +62,7 @@ export function useRematchPress(start: () => void, playing: boolean) {
           event.target instanceof Element &&
           event.target.closest('[data-local-game] button')
         ) {
-          tablePress = remember(event, 8);
+          tablePress = remember(event, CONTROL_REPEAT_RADIUS);
         }
         return;
       }
@@ -66,7 +70,7 @@ export function useRematchPress(start: () => void, playing: boolean) {
         event.preventDefault();
         event.stopPropagation();
       } else {
-        last.current = remember(event);
+        last.current = remember(event, CONTROL_REPEAT_RADIUS);
       }
       blocked = null;
     };
@@ -132,8 +136,7 @@ export function usePressGuard(playing = true) {
   }
 
   function rememberDismiss(event?: MouseEvent) {
-    // Touch hit testing can shift a click on the close icon by 6–7 CSS pixels.
-    last.current = event ? remember(event, 8) : null;
+    last.current = event ? remember(event, CONTROL_REPEAT_RADIUS) : null;
   }
 
   function guardDismiss<E extends MouseEvent>(close: (event?: E) => void) {
@@ -203,7 +206,8 @@ export function useMorePress() {
     onClick(event: MouseEvent) {
       // The native summary click toggles the details after bubbling.
       const summary = toggle(event.target);
-      if (summary && summary.parentElement?.hasAttribute('open')) last.current = remember(event, 8);
+      if (summary && summary.parentElement?.hasAttribute('open'))
+        last.current = remember(event, CONTROL_REPEAT_RADIUS);
     },
   };
 }
