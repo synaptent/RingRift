@@ -1,7 +1,13 @@
 import pytest
 
-from app.models import BoardType, MoveType, Position
-from app.models.game_record import MoveRecord, _generate_rrn, parse_rrn_move, rrn_to_moves
+from app.models import BoardType, Move, MoveType, Position
+from app.models.game_record import (
+    MoveRecord,
+    RRNCoordinate,
+    _generate_rrn,
+    parse_rrn_move,
+    rrn_to_moves,
+)
 
 
 def test_signed_coordinates_and_canonical_decisions():
@@ -37,3 +43,23 @@ def test_departure_tokens_in_compact_record(kind):
 def test_unknown_or_spatial_tokens_are_not_bare_actions(token):
     with pytest.raises(ValueError):
         parse_rrn_move(token, BoardType.SQUARE8)
+
+
+def test_move_record_from_move_defaults_missing_think_time():
+    move = Move(
+        id="m-1",
+        type=MoveType.PLACE_RING,
+        player=1,
+        to=Position(x=0, y=0),
+        move_number=1,
+    )
+    assert move.think_time is None
+    record = MoveRecord.from_move(move)
+    assert record.move_number == 1
+    assert record.think_time_ms == 0
+
+
+@pytest.mark.parametrize("bad_coord", ["11", "!2", "a0", "a-1", "a+1", "a 1", ""])
+def test_rrn_coordinate_parse_rejects_invalid_square_coordinates(bad_coord):
+    with pytest.raises(ValueError):
+        RRNCoordinate.parse(bad_coord, BoardType.SQUARE8)

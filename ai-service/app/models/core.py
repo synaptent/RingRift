@@ -223,11 +223,24 @@ class Position(BaseModel):
         else:
             key = f"{self.x},{self.y}"
 
-        _position_key_cache[cache_key] = key
+        if (
+            -_POSITION_KEY_CACHE_COORD_LIMIT <= self.x <= _POSITION_KEY_CACHE_COORD_LIMIT
+            and -_POSITION_KEY_CACHE_COORD_LIMIT <= self.y <= _POSITION_KEY_CACHE_COORD_LIMIT
+            and (
+                self.z is None
+                or -_POSITION_KEY_CACHE_COORD_LIMIT <= self.z <= _POSITION_KEY_CACHE_COORD_LIMIT
+            )
+            and len(_position_key_cache) < _POSITION_KEY_CACHE_MAX_SIZE
+        ):
+            _position_key_cache[cache_key] = key
         return key
 
 
-# Module-level cache for position keys (outside Pydantic model)
+# Module-level cache for position keys (outside Pydantic model).
+# Bounded to a coordinate envelope covering all RingRift boards and a hard cap
+# so arbitrary request coordinates cannot grow process memory unboundedly.
+_POSITION_KEY_CACHE_COORD_LIMIT = 32
+_POSITION_KEY_CACHE_MAX_SIZE = 4096
 _position_key_cache: dict[tuple[int, int, Optional[int]], str] = {}
 
 
