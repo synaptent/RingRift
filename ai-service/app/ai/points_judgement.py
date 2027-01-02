@@ -136,7 +136,7 @@ def new_ladder_rules(board: BoardType) -> dict:
 
 def _new_ladder_covers(state: GameState) -> bool:
     options = state.rules_options or {}
-    return (_two_player_points(state, *NEW_LADDERS)
+    return (_two_player_points(state, *NEW_LADDERS) and not options.get("leaveRing")  # not measured with it
             and all(options.get(name) == value for name, value in new_ladder_rules(state.board.type).items()))
 
 

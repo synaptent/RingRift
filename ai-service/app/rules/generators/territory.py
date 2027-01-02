@@ -23,8 +23,8 @@ from app.board_manager import BoardManager
 from app.models import GameState, Move, MoveType, Position, Territory
 from app.rules.elimination import EliminationContext, get_rings_to_eliminate, is_stack_eligible_for_elimination
 from app.rules.interfaces import Generator
-from app.rules.multiplier_scoring import has_several_owners, keeps_stack, one_owner_claims
-from app.rules.turn_history import did_current_turn_include_recovery_slide
+from app.rules.multiplier_scoring import has_several_owners, keeps_stack, no_claim_this_turn, one_owner_claims
+from app.rules.turn_history import claims_cost_buried_ring
 
 _DEFAULT_FIND_DISCONNECTED_REGIONS = BoardManager.find_disconnected_regions
 
@@ -94,7 +94,7 @@ class TerritoryGenerator(Generator):
         move_number = len(state.move_history) + 1
         elimination_context = (
             "recovery"
-            if self._did_current_turn_include_recovery_slide(state, player)
+            if claims_cost_buried_ring(state, player)
             else "territory"
         )
 
@@ -153,7 +153,7 @@ class TerritoryGenerator(Generator):
         as long as they satisfy the self-elimination prerequisite.
         """
         board = state.board
-        did_recovery = self._did_current_turn_include_recovery_slide(state, player)
+        did_recovery = claims_cost_buried_ring(state, player)
 
         # Sound fast pre-filters when BoardManager.find_disconnected_regions is unpatched:
         # 1. A connected board cannot have any disconnected region with <2 border cells.
@@ -264,7 +264,7 @@ class TerritoryGenerator(Generator):
             return False
 
         if did_recovery is None:
-            did_recovery = self._did_current_turn_include_recovery_slide(state, player)
+            did_recovery = claims_cost_buried_ring(state, player)
 
         if did_recovery:
             # Recovery context: look for buried rings outside region
@@ -279,6 +279,9 @@ class TerritoryGenerator(Generator):
                 )
                 if eligibility.eligible:
                     return True
+            return False
+
+        if no_claim_this_turn(state):
             return False
 
         # Normal context: look for controlled stacks outside region
@@ -301,14 +304,3 @@ class TerritoryGenerator(Generator):
 
         return False
 
-    def _did_current_turn_include_recovery_slide(
-        self,
-        state: GameState,
-        player: int,
-    ) -> bool:
-        """Check if current turn includes a RECOVERY_SLIDE move.
-
-        Used to determine whether territory processing should use the
-        recovery self-elimination context (RR-CANON-R114).
-        """
-        return did_current_turn_include_recovery_slide(state, player)

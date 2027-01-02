@@ -10,6 +10,7 @@ import React, {
 import { toast } from 'react-hot-toast';
 import { v4 as uuid } from 'uuid';
 import { GameIdParamSchema } from '../../shared/validation/schemas';
+import { edgesOf } from '../../shared/engine/joinedEdges';
 import { rematchIdForAttempt } from '../../shared/validation/websocketSchemas';
 import { isValidPosition } from '../../shared/engine/validators/utils';
 import {
@@ -393,6 +394,7 @@ function hydrateBoardState(rawBoard: Record<string, unknown> | null | undefined)
     eliminatedRings: (rawBoard.eliminatedRings || {}) as BoardState['eliminatedRings'],
     size: rawBoard.size as number,
     type: rawBoard.type as BoardState['type'],
+    ...edgesOf(rawBoard as Partial<BoardState>),
   };
 }
 

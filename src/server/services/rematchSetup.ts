@@ -1,8 +1,26 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Game, Prisma } from '@prisma/client';
 import { departureRulesForNewGame } from '../../shared/engine/departures';
+import { rulesForNewGame } from '../../shared/engine/standardRules';
+import type { BoardType, RulesOptions } from '../../shared/types/game';
 import { CreateGameSchema, unavailableAIType } from '../../shared/validation/schemas';
 import { config } from '../config';
 import { readGameSnapshot } from './replayMetadata';
+
+/** The later settings that a new online game gets. */
+function standardLaterRules(boardType: BoardType, numPlayers: number): RulesOptions {
+  const { landTarget, claimStacks, realMoves, leaveRing, leftRings } = rulesForNewGame(
+    boardType,
+    numPlayers
+  );
+  return {
+    ...(landTarget && { landTarget }),
+    ...(claimStacks && { claimStacks }),
+    ...(realMoves && { realMoves }),
+    ...(leaveRing && { leaveRing }),
+    ...(leftRings && { leftRings }),
+  };
+}
 
 export const seatSelection = {
   player1Id: true,
@@ -20,7 +38,9 @@ export function occupants(game: Seats) {
 
 // A completed snapshot also contains the old board, runtime protocols,
 // calibration and fallback consent. Only validated creation settings belong here.
-export function rematchSetup(original: Seats & Pick<Game, 'gameState' | 'maxPlayers' | 'isRated'>) {
+export function rematchSetup(
+  original: Seats & Pick<Game, 'gameState' | 'boardType' | 'maxPlayers' | 'isRated'>
+) {
   const saved = readGameSnapshot(original.gameState);
   const ai = CreateGameSchema.shape.aiOpponents.parse(saved.aiOpponents);
   // Account removal can empty a seat even after the offer. Only saved
@@ -51,11 +71,16 @@ export function rematchSetup(original: Seats & Pick<Game, 'gameState' | 'maxPlay
     scoring,
     pointsTarget,
     territoryClaim,
-    ...practiceOptions
+    landSpaces,
+    ...laterRules
   } = CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
-  // The other recognized settings are practice-only. Dropping joined edges
-  // would change the board, and copying trial rules would enable them online.
-  if (Object.keys(practiceOptions).length) {
+  // A game from before these settings has none of them and stays as it was. Any other set than the
+  // standard one is for practice only: dropping it would change the game, copying it would put
+  // trial rules online.
+  if (
+    Object.keys(laterRules).length > 0 &&
+    !isDeepStrictEqual(laterRules, standardLaterRules(original.boardType, original.maxPlayers))
+  ) {
     throw new Error('Practice rules are not available in online rematches');
   }
   if (
@@ -71,6 +96,8 @@ export function rematchSetup(original: Seats & Pick<Game, 'gameState' | 'maxPlay
     ...(scoring && { scoring }),
     ...(pointsTarget !== undefined && { pointsTarget }),
     ...(territoryClaim && { territoryClaim }),
+    ...laterRules,
+    ...(laterRules.landTarget && landSpaces !== undefined && { landSpaces }),
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {

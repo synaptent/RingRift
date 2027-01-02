@@ -162,8 +162,8 @@ export function usesLandTarget({
  * This dual-condition rule makes territory victory more achievable in
  * multiplayer games while maintaining balance through the dominance check.
  *
- * With `landTarget: 'alone'` it is the land target of RR-CANON-R064, more than
- * 2 / (players + 2) of the board, and condition 2 does not apply.
+ * `landSpaces` replaces that number. With `landTarget: 'alone'` it is the land target of
+ * RR-CANON-R064, otherwise more than 2 / (players + 2) of the board, and condition 2 does not apply.
  *
  * @param totalSpaces - Total number of spaces on the board
  * @param numPlayers - Number of players in the game
@@ -175,7 +175,10 @@ export function computeTerritoryVictoryMinimum(
   numPlayers: number,
   rulesOptions?: RulesOptions
 ): number {
-  if (usesLandTarget({ rulesOptions })) return Math.floor((2 * totalSpaces) / (numPlayers + 2)) + 1;
+  if (rulesOptions?.landSpaces) return rulesOptions.landSpaces;
+  if (usesLandTarget({ rulesOptions })) {
+    return Math.floor((2 * totalSpaces) / (numPlayers + 2)) + 1;
+  }
   return Math.floor(totalSpaces / numPlayers) + 1;
 }
 
@@ -869,8 +872,9 @@ export function legacyFingerprintGameState(state: GameState): string {
     if (left.length) meta += ':left:' + left.map((m) => m.player + '-' + m.type).join(',');
   }
   if (state.rulesOptions?.scoring && state.turnPoints) {
-    const { points, ringsAtTurnStart } = state.turnPoints;
+    const { points, ringsAtTurnStart, stackAtTurnStart } = state.turnPoints;
     meta += `:${state.rulesOptions.scoring}:${points.join(',')}:${ringsAtTurnStart}`;
+    if (stackAtTurnStart !== undefined) meta += `:stack-${stackAtTurnStart}`;
   }
   if (state.realMoves) {
     const { idle, solo, soloTurns, turn } = state.realMoves;
@@ -878,6 +882,7 @@ export function legacyFingerprintGameState(state: GameState): string {
   }
 
   if (state.board.edges) meta += `:edges-${state.board.territoryJoins ?? 'sides'}`;
+  if (state.board.leftRings) meta += `:left-${[...state.board.leftRings].sort().join(',')}`;
 
   return [
     meta,

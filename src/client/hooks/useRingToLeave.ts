@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { enumerateCaptureMoves } from '../../shared/engine';
+import { createMovementBoardView } from '../../shared/engine/movementBoardView';
 import {
   mayLeaveRings,
   ringsToLeave,
@@ -36,6 +38,7 @@ export interface RingChoice {
  * Pressing the stack goes from a marker to its top ring, its bottom ring and back. While a press
  * still adds a ring, holding down on the stack does the same. Holding Shift (top) or Option/Alt
  * (bottom) while pressing a landing chooses for that step alone. Every step starts with a marker.
+ * Where only jumps may leave a ring, there is a choice only for a stack that can jump.
  */
 export function useRingToLeave(
   state: GameState | null | undefined,
@@ -65,8 +68,19 @@ export function useRingToLeave(
     selected ?? (jumping ? state?.moveHistory[state.moveHistory.length - 1]?.to : undefined);
   const key = position && positionToString(position);
   const stack = active && key ? state.board.stacks.get(key) : undefined;
+  const canLeave = (from: Position) =>
+    state?.rulesOptions?.leaveRing !== 'jumps' ||
+    enumerateCaptureMoves(
+      state.board.type,
+      from,
+      state.currentPlayer,
+      createMovementBoardView(state.board),
+      0
+    ).length > 0;
   const choices =
-    stack && stack.controllingPlayer === state?.currentPlayer ? ringsToLeave(stack) : [];
+    stack && stack.controllingPlayer === state?.currentPlayer && canLeave(stack.position)
+      ? ringsToLeave(stack)
+      : [];
 
   const step = state && [state.id, state.moveHistory.length, state.currentPhase, key].join('|');
   const [chosen, setChosen] = useState<{ step: typeof step } & Leaving>();

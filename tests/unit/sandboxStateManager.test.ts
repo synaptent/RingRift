@@ -1,12 +1,11 @@
 import type { BoardState, GameState } from '../../src/shared/types/game';
-import type { LpsTrackingState } from '../../src/shared/engine/lpsTracking';
+import { lpsProgress, type LpsTrackingState } from '../../src/shared/engine/lpsTracking';
 import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import {
   cloneBoardState,
   createGameStateSnapshot,
   createInitialPerTurnState,
   getCurrentPlayer,
-  getLpsTrackingStateForUI,
   getNextPlayerNumber,
   getSerializedState,
   isAIPlayer,
@@ -491,11 +490,10 @@ describe('getSerializedState', () => {
   });
 });
 
-describe('getLpsTrackingStateForUI', () => {
+describe('lpsProgress', () => {
   it('shows the player who alone made real moves for two turns or more', () => {
-    const own = { roundIndex: 4 } as Parameters<typeof getLpsTrackingStateForUI>[0];
-    const shown = (soloTurns: number) =>
-      getLpsTrackingStateForUI(own, { idle: [], solo: 2, soloTurns });
+    const own = { roundIndex: 4 } as Parameters<typeof lpsProgress>[0];
+    const shown = (soloTurns: number) => lpsProgress(own, { idle: [], solo: 2, soloTurns });
     expect(shown(1)).toMatchObject({
       consecutiveExclusiveRounds: 0,
       consecutiveExclusivePlayer: null,
@@ -521,7 +519,7 @@ describe('getLpsTrackingStateForUI', () => {
   }
 
   it('copies the four fields with distinct values', () => {
-    const result = getLpsTrackingStateForUI(
+    const result = lpsProgress(
       lps({
         roundIndex: 7,
         consecutiveExclusiveRounds: 5,
@@ -538,7 +536,7 @@ describe('getLpsTrackingStateForUI', () => {
   });
 
   it('passes nulls through', () => {
-    const result = getLpsTrackingStateForUI(
+    const result = lpsProgress(
       lps({
         roundIndex: 1,
         consecutiveExclusiveRounds: 0,
@@ -556,7 +554,7 @@ describe('getLpsTrackingStateForUI', () => {
 
   it('passes one null and one number through without swapping them', () => {
     expect(
-      getLpsTrackingStateForUI(
+      lpsProgress(
         lps({
           roundIndex: 2,
           consecutiveExclusiveRounds: 3,
@@ -571,7 +569,7 @@ describe('getLpsTrackingStateForUI', () => {
       exclusivePlayerForCompletedRound: 1,
     });
     expect(
-      getLpsTrackingStateForUI(
+      lpsProgress(
         lps({
           roundIndex: 2,
           consecutiveExclusiveRounds: 3,
@@ -589,7 +587,7 @@ describe('getLpsTrackingStateForUI', () => {
 
   it('passes zeros through', () => {
     expect(
-      getLpsTrackingStateForUI(
+      lpsProgress(
         lps({
           roundIndex: 0,
           consecutiveExclusiveRounds: 0,
@@ -606,7 +604,7 @@ describe('getLpsTrackingStateForUI', () => {
   });
 
   it('copies no other field of the input', () => {
-    const result = getLpsTrackingStateForUI(
+    const result = lpsProgress(
       lps({
         roundIndex: 7,
         consecutiveExclusiveRounds: 5,
@@ -629,7 +627,7 @@ describe('getLpsTrackingStateForUI', () => {
       consecutiveExclusivePlayer: 4,
       exclusivePlayerForCompletedRound: 2,
     });
-    getLpsTrackingStateForUI(input);
+    lpsProgress(input);
     expect(input).toStrictEqual(
       lps({
         roundIndex: 7,

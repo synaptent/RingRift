@@ -155,7 +155,7 @@ export function useSandboxMoveHandlers({
                   positionsEqual(m.from, selected) &&
                   m.to &&
                   positionsEqual(m.to, pos) &&
-                  goesBy(m, way)
+                  goesBy(m, way, afterSkip.rulesOptions)
               );
               if (moveFromSelected) await engine.applyCanonicalMove(moveFromSelected);
               if (activeOwner.current !== owner) return;
@@ -420,7 +420,7 @@ export function useSandboxMoveHandlers({
       const engine = owner.engine;
       const ways =
         engine && activeOwner.current === owner && engine.getGameState().board.edges
-          ? engine.getWaysTo(selected, pos)
+          ? engine.getWaysTo(selected, pos, leaving?.leaves)
           : [];
       if (ways.length === 0) {
         if (leaving?.leaves) play(pos, leaving);
@@ -428,7 +428,7 @@ export function useSandboxMoveHandlers({
         return;
       }
       void requestRecoveryChoice(ways).then((move) => {
-        if (move) play(pos, move.direction && { direction: move.direction });
+        if (move) play(pos, move.direction && { ...leaving, direction: move.direction });
       });
     },
     [owner, selected, requestRecoveryChoice]

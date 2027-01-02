@@ -110,6 +110,7 @@ class ExactMutableGameState(MutableGameState):
         self._phase = after.current_phase
         self._active_player = after.current_player
         self._chain_capture_state = after.chain_capture_state
+        self._left_rings = after.board.left_rings
         self._pending_line_reward_elimination = after.pending_line_reward_elimination
         self._turn_points = after.turn_points
         self._real_moves = after.real_moves
@@ -138,6 +139,7 @@ class ExactMutableGameState(MutableGameState):
         undo.prev_phase = self._phase
         undo.prev_player = self._active_player
         undo.prev_chain_capture_state = self._chain_capture_state
+        undo.prev_left_rings = self._left_rings
         undo.prev_pending_line_reward_elimination = self._pending_line_reward_elimination
         undo.prev_turn_points = self._turn_points
         undo.prev_real_moves = self._real_moves
@@ -255,6 +257,7 @@ class ExactMutableGameState(MutableGameState):
         self._phase = undo.prev_phase
         self._active_player = undo.prev_player
         self._chain_capture_state = undo.prev_chain_capture_state
+        self._left_rings = undo.prev_left_rings
         self._pending_line_reward_elimination = undo.prev_pending_line_reward_elimination
         self._turn_points = undo.prev_turn_points
         self._real_moves = undo.prev_real_moves

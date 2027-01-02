@@ -345,6 +345,7 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             rulesChoice: snapshot.rules && {
               classic: snapshot.rules.classic,
               claim: snapshot.rules.claim,
+              leaveRing: snapshot.rules.leaveRing,
             },
           };
 
@@ -403,7 +404,10 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
       );
 
       const snapshot: LocalConfig = {
-        ...(preset.id === 'practice' && { rules: config.rules }),
+        rules:
+          preset.id === 'practice'
+            ? { ...preset.config.rules, ...config.rules }
+            : preset.config.rules,
         boardType: preset.config.boardType,
         numPlayers: preset.config.numPlayers,
         playerTypes: updatedTypes,

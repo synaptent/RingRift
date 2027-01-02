@@ -73,9 +73,12 @@ describe('help cards tell the rules correctly', () => {
     expect(text('forced_elimination')).not.toMatch(/more rings than allowed/);
   });
 
-  it('asks who can play, not who did, for the last one moving (R172)', () => {
+  it('asks who really plays for the last one moving (R172, R174)', () => {
     expect(text('victory_stalemate')).toMatch(/only player who can place, move or jump/);
-    expect(text('victory_stalemate')).toMatch(/not whether you do/);
+    expect(text('victory_stalemate')).toMatch(/You have to do it, not only be able to/);
+    expect(text('victory_stalemate')).toMatch(
+      /starter, sudden death and classic rules go by whether/
+    );
     expect(text('victory_stalemate')).toMatch(/because you are stuck does not count/);
   });
 
@@ -87,7 +90,10 @@ describe('help cards tell the rules correctly', () => {
     const square = newGame('square8');
     const hex = newGame('hex8');
     const { pointsTarget } = rulesForNewGame('square8', 2);
-    expect(text('victory_elimination')).toContain(`it is ${pointsTarget}.`);
+    const starter = rulesForNewGame('square8', 2, { leaveRing: false });
+    expect(text('victory_elimination')).toContain(
+      `it is ${pointsTarget}, or ${starter.pointsTarget} with the starter rules.`
+    );
     expect(text('victory_territory')).toContain(
       `${square.territoryVictoryMinimum} spaces on the small square board and ${hex.territoryVictoryMinimum} on the small hex board`
     );

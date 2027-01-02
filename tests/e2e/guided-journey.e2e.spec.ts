@@ -61,7 +61,7 @@ test('a guest plays from setup to a points loss and plays again', async ({ page 
   };
 
   // The guided game's own opponent plays on the device and cannot be scripted.
-  await startAgainstLevel2(page, 'square8');
+  await startAgainstLevel2(page, 'square8', 'Starter');
   await opening();
   for (let round = 0; round < 14; round++) {
     const { from, to } = turn(guest, round);

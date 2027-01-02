@@ -29,6 +29,9 @@ static void initTables(){static const int SX[8]={1,1,0,-1,-1,-1,0,1},SY[8]={0,1,
  for(int c=0;c<64;c++){NB[c]=0;if(!(VALID>>c&1))continue;for(int d=0;d<ND;d++){int x=CX[c],y=CY[c],n=0;while(1){x+=DX[d];y+=DY[d];int q=at(x,y);if(q<0||(WRAP&&n==7)||(HWRAP&&n==8))break;RAY[c][d][n++]=q;if(HWRAP){x=CX[q];y=CY[q];}}RL[c][d]=n;if(n&&(HEX||d%2==0))NB[c]|=BIT(RAY[c][d][0]);}}
  SYM.clear();for(int f=0;f<(HWRAP?1:2);f++)for(int t=0;t<(HEX?6:4);t++){std::vector<int> m(64,-1);for(int c=0;c<64;c++)if(VALID>>c&1){int x,y;if(HEX){int q=CX[c]-SZ,s=CY[c]-SZ;if(f)std::swap(q,s);for(int k=0;k<t;k++){int nq=-s,ns=q+s;q=nq;s=ns;}x=q+SZ;y=s+SZ;}else{x=CX[c];y=CY[c];if(f)std::swap(x,y);for(int k=0;k<t;k++){int nx=W-1-y;y=x;x=nx;}}m[c]=AT[y][x];}SYM.push_back(m);}}
 static void setBoard(const char*b,int line=4){HEX=b[0]=='h'||b[0]=='t';HWRAP=b[0]=='t';WRAP=b[0]=='w'||b[0]=='x';KING=b[0]=='w';SZ=atoi(b+1);LL=line;initTables();} // "s5" = 5x5, "h2" = hexagon of radius 2, "t4" = the same with joined edges
+// A stack of two or more may leave its top or its bottom ring instead of a marker: 0 never, 1 when it jumps, 2 when it moves too. A ring just
+// left can't be jumped again in the same turn (S::lk). Set by the input line, see readReal. From the rule study's rules.h, 1 Jan 2027.
+static int LEAVE=0;
 struct Stk{u64 bits;u8 cell,h;};
 static const int MAXS=62;
 struct Rule{int kind,T,rings;const char*name;int ta=0;bool real=false;}; // ta: territory option, 3 = a claim on a normal turn needs two controlled stacks outside the region (so one is left after paying), 1 = a claim needs a stack controlled when the turn began, 2 = no single claimed region above 32 cells // kind 0 ordinary, 1 no point for noncapturing marker landing if no stack at turn end, 2 rings x stacks at turn end
@@ -38,7 +41,7 @@ struct Cnt{int8_t on,t[2],rounds,pl,spent;}; // last-player rounds that start at
 // What a game counted by the real moves played (RU.real, RR-CANON-R174) keeps: the board at the start of the turn of player lp-1, to tell
 // afterwards what kind of turn it was; idle: who had a turn without a real move since the last one that counts (bits 1, 2); soP, soN: the only player with real moves lately (1, 2; 0 none) and their number. line: this turn collapsed a line (1), claimed territory (2).
 struct Real{u64 sg,mk;u8 lp,ctl,hd,el,oc,fr,rn,line,idle,soP,soN;};
-struct S{u64 m[2],c[2],occ;u8 n,hand[2],elim[2];int8_t win;u8 how;u8 pl;u8 nc;int16_t pt[2];Cnt ct[2];Real rl;Stk st[MAXS]; // nc: noncapturing marker landing this turn; xp/xr: exclusive player and rounds; act0: P1 had a real action this round (-1 none yet)
+struct S{u64 m[2],c[2],occ,lk;u8 n,hand[2],elim[2];int8_t win;u8 how;u8 pl;u8 nc;int16_t pt[2];Cnt ct[2];Real rl;Stk st[MAXS]; // nc: noncapturing marker landing this turn; xp/xr: exclusive player and rounds; act0: P1 had a real action this round (-1 none yet)
 
  S&operator=(const S&o){memcpy((void*)this,&o,offsetof(S,st)+o.n*sizeof(Stk));return *this;}
  S(const S&o){*this=o;} S(){memset((void*)this,0,offsetof(S,st));win=-1;hand[0]=hand[1]=RU.rings;}
@@ -53,12 +56,16 @@ static inline u64 hashS(const S&s,u64 extra=0){u64 h=mix(s.m[0]+0x9e3779b97f4a7c
  h=mix(h^a);h=mix(h^(s.hand[0]|(u64)s.hand[1]<<8|(u64)s.elim[0]<<16|(u64)s.elim[1]<<24|(u64)(u8)s.win<<32|(u64)s.pl<<40)^(extra<<44)^((u64)s.nc<<60));return h;}
 static inline int ringsOn(const S&s,int p){int k=0;for(int i=0;i<s.n;i++){int b=__builtin_popcountll(s.st[i].bits);k+=p?b:s.st[i].h-b;}return k;}
 static inline bool ctrl(const S&s,int p){for(int i=0;i<s.n;i++)if(top(s.st[i])==p)return true;return false;}
+// what stack k may leave on its space: 1 a marker only, 2 also its top ring, 3 also its bottom ring (the same when all rings have one colour)
+static inline int ways(const Stk&k,bool jump){return LEAVE<(jump?1:2)||k.h<2?1:capOf(k)==k.h?2:3;}
+// takes the ring that stays off the stack: o 1 top, 2 bottom
+static inline int leave(Stk&k,int o){k.h--;int x=o==1?k.bits>>k.h&1:k.bits&1;k.bits=o==1?k.bits&(BIT(k.h)-1):k.bits>>1;return x;}
 // any legal move/capture from stack i
 static bool hasMove(const S&s,int i){const Stk&k=s.st[i];u64 col=s.c[0]|s.c[1];int cp=capOf(k);
- for(int d=0;d<ND;d++){int n=RL[k.cell][d];for(int j=0;j<n;j++){int q=RAY[k.cell][d][j];if(col>>q&1)break;if(s.occ>>q&1){const Stk&t=s.st[findS(s,q)];if(cp>=capOf(t))for(int l=j+1;l<n;l++){int z=RAY[k.cell][d][l];if((col|s.occ)>>z&1)break;if(l+1>=k.h)return true;}break;}if(j+1>=k.h)return true;}}
+ for(int d=0;d<ND;d++){int n=RL[k.cell][d];for(int j=0;j<n;j++){int q=RAY[k.cell][d][j];if(col>>q&1)break;if(s.occ>>q&1){const Stk&t=s.st[findS(s,q)];if(!(s.lk>>q&1)&&cp>=capOf(t))for(int l=j+1;l<n;l++){int z=RAY[k.cell][d][l];if((col|s.occ)>>z&1)break;if(l+1>=k.h)return true;}break;}if(j+1>=k.h)return true;}}
  return false;}
 static bool hasCap(const S&s,int i){const Stk&k=s.st[i];u64 col=s.c[0]|s.c[1];int cp=capOf(k);
- for(int d=0;d<ND;d++){int n=RL[k.cell][d];for(int j=0;j<n;j++){int q=RAY[k.cell][d][j];if(col>>q&1)break;if(s.occ>>q&1){const Stk&t=s.st[findS(s,q)];if(cp>=capOf(t))for(int l=j+1;l<n;l++){int z=RAY[k.cell][d][l];if((col|s.occ)>>z&1)break;if(l+1>=k.h)return true;}break;}}}
+ for(int d=0;d<ND;d++){int n=RL[k.cell][d];for(int j=0;j<n;j++){int q=RAY[k.cell][d][j];if(col>>q&1)break;if(s.occ>>q&1){const Stk&t=s.st[findS(s,q)];if(!(s.lk>>q&1)&&cp>=capOf(t))for(int l=j+1;l<n;l++){int z=RAY[k.cell][d][l];if((col|s.occ)>>z&1)break;if(l+1>=k.h)return true;}break;}}}
  return false;}
 static inline void addStk(S&s,int cell,int h,u64 bits){if(s.n>=MAXS){fprintf(stderr,"stack overflow\n");exit(9);}s.st[s.n].cell=cell;s.st[s.n].h=h;s.st[s.n].bits=bits;s.n++;s.occ|=BIT(cell);}
 static bool bareCanPlace(const S&s){ // no stacks
@@ -73,9 +80,9 @@ static void victory(S&s,int actor,bool end=false){if(s.win>=0)return;
 static inline void passM(S&s,int p,int q){if(s.m[p]>>q&1){s.m[p]&=~BIT(q);s.c[p]|=BIT(q);}else if(s.m[1-p]>>q&1){s.m[1-p]&=~BIT(q);s.m[p]|=BIT(q);}}
 // steps
 static inline std::string sq(int c){return std::string(1,'a'+CX[c])+char('1'+CY[c]);}
-struct Step{char t;u8 a,b,c;}; // P cell n | S | M from to | C from target to | L first,len,startidx(255 all) | E cell | R cell(rep) | K cell(cap elim) | X skip | F
-struct Path{Step s[40];int n=0;};
-static std::string pstr(const Path&p){std::string o;for(int i=0;i<p.n;i++){const Step&q=p.s[i];if(i)o+=" ; ";switch(q.t){case'P':o+="place "+sq(q.a)+" x"+std::to_string(q.b);break;case'S':o+="skip";break;case'M':o+="move "+sq(q.a)+"-"+sq(q.b);break;case'C':o+="cap "+sq(q.a)+"x"+sq(q.b)+"-"+sq(q.c);break;case'L':o+="line "+sq(q.a)+"/"+std::to_string(q.b)+(q.c==255?" all":" seg"+std::to_string(q.c));break;case'E':o+="pay1 "+sq(q.a);break;case'R':o+="claim@"+sq(q.a);break;case'K':o+="paycap "+sq(q.a);break;case'X':o+="skipterr";break;case'F':o+="FE "+sq(q.a);break;case'T':o+="strike "+sq(q.a)+"-"+sq(q.b);break;case'G':o+="slide "+sq(q.a)+"-"+sq(q.b);break;case'B':o+="extract "+sq(q.a);break;}}return o;}
+struct Step{char t;u8 a,b,c;}; // P cell n | S | M from to, U leaving the top ring, D the bottom ring | C from target to, t and b likewise | L first,len,startidx(255 all) | E cell | R cell(rep) | K cell(cap elim) | X skip | F
+struct Path{Step s[96];int n=0;Path(){}Path(const Path&o){*this=o;}Path&operator=(const Path&o){n=o.n;memcpy((void*)s,o.s,n*sizeof(Step));return *this;}}; // a stack that leaves rings can jump very often
+static std::string pstr(const Path&p){std::string o;for(int i=0;i<p.n;i++){const Step&q=p.s[i];if(i)o+=" ; ";switch(q.t){case'P':o+="place "+sq(q.a)+" x"+std::to_string(q.b);break;case'S':o+="skip";break;case'M':case'U':case'D':o+="move "+sq(q.a)+"-"+sq(q.b)+(q.t=='U'?" leaves top":q.t=='D'?" leaves bottom":"");break;case'C':case't':case'b':o+="cap "+sq(q.a)+"x"+sq(q.b)+"-"+sq(q.c)+(q.t=='t'?" leaves top":q.t=='b'?" leaves bottom":"");break;case'L':o+="line "+sq(q.a)+"/"+std::to_string(q.b)+(q.c==255?" all":" seg"+std::to_string(q.c));break;case'E':o+="pay1 "+sq(q.a);break;case'R':o+="claim@"+sq(q.a);break;case'K':o+="paycap "+sq(q.a);break;case'X':o+="skipterr";break;case'F':o+="FE "+sq(q.a);break;case'T':o+="strike "+sq(q.a)+"-"+sq(q.b);break;case'G':o+="slide "+sq(q.a)+"-"+sq(q.b);break;case'B':o+="extract "+sq(q.a);break;}}return o;}
 struct HS{std::vector<u64> t;std::vector<uint32_t> g;uint32_t gen=0;size_t mask,cnt=0;HS(int lg=14){t.resize(1ull<<lg);g.assign(1ull<<lg,0);mask=t.size()-1;}
  void clear(){gen++;cnt=0;}
  bool insert(u64 h){if(cnt*2>t.size())grow();size_t i=h&mask;while(g[i]==gen){if(t[i]==h)return false;i=(i+1)&mask;}g[i]=gen;t[i]=h;cnt++;return true;}
@@ -93,13 +100,13 @@ template<class CB> struct Turn{int p;CB&cb;HS&hs;Path path;static constexpr bool
  static bool hopeless(const S&s){int b=__builtin_popcountll(s.m[0]|s.m[1]|s.c[0]|s.c[1]);if(b>=4||__builtin_popcountll(s.c[0])>25)return false;bool far=false;for(int i=0;i<s.n;i++){if(s.st[i].bits)return false;if(need(s.st[i].cell)>b)far=true;}return far;}
  int minCap=0;bool skipPlace(const S&s,int q){if(!tw||q>=minCap)return false;int b=__builtin_popcountll(s.m[0]|s.m[1]|s.c[0]|s.c[1])+1;if(b>=4||__builtin_popcountll(s.c[0])>25)return false;for(int i=0;i<s.n;i++)if(need(s.st[i].cell)>b)return true;return false;}
  Turn(int p,CB&cb,HS&hs,u64 lim=~0ULL):p(p),cb(cb),hs(hs),limit(lim){}
- inline void push(char t,int a=0,int b=0,int c=0){Step&q=path.s[path.n++];q.t=t;q.a=a;q.b=b;q.c=c;if(path.n>=40){fprintf(stderr,"path overflow\n");exit(8);}}
+ inline void push(char t,int a=0,int b=0,int c=0){Step&q=path.s[path.n++];q.t=t;q.a=a;q.b=b;q.c=c;if(path.n>=96){fprintf(stderr,"path overflow\n");exit(8);}}
  bool fin(S&s){if(s.win<0)victory(s,p,true);
   int e=s.elim[p]-e0,k=0;for(int i=0;i<s.n;i++)k+=top(s.st[i])==p;
   int g=RU.kind==2?(forced?0:e*k):RU.kind==3?(forced?0:e*std::min(k,3)):RU.kind==4?(forced?0:e*std::max(k,1)):e;if(RU.kind==1&&!k&&s.nc)g-=1; s.pt[p]+=g;
   if((s.win<0||s.how>=3)&&s.pt[p]>=RU.T){s.win=p;s.how=1;}
-  s.nc=0;s.pl=1-p;return cb(s,path);}
- bool seen(const S&s,int ph,int cell){nodes++;if(nodes>limit){trunc=true;return true;}return !hs.insert(hashS(s,ph*64+cell+1));}
+  s.nc=0;s.lk=0;s.pl=1-p;return cb(s,path);}
+ bool seen(const S&s,int ph,int cell){nodes++;if(nodes>limit){trunc=true;return true;}return !hs.insert(hashS(s,ph*64+cell+1+(s.lk&&ph<3?mix(s.lk):0)));}
  bool run(const S&s0){hs.clear();c0=ctrl(s0,p);bool any=false;e0=s0.elim[p];forced=false;
   
   bool canMove=false;for(int i=0;i<s0.n&&!canMove;i++)if(top(s0.st[i])==p&&hasMove(s0,i))canMove=true;
@@ -141,24 +148,24 @@ template<class CB> struct Turn{int p;CB&cb;HS&hs;Path path;static constexpr bool
  // land; returns true if attacker still present & P-controlled at cell
  bool land(S&s,int i,int z){Stk&k=s.st[i];s.occ&=~BIT(k.cell);k.cell=z;s.occ|=BIT(z);u64 b=BIT(z);if((s.m[0]|s.m[1])&b){s.m[0]&=~b;s.m[1]&=~b;elimTop(s,i);}int j=findS(s,z);return j>=0&&top(s.st[j])==p;}
  bool move(const S&s,int i){const Stk k=s.st[i];u64 col=s.c[0]|s.c[1];if(caps(s,i))return true;
-  for(int d=0;d<ND;d++){int n=RL[k.cell][d];S t=s;t.m[p]|=BIT(k.cell);for(int j=0;j<n;j++){int q=RAY[k.cell][d][j];if((col|s.occ)>>q&1)break;if(j+1>=k.h){S u=t;push('M',k.cell,q);int eb=u.elim[p];bool ok=land(u,i,q);u.nc=u.elim[p]>eb;victory(u,p);if(u.win>=0){if(fin(u))return true;}else{
+  for(int d=0;d<ND;d++){int n=RL[k.cell][d];for(int o=0,w=ways(k,false);o<w;o++){S t=s;if(!o)t.m[p]|=BIT(k.cell);for(int j=0;j<n;j++){int q=RAY[k.cell][d][j];if((col|s.occ)>>q&1)break;if(j+1>=k.h){S u=t;push("MUD"[o],k.cell,q);int eb=u.elim[p],left=o?leave(u.st[i],o):0;bool ok=land(u,i,q);if(o){addStk(u,k.cell,1,left);u.lk|=BIT(k.cell);}u.nc=u.elim[p]>eb;victory(u,p);if(u.win>=0){if(fin(u))return true;}else{
      if(!seen(u,1,q)){ if(ok){int ii=findS(u,q);if(hasCap(u,ii))if(caps(u,ii))return true;} if(lines(u))return true;}}
-     path.n--;} passM(t,p,q);}}
+     path.n--;} passM(t,p,q);}}}
   return false;}
  bool caps(const S&s,int i){const Stk k=s.st[i];u64 col=s.c[0]|s.c[1];int cp=capOf(k);
   for(int d=0;d<ND;d++){int n=RL[k.cell][d];for(int j=0;j<n;j++){int q=RAY[k.cell][d][j];if(col>>q&1)break;if(!(s.occ>>q&1))continue;
-    int ti=findS(s,q);if(cp<capOf(s.st[ti]))break;
-    S t=s;t.m[p]|=BIT(k.cell);for(int l=0;l<j;l++)passM(t,p,RAY[k.cell][d][l]);
+    int ti=findS(s,q);if(s.lk>>q&1||cp<capOf(s.st[ti]))break;
+    for(int o=0,w=ways(k,true);o<w;o++){S t=s;if(!o)t.m[p]|=BIT(k.cell);for(int l=0;l<j;l++)passM(t,p,RAY[k.cell][d][l]);
     for(int l=j+1;l<n;l++){int z=RAY[k.cell][d][l];if((col|s.occ)>>z&1)break;if(l+1>=k.h){S u=t;
-      int a=findS(u,k.cell),b=findS(u,q);Stk&T=u.st[b];int r=top(T);T.h--;T.bits&=T.h?(BIT(T.h)-1):0;Stk&K=u.st[a];K.bits=(K.bits<<1)|r;K.h++;
+      int a=findS(u,k.cell),b=findS(u,q);Stk&T=u.st[b];int r=top(T);T.h--;T.bits&=T.h?(BIT(T.h)-1):0;Stk&K=u.st[a];int left=o?leave(K,o):0;K.bits=(K.bits<<1)|r;K.h++;
       u.occ&=~BIT(k.cell);K.cell=z; // move attacker first then remove empties
       if(!T.h){u.occ&=~BIT(q);u.st[b]=u.st[--u.n];if(a==u.n)a=b;}
-      u.occ|=BIT(z);
-      push('C',k.cell,q,z);bool ok=true;if((u.m[0]|u.m[1])>>z&1){u.m[0]&=~BIT(z);u.m[1]&=~BIT(z);elimTop(u,a);int jx=findS(u,z);ok=jx>=0&&top(u.st[jx])==p;}
+      u.occ|=BIT(z);if(o){addStk(u,k.cell,1,left);u.lk|=BIT(k.cell);a=findS(u,z);}
+      push("Ctb"[o],k.cell,q,z);bool ok=top(u.st[a])==p;if((u.m[0]|u.m[1])>>z&1){u.m[0]&=~BIT(z);u.m[1]&=~BIT(z);elimTop(u,a);int jx=findS(u,z);ok=jx>=0&&top(u.st[jx])==p;}
       victory(u,p);if(u.win>=0){if(fin(u))return true;}
       else if(!seen(u,2,z)){int ii=ok?findS(u,z):-1;if(ok&&hasCap(u,ii)){if(caps(u,ii))return true;}else if(lines(u))return true;}
       path.n--;}
-     passM(t,p,z);}
+     passM(t,p,z);}}
     break;}}
   return false;}
  bool lines(const S&s){if(tw&&hopeless(s))return false;u64 m=s.m[p];bool found=false;
@@ -208,8 +215,8 @@ static void realStart(S&s){int p=s.pl;Real&c=s.rl;u8 oc=__builtin_popcountll(s.m
  int in=(ringsOn(s,0)+s.hand[0]>0)+2*(ringsOn(s,1)+s.hand[1]>0),w=in>>p&1?p:1-p; // w: whose turn it is; nobody waits for a player without rings
  if(c.idle&&in&&!(in&~c.idle)){int t0=__builtin_popcountll(s.c[0]),t1=__builtin_popcountll(s.c[1]),e0=s.elim[0]+s.hand[0],e1=s.elim[1]+s.hand[1],m0=__builtin_popcountll(s.m[0]),m1=__builtin_popcountll(s.m[1]);s.win=t0!=t1?t0<t1:e0!=e1?e0<e1:m0!=m1?m0<m1:1-p;s.how=4;}
  else if(c.soP==w+1&&c.soN>=3&&realNow(s,w)){s.win=w;s.how=5;}}
-// the end of an input line, "| real IDLE PLAYER TURNS": the game is counted by real moves, with these counts so far
-static void readReal(S&s,const char*rest){const char*q=strstr(rest," | real ");int i,p,n;if(q&&sscanf(q," | real %d %d %d",&i,&p,&n)==3){RU.real=true;s.rl.idle=i;s.rl.soP=p;s.rl.soN=n;}}
+// the end of an input line, "| real IDLE PLAYER TURNS": the game is counted by real moves, with these counts so far; then "| leave jumps" or "| leave either": rings may stay behind
+static void readReal(S&s,const char*rest){LEAVE=strstr(rest," | leave either")?2:strstr(rest," | leave jumps")?1:0;const char*q=strstr(rest," | real ");int i,p,n;if(q&&sscanf(q," | real %d %d %d",&i,&p,&n)==3){RU.real=true;s.rl.idle=i;s.rl.soP=p;s.rl.soN=n;}}
 // call at the start of every turn; sets win/how=5 for last player standing after three rounds
 static void lpsStart(S&s){if(s.win>=0)return;if(RU.real){realStart(s);return;}int p=s.pl;bool M[2]={ringsOn(s,0)+s.hand[0]>0,ringsOn(s,1)+s.hand[1]>0};if(!M[p])return;bool a=realAct(s,p);
  for(int q=0;q<2;q++){Cnt&c=s.ct[q];if(!c.on)continue;if(c.spent){c.on=0;continue;}

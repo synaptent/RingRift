@@ -139,6 +139,9 @@ def validate_capture_segment_on_board_py(
     # Cap-height constraint: attacker.cap_height >= target.cap_height
     if attacker.cap_height < target_stack.cap_height:
         return False
+    # A ring that this stack has just left there.
+    if board.left_rings and BoardManager.get_stack_key(target_pos, board) in board.left_rings:
+        return False
 
     # Direction from attacker to target must lie on a legal capture ray.
     dx = target_pos.x - from_pos.x
@@ -249,6 +252,7 @@ def enumerate_capture_moves_py(
     moves: list[Move] = []
     stacks = board.stacks
     collapsed = board.collapsed_spaces
+    left_rings = board.left_rings or ()
 
     for ray in _movement_rays(board_type, size, from_pos):
         # Consume through the first blocking stack, then continue along the
@@ -266,7 +270,7 @@ def enumerate_capture_moves_py(
                 # Per RR-CANON-R101 and SHARED_ENGINE_CONSOLIDATION_PLAN:
                 # Self-capture IS legal (can overtake own stacks).
                 # Cap-height comparison: attacker.cap_height >= target.cap_height
-                if attacker.cap_height >= stack_at_pos.cap_height:
+                if attacker.cap_height >= stack_at_pos.cap_height and key not in left_rings:
                     target_pos = pos
                 # Any stack (own or enemy) blocks the ray
                 break

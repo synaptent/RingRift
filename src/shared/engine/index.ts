@@ -579,6 +579,7 @@ export {
   // Enumeration
   enumerateRecoverySlideTargets,
   hasAnyRecoveryMove,
+  mayDeclineRecovery,
   // Validation
   validateRecoverySlide,
   // Application
@@ -734,6 +735,7 @@ export type {
 
 export {
   createLpsTrackingState,
+  lpsProgress,
   resetLpsTrackingState,
   updateLpsTracking,
   finalizeCompletedLpsRound,

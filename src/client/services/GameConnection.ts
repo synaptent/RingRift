@@ -597,6 +597,8 @@ export class SocketGameConnection implements GameConnection {
           placedOnStack: move.placedOnStack,
           // Include capture-specific fields for capture moves
           captureTarget,
+          // Which ring stays instead of a marker
+          ...(move.leaves && { leaves: move.leaves }),
         }),
         moveType: move.type as PlayerMovePayload['move']['moveType'],
       },

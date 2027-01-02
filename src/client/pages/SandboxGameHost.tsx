@@ -102,7 +102,7 @@ import { collapsesWholeLine } from '../../shared/engine/lineDecisionChoices';
 import { lineCostsRing, lineRange } from '../utils/lineRewardDisplay';
 import { staysOnDevice } from '../../shared/engine/standardRules';
 import { enumerateTerritoryEliminationMoves } from '../../shared/engine';
-import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
+import { deriveTerritoryEliminationContext } from '../../shared/engine/turnHistory';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccessibility } from '../contexts/AccessibilityContext';
 import { useSandbox, LocalConfig, LocalPlayerType } from '../contexts/SandboxContext';
@@ -1605,12 +1605,10 @@ export const SandboxGameHost: React.FC = () => {
     }
 
     // Determine elimination context (territory vs recovery)
-    const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(
+    const territoryEliminationContext = deriveTerritoryEliminationContext(
       sandboxGameState,
       currentPlayer
-    )
-      ? 'recovery'
-      : 'territory';
+    );
 
     // Build descriptive prompt from the processed region
     const regionSpaces = lastMove.disconnectedRegions?.[0]?.spaces ?? [];
@@ -2380,7 +2378,8 @@ export const SandboxGameHost: React.FC = () => {
       optionalStep,
       claimReason: whyClaimable(sandboxGameState.board, areasOnOffer(displayedChoice), nameOf),
       lastStackClaims: describeClaimCost(sandboxGameState, areasOnOffer(displayedChoice)),
-      claimAfterSlide: didCurrentTurnIncludeRecoverySlide(sandboxGameState, currentPlayer),
+      claimAfterSlide:
+        deriveTerritoryEliminationContext(sandboxGameState, currentPlayer) === 'recovery',
     });
     const { topic } = guide;
     return (

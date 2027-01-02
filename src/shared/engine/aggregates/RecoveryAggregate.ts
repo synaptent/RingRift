@@ -43,7 +43,9 @@ import { isSquareBoard, positionToString, stringToPosition } from '../../types/g
 
 import { hasBoardCoordinates, isValidPosition as inBounds } from '../validators/utils';
 import { getEffectiveLineLengthThreshold } from '../rulesConfig';
-import { isEligibleForRecovery, countBuriedRings } from '../playerStateHelpers';
+import { isEligibleForRecovery } from '../playerStateHelpers';
+import { hasAnyGlobalMovementOrCapture } from '../globalActions';
+import { hasAnyPlacementOption } from './PlacementAggregate';
 import { calculateCapHeight } from '../core';
 import { isPieceOfLine, piecesOfLine, squareOn } from '../joinedEdges';
 import { isRecoveryStackStrikeV1Enabled } from '../../utils/envFlags';
@@ -199,7 +201,7 @@ export function enumerateRecoverySlideTargets(
   }
 
   const lineLength = getEffectiveLineLengthThreshold(state.board.type, state.players.length);
-  const buriedRingCount = countBuriedRings(state.board, playerNumber);
+  const payingStackCount = enumerateEligibleExtractionStacks(state.board, playerNumber).length;
   const targets: RecoverySlideTarget[] = [];
 
   // Get adjacency directions based on board type
@@ -229,7 +231,7 @@ export function enumerateRecoverySlideTargets(
 
         // For exact-length: need 1 buried ring (Option 1 only)
         // For overlength: Option 2 is free, so always legal
-        if (buriedRingCount >= 1 || isOverlength) {
+        if (payingStackCount >= 1 || isOverlength) {
           targets.push({
             from: fromPos,
             to: toPos,
@@ -271,8 +273,8 @@ export function enumerateExpandedRecoverySlideTargets(
   }
 
   // Fallback repositioning still requires a buried ring extraction cost.
-  const buriedRingCount = countBuriedRings(state.board, playerNumber);
-  if (buriedRingCount < 1) {
+  const payingStackCount = enumerateEligibleExtractionStacks(state.board, playerNumber).length;
+  if (payingStackCount < 1) {
     return [];
   }
 
@@ -348,8 +350,8 @@ export function hasAnyRecoveryMove(state: GameState, playerNumber: number): bool
     return false;
   }
 
-  const buriedRingCount = countBuriedRings(state.board, playerNumber);
-  if (buriedRingCount < 1) {
+  const payingStackCount = enumerateEligibleExtractionStacks(state.board, playerNumber).length;
+  if (payingStackCount < 1) {
     return false;
   }
 
@@ -504,7 +506,7 @@ export function validateRecoverySlide(
   move: RecoverySlideMove
 ): RecoveryValidationResult {
   const { player, from, to, option, collapsePositions, extractionStacks } = move;
-  const buriedRingCount = countBuriedRings(state.board, player);
+  const payingStackCount = enumerateEligibleExtractionStacks(state.board, player).length;
   const stackStrikeEnabled = isRecoveryStackStrikeV1Enabled();
 
   // Check eligibility
@@ -626,7 +628,7 @@ export function validateRecoverySlide(
         code: 'RECOVERY_WRONG_EXTRACTION_COUNT',
       };
     }
-    if (buriedRingCount < 1) {
+    if (payingStackCount < 1) {
       return {
         valid: false,
         reason: 'Fallback recovery requires at least 1 buried ring',
@@ -725,7 +727,7 @@ export function validateRecoverySlide(
 
   // Check extraction cost matches selected option
   const expectedCost = calculateRecoveryCost(effectiveOption);
-  if (expectedCost > 0 && buriedRingCount < expectedCost) {
+  if (expectedCost > 0 && payingStackCount < expectedCost) {
     return {
       valid: false,
       reason: 'Not enough buried rings to pay recovery cost',
@@ -1363,6 +1365,14 @@ function cloneGameState(state: GameState): GameState {
 }
 
 /**
+ * Whether a player who could slide may pass instead (`skip_recovery`, RR-CANON-R115). In games with
+ * `rulesOptions.recovery` only a player who can neither place nor move may.
+ */
+export const mayDeclineRecovery = (state: GameState, player: number): boolean =>
+  !state.rulesOptions?.recovery ||
+  (!hasAnyPlacementOption(state, player) && !hasAnyGlobalMovementOrCapture(state, player));
+
+/**
  * All explicit R110–115 choices, including the right to skip recovery.
  *
  * RR-CANON-R075 (user decision 21 Dec 2026, Mission 1222 brief 051):
@@ -1426,7 +1436,7 @@ export function enumerateRecoveryMoves(state: GameState, player: number): Move[]
     }
   }
 
-  if (recoveryMoves.length > 0) {
+  if (recoveryMoves.length > 0 && mayDeclineRecovery(state, player)) {
     // RR-CANON-R115: with at least one slide available, the player may
     // explicitly skip recovery.
     recoveryMoves.unshift({

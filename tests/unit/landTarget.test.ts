@@ -18,9 +18,9 @@ import { replayGameNotation, serializeGameNotation } from '../../src/shared/engi
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import {
+  canLeaveRings,
   hasTrialRules,
   rulesForNewGame,
-  type RulesChoice,
 } from '../../src/shared/engine/standardRules';
 import {
   BOARD_CONFIGS,
@@ -92,10 +92,47 @@ describe('the land target', () => {
       [181, 121, 91],
       [235, 157, 118],
     ]);
+    const own = (rules: RulesOptions) => computeTerritoryVictoryMinimum(61, 3, rules);
+    expect(own({ ...LAND, landSpaces: 21 })).toBe(21);
+    expect(own({ ...OLD, landSpaces: 21 })).toBe(21);
+    expect(own({ landSpaces: 5 })).toBe(5);
     for (const board of BOARDS) {
       expect(start(board, 3, LAND).territoryVictoryMinimum).toBe(
         computeTerritoryVictoryMinimum(BOARD_CONFIGS[board].totalSpaces, 3, LAND)
       );
+    }
+  });
+
+  it('on hex8 is 23 spaces with three players and 19 with four, in new games only', () => {
+    for (const [count, spaces] of [
+      [3, 23],
+      [4, 19],
+    ]) {
+      const rules = rulesForNewGame('hex8', count);
+      expect(rules.landSpaces).toBe(spaces);
+      const { landSpaces: _, ...before } = rules;
+      expect(start('hex8', count, before).territoryVictoryMinimum).toBe(count === 3 ? 25 : 21);
+      for (const own of [spaces - 1, spaces]) {
+        const state = start('hex8', count, rules);
+        expect(state.territoryVictoryMinimum).toBe(spaces);
+        const cells = [];
+        for (let x = -4; x <= 4; x++) {
+          for (let y = Math.max(-4, -4 - x); y <= Math.min(4, 4 - x); y++)
+            cells.push(`${x},${y},${-x - y}`);
+        }
+        // Player 2 owns the spaces, and the others together own more.
+        cells.slice(0, own).forEach((cell) => state.board.collapsedSpaces.set(cell, 2));
+        cells.slice(own, own + 14).forEach((cell) => state.board.collapsedSpaces.set(cell, 1));
+        cells.slice(own + 14, own + 24).forEach((c) => state.board.collapsedSpaces.set(c, 3));
+        expect(checkScoreThreshold(state)?.winner).toBe(own === spaces ? 2 : undefined);
+      }
+    }
+    for (const board of BOARDS) {
+      for (const count of [2, 3, 4]) {
+        const has = board !== 'square8' && count > 2;
+        expect('landSpaces' in rulesForNewGame(board, count)).toBe(has);
+        expect('landSpaces' in rulesForNewGame(board, count, { classic: true })).toBe(false);
+      }
     }
   });
 
@@ -222,45 +259,52 @@ describe('claims with three or four players', () => {
 });
 
 describe('a new game', () => {
-  it('has these rules only when they are asked for, with their own targets on the 8x8 board', () => {
+  it('has these rules with three or four players, except in classic games', () => {
     for (const board of BOARDS) {
       for (const count of [2, 3, 4]) {
-        const usual = rulesForNewGame(board, count);
-        expect(hasTrialRules(usual)).toBe(false);
-        const target = board !== 'square8' ? usual.pointsTarget : { 2: 48, 3: 30, 4: 27 }[count];
-        for (const [choice, written] of [
-          [{ landTarget: true }, LAND],
-          [{ claimStacks: true }, CLAIMS],
-          [
-            { landTarget: true, claimStacks: true },
-            { ...LAND, ...CLAIMS },
-          ],
-        ]) {
-          const rules = rulesForNewGame(board, count, choice as RulesChoice);
-          expect(hasTrialRules(rules)).toBe(count > 2);
-          expect(rules).toEqual({ ...usual, ...(count > 2 && written), pointsTarget: target });
+        for (const claim of ['keep-a-stack', 'last-stack'] as const) {
+          const rules = rulesForNewGame(board, count, { claim });
+          expect(rules.landTarget).toBe(count > 2 ? 'alone' : undefined);
+          const usual = count > 2 && board !== 'hexagonal';
+          expect(rules.claimStacks).toBe(usual ? 'one-player' : undefined);
+          const strict = rulesForNewGame(board, count, { claim, claimStacks: true });
+          expect(strict).toEqual({ ...rules, ...(count > 2 && CLAIMS) });
+          expect(hasTrialRules(board, strict)).toBe(count > 2 && !usual);
+          const loose = rulesForNewGame(board, count, { claim, claimStacks: false });
+          expect({ ...loose, ...(usual && CLAIMS) }).toEqual(rules);
+          expect(loose).not.toHaveProperty('claimStacks');
+          expect(hasTrialRules(board, loose)).toBe(usual);
+          const counted = count > 2 || claim === 'keep-a-stack' || !canLeaveRings(board, 2);
+          expect(rules.realMoves).toBe(counted ? 'played' : undefined);
+          expect(hasTrialRules(board, rules)).toBe(false);
         }
+        const classic = rulesForNewGame(board, count, { classic: true });
+        expect(classic).not.toHaveProperty('landTarget');
+        expect(classic).not.toHaveProperty('realMoves');
       }
     }
-    expect(rulesForNewGame('square8', 3, { classic: true, landTarget: true })).toEqual(
-      rulesForNewGame('square8', 3, { classic: true })
-    );
   });
 
   it.each([
     [LAND, ['[LandTarget "alone"]'], 22],
+    [{ ...LAND, landSpaces: 19 }, ['[LandTarget "alone"]', '[LandSpaces "19"]'], 19],
     [CLAIMS, ['[ClaimStacks "one-player"]'], 17],
     [{ ...LAND, ...CLAIMS }, ['[LandTarget "alone"]', '[ClaimStacks "one-player"]'], 22],
     [OLD, ['[TerritoryRules "land-target"]'], 22],
   ])('keeps %j in its notation and when it is saved', (land, lines, spaces) => {
-    const rulesOptions = { ...rulesForNewGame('square8', 4), ...land };
+    const rulesOptions = {
+      ...rulesForNewGame('square8', 4),
+      landTarget: undefined,
+      claimStacks: undefined,
+      ...land,
+    };
     const text = serializeGameNotation({
       boardType: 'square8',
       numPlayers: 4,
       moves: [],
       rulesOptions,
     });
-    expect(text.match(/\[(LandTarget|ClaimStacks|TerritoryRules) .*/g)).toEqual(lines);
+    expect(text.match(/\[(LandTarget|LandSpaces|ClaimStacks|TerritoryRules) .*/g)).toEqual(lines);
     const { finalState } = replayGameNotation(text);
     expect(finalState.rulesOptions).toEqual(rulesOptions);
     expect(finalState.territoryVictoryMinimum).toBe(spaces);

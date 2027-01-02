@@ -93,5 +93,14 @@ describe('GameEngine.lpsTracking', () => {
       // Should only have these 3 properties (no currentRoundActorMask Map)
       expect(Object.keys(summary!)).toHaveLength(3);
     });
+
+    it('counts the real moves played where the game goes by them (RR-CANON-R174)', () => {
+      const engine = new GameEngine('test-game', boardType, createTwoPlayerConfig(), timeControl);
+      engine['gameState'].realMoves = { idle: [], solo: 2, soloTurns: 2 };
+      expect(engine.getLpsTrackingSummary()).toMatchObject({
+        consecutiveExclusiveRounds: 2,
+        consecutiveExclusivePlayer: 2,
+      });
+    });
   });
 });

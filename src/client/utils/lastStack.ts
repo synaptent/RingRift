@@ -75,10 +75,11 @@ export function moveCostsLastStack(
       ...enumerateAllCaptureMoves(before, player),
     ].filter((move) => move.from && positionsEqual(move.from, from) && positionsEqual(move.to, to));
     for (const { captureTarget: target, direction } of ways) {
+      const step = { from, direction, player, ...leaving };
       const loss = lossAfter(
         target
-          ? applyCaptureSegment(before, { from, target, landing: to, direction, player }).nextState
-          : applySimpleMovement(before, { from, to, direction, player }).nextState
+          ? applyCaptureSegment(before, { ...step, target, landing: to }).nextState
+          : applySimpleMovement(before, { ...step, to }).nextState
       );
       if (loss) return loss;
     }

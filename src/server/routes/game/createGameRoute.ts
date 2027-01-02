@@ -248,11 +248,14 @@ export function registerCreateGameRoute(router: Router, context: GameRouteContex
         requestedRulesOptions?.scoring !== undefined ||
         requestedRulesOptions?.pointsTarget !== undefined ||
         requestedRulesOptions?.territoryClaim !== undefined ||
+        requestedRulesOptions?.recovery !== undefined ||
         requestedRulesOptions?.landTarget !== undefined ||
+        requestedRulesOptions?.landSpaces !== undefined ||
         requestedRulesOptions?.claimStacks !== undefined ||
         requestedRulesOptions?.territoryRules !== undefined ||
         requestedRulesOptions?.realMoves !== undefined ||
         requestedRulesOptions?.leaveRing !== undefined ||
+        requestedRulesOptions?.leftRings !== undefined ||
         requestedRulesOptions?.boardEdges !== undefined ||
         requestedRulesOptions?.territoryJoins !== undefined
       ) {

@@ -261,29 +261,49 @@ export interface RulesOptions {
   /** Points that win with multiplier scoring (default 36). */
   pointsTarget?: number;
   /**
-   * 'keep-a-stack': you may claim territory only while you control two stacks outside
-   * it, so one is left after paying. A claim in a recovery turn is not limited.
+   * When you may claim territory (RR-CANON-R143). Without it: whenever you control a stack outside it.
+   * - 'keep-a-stack': only while you control two stacks outside it, so one is left after paying.
+   * - 'stack-at-start': one stack outside is enough, if you controlled a stack when the turn began.
+   * - 'any-when-ahead': the same, but while one player is far ahead on points the limit is off for
+   *   all players. See `farAheadPlayer`.
+   * A claim paid with a buried ring, in a recovery turn that began without a stack, is not limited.
    */
-  territoryClaim?: 'keep-a-stack';
-  /** 'alone' (RR-CANON-R064, off by default): more than 2 / (players + 2) of the board wins alone. */
-  landTarget?: 'alone';
+  territoryClaim?: 'keep-a-stack' | 'stack-at-start' | 'any-when-ahead';
   /**
-   * 'one-player' (RR-CANON-R147, off by default): only a region with at most one player's stacks
-   * can be claimed.
+   * When you may slide a marker to recover (RR-CANON-R110). Without it: whenever you control no stack.
+   * - 'no-placement': without a stack, and only if you cannot place a ring.
+   * - 'empty-hand': the same, and also with stacks once your hand is empty.
+   * - 'empty-hand-or-no-stack': with stacks once your hand is empty; without a stack always, also
+   *   instead of placing a ring.
+   * With any of them nobody may pass while they can place or move.
+   */
+  recovery?: 'no-placement' | 'empty-hand' | 'empty-hand-or-no-stack';
+  /** 'alone' (RR-CANON-R064, new games of three and four): more than 2 / (players + 2) of the board wins alone. */
+  landTarget?: 'alone';
+  /** The spaces that win by territory, where that is not the number that follows from the board. */
+  landSpaces?: number;
+  /**
+   * 'one-player' (RR-CANON-R147, new games of three and four except on hexagonal): only a region with at
+   * most one player's stacks can be claimed.
    */
   claimStacks?: 'one-player';
   /** The older name for `landTarget` and `claimStacks` together. Games that have it keep both. */
   territoryRules?: 'land-target';
   /**
-   * 'played' (RR-CANON-R174, off by default): rounds are counted by the real moves players made,
-   * and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
+   * 'played' (RR-CANON-R174, new games of three and four): rounds are counted by the real moves
+   * players made, and placing one ring and losing it on a marker is none. See engine/realMoves.ts.
    */
   realMoves?: 'played';
   /**
-   * 'either' (off by default): a stack of two or more that moves or jumps may leave its top or its
-   * bottom ring behind instead of a marker (`Move.leaves`). See engine/leaveRing.ts.
+   * 'either': a stack of two or more that moves or jumps may leave its top or its bottom ring behind
+   * instead of a marker (`Move.leaves`). 'jumps': only when it jumps. See engine/leaveRing.ts.
    */
-  leaveRing?: 'either';
+  leaveRing?: 'either' | 'jumps';
+  /**
+   * 'safe': a ring just left cannot be jumped again in the same turn. Always so with joined edges;
+   * games from before January 2027 lack it on normal edges.
+   */
+  leftRings?: 'safe';
   /** 'joined': left joins right and top joins bottom. Square8 only; also off by default. */
   boardEdges?: 'joined';
   /** With joined edges: territory also connects over corners, not only over sides. */
@@ -310,7 +330,7 @@ export interface CreateGameRequest {
    */
   rulesOptions?: RulesOptions | undefined;
   /** Which of the offered rules, when not the board's standard rules. */
-  rulesChoice?: Pick<RulesChoice, 'classic' | 'claim'> | undefined;
+  rulesChoice?: Pick<RulesChoice, 'classic' | 'claim' | 'leaveRing'> | undefined;
   /** Optional RNG seed for deterministic games; auto-generated if not provided */
   seed?: number | undefined;
   /**
@@ -869,6 +889,8 @@ export interface BoardState {
   edges?: 'joined';
   /** Territory connects over corners too (`rulesOptions.territoryJoins`). */
   territoryJoins?: 'corners';
+  /** Spaces where this turn's stack left a ring that it cannot jump, while it may still jump. */
+  leftRings?: string[];
 }
 
 export interface TimeControl {
@@ -893,15 +915,18 @@ export interface RealMoveCount {
   /** The only player who made real moves lately, 0 for none, and on how many own turns in a row. */
   solo: number;
   soloTurns: number;
-  /** What the open turn is so far. A ring is lost by choice if there was a real move. */
-  turn?: 'real' | 'recovery' | 'forced' | 'lost' | 'lost-by-choice';
+  /** What the open turn is so far. 'By choice' means that there was a real move. */
+  turn?: 'real' | 'recovery' | 'recovery-by-choice' | 'forced' | 'lost' | 'lost-by-choice';
 }
 
 export interface GameState {
   /** Bounded R172 turn evidence for explicit-v2. Omitted on v1 records. */
   turnEvidence?: TurnEvidence[];
-  /** Points, under multiplier scoring only. Seat one first. */
-  turnPoints?: { points: number[]; ringsAtTurnStart: number };
+  /**
+   * Points, under multiplier scoring only. Seat one first. `stackAtTurnStart` is there once the turn
+   * is under way, in games whose claims or recovery depend on it: see `hadStackAtTurnStart`.
+   */
+  turnPoints?: { points: number[]; ringsAtTurnStart: number; stackAtTurnStart?: boolean };
   /** Under `rulesOptions.realMoves` only. */
   realMoves?: RealMoveCount;
   id: string;

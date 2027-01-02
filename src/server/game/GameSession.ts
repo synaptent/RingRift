@@ -9,6 +9,7 @@ import { hostedTimeControl } from '../services/hostedTimeControl';
 import { matchesFinalScore, scorePosition } from '../../shared/engine/finalScore';
 import { departedSeats, playsOnAfterDeparture } from '../../shared/engine/departures';
 import { asOlderLastPlayerWin } from '../../shared/engine/turnStartLps';
+import { readMovePosition } from './movePosition';
 import { isBeatenSeat } from './seatStatus';
 import { readGameSnapshot, removedPlayers } from '../services/replayMetadata';
 import { aiMoveTimeoutMs } from '../../shared/utils/aiTimeouts';
@@ -48,7 +49,6 @@ import {
   Move,
   Player,
   GameState,
-  Position,
   AIProfile,
   BOARD_CONFIGS,
   positionsEqual,
@@ -1030,65 +1030,10 @@ export class GameSession {
       throw new Error('Current user is not a player in this game');
     }
 
-    let from: Position | undefined;
-    let to: Position | undefined;
-    let placementCount: number | undefined;
-    let placedOnStack: boolean | undefined;
-    let captureTarget: Position | undefined;
-
-    if (typeof moveData.position === 'string') {
-      try {
-        const parsed: unknown = JSON.parse(moveData.position);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw new Error('Parsed move position is not an object');
-        }
-        const parsedObj = parsed as Record<string, unknown>;
-        from = parsedObj.from as Position | undefined;
-        to = (parsedObj.to as Position | undefined) ?? (parsedObj as unknown as Position);
-        // Extract placement-specific fields for ring placement moves
-        placementCount =
-          typeof parsedObj.placementCount === 'number' ? parsedObj.placementCount : undefined;
-        placedOnStack =
-          typeof parsedObj.placedOnStack === 'boolean' ? parsedObj.placedOnStack : undefined;
-        // Extract capture-specific fields for capture moves
-        captureTarget = parsedObj.captureTarget as Position | undefined;
-      } catch (err) {
-        logger.warn('Failed to parse move.position payload', {
-          gameId: this.gameId,
-          rawPosition: moveData.position,
-          error: (err as Error).message,
-        });
-        throw new Error('Invalid move position payload');
-      }
-    } else if (moveData.position && typeof moveData.position === 'object') {
-      const parsed = moveData.position as
-        | {
-            from?: Position;
-            to?: Position;
-            placementCount?: number;
-            placedOnStack?: boolean;
-            captureTarget?: Position;
-          }
-        | Position;
-      if ('from' in parsed || 'to' in parsed) {
-        const posObj = parsed as {
-          from?: Position;
-          to?: Position;
-          placementCount?: number;
-          placedOnStack?: boolean;
-          captureTarget?: Position;
-        };
-        from = posObj.from;
-        to = (posObj.to as Position | undefined) ?? (posObj as unknown as Position | undefined);
-        placementCount = posObj.placementCount;
-        placedOnStack = posObj.placedOnStack;
-        captureTarget = posObj.captureTarget;
-      } else {
-        to = parsed as Position;
-      }
-    }
-
-    if (!to) throw new Error('Move destination is required');
+    const { from, to, placementCount, placedOnStack, captureTarget, leaves } = readMovePosition(
+      moveData.position,
+      this.gameId
+    );
 
     const engineMove = {
       player: player.playerNumber,
@@ -1098,6 +1043,7 @@ export class GameSession {
       placementCount,
       placedOnStack,
       captureTarget,
+      ...(leaves && { leaves }),
       thinkTime: 0,
     } as Omit<Move, 'id' | 'timestamp' | 'moveNumber'>;
 

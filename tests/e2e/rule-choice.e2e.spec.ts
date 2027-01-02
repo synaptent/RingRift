@@ -10,9 +10,12 @@ test('large rule and board edge labels stay inside their own tap targets', async
   });
   await page.getByRole('button', { name: 'More options', exact: true }).tap();
 
-  for (const name of ['Rules', 'Board edges']) {
+  for (const [name, count] of [
+    ['Rules', 4],
+    ['Board edges', 3],
+  ] as const) {
     const cards = page.getByRole('group', { name, exact: true }).locator('label');
-    await expect(cards).toHaveCount(3);
+    await expect(cards).toHaveCount(count);
     expect(
       await cards.evaluateAll((labels) =>
         labels.every((label) => label.scrollWidth <= label.clientWidth)

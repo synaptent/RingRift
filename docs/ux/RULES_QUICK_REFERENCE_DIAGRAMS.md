@@ -217,12 +217,12 @@ A line costs nothing if you collapse only the required part of a longer line, or
 │  │                 │  │                 │  │STANDING         │  │
 │  ├─────────────────┤  ├─────────────────┤  ├─────────────────┤  │
 │  │                 │  │                 │  │                 │  │
-│  │ Reach the target│  │ Control at least│  │ Be the only     │  │
-│  │ A turn scores   │  │ floor(spaces /  │  │ player able to  │  │
-│  │ rings eliminated│  │ players) + 1    │  │ place, move or  │  │
-│  │ × stacks you    │  │ spaces AND more │  │ capture for     │  │
-│  │ control at the  │  │ than all others │  │ three rounds in │  │
-│  │ end of it       │  │ combined        │  │ a row           │  │
+│  │ Reach the target│  │ Own more than   │  │ Be the only     │  │
+│  │ A turn scores   │  │ 1/2 of the board│  │ player able to  │  │
+│  │ rings eliminated│  │ with 2 players, │  │ place, move or  │  │
+│  │ × stacks you    │  │ 2/5 with 3,     │  │ capture for     │  │
+│  │ control at the  │  │ 1/3 with 4      │  │ three rounds in │  │
+│  │ end of it       │  │                 │  │ a row           │  │
 │  │                 │  │                 │  │                 │  │
 │  └─────────────────┘  └─────────────────┘  └─────────────────┘  │
 │                                                                 │
@@ -235,9 +235,9 @@ A line costs nothing if you collapse only the required part of a longer line, or
 
 In a classic game there are no points: eliminating enough rings wins instead (RR-CANON-R061).
 
-Decided on 29 December 2026, not yet in the game: with three and four players more than 2/5 or 1/3 of the board will win by territory, without "more than all others combined", and a region can be claimed only if at most one player has stacks in it (RR-CANON-R064 and R147).
+With three and four players, on every board except the large hexagon, a region can be claimed only if at most one player has stacks in it (RR-CANON-R147).
 
-Decided on 29 December 2026, not yet in the game: a full round without a real move will also end the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region. It counts toward that ending only if you had no real move (RR-CANON-R174).
+With three and four players a full round without a real move also ends the game, and the most territory wins. Placing one ring on an empty space and losing it on a marker is not a real move, unless the turn also forms a line or claims a region. It counts toward that ending only if you had no real move (RR-CANON-R174).
 
 ---
 

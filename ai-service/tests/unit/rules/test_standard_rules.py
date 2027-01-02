@@ -19,45 +19,55 @@ BOARDS = [(board, players) for board in BoardType for players in (2, 3, 4)]
 
 
 def test_rings_and_targets_are_those_of_typescript():
-    rows = re.findall(r"(\w+): \{ rings: (\d+), targets: \[(\d+), (\d+), (\d+)\] \}", TYPESCRIPT.read_text())
-    assert {BoardType(board): (int(rings), tuple(map(int, targets))) for board, rings, *targets in rows} == _STANDARD
+    rows = re.findall(r"(\w+): \{ 2: \[(.+?)\], 3: \[(.+?)\], 4: \[(.+?)\] \}", TYPESCRIPT.read_text())
+    numbers = {BoardType(board): tuple(tuple(map(int, cell.split(", "))) for cell in row) for board, *row in rows}
+    assert numbers == _STANDARD
 
 
 def test_the_rules_are_written_as_typescript_writes_them():
     two = {"swapRuleEnabled": False}
     more = {"departureProtocol": "play-on-v1"}
     points = {"ringsPerPlayer": 24, "scoring": "multiplier"}
+    since = {"landTarget": "alone", "claimStacks": "one-player", "realMoves": "played"}
     keep = {"territoryClaim": "keep-a-stack"}
     board = BoardType.SQUARE8
-    assert rules_for_new_game(board, 2) == {**two, **points, **keep, "pointsTarget": 48}
+    ring = {"leaveRing": "either", "leftRings": "safe", "realMoves": "played"}
+    assert rules_for_new_game(board, 2) == {**two, **points, **keep, **ring, "pointsTarget": 72}
+    starter = {**two, **points, **keep, "pointsTarget": 48}
+    assert rules_for_new_game(board, 2, leave_ring=False) == starter
+    assert rules_for_new_game(BoardType.HEX8, 2) == {
+        **two, **points, **keep, **ring, "leaveRing": "jumps", "pointsTarget": 96
+    }
+    assert rules_for_new_game(BoardType.HEX8, 2, leave_ring=False) == {**starter, "pointsTarget": 60}
+    assert rules_for_new_game(BoardType.HEXAGONAL, 2) == {
+        **two, **points, **keep, "ringsPerPlayer": 120, "pointsTarget": 720, "realMoves": "played"
+    }
     assert rules_for_new_game(board, 2, "sudden-death") == {**two, **points, "pointsTarget": 48}
-    assert rules_for_new_game(board, 4) == {**more, **points, **keep, "pointsTarget": 24}
+    assert rules_for_new_game(board, 4) == {**more, **points, **keep, **since, "pointsTarget": 27}
+    assert rules_for_new_game(BoardType.HEX8, 3, "sudden-death") == {
+        **more, **points, **since, "ringsPerPlayer": 15, "pointsTarget": 30, "landSpaces": 23
+    }
     assert rules_for_new_game(board, 2, "classic") == two
-    land, claims = {"landTarget": "alone"}, {"claimStacks": "one-player"}
-    for chosen, written in (
-        ({"land_target": True}, land),
-        ({"claim_stacks": True}, claims),
-        ({"land_target": True, "claim_stacks": True}, {**land, **claims}),
-    ):
-        assert rules_for_new_game(board, 2, **chosen) == rules_for_new_game(board, 2)
-        for players, target in ((3, 30), (4, 27)):
-            assert rules_for_new_game(board, players, **chosen) == {
-                **more, **points, **keep, **written, "pointsTarget": target
-            }
-            assert rules_for_new_game(BoardType.HEX8, players, **chosen) == {
-                **rules_for_new_game(BoardType.HEX8, players), **written
-            }
-            assert rules_for_new_game(board, players, "classic", **chosen) == more
+    assert rules_for_new_game(board, 3, "classic") == more
+    claims = {"claimStacks": "one-player"}
+    for name in BoardType:
+        usual = name != BoardType.HEXAGONAL
+        assert "claimStacks" not in rules_for_new_game(name, 2, claim_stacks=True)
+        assert "claimStacks" not in rules_for_new_game(name, 3, "classic", claim_stacks=True)
+        for players in (3, 4):
+            loose = rules_for_new_game(name, players, claim_stacks=False)
+            assert "claimStacks" not in loose
+            assert rules_for_new_game(name, players, claim_stacks=True) == {**loose, **claims}
+            assert rules_for_new_game(name, players) == ({**loose, **claims} if usual else loose)
     for players in (2, 3, 4):
         assert rules_for_new_game(board, players, real_moves=True) == {
             **rules_for_new_game(board, players), "realMoves": "played"
         }
     assert rules_for_new_game(board, 2, "classic", real_moves=True) == two
-    assert rules_for_new_game(board, 2, leave_ring=True) == {
-        **rules_for_new_game(board, 2), "leaveRing": "either", "pointsTarget": 72
-    }
-    for other, players in ((board, 3), (BoardType.HEX8, 2)):  # not tested there
-        assert rules_for_new_game(other, players, leave_ring=True) == rules_for_new_game(other, players)
+    assert rules_for_new_game(board, 2, leave_ring=True) == rules_for_new_game(board, 2)
+    for other, players in ((board, 3), (BoardType.SQUARE19, 2), (BoardType.HEXAGONAL, 2)):  # not tested there
+        for choice in (True, False):
+            assert rules_for_new_game(other, players, leave_ring=choice) == rules_for_new_game(other, players)
     with pytest.raises(ValueError, match="rules must be"):
         rules_for_new_game(board, 2, "new")
 

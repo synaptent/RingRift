@@ -16,9 +16,12 @@ export function createMovementBoardView(board: BoardState) {
     isCollapsedSpace: (pos) =>
       board.collapsedSpaces.has(storedKey(board.collapsedSpaces, pos, board.type)),
     getStackAt: (pos) => {
-      const stack = board.stacks.get(storedKey(board.stacks, pos, board.type));
+      const key = storedKey(board.stacks, pos, board.type);
+      const stack = board.stacks.get(key);
       if (!stack) return undefined;
-      const { controllingPlayer, capHeight, stackHeight } = stack;
+      const { controllingPlayer, stackHeight } = stack;
+      // No stack is tall enough to jump a ring that was left there this turn.
+      const capHeight = board.leftRings?.includes(key) ? Infinity : stack.capHeight;
       return { controllingPlayer, capHeight, stackHeight };
     },
     getMarkerOwner: (pos) => board.markers.get(storedKey(board.markers, pos, board.type))?.player,

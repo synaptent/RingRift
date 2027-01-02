@@ -24,7 +24,7 @@
 
 import { clampAILevel } from '../../shared/utils/aiLevels';
 import { startsNextTurn } from '../../shared/engine/turnStartLps';
-import { didCurrentTurnIncludeRecoverySlide } from '../../shared/engine/turnHistory';
+import { deriveTerritoryEliminationContext } from '../../shared/engine/turnHistory';
 import { v4 as uuid } from 'uuid';
 import { winnerAfterDeparture } from '../../shared/engine/departureWinner';
 import { rankingForResult } from '../../shared/engine/finalRanking';
@@ -87,6 +87,7 @@ import {
   type PlaceRingAction,
   // LPS tracking helpers
   createLpsTrackingState,
+  lpsProgress,
   updateLpsTracking,
   evaluateLpsVictory,
   buildLpsVictoryResult,
@@ -120,12 +121,7 @@ import {
   restoreOpening,
   matchesSavedPosition,
 } from './sandboxHistoryManager';
-import {
-  getLpsTrackingStateForUI,
-  getSerializedState,
-  reopenFinishedGame,
-  startReopenedTurn,
-} from './sandboxStateManager';
+import { getSerializedState, reopenFinishedGame, startReopenedTurn } from './sandboxStateManager';
 import { humanSeat, type RecordedPlayback } from './recordedPlayback';
 // Shared action-availability predicates (canonical implementations)
 import {
@@ -1009,7 +1005,7 @@ export class ClientSandboxEngine {
     consecutiveExclusivePlayer: number | null;
     exclusivePlayerForCompletedRound: number | null;
   } {
-    return getLpsTrackingStateForUI(this._lpsState, this.gameState.realMoves);
+    return lpsProgress(this._lpsState, this.gameState.realMoves);
   }
 
   /**
@@ -1740,8 +1736,8 @@ export class ClientSandboxEngine {
   }
 
   /** The moves to choose from when several ways lead to a space (joined edges). */
-  public getWaysTo(from: Position | undefined, to: Position): Move[] {
-    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player));
+  public getWaysTo(from: Position | undefined, to: Position, leaves?: Move['leaves']): Move[] {
+    return waysTo(this.gameState, from, to, (player) => this.getValidMoves(player), leaves);
   }
 
   /**
@@ -2842,7 +2838,10 @@ export class ClientSandboxEngine {
       if (m.player !== currentPlayer) return false;
       if (m.type !== 'continue_capture_segment') return false;
       if (!m.to) return false;
-      return positionToString(m.to as Position) === targetKey && goesBy(m, way);
+      return (
+        positionToString(m.to as Position) === targetKey &&
+        goesBy(m, way, this.gameState.rulesOptions)
+      );
     });
 
     if (matching.length === 0) {
@@ -2878,7 +2877,7 @@ export class ClientSandboxEngine {
             m.type === 'overtaking_capture' &&
             m.to &&
             positionToString(m.to as Position) === key &&
-            goesBy(m, way)
+            goesBy(m, way, this.gameState.rulesOptions)
         );
 
         if (captureMoves.length > 0) {
@@ -2921,7 +2920,7 @@ export class ClientSandboxEngine {
         positionToString(m.from) === this._selectedStackKey &&
         m.to &&
         positionToString(m.to) === key &&
-        goesBy(m, way)
+        goesBy(m, way, this.gameState.rulesOptions)
     );
 
     if (matchingMoves.length === 0) {
@@ -3326,9 +3325,7 @@ export class ClientSandboxEngine {
       if (outcome.pendingSelfElimination && actualTerritoryGain > 0) {
         pendingSelfElimination = true;
 
-        const territoryEliminationContext = didCurrentTurnIncludeRecoverySlide(state, movingPlayer)
-          ? 'recovery'
-          : 'territory';
+        const territoryEliminationContext = deriveTerritoryEliminationContext(state, movingPlayer);
 
         const shouldPromptElimination =
           !!this.interactionHandler && isHumanPlayer && !this.traceMode;
@@ -3567,9 +3564,7 @@ export class ClientSandboxEngine {
     // - Territory: any controlled stack (including height-1), eliminate entire cap
     const eliminationContext = pendingLineReward
       ? 'line'
-      : didCurrentTurnIncludeRecoverySlide(this.gameState, movingPlayer)
-        ? 'recovery'
-        : 'territory';
+      : deriveTerritoryEliminationContext(this.gameState, movingPlayer);
     return enumerateTerritoryEliminationMoves(this.gameState, movingPlayer, { eliminationContext });
   }
 

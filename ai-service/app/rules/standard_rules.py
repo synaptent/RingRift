@@ -12,34 +12,39 @@ from app.models import BoardType
 RULES_CHOICES = ("classic", "standard", "sudden-death")
 RULES_HELP = "Rules of the games; new games have had 'standard' since 28 December 2026 (default: classic)"
 
-# Rings for each player, and the points that win with two, three and four players
-_STANDARD: dict[BoardType, tuple[int, tuple[int, int, int]]] = {
-    BoardType.SQUARE8: (24, (48, 24, 24)),
-    BoardType.SQUARE10: (36, (60, 48, 42)),  # A tested option for the practice board
-    BoardType.SQUARE19: (72, (120, 60, 48)),
-    BoardType.HEX8: (24, (60, 36, 30)),
-    BoardType.HEXAGONAL: (96, (336, 240, 168)),
+# (rings for each player, points that win) with two, three and four players, and the spaces that win
+# where test games chose another number than the formula of RR-CANON-R064
+_STANDARD: dict[BoardType, tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]] = {
+    BoardType.SQUARE8: ((24, 48), (24, 30), (24, 27)),
+    BoardType.SQUARE10: ((36, 66), (36, 48, 38), (36, 39, 31)),  # A tested option for the practice board
+    BoardType.SQUARE19: ((72, 192), (72, 144, 136), (72, 108, 109)),
+    BoardType.HEX8: ((24, 60), (15, 30, 23), (15, 30, 19)),
+    BoardType.HEXAGONAL: ((120, 720), (96, 360, 149), (96, 240, 141)),
 }
-# Points for three and four players with the land target or the claim rule. They were tested only
-# with both rules together. Boards without tested ones keep theirs.
-_LAND_TARGETS: dict[BoardType, tuple[int, int]] = {BoardType.SQUARE8: (30, 27)}
+# Boards on which three and four players have the claim rule RR-CANON-R147. HEXAGONAL tested best without it.
+_ONE_OWNER_CLAIMS = frozenset(BoardType) - {BoardType.HEXAGONAL}
+# Two players: when a stack may leave a ring behind, and the points that then win
+_LEAVE_RING = {BoardType.SQUARE8: ("either", 72), BoardType.HEX8: ("jumps", 96)}
 
 
 def rules_for_new_game(
     board_type: BoardType,
     num_players: int,
     rules: str = "standard",
-    land_target: bool = False,
-    claim_stacks: bool = False,
-    real_moves: bool = False,
-    leave_ring: bool = False,
+    claim_stacks: bool | None = None,
+    real_moves: bool | None = None,
+    leave_ring: bool | None = None,
 ) -> dict[str, bool | int | str]:
     """The ``rulesOptions`` of a new game, as the TypeScript ``rulesForNewGame`` writes them.
 
-    ``land_target``: with three or four players, the land target of RR-CANON-R064.
+    Three and four players have the rules of 29 December 2026 (RR-CANON-R064, R174).
     ``claim_stacks``: with three or four players, a claim only where at most one player has stacks (RR-CANON-R147).
-    ``real_moves``: rounds counted by the real moves players made (RR-CANON-R174).
-    ``leave_ring``: on 8x8 with two players, a stack may leave its top or bottom ring behind.
+        ``None`` is the usual rule of the board.
+    ``real_moves``: with two players, rounds counted by the real moves players made (R174). ``None``: yes,
+        except in the starter rules.
+    ``leave_ring``: a stack may leave its top or bottom ring behind, on the boards where that is the rule,
+        but not with sudden death.
+        ``False`` there gives the starter rules of 28 December 2026: stacks leave only markers.
     """
     if rules not in RULES_CHOICES:
         raise ValueError(f"rules must be one of {', '.join(RULES_CHOICES)}, got {rules!r}")
@@ -48,19 +53,21 @@ def rules_for_new_game(
     )
     if rules == "classic":
         return options
-    rings, targets = _STANDARD[board_type]
-    land, one_owner = (chosen and num_players > 2 for chosen in (land_target, claim_stacks))
-    if (land or one_owner) and board_type in _LAND_TARGETS:
-        targets = (targets[0], *_LAND_TARGETS[board_type])
-    options.update(ringsPerPlayer=rings, scoring="multiplier", pointsTarget=targets[num_players - 2])
+    rings, points, *spaces = _STANDARD[board_type][num_players - 2]
+    options.update(ringsPerPlayer=rings, scoring="multiplier", pointsTarget=points)
     if rules == "standard":
         options["territoryClaim"] = "keep-a-stack"
-    if land:
+    if num_players > 2:
         options["landTarget"] = "alone"
-    if one_owner:
-        options["claimStacks"] = "one-player"
-    if real_moves:
+        if spaces:
+            options["landSpaces"] = spaces[0]
+        if board_type in _ONE_OWNER_CLAIMS if claim_stacks is None else claim_stacks:
+            options["claimStacks"] = "one-player"
+    ring = _LEAVE_RING.get(board_type) if num_players == 2 else None
+    # With a ring left behind, sudden death ended too many test games within 15 turns.
+    leaves = ring if (rules == "standard" if leave_ring is None else leave_ring) else None
+    if num_players > 2 or (real_moves if real_moves is not None else not (ring and not leaves)):
         options["realMoves"] = "played"
-    if leave_ring and board_type == BoardType.SQUARE8 and num_players == 2:
-        options.update(leaveRing="either", pointsTarget=72)
+    if leaves:
+        options.update(leaveRing=leaves[0], leftRings="safe", pointsTarget=leaves[1])
     return options

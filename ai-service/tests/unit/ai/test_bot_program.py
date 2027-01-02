@@ -18,6 +18,7 @@ from app.training.initial_state import create_initial_state
 
 RULES = {"ringsPerPlayer": 24, "scoring": "multiplier", "pointsTarget": 48, "territoryClaim": "keep-a-stack"}
 BOARDS = (BoardType.SQUARE8, BoardType.HEX8)
+RINGS = ({}, {"pointsTarget": 72, "leaveRing": "either", "leftRings": "safe"})  # stacks leave markers only, or rings too
 
 
 @pytest.fixture(scope="module")
@@ -44,12 +45,13 @@ def text_of(kind, move) -> str | None:
     def at(p):
         return _cell(kind, p.x, p.y)
 
+    left = f" leaves {move.leaves}" if move.leaves else ""
     if move.type == "place_ring":
         return f"place {at(move.to)} x{move.placement_count or 1}"
     if move.type == "move_stack":
-        return f"move {at(move.from_pos)}-{at(move.to)}"
+        return f"move {at(move.from_pos)}-{at(move.to)}{left}"
     if move.capture_target is not None:
-        return f"cap {at(move.from_pos)}x{at(move.capture_target)}-{at(move.to)}"
+        return f"cap {at(move.from_pos)}x{at(move.capture_target)}-{at(move.to)}{left}"
     if move.type == "recovery_slide":
         return f"slide {at(move.from_pos)}-{at(move.to)}"
     return "skip" if move.type in ("skip_placement", "no_placement_action") else None
@@ -73,9 +75,10 @@ def player(command, think_time=5000, number=1, **options) -> BotProgramAI:
 
 @pytest.mark.parametrize("board", BOARDS)
 @pytest.mark.parametrize("seed", range(3))
-def test_every_turn_of_random_games_is_played_as_answered(tmp_path, board, seed):
-    rng, state, answer, turns = random.Random(seed), start(board), tmp_path / "answer", 0
-    ais = {n: player(["cat", str(answer)], number=n) for n in (1, 2)}
+@pytest.mark.parametrize("ring", RINGS, ids=["markers", "rings"])
+def test_every_turn_of_random_games_is_played_as_answered(tmp_path, board, seed, ring):
+    rng, state, answer, turns = random.Random(seed), start(board, **ring), tmp_path / "answer", 0
+    ais, left = {n: player(["cat", str(answer)], number=n, rules={**RULES, **ring}) for n in (1, 2)}, set()
     while state.game_status == GameStatus.ACTIVE and turns < 40:
         me, turns = state.current_player, turns + 1
         after, text = random_turn(state, rng)
@@ -86,11 +89,32 @@ def test_every_turn_of_random_games_is_played_as_answered(tmp_path, board, seed)
         while state.game_status == GameStatus.ACTIVE and (first or state.current_phase != "ring_placement"):
             move, first = ais[me].covered_move(state), False
             assert move is not None, text
+            left.add(move.leaves)
             state = GameEngine.apply_move(state, move)
         assert (state.game_status, state.winner) == (after.game_status, after.winner)
         if state.game_status == GameStatus.ACTIVE:  # a win is a win, whichever stack pays for it
             assert _board_text(state) == _board_text(after) and _points_text(state) == _points_text(after)
     assert turns > 10
+    assert left == ({None, "top", "bottom"} if ring else {None})
+
+
+def test_the_ring_left_must_be_the_one_in_the_answer(tmp_path):
+    """Top, bottom and marker are three turns: an answer for one is never played as another."""
+    state, answer = start(**RINGS[1]), tmp_path / "answer"
+    place = next(m for m in _moves_for(state) if (m.to.x, m.to.y, m.placement_count) == (0, 0, 2))
+    placed = GameEngine.apply_move(state, place)
+    moves = [m for m in _moves_for(placed) if (m.to.x, m.to.y) == (0, 7)]
+    assert [m.leaves for m in moves] == [None, "top"]
+    for move in moves:
+        after = GameEngine.apply_move(placed, move)
+        while after.current_phase != "ring_placement":
+            after = GameEngine.apply_move(after, _moves_for(after)[0])
+        for step, fits in ((text_of(BoardType.SQUARE8, m), m is move) for m in moves):
+            answer.write_text(f"P2 {_board_text(after)} | {_points_text(after)} | place a1 x2 ; {step}\n")
+            ai = player(["cat", str(answer)], rules={**RULES, **RINGS[1]})
+            assert (ai.covered_move(state) is not None) is fits
+            if fits:
+                assert ai.covered_move(placed).leaves == move.leaves
 
 
 BOXED_IN = (  # player 1 can't place or move, and may claim f4 for the top rings of a6
@@ -148,6 +172,7 @@ def test_the_program_gets_the_position_and_its_header(tmp_path):
     assert ai.covered_move(state) is None
     assert seen.read_text() == f"head\n{position_line(state)}\n"
     assert position_line(state) == "P1 - - - - - 24,24 0,0 | 0,0"
+    assert position_line(start(**RINGS[1])) == "P1 - - - - - 24,24 0,0 | 0,0 | leave either"
 
 
 @pytest.mark.parametrize("command", [
@@ -164,7 +189,7 @@ def test_a_slow_program_is_ended_in_time():
     assert time.monotonic() - began < 3
 
 
-@pytest.mark.parametrize("rules", [{"pointsTarget": 60}, {"ringsPerPlayer": 18}, {"territoryClaim": None}])
+@pytest.mark.parametrize("rules", [{"pointsTarget": 60}, {"ringsPerPlayer": 18}, {"territoryClaim": None}, *RINGS[1:]])
 def test_other_rules_than_its_own_are_not_played(monkeypatch, rules):
     monkeypatch.setattr(bot_program.subprocess, "Popen", lambda *_, **__: pytest.fail("started"))
     assert player(["cat"]).covered_move(start(**rules)) is None

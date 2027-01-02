@@ -19,8 +19,8 @@ from app.models import GameState, Move, MoveType
 from app.rules import stack_payments
 from app.rules.elimination import EliminationContext, is_stack_eligible_for_elimination
 from app.rules.interfaces import Mutator
-from app.rules.multiplier_scoring import has_several_owners, keeps_stack, one_owner_claims
-from app.rules.turn_history import did_current_turn_include_recovery_slide
+from app.rules.multiplier_scoring import has_several_owners, keeps_stack, no_claim_this_turn, one_owner_claims
+from app.rules.turn_history import claims_cost_buried_ring
 
 _ZOBRIST = ZobristHash()
 
@@ -165,7 +165,7 @@ class TerritoryMutator(Mutator):
         if one_owner_claims(state) and has_several_owners(board, region_keys):
             return False
 
-        if self._did_turn_include_recovery_slide(state, player_number):
+        if claims_cost_buried_ring(state, player_number):
             # RR-CANON-R114: Recovery context - check for buried ring targets
             for stack in board.stacks.values():
                 if stack.position.to_key() in region_keys:
@@ -178,6 +178,9 @@ class TerritoryMutator(Mutator):
                 )
                 if eligibility.eligible:
                     return True
+            return False
+
+        if no_claim_this_turn(state):
             return False
 
         # Normal territory context - check for controlled stacks outside region
@@ -205,18 +208,6 @@ class TerritoryMutator(Mutator):
                 return True
 
         return False
-
-    def _did_turn_include_recovery_slide(
-        self,
-        state: GameState,
-        player_number: int,
-    ) -> bool:
-        """Check if current turn includes a RECOVERY_SLIDE move.
-
-        Used to determine whether territory processing should use
-        recovery self-elimination context (RR-CANON-R114).
-        """
-        return did_current_turn_include_recovery_slide(state, player_number)
 
     _eliminate_top_ring_at = staticmethod(stack_payments.eliminate_top_ring_at)
     _extract_buried_ring_at = staticmethod(stack_payments.extract_buried_ring_at)

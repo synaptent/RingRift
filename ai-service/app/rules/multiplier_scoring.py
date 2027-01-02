@@ -9,7 +9,7 @@ import math
 from typing import TYPE_CHECKING
 
 from app.models import GamePhase, GameState, GameStatus, Move, MoveType, TurnPoints
-from app.rules.core import count_rings_in_play_for_player, territory_winner
+from app.rules.core import count_rings_in_play_for_player, player_controls_any_stack, territory_winner
 
 if TYPE_CHECKING:
     from app.models import BoardState, Player
@@ -30,6 +30,37 @@ def uses_multiplier_scoring(state: GameState | MutableGameState) -> bool:
 def keeps_stack(state: GameState | MutableGameState) -> bool:
     """A claim paid with a stack must leave the player another one."""
     return _rules(state).get("territoryClaim") == "keep-a-stack"
+
+
+def far_ahead_player(state: GameState | MutableGameState) -> int | None:
+    """The player with more than half the target and more than twice every other player's points.
+
+    Points are added when a turn ends, so this does not change during a turn.
+    """
+    seats = state.players if isinstance(state.players, dict) else [p.player_number for p in state.players]
+    points = dict(zip(sorted(seats), points_of(state), strict=True))
+    for seat, own in points.items():
+        if 2 * own > points_target(state) and all(own > 2 * other for s, other in points.items() if s != seat):
+            return seat
+    return None
+
+
+def needs_stack_at_turn_start(state: GameState | MutableGameState) -> bool:
+    """Whether a claim or a recovery can depend on what the player controlled when the turn began."""
+    rules = _rules(state)
+    return rules.get("territoryClaim") in ("stack-at-start", "any-when-ahead") or rules.get("recovery") in (
+        "empty-hand",
+        "empty-hand-or-no-stack",
+    )
+
+
+def no_claim_this_turn(state: GameState) -> bool:
+    """The current player controlled no stack when the turn began, and this game then allows no normal claim."""
+    claim = _rules(state).get("territoryClaim")
+    if claim != "stack-at-start" and (claim != "any-when-ahead" or far_ahead_player(state) is not None):
+        return False
+    began = state.turn_points.stack_at_turn_start if state.turn_points else None
+    return not (player_controls_any_stack(state.board, state.current_player) if began is None else began)
 
 
 def one_owner_claims(state: GameState | MutableGameState) -> bool:
@@ -150,6 +181,10 @@ def score_move(before: GameState, move: Move, after: GameState) -> None:
         and (after.current_player != move.player or after.current_phase == GamePhase.RING_PLACEMENT)
     )
     if not turn_is_over:
+        # Every turn opens with one move in this phase, so the board before it is the one at its start.
+        if before.current_phase == GamePhase.RING_PLACEMENT and needs_stack_at_turn_start(before):
+            had_stack = player_controls_any_stack(before.board, move.player)
+            known = known.model_copy(update={"stack_at_turn_start": had_stack})
         after.turn_points = known
         return
     # The turn of a forced elimination scores nothing.

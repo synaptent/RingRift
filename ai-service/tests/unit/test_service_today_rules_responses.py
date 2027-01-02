@@ -926,10 +926,10 @@ def test_auxiliary_endpoints_variants_turn_clock_and_forced_elimination_under_to
         )
         assert d_fe["move"]["type"] == MoveType.FORCED_ELIMINATION.value
 
-    # 5. Optional today's-rules variants (sudden-death, land_target, claim_stacks, real_moves, leave_ring).
+    # 5. Optional today's-rules variants (sudden-death, claim_stacks, real_moves, leave_ring).
     for board, nplayers, rules_name, opts in (
         (BoardType.SQUARE8, 2, "sudden-death", {}),
-        (BoardType.SQUARE8, 3, "standard", {"land_target": True, "claim_stacks": True}),
+        (BoardType.SQUARE8, 3, "standard", {"claim_stacks": True}),
         (BoardType.SQUARE8, 2, "standard", {"real_moves": True}),
         (BoardType.SQUARE8, 2, "standard", {"leave_ring": True}),
     ):

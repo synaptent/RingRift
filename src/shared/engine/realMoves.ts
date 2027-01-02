@@ -4,6 +4,7 @@
  * A turn is a real move if the player places, moves or captures, or if a blocked player claims a
  * region. The exception is the lost single ring: one ring, placed on an empty space, moved onto a
  * marker and eliminated there, in a turn without a line and without a claim.
+ * Recovery is never a real move.
  *
  * - A full round without a real move ends the game by the stalemate ladder.
  * - A player who alone made real moves for three rounds, and can make another, wins.
@@ -62,6 +63,10 @@ function beforePlacement(state: GameState, player: number, space: Position): Gam
   };
 }
 
+/** With `rulesOptions.recovery` a player may slide although a real move was there, as for a lost ring. */
+const recoversByChoice = (state: GameState, player: number): boolean =>
+  !!state.rulesOptions?.recovery && hasRealMove(state, player);
+
 /** What the open turn is after `move`. `before` is the state the move was played in. */
 function turnAfter(before: GameState, move: Move): RealMoveCount['turn'] {
   const turn = before.realMoves?.turn;
@@ -81,9 +86,9 @@ function turnAfter(before: GameState, move: Move): RealMoveCount['turn'] {
       return turn === 'lost' || turn === 'lost-by-choice' ? 'real' : turn;
     case 'choose_territory_option':
     case 'process_territory_region':
-      return turn === 'recovery' ? turn : 'real';
+      return turn === 'recovery' || turn === 'recovery-by-choice' ? turn : 'real';
     case 'recovery_slide':
-      return 'recovery';
+      return recoversByChoice(before, move.player) ? 'recovery-by-choice' : 'recovery';
     case 'forced_elimination':
       return 'forced';
     default:
@@ -112,7 +117,8 @@ export function withRealMoves(
     const turns = solo === player ? Math.min(soloTurns + 1, roundsNeeded(before)) : 1;
     return { ...after, realMoves: { idle: [], solo: player, soloTurns: turns } };
   }
-  const startsAgain = turn === 'forced' || turn === 'lost-by-choice';
+  const startsAgain =
+    turn === 'forced' || turn === 'lost-by-choice' || turn === 'recovery-by-choice';
   return {
     ...after,
     realMoves: {

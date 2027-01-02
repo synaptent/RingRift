@@ -116,6 +116,8 @@ function setup(numPlayers = 2, renderBoard = false, rulesSnippet?: string) {
       boardType: 'square8',
       numPlayers,
       playerTypes: ['human', 'human', 'human', 'human'],
+      // Stacks leave only markers, so that a sole landing is one move.
+      rules: { leaveRing: false },
     })
   );
   start();

@@ -17,6 +17,7 @@ const LAP = 8;
 interface Edges {
   edges?: BoardState['edges'] | undefined;
   territoryJoins?: BoardState['territoryJoins'] | undefined;
+  leftRings?: BoardState['leftRings'] | undefined;
 }
 
 /** What a new board gets from the rules of its game: nothing for normal rules. */
@@ -29,8 +30,12 @@ export function edgesForRules(boardType: BoardType, rules?: RulesOptions) {
 }
 
 /** For a copy of a board that lists its fields. */
-export function edgesOf({ edges, territoryJoins }: Edges) {
-  return { ...(edges && { edges }), ...(territoryJoins && { territoryJoins }) };
+export function edgesOf({ edges, territoryJoins, leftRings }: Edges) {
+  return {
+    ...(edges && { edges }),
+    ...(territoryJoins && { territoryJoins }),
+    ...(leftRings && { leftRings: [...leftRings] }),
+  };
 }
 
 const wrap = (n: number): number => ((n % LAP) + LAP) % LAP;
