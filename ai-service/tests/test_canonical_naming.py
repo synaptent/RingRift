@@ -91,6 +91,11 @@ class TestGetBoardTypeEnum:
         assert get_board_type_enum(BoardType.SQUARE8) == BoardType.SQUARE8
         assert get_board_type_enum(BoardType.HEXAGONAL) == BoardType.HEXAGONAL
 
+    def test_rejects_non_ai_board_enum(self):
+        """Unsupported non-AI BoardType enums should be rejected like their string forms."""
+        with pytest.raises(ValueError):
+            get_board_type_enum(BoardType.SQUARE10)
+
 
 class TestMakeConfigKey:
     """Tests for make_config_key function."""
@@ -116,6 +121,12 @@ class TestMakeConfigKey:
             make_config_key("square8", 1)
         with pytest.raises(ValueError, match="num_players must be 2-4"):
             make_config_key("square8", 5)
+
+    @pytest.mark.parametrize("bad_players", [2.0, 2.5, True, False, "2", None])
+    def test_rejects_non_integer_and_boolean_player_counts(self, bad_players):
+        """Non-integer and boolean player counts must raise ValueError instead of malformed keys."""
+        with pytest.raises(ValueError, match="num_players must be 2-4"):
+            make_config_key("square8", bad_players)  # type: ignore[arg-type]
 
 
 class TestParseConfigKey:
@@ -205,6 +216,25 @@ class TestNormalizeDatabaseFilename:
     def test_suffix(self):
         """Suffix should be appended before extension."""
         assert normalize_database_filename("square8", 2, suffix="_vast123") == "selfplay_square8_2p_vast123.db"
+        assert normalize_database_filename("square8", 2, suffix="_v1.2") == "selfplay_square8_2p_v1.2.db"
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["", "   ", "../escape", "sub/dir", "sub\\dir", "bad\x00name", 123],
+    )
+    def test_rejects_unsafe_prefix(self, prefix):
+        """Empty, non-string, or path-traversal prefixes must raise ValueError."""
+        with pytest.raises(ValueError, match="prefix"):
+            normalize_database_filename("square8", 2, prefix=prefix)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        "suffix",
+        ["/../escape", "sub/dir", "sub\\dir", "..evil", "bad\x00name", 123],
+    )
+    def test_rejects_unsafe_suffix(self, suffix):
+        """Non-string or path-traversal suffixes must raise ValueError."""
+        with pytest.raises(ValueError, match="suffix"):
+            normalize_database_filename("square8", 2, suffix=suffix)  # type: ignore[arg-type]
 
 
 class TestCanonicalConfigKeys:
