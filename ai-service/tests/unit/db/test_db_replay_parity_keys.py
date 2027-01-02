@@ -109,6 +109,66 @@ def test_replay_validation_applies_r185_off_turn_departure_and_rejects_dir_snaps
         closed_snapshot_path(tmp_path)
 
 
+def test_closed_snapshot_path_checks_symlink_sidecars_and_invalid_sidecars(tmp_path: Path):
+    """closed_snapshot_path and GameReplayDB(read_only_snapshot=True) must reject symlink-adjacent and broken sidecars."""
+    target_dir = tmp_path / "target"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_db = target_dir / "real.db"
+    with GameReplayDB(str(real_db)):
+        pass
+    # Ensure target has no pending sidecars after close
+    for suffix in ("-wal", "-journal"):
+        Path(f"{real_db}{suffix}").unlink(missing_ok=True)
+
+    alias = link_dir / "alias.db"
+    alias.symlink_to(real_db)
+
+    # Negative control: clean symlink and 0-byte checkpointed symlink-side -wal are accepted
+    assert closed_snapshot_path(alias) == real_db.resolve()
+    alias_wal = Path(f"{alias}-wal")
+    alias_wal.write_bytes(b"")
+    assert closed_snapshot_path(alias) == real_db.resolve()
+    with GameReplayDB(str(alias), read_only_snapshot=True) as snap:
+        assert snap.get_game_count() == 0
+
+    # Non-empty -wal next to symlink must be rejected (both directly and through GameReplayDB)
+    alias_wal.write_bytes(b"pending-wal-frame")
+    with pytest.raises(ValueError, match="pending writes"):
+        closed_snapshot_path(alias)
+    with pytest.raises(ValueError, match="pending writes"):
+        GameReplayDB(str(alias), read_only_snapshot=True)
+    alias_wal.unlink()
+
+    # Non-empty -journal next to symlink must be rejected
+    alias_journal = Path(f"{alias}-journal")
+    alias_journal.write_bytes(b"pending-journal")
+    with pytest.raises(ValueError, match="pending writes"):
+        closed_snapshot_path(alias)
+    alias_journal.unlink()
+
+    # Broken symlink -wal sidecar must be rejected rather than silently ignored
+    alias_wal.symlink_to(tmp_path / "missing-wal-target")
+    with pytest.raises(ValueError, match="pending writes"):
+        closed_snapshot_path(alias)
+    alias_wal.unlink()
+
+    # Directory standing at -wal sidecar path must be rejected
+    alias_wal.mkdir()
+    with pytest.raises(ValueError, match="pending writes"):
+        closed_snapshot_path(alias)
+    alias_wal.rmdir()
+
+    # Target-side non-empty -wal is still rejected through the symlink
+    real_wal = Path(f"{real_db}-wal")
+    real_wal.write_bytes(b"target-pending-wal")
+    with pytest.raises(ValueError, match="pending writes"):
+        closed_snapshot_path(alias)
+    real_wal.unlink()
+
+
 def test_game_replay_nnue_offset_without_limit_and_query_games_negative_pagination(tmp_path: Path):
     """get_nnue_features_for_training must honor offset when limit=None; query_games rejects negative limit/offset."""
     db_path = tmp_path / "replay_w29.db"
