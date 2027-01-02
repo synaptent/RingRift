@@ -56,22 +56,22 @@ jobs:
       - name: Run the diagnostic suites
         run: npm run test:diagnostics
 
-      # Both files also play square19 and hexagonal. Most of those tests currently
-      # reach a limit for steps or time and fail, so they are left out here.
-      # Jest passes when -t matches no name, or when a setting no longer turns the
-      # tests on. So this step and the last one also count the tests that passed.
-      - name: Play whole computer games on square8, on the server and in the sandbox
+      # Jest also passes when a setting no longer turns the tests on. So this step and
+      # the last one count the tests that passed.
+      # --silent: the sandbox prints a message for every capture chain.
+      # --verbose: shows the time of each test.
+      - name: Play whole computer games on all boards, on the server and in the sandbox
         if: ${{ !cancelled() }}
         env:
           RINGRIFT_ENABLE_BACKEND_AI_SIM: '1'
           RINGRIFT_ENABLE_SANDBOX_AI_SIM: '1'
         run: |
           results="$RUNNER_TEMP/computer-games.json"
-          npx jest --runInBand -t 'square8 with' --json --outputFile="$results" \
+          npx jest --runInBand --silent --verbose --json --outputFile="$results" \
             tests/unit/GameEngine.aiSimulation.test.ts \
             tests/unit/ClientSandboxEngine.aiSimulation.test.ts
-          jq -e '[.testResults[] | [.assertionResults[] | select(.status == "passed")] | length] == [3, 3]' "$results" ||
-            { echo '::error::Expected three passed square8 tests in each of the two files.'; exit 1; }
+          jq -e '[.testResults[] | [.assertionResults[] | select(.status == "passed")] | length] == [9, 9]' "$results" ||
+            { echo '::error::Expected nine passed tests in each of the two files.'; exit 1; }
 
       # A failed game names these files in its message.
       - name: Keep the details of failed games

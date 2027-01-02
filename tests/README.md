@@ -1127,7 +1127,7 @@ To debug a tricky AI/parity failure locally:
 
 ## Sandbox AI simulation diagnostics
 
-A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal. GitHub runs only the `square8` tests, once a night (`orchestrator-soak-nightly.yml`). The tests on `square19` and `hexagonal` currently reach the limit of 10 seconds; see [AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
+A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal. GitHub runs them once a night (`orchestrator-soak-nightly.yml`); see [AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
 RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 npm test -- ClientSandboxEngine.aiSimulation
@@ -1137,35 +1137,30 @@ The harness:
 
 - Uses a deterministic PRNG seed to make runs reproducible.
 - Monitors the shared progress snapshot `S = markers + collapsed + eliminated` and asserts that S is **non-decreasing** over canonical AI actions.
-- Enforces a cap on the number of AI actions per run (`MAX_AI_ACTIONS`) and flags seeds that fail to reach a terminal state within that budget.
-
-Some seeded configurations (including `square8` with 2 AI players and seed `1`) are currently expected to exceed `MAX_AI_ACTIONS`; they are tracked as **diagnostic failures** under P1.4 in `KNOWN_ISSUES.md` rather than as hard CI blockers.
+- Limits the AI actions and the time of each game, per board (`LIMITS`).
+- Fails if a game is still open at the end, and prints the seed and the position of that game. No seed is exempt.
 
 ### AI fuzz harness mid-game plateau regressions
 
-To lock in behaviour around a historically problematic square8/2p plateau (seed `1` around action ~58), there are two additional tests and a small helper harness:
+To lock in behaviour around a historically problematic square8/2p plateau (seed `1` around action ~58), there is one additional test and a small helper harness:
 
-- `tests/utils/aiSeedSnapshots.ts` – seed reproduction utilities, notably `reproduceSquare8TwoAiSeed1AtAction(targetActionIndex)` which:
+- `tests/utils/aiSeedSnapshots.ts` – seed reproduction utilities (no test uses them at the moment), notably `reproduceSquare8TwoAiSeed1AtAction(targetActionIndex)` which:
   - Recreates the sandbox AI configuration used by the heavy fuzz harness (square8 / 2 AI players, deterministic seed).
   - Advances the game via `ClientSandboxEngine.maybeRunAITurn` until a requested action index or until an early stall/termination, enforcing the S-invariant along the way.
   - Returns a full `GameState`, an order-stable `ComparableSnapshot`, the number of actions taken, and a live `ClientSandboxEngine` bound to that checkpoint.
 - `tests/unit/ClientSandboxEngine.aiStallDiagnostics.test.ts` – unit-level stall diagnostics that:
   - Validates stall window lengths and no-op AI turn tracing under sandbox hooks.
   - Ensures no-op AI turns are surfaced in the sandbox trace buffer for debugging.
-- `tests/scenarios/AI_TerminationFromSeed1Plateau.test.ts` – scenario-level termination test that:
-  - Reuses the same plateau and focuses on global S-invariant + eventual termination behaviour.
-  - Asserts that S remains non-decreasing from the plateau and that the game either completes or continues to evolve under additional AI play within a generous bound.
 
-These tests are safe to run in normal CI and serve as targeted, reproducible guards around the fuzz harness findings, without re-running the full heavy aiSimulation suite.
+This test is safe to run in normal CI and serves as a targeted, reproducible guard around the fuzz harness findings, without re-running the full heavy aiSimulation suite.
 
 ## Backend AI-style simulations (diagnostic)
 
 For backend-focused termination and S-invariant diagnostics, there is a
 companion AI-vs-AI harness under `tests/unit/GameEngine.aiSimulation.test.ts`.
 Like the sandbox fuzz harness, it is intended as a **diagnostic** tool rather
-than a default CI gate and is disabled unless explicitly opted in. GitHub runs only
-the `square8` tests, once a night (`orchestrator-soak-nightly.yml`). Many games on
-`square19` and `hexagonal` are still open at the test's limit of 500 steps; see
+than a default CI gate and is disabled unless explicitly opted in. GitHub runs it
+once a night (`orchestrator-soak-nightly.yml`); see
 [AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
@@ -1184,7 +1179,7 @@ The backend harness:
   over the lifetime of each game, mirroring the rules-level invariant from
   `computeProgressSnapshot`.
 - Detects stalls and non-terminating games via a combination of:
-  - per-game move caps,
+  - per-game move caps for each board,
   - a stagnant-state detector (no state change for multiple consecutive moves),
   - and time-based guards to prevent runaway simulations.
 
@@ -1207,7 +1202,6 @@ orchestrator S-invariant regression suite.
 >   - `tests/utils/aiSeedSnapshots.ts`
 >   - `tests/unit/ClientSandboxEngine.aiStallDiagnostics.test.ts`
 >   - `tests/unit/ClientSandboxEngine.aiStallNormalization.test.ts`
->   - `tests/scenarios/AI_TerminationFromSeed1Plateau.test.ts`
 > - For a narrative of the original stall investigation and the legacy
 >   `aiStall.seed1` harness, see `archive/AI_STALL_DEBUG_SUMMARY.md`.
 >

@@ -5,10 +5,12 @@ import {
 } from '../../src/client/sandbox/ClientSandboxEngine';
 import {
   BoardType,
+  GameState,
   PlayerChoice,
   PlayerChoiceResponseFor,
   CaptureDirectionChoice,
 } from '../../src/shared/types/game';
+import { serializeGameState } from '../../src/shared/engine/contracts/serialization';
 import { logAiDiagnostic } from '../utils/aiTestLogger';
 import {
   createSimulationStepSnapshot,
@@ -28,8 +30,7 @@ import {
  *   - exhibits structural stalls (hashGameState unchanged for a window of
  *     STALL_WINDOW_STEPS or more consecutive AI actions while gameStatus
  *     remains 'active'), or
- *   - fails to terminate within MAX_AI_ACTIONS_PER_GAME AI actions while
- *     still making some state changes.
+ *   - fails to terminate within the action or time limit of its board.
  *
  * The suite fuzzes across multiple board types and player counts using a
  * seeded PRNG (by monkey-patching Math.random) so that any discovered issue
@@ -41,35 +42,29 @@ import {
  *   - stall
  *   - non_terminating
  *
- * Only seeds with non-ok status are logged and treated as actionable;
- * known, already-covered edge cases are whitelisted so they remain purely
- * diagnostic.
+ * Only seeds with non-ok status are logged and treated as actionable. A game
+ * that is still open at the end fails the test, whatever its status.
  */
 
 const AI_SIM_ENABLED = process.env.RINGRIFT_ENABLE_SANDBOX_AI_SIM === '1';
 
-/**
- * Known edge-case seeds that already have dedicated regression coverage
- * elsewhere and are therefore treated as diagnostic-only here unless they
- * regress beyond their historical behaviour.
- *
- * Keys are of the form `${boardType}:${numPlayers}:${seed}`.
- */
-const KNOWN_EDGE_CASES = new Set<string>([
-  // Historical square8 / 2 AI plateau seed used by stall regression + scenario tests.
-  'square8:2:1',
-  // Historical square8 / 2 AI ring_placement stall seed with dedicated regression + debug harness.
-  'square8:2:18',
-]);
-
 describe('ClientSandboxEngine AI sandbox simulations (termination / stall classification)', () => {
-  const boardTypes: BoardType[] = ['square8', 'square19', 'hexagonal'];
+  const boardTypes = ['square8', 'square19', 'hexagonal'] as const;
   const playerCounts: number[] = [2, 3, 4];
 
-  // Reduced for faster CI: fewer fuzzed games and a canonical per-game action
-  // budget aligned with the shared aiSimulationPolicy helper.
+  // Reduced for faster CI: fewer fuzzed games.
   const RUNS_PER_SCENARIO = 20;
-  const MAX_AI_ACTIONS = MAX_AI_ACTIONS_PER_GAME;
+  // square8 keeps the canonical budget of the shared aiSimulationPolicy helper. The
+  // others get about twice the longest game of these seeds: 381 actions on square19,
+  // 678 on hexagonal.
+  const LIMITS = {
+    square8: { maxActions: MAX_AI_ACTIONS_PER_GAME, maxTimeMs: 5_000 },
+    square19: { maxActions: 800, maxTimeMs: 20_000 },
+    hexagonal: { maxActions: 1400, maxTimeMs: 40_000 },
+  };
+  // Longer than all games of a test at their time limit, so that no game goes on
+  // beside the next test.
+  jest.setTimeout(RUNS_PER_SCENARIO * LIMITS.hexagonal.maxTimeMs + 30_000);
 
   function createEngine(boardType: BoardType, numPlayers: number): ClientSandboxEngine {
     const config: SandboxConfig = {
@@ -137,6 +132,19 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
     };
   }
 
+  /**
+   * Seed and position for the failure output. deserializeGameState loads the
+   * position again. Only the last two moves are kept; the exact game needs the seed.
+   */
+  function describeGame(seed: number, actions: number, state: GameState): string {
+    const serialized = serializeGameState(state);
+    const position = { ...serialized, moveHistory: serialized.moveHistory.slice(-2) };
+    return (
+      `seed=${seed} actions=${actions} recordedMoves=${state.moveHistory.length} ` +
+      `position=${JSON.stringify(position)}`
+    );
+  }
+
   // This suite is relatively heavy and, as of P1.4 in KNOWN_ISSUES.md,
   // is considered a diagnostic harness rather than a hard CI gate. By
   // default it is skipped unless RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 is
@@ -146,14 +154,16 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
   for (const boardType of boardTypes) {
     for (const numPlayers of playerCounts) {
       const scenarioLabel = `${boardType} with ${numPlayers} AI players`;
+      const { maxActions, maxTimeMs } = LIMITS[boardType];
 
       maybeTest(
-        `${scenarioLabel}: seeded sandbox games classify seeds by S-invariant / stall / termination within ${MAX_AI_ACTIONS} AI actions`,
+        `${scenarioLabel}: seeded sandbox games classify seeds by S-invariant / stall / termination within ${maxActions} AI actions`,
         async () => {
           const boardIndex = boardTypes.indexOf(boardType);
           const playerCountIndex = playerCounts.indexOf(numPlayers);
 
           const runClassifications: SeedRunClassification[] = [];
+          const openGames: string[] = [];
 
           for (let run = 0; run < RUNS_PER_SCENARIO; run++) {
             const seed = 1 + run + playerCountIndex * 1000 + boardIndex * 100000;
@@ -166,8 +176,11 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
               const engineAny = engine as any;
 
               const snapshots: SimulationStepSnapshot[] = [];
+              const gameStartTime = Date.now();
 
-              for (let actionIndex = 0; actionIndex < MAX_AI_ACTIONS; actionIndex++) {
+              for (let actionIndex = 0; actionIndex < maxActions; actionIndex++) {
+                if (Date.now() - gameStartTime > maxTimeMs) break;
+
                 const before = engine.getGameState();
 
                 if (before.gameStatus !== 'active') {
@@ -215,12 +228,20 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
                 numPlayers,
                 seed,
                 {
-                  maxActionsPerGame: MAX_AI_ACTIONS,
+                  maxActionsPerGame: maxActions,
                   stallWindowSteps: STALL_WINDOW_STEPS,
                 }
               );
 
               runClassifications.push(classification);
+
+              // classifySeedRun misses a game that ran out of time.
+              if (finalState.gameStatus === 'active') {
+                openGames.push(
+                  `still open after ${Date.now() - gameStartTime} ms: ` +
+                    describeGame(seed, snapshots.length, finalState)
+                );
+              }
             } finally {
               Math.random = originalRandom;
             }
@@ -236,9 +257,6 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
               continue;
             }
 
-            const key = `${classification.boardType}:${classification.numPlayers}:${classification.seed}`;
-            const isKnownEdgeCase = KNOWN_EDGE_CASES.has(key);
-
             // Log diagnostics for any non-ok seed; this keeps logs informative
             // without spamming benign seeds.
             logAiDiagnostic(
@@ -252,14 +270,11 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
                 stallWindows: classification.stallWindows,
                 nonTerminating: classification.nonTerminating,
                 status,
-                knownEdgeCase: isKnownEdgeCase,
               },
               'sandbox-ai-simulation'
             );
 
-            if (!isKnownEdgeCase) {
-              actionable.push(classification);
-            }
+            actionable.push(classification);
           }
 
           if (actionable.length > 0) {
@@ -272,9 +287,15 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
 
             throw new Error(
               `Sandbox AI simulation reported actionable seeds for scenario "${scenarioLabel}" ` +
-                `(S-invariant violations, stalls of \${STALL_WINDOW_STEPS}+ actions, or non-terminating games ` +
-                `within ${MAX_AI_ACTIONS} AI actions): ${summary}. ` +
-                'See logs/ai/sandbox-ai-simulation.log for detailed diagnostics.'
+                `(S-invariant violations, stalls of ${STALL_WINDOW_STEPS}+ actions, or non-terminating games ` +
+                `within ${maxActions} AI actions): ${summary}. ` +
+                `See logs/ai/sandbox-ai-simulation.log for detailed diagnostics.\n${openGames.join('\n')}`
+            );
+          }
+
+          if (openGames.length > 0) {
+            throw new Error(
+              `Games still open at the end of "${scenarioLabel}":\n${openGames.join('\n')}`
             );
           }
         }

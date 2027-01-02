@@ -38,19 +38,15 @@ import {
  * using a seeded PRNG so that any discovered stall or S-invariant violation
  * is reproducible and classifiable via the shared aiSimulationPolicy helper.
  *
- * NOTE: Jest timeout set to 60 seconds. Each individual game also has a
- * MAX_TIME_PER_GAME_MS guard to prevent runaway simulations from blocking the suite.
+ * Each board has its own limits for the moves and the time of one game.
  */
-
-// Set generous timeout for the entire test file - these are simulation tests
-jest.setTimeout(60000);
 
 const BACKEND_AI_SIM_ENABLED = process.env.RINGRIFT_ENABLE_BACKEND_AI_SIM === '1';
 const maybeDescribe = BACKEND_AI_SIM_ENABLED ? describe : describe.skip;
 
 /**
- * These AI-style simulation tests run extensive random games (10 runs x 500
- * moves each) across multiple board types and player counts. They are treated
+ * These AI-style simulation tests run extensive random games (10 per test)
+ * across multiple board types and player counts. They are treated
  * as a **diagnostic harness**, not a default CI gate, and are enabled only
  * when `RINGRIFT_ENABLE_BACKEND_AI_SIM=1` is set in the environment (see
  * `tests/README.md` and the `test:ai-backend:quiet` npm script).
@@ -60,23 +56,28 @@ const maybeDescribe = BACKEND_AI_SIM_ENABLED ? describe : describe.skip;
  *   - S = markers + collapsed + eliminated (computeProgressSnapshot),
  *   - Stall windows of STALL_WINDOW_STEPS with unchanged hashGameState and
  *     gameStatus === 'active',
- *   - A per-game action budget. Here we use MAX_MOVES_PER_GAME for backend
- *     moves, which is slightly higher than the canonical MAX_AI_ACTIONS_PER_GAME
- *     used by sandbox diagnostics but wired through classifySeedRun via an
- *     explicit override.
+ *   - A per-game action budget. Here we use the maxMoves of the board, wired
+ *     through classifySeedRun via an explicit override.
  */
 maybeDescribe(
   'GameEngine AI-style simulations (backend termination / stall classification)',
   () => {
     const timeControl: TimeControl = { initialTime: 600, increment: 0, type: 'blitz' };
 
-    const boardTypes: BoardType[] = ['square8', 'square19', 'hexagonal'];
+    const boardTypes = ['square8', 'square19', 'hexagonal'] as const;
     const playerCounts: number[] = [2, 3, 4];
     // Reduced for faster CI: still enough fuzzing to catch regressions, but
     // without the original 100 * 10_000 move bound per scenario.
     const RUNS_PER_SCENARIO = 10; // Reduced from 20 to prevent timeout
-    const MAX_MOVES_PER_GAME = 500; // Slightly higher than sandbox's MAX_AI_ACTIONS_PER_GAME (400)
-    const MAX_TIME_PER_GAME_MS = 5000; // Maximum 5 seconds per individual game
+    // About twice the longest game of these seeds: 587 moves on square19, 946 on hexagonal.
+    const LIMITS = {
+      square8: { maxMoves: 500, maxTimeMs: 5_000 },
+      square19: { maxMoves: 2000, maxTimeMs: 20_000 },
+      hexagonal: { maxMoves: 2000, maxTimeMs: 40_000 },
+    };
+    // Longer than all games of a test at their time limit, so that no game goes on
+    // beside the next test.
+    jest.setTimeout(RUNS_PER_SCENARIO * LIMITS.hexagonal.maxTimeMs + 10_000);
 
     function createEngineWithPlayers(boardType: BoardType, numPlayers: number): GameEngine {
       const boardConfig = BOARD_CONFIGS[boardType];
@@ -122,13 +123,13 @@ maybeDescribe(
 
     /**
      * Seed and position for the failure output. deserializeGameState loads the
-     * position again. Only the last move is kept: without it the engine offers no
-     * moves in the middle of a capture or an elimination. The exact game needs the
-     * seed. recordedMoves also counts the moves that the server adds by itself.
+     * position again. Only the last two moves are kept: without them the engine
+     * offers no moves in the middle of a capture or an elimination. The exact game
+     * needs the seed. recordedMoves also counts the moves that the server adds by itself.
      */
     function describeGame(seed: number, steps: number, state: GameState): string {
       const serialized = serializeGameState(state);
-      const position = { ...serialized, moveHistory: serialized.moveHistory.slice(-1) };
+      const position = { ...serialized, moveHistory: serialized.moveHistory.slice(-2) };
       return (
         `seed=${seed} steps=${steps} recordedMoves=${state.moveHistory.length} ` +
         `position=${JSON.stringify(position)}`
@@ -138,8 +139,9 @@ maybeDescribe(
     for (const boardType of boardTypes) {
       for (const numPlayers of playerCounts) {
         const scenarioLabel = `${boardType} with ${numPlayers} AI players`;
+        const { maxMoves, maxTimeMs } = LIMITS[boardType];
 
-        test(`${scenarioLabel}: seeded backend games classify seeds by S-invariant / stall / termination within ${MAX_MOVES_PER_GAME} moves`, async () => {
+        test(`${scenarioLabel}: seeded backend games classify seeds by S-invariant / stall / termination within ${maxMoves} moves`, async () => {
           const boardIndex = boardTypes.indexOf(boardType);
           const playerCountIndex = playerCounts.indexOf(numPlayers);
 
@@ -155,10 +157,10 @@ maybeDescribe(
             let lastProgress = computeProgressSnapshot(engine.getGameState());
             const gameStartTime = Date.now();
 
-            for (let i = 0; i < MAX_MOVES_PER_GAME; i++) {
+            for (let i = 0; i < maxMoves; i++) {
               // Time-based guard: break out if this individual game is taking too long.
               const elapsed = Date.now() - gameStartTime;
-              if (elapsed > MAX_TIME_PER_GAME_MS) {
+              if (elapsed > maxTimeMs) {
                 logAiDiagnostic(
                   'backend-time-limit-reached',
                   {
@@ -167,7 +169,7 @@ maybeDescribe(
                     seed,
                     step: i,
                     elapsedMs: elapsed,
-                    maxTimeMs: MAX_TIME_PER_GAME_MS,
+                    maxTimeMs,
                   },
                   'backend-ai-sim'
                 );
@@ -329,7 +331,7 @@ maybeDescribe(
               numPlayers,
               seed,
               {
-                maxActionsPerGame: MAX_MOVES_PER_GAME,
+                maxActionsPerGame: maxMoves,
                 stallWindowSteps: STALL_WINDOW_STEPS,
               }
             );
@@ -437,7 +439,7 @@ maybeDescribe(
             throw new Error(
               `Backend AI-style simulation reported actionable seeds for scenario "${scenarioLabel}" ` +
                 `(S-invariant decreases, stalls of ${STALL_WINDOW_STEPS}+ moves, or non-terminating games ` +
-                `within ${MAX_MOVES_PER_GAME} moves): ${summary}. ` +
+                `within ${maxMoves} moves): ${summary}. ` +
                 `See logs/ai/backend-ai-sim.log for detailed diagnostics.\n${failedGames.join('\n')}`
             );
           }

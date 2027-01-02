@@ -195,7 +195,7 @@ Generated: 2025-12-30
 | `RINGRIFT_EMERGENCY_SYNC_COOLDOWN`                     | `ai-service/app/config/coordination_defaults.py:146`                        |                |
 | `RINGRIFT_EMIT_FALLBACK_EVENTS`                        | `ai-service/app/config/coordination_defaults.py:1559`                       |                |
 | `RINGRIFT_ENABLE_`                                     | `scripts/validate-deployment-config.ts:513`                                 | prefix/pattern |
-| `RINGRIFT_ENABLE_BACKEND_AI_SIM`                       | `tests/unit/GameEngine.aiSimulation.test.ts:47`                             | test-only      |
+| `RINGRIFT_ENABLE_BACKEND_AI_SIM`                       | `tests/unit/GameEngine.aiSimulation.test.ts:44`                             | test-only      |
 | `RINGRIFT_ENABLE_BACKEND_BOARD_INVARIANTS`             | `src/server/game/BoardManager.ts:43`                                        |                |
 | `RINGRIFT_ENABLE_IMPROVEMENT_DAEMON`                   | `ai-service/deploy/deploy_cluster_resilience.py:440`                        |                |
 | `RINGRIFT_ENABLE_SANDBOX_AI_SIM`                       | `tests/unit/ClientSandboxEngine.aiSimulation.test.ts:49`                    | test-only      |
