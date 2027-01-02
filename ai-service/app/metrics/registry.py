@@ -74,6 +74,38 @@ def _resolve_metric_name(
     return full_name
 
 
+def _candidate_collector_names(
+    metric_class: type[Any],
+    full_name: str,
+    raw_name: str,
+    *,
+    has_affixes: bool,
+) -> tuple[str, ...]:
+    """Return registry keys this metric would occupy in prometheus_client."""
+    metric_type = getattr(metric_class, "_type", "")
+    candidates = [full_name]
+    if metric_type == "counter":
+        candidates.extend((f"{full_name}_total", f"{full_name}_created"))
+    elif metric_type == "histogram":
+        candidates.extend(
+            (
+                f"{full_name}_bucket",
+                f"{full_name}_count",
+                f"{full_name}_sum",
+                f"{full_name}_created",
+            )
+        )
+    elif metric_type == "summary":
+        candidates.extend(
+            (f"{full_name}_count", f"{full_name}_sum", f"{full_name}_created")
+        )
+    elif metric_type == "info":
+        candidates.append(f"{full_name}_info")
+    if not has_affixes and raw_name not in candidates:
+        candidates.append(raw_name)
+    return tuple(candidates)
+
+
 def safe_metric(
     metric_class: type[M],
     name: str,
@@ -95,6 +127,12 @@ def safe_metric(
     Returns:
         The metric instance (either newly created or existing)
 
+    Raises:
+        TypeError: If a metric with a conflicting name is already registered
+            as a different metric class.
+        ValueError: If the requested name collides with a derived timeseries
+            of a different metric of the same class.
+
     Example:
         >>> from prometheus_client import Counter
         >>> counter = safe_metric(Counter, 'my_counter_total', 'My counter')
@@ -107,6 +145,7 @@ def safe_metric(
     namespace = kwargs.get("namespace") or ""
     subsystem = kwargs.get("subsystem") or ""
     unit = kwargs.get("unit") or ""
+    has_affixes = bool(namespace or subsystem or unit)
     full_name = _resolve_metric_name(
         metric_class,
         name,
@@ -117,15 +156,32 @@ def safe_metric(
 
     with _registry_lock:
         collectors = target_registry._names_to_collectors
-        if full_name in collectors:
-            return collectors[full_name]
-        if not (namespace or subsystem or unit) and name in collectors:
-            return collectors[name]
+        for candidate in _candidate_collector_names(
+            metric_class,
+            full_name,
+            name,
+            has_affixes=has_affixes,
+        ):
+            if candidate not in collectors:
+                continue
+            existing = collectors[candidate]
+            if not isinstance(existing, metric_class):
+                raise TypeError(
+                    f"Metric {full_name!r} is already registered as "
+                    f"{type(existing).__name__}, not {metric_class.__name__}"
+                )
+            existing_name = getattr(existing, "_name", None)
+            if isinstance(existing_name, str) and existing_name != full_name:
+                raise ValueError(
+                    f"Metric {full_name!r} collides with existing "
+                    f"{type(existing).__name__} {existing_name!r}"
+                )
+            return existing
 
         # Create new metric
         metric = metric_class(name, doc, **kwargs)
         if target_registry is REGISTRY:
-            tracked_name = full_name if (namespace or subsystem or unit) else name
+            tracked_name = full_name if has_affixes else name
             _registered_metrics[tracked_name] = metric_class.__name__
         return metric
 

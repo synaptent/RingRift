@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram
+import pytest
+from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram, Info
 
 from app.metrics.registry import (
     get_all_prometheus_metrics,
@@ -90,3 +91,65 @@ def test_safe_metric_deduplicates_namespace_subsystem_and_unit_metrics() -> None
     assert get_metric("ringrift_ns_test_ai_requests_total") is None
     assert get_metric("eval_latency_seconds") is None
     assert REGISTRY is not reg
+
+
+def test_safe_metric_rejects_cross_type_name_collisions() -> None:
+    """Registering a different metric class under a conflicting name must raise TypeError."""
+    reg = CollectorRegistry()
+
+    # Gauge("x") vs Counter("x_total") and Counter("x")
+    g = safe_gauge("conflict_a", "Gauge A", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Gauge, not Counter"):
+        safe_counter("conflict_a_total", "Counter A", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Gauge, not Counter"):
+        safe_counter("conflict_a", "Counter A bare", registry=reg)
+    assert get_metric("conflict_a", registry=reg) is g
+
+    # Counter("b_total") vs Gauge("b") and Gauge("b_total")
+    c = safe_counter("conflict_b_total", "Counter B", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Counter, not Gauge"):
+        safe_gauge("conflict_b", "Gauge B", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Counter, not Gauge"):
+        safe_gauge("conflict_b_total", "Gauge B total", registry=reg)
+    assert get_metric("conflict_b", registry=reg) is c
+
+    # Gauge("c_total") vs Counter("c_total") and Counter("c")
+    safe_gauge("conflict_c_total", "Gauge C total", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Gauge, not Counter"):
+        safe_counter("conflict_c_total", "Counter C total", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Gauge, not Counter"):
+        safe_counter("conflict_c", "Counter C bare", registry=reg)
+
+    # Histogram vs Gauge (base name and derived _bucket suffix)
+    safe_histogram("conflict_h", "Hist H", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Histogram, not Gauge"):
+        safe_gauge("conflict_h", "Gauge H", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Histogram, not Gauge"):
+        safe_gauge("conflict_h_bucket", "Gauge H bucket", registry=reg)
+
+    # Info vs Gauge (derived _info suffix in both registration orders)
+    safe_metric(Info, "conflict_i", "Info I", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Info, not Gauge"):
+        safe_gauge("conflict_i_info", "Gauge I info", registry=reg)
+
+    safe_gauge("conflict_j_info", "Gauge J info", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Gauge, not Info"):
+        safe_metric(Info, "conflict_j", "Info J", registry=reg)
+
+    # Namespaced cross-type collision
+    safe_metric(Counter, "ns_reqs_total", "NS counter", namespace="rr", subsystem="ai", registry=reg)
+    with pytest.raises(TypeError, match="already registered as Counter, not Gauge"):
+        safe_metric(Gauge, "ns_reqs", "NS gauge", namespace="rr", subsystem="ai", registry=reg)
+
+
+def test_safe_metric_same_type_dedup_and_derived_suffix_collision() -> None:
+    """Same-type aliases (Counter x vs x_total) deduplicate; distinct derived suffixes reject."""
+    reg = CollectorRegistry()
+
+    c1 = safe_counter("same_type_total", "Counter with _total", registry=reg)
+    c2 = safe_counter("same_type", "Counter without _total", registry=reg)
+    assert c1 is c2
+
+    # Same class, but "same_type_created" is a derived series of "same_type", not the same Counter.
+    with pytest.raises(ValueError, match="collides with existing Counter"):
+        safe_counter("same_type_created", "Distinct counter on derived name", registry=reg)
