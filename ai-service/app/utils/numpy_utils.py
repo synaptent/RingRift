@@ -125,10 +125,17 @@ def safe_load_npz(
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"NPZ file not found: {path}")
+    if not path.is_file():
+        raise ValueError(f"Expected an NPZ archive, path is not a file: {path}")
+    with path.open("rb") as header_f:
+        if header_f.read(6) == b"\x93NUMPY":
+            raise ValueError(f"Expected an NPZ archive, got NPY array file: {path}")
 
     # Try safe loading first (no pickle)
     data = np.load(path, mmap_mode=mmap_mode, allow_pickle=False)
     try:
+        if not isinstance(data, np.lib.npyio.NpzFile):
+            raise ValueError(f"Expected an NPZ archive, got {type(data).__name__}: {path}")
         # Force eager loading of all arrays to detect object arrays that need pickle.
         # NpzFile loads arrays lazily, so ValueError is raised when accessing, not loading.
         for key in data.files:
@@ -166,6 +173,10 @@ def safe_load_npz(
 
         fallback_data = np.load(path, mmap_mode=mmap_mode, allow_pickle=True)
         try:
+            if not isinstance(fallback_data, np.lib.npyio.NpzFile):
+                raise ValueError(
+                    f"Expected an NPZ archive, got {type(fallback_data).__name__}: {path}"
+                )
             # Validate keys if requested
             if expected_keys is not None:
                 _validate_npz_keys(fallback_data, expected_keys, path)
