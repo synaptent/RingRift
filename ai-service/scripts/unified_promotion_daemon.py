@@ -820,6 +820,58 @@ def run_elo_gate(args: argparse.Namespace) -> int:
     return 0
 
 
+# Kept on purpose, but run_elo_gate() doesn't call it: scripts.elo_promotion_gate was removed.
+# To repair it, write run_promotion_tournament() again. It plays until the confidence interval is
+# clearly above or below the threshold, and returns the values printed here. The last version is in
+# Git (836082b08^:ai-service/scripts/elo_promotion_gate.py), but it passed the board as text, and
+# run_tournament() in app/training/tournament.py needs a BoardType. Then call this function in
+# run_elo_gate() instead of printing NO_ELO_GATE, and check --candidate here like --baseline.
+def play_elo_gate(args: argparse.Namespace) -> int:
+    """Run Elo-based promotion gate with Wilson score confidence intervals."""
+    from scripts.elo_promotion_gate import run_promotion_tournament
+
+    if not args.baseline:
+        print("Error: --baseline required for tournament")
+        return 1
+
+    print("Running promotion tournament:")
+    print(f"  Candidate: {args.candidate}")
+    print(f"  Baseline: {args.baseline}")
+    print(f"  Threshold: {args.threshold:.0%}")
+    print(f"  Confidence: {args.confidence:.0%}")
+    print()
+
+    result = run_promotion_tournament(
+        candidate_path=args.candidate,
+        baseline_path=args.baseline,
+        board_type=args.board,
+        num_players=args.players,
+        min_games=args.min_games,
+        max_games=args.max_games,
+        threshold=args.threshold,
+        confidence=args.confidence,
+    )
+
+    print("=" * 60)
+    print("PROMOTION GATE RESULT")
+    print("=" * 60)
+    print(f"Decision: {'PROMOTE' if result['promote'] else 'REJECT'}")
+    print(f"Win rate: {result['win_rate']:.1%} ({result['wins']}/{result['decisive_games']})")
+    print(f"95% CI: [{result['ci_lower']:.1%}, {result['ci_upper']:.1%}]")
+    print(f"Threshold: {result['threshold']:.1%}")
+    print(f"Margin: {result['margin']:+.1%}")
+    print(f"Est. Elo diff: {result['estimated_elo_diff']:+.0f}")
+    print(f"Games played: {result['total_games']}")
+    print(f"Stop reason: {result['stop_reason']}")
+
+    if args.output:
+        with atomic_write(args.output, encoding="utf-8") as f:
+            json.dump(result, f, indent=2)
+        print(f"\nResults saved to: {args.output}")
+
+    return 0 if result["promote"] else 1
+
+
 # =============================================================================
 # Parity Gate Subcommand (consolidated from run_parity_promotion_gate.py)
 # =============================================================================
@@ -886,9 +938,17 @@ def main():
                            help="Target win rate for estimation")
     elo_parser.add_argument("--threshold", type=float, default=0.55, help="Win rate threshold")
     elo_parser.add_argument("--confidence", type=float, default=0.95, help="Confidence level")
-    # Accepted so that old calls reach the message in run_elo_gate.
-    for option in ("--candidate", "--baseline", "--min-games", "--max-games", "--board", "--players", "--output"):
-        elo_parser.add_argument(option, help=argparse.SUPPRESS)
+    # Kept for play_elo_gate. --candidate isn't required, so that every old call reaches the message.
+    gate_options = elo_parser.add_argument_group(
+        "options of the gate itself", "The gate can't play games today, so these have no effect."
+    )
+    gate_options.add_argument("--candidate", help="Candidate model path or ID")
+    gate_options.add_argument("--baseline", help="Baseline model path or ID")
+    gate_options.add_argument("--min-games", type=int, default=30, help="Minimum games to play")
+    gate_options.add_argument("--max-games", type=int, default=200, help="Maximum games to play")
+    gate_options.add_argument("--board", default="square8", help="Board type")
+    gate_options.add_argument("--players", type=int, default=2, help="Number of players")
+    gate_options.add_argument("--output", help="Output JSON file")
 
     # =========================================================================
     # parity-gate subcommand (consolidated from run_parity_promotion_gate.py)
