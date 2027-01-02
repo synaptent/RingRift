@@ -36,8 +36,9 @@
 >    - Ensures saved model always has optimal generalization
 >
 > **Current Training Jobs:**
-> | Job | Location | Status | Settings |
-> |-----|----------|--------|----------|
+>
+> | Job          | Location     | Status  | Settings                                 |
+> | ------------ | ------------ | ------- | ---------------------------------------- |
 > | hex8_2p gen1 | Lambda GH200 | Running | 20 epochs, patience=5, weight_decay=0.01 |
 >
 > **Immediate Actions Required:**
@@ -48,14 +49,15 @@
 > 4. Run gauntlet evaluation after training completes
 >
 > **Training Data Status (Jan 11, 2026):**
-> | Config | Local Games | Cluster NPZ | Status |
-> |--------|-------------|-------------|--------|
-> | hex8*2p | 2,939 | 89MB | Needs more |
-> | hex8_3p | 2,580 | 89MB | Needs more |
-> | hex8_4p | 0 | 83MB | Data exists |
-> | hexagonal*\_ | 0 | 113-238MB | Data exists |
-> | square8\_\_ | 0 | - | Needs data |
-> | square19\_\* | 0 | 83MB (3p) | Limited |
+>
+> | Config       | Local Games | Cluster NPZ | Status      |
+> | ------------ | ----------- | ----------- | ----------- |
+> | hex8*2p      | 2,939       | 89MB        | Needs more  |
+> | hex8_3p      | 2,580       | 89MB        | Needs more  |
+> | hex8_4p      | 0           | 83MB        | Data exists |
+> | hexagonal*\_ | 0           | 113-238MB   | Data exists |
+> | square8\_\_  | 0           | -           | Needs data  |
+> | square19\_\* | 0           | 83MB (3p)   | Limited     |
 >
 > **Quick Start to Improve AI Strength:**
 >
@@ -68,8 +70,7 @@
 >   --data-path data/training/hex8_2p_iter1.npz --epochs 50 --lr 0.0001
 >
 > # 3. Evaluate
-> python -m app.gauntlet.runner --board-type hex8 --num-players 2 \
->   --model-path models/canonical_hex8_2p.pth --games 100
+> python scripts/baseline_gauntlet.py models/canonical_hex8_2p.pth --board hex8 --games 100
 > ```
 
 ---

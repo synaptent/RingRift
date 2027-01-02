@@ -20,19 +20,17 @@ Test approach:
 - Heuristic-guided games should have lower draw rates (decisive play)
 - Victory types should reflect strategic play (more territory, fewer stalemates)
 
+It can't generate the games, because run_hybrid_selfplay.py was removed. It only
+compares statistics that already exist.
+
 Usage:
-    # Quick test (fewer games, for CI)
-    python scripts/ab_test_gpu_training_quality.py --quick
+    python scripts/ab_test_gpu_training_quality.py --skip-generation
 
-    # Full test (statistical significance)
-    python scripts/ab_test_gpu_training_quality.py --num-games 1000
-
-    # Validate existing selfplay data
-    python scripts/ab_test_gpu_training_quality.py --validate-existing data/selfplay/hybrid
-
-Output:
+Input:
     - data/ab_test/random_baseline/stats.json: Random selfplay statistics
     - data/ab_test/hybrid_gpu/stats.json: Hybrid GPU selfplay statistics
+
+Output:
     - data/ab_test/comparison_report.json: Side-by-side comparison
 
 See Also:
@@ -44,13 +42,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
-import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 # Ensure ai-service root on path for scripts/lib imports
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -60,6 +56,13 @@ from scripts.lib.logging_config import setup_script_logging
 
 logger = setup_script_logging("ab_test_gpu_training_quality")
 
+NO_GENERATION = """\
+ab_test_gpu_training_quality.py can't generate games: run_hybrid_selfplay.py was removed.
+No other program writes the statistics it needs, because they must say how each game was won.
+
+To compare statistics that already exist (random_baseline/stats.json and hybrid_gpu/stats.json):
+    python scripts/ab_test_gpu_training_quality.py --skip-generation --data-dir data/ab_test"""
+
 
 # =============================================================================
 # Configuration
@@ -68,20 +71,10 @@ logger = setup_script_logging("ab_test_gpu_training_quality")
 @dataclass
 class ABTestConfig:
     """Configuration for A/B test."""
-    # Data generation
-    num_games: int = 1000
-    board_type: str = "square8"
-    num_players: int = 2
-    seed: int = 42
-
     # Paths
     data_dir: str = "data/ab_test"
     random_subdir: str = "random_baseline"
     hybrid_subdir: str = "hybrid_gpu"
-
-    # Test phases
-    skip_generation: bool = False
-    validate_existing: str | None = None  # Path to existing selfplay data
 
     # Quality thresholds - comparing heuristic vs random
     # Strategic play should produce MORE territory victories (more decisive)
@@ -161,95 +154,6 @@ class ComparisonResult:
             "all_checks_passed": self.all_checks_passed,
             "timestamp": datetime.now().isoformat(),
         }
-
-
-# =============================================================================
-# Selfplay Generation
-# =============================================================================
-
-def run_selfplay(
-    output_dir: Path,
-    num_games: int,
-    board_type: str,
-    num_players: int,
-    seed: int,
-    use_gpu: bool = False,
-) -> SelfplayStats | None:
-    """Run selfplay and return statistics.
-
-    Args:
-        output_dir: Directory for output files
-        num_games: Number of games to generate
-        board_type: Board type (square8, square19, hexagonal)
-        num_players: Number of players (2, 3, or 4)
-        seed: Random seed for reproducibility
-        use_gpu: Whether to use GPU evaluation (hybrid mode)
-
-    Returns:
-        SelfplayStats if successful, None otherwise
-
-    Note:
-        Both modes use run_hybrid_selfplay.py which always uses CPU rules.
-        The difference is in the evaluation function used for move selection:
-        - use_gpu=True: HybridGPUEvaluator (simplified 4-adjacency evaluation)
-        - use_gpu=False: Random mode (no evaluation) - for baseline comparison
-
-        For a true CPU vs GPU evaluation comparison, we compare Hybrid GPU vs
-        the existing benchmark data. The key metric is whether the GPU's
-        simplified evaluation produces similar game dynamics (draw rates,
-        game lengths, victory types).
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    mode_name = "Hybrid GPU" if use_gpu else "Random baseline"
-    engine_mode = "heuristic-only" if use_gpu else "random-only"
-
-    logger.info(f"Starting {mode_name} selfplay: {num_games} games")
-
-    # Build command - both use hybrid script, but different engine modes
-    cmd = [
-        sys.executable,
-        "scripts/run_hybrid_selfplay.py",
-        "--num-games", str(num_games),
-        "--board-type", board_type,
-        "--num-players", str(num_players),
-        "--output-dir", str(output_dir),
-        "--seed", str(seed),
-        "--engine-mode", engine_mode,
-    ]
-
-    # Run selfplay
-    start_time = time.time()
-    try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-        )
-
-        if result.returncode != 0:
-            logger.error(f"{mode_name} selfplay failed:")
-            logger.error(result.stderr)
-            return None
-
-    except Exception as e:
-        logger.error(f"{mode_name} selfplay error: {e}")
-        return None
-
-    elapsed = time.time() - start_time
-    logger.info(f"{mode_name} selfplay completed in {elapsed:.1f}s")
-
-    # Load stats
-    stats_file = output_dir / "stats.json"
-    if not stats_file.exists():
-        logger.error(f"Stats file not found: {stats_file}")
-        return None
-
-    with open(stats_file) as f:
-        stats_data = json.load(f)
-
-    return SelfplayStats.from_json(stats_data)
 
 
 # =============================================================================
@@ -386,118 +290,43 @@ def main() -> int:
     )
 
     parser.add_argument(
-        "--num-games", type=int, default=1000,
-        help="Number of selfplay games per approach (default: 1000)"
-    )
-    parser.add_argument(
-        "--board-type", default="square8",
-        choices=["square8", "square19", "hexagonal"],
-        help="Board type for selfplay (default: square8)"
-    )
-    parser.add_argument(
-        "--num-players", type=int, default=2,
-        choices=[2, 3, 4],
-        help="Number of players (default: 2)"
-    )
-    parser.add_argument(
-        "--seed", type=int, default=42,
-        help="Random seed for reproducibility (default: 42)"
-    )
-    parser.add_argument(
         "--data-dir", default="data/ab_test",
-        help="Directory for test data (default: data/ab_test)"
+        help="Directory with the two sets of statistics (default: data/ab_test)"
     )
     parser.add_argument(
         "--skip-generation", action="store_true",
-        help="Skip selfplay generation, use existing data"
+        help="Compare existing statistics (required)"
     )
-    parser.add_argument(
-        "--quick", action="store_true",
-        help="Quick test with fewer games (100)"
-    )
-    parser.add_argument(
-        "--validate-existing", type=str, default=None,
-        help="Path to existing selfplay stats.json to validate"
-    )
+    # Accepted so that old calls reach the message below.
+    parser.add_argument("--quick", action="store_true", help=argparse.SUPPRESS)
+    for option in ("--num-games", "--board-type", "--num-players", "--seed", "--validate-existing"):
+        parser.add_argument(option, help=argparse.SUPPRESS)
 
     args = parser.parse_args()
 
-    # Build config
-    config = ABTestConfig(
-        num_games=100 if args.quick else args.num_games,
-        board_type=args.board_type,
-        num_players=args.num_players,
-        seed=args.seed,
-        data_dir=args.data_dir,
-        skip_generation=args.skip_generation,
-        validate_existing=args.validate_existing,
-    )
+    if not args.skip_generation:
+        print(NO_GENERATION, file=sys.stderr)
+        return 2
 
+    config = ABTestConfig(data_dir=args.data_dir)
     data_dir = Path(config.data_dir)
-    random_dir = data_dir / config.random_subdir
-    hybrid_dir = data_dir / config.hybrid_subdir
+    random_stats_file = data_dir / config.random_subdir / "stats.json"
+    hybrid_stats_file = data_dir / config.hybrid_subdir / "stats.json"
 
-    logger.info("A/B Test Configuration:")
-    logger.info(f"  Games: {config.num_games}")
-    logger.info(f"  Board: {config.board_type} ({config.num_players}p)")
-    logger.info(f"  Seed: {config.seed}")
-    logger.info(f"  Data dir: {data_dir}")
+    missing = [str(path) for path in (random_stats_file, hybrid_stats_file) if not path.exists()]
+    if missing:
+        logger.error(f"Statistics not found: {', '.join(missing)}")
+        return 1
 
-    # Phase 1: Generate selfplay data
-    if not config.skip_generation:
-        logger.info("\n=== Phase 1: Generating Selfplay Data ===")
+    with open(random_stats_file) as f:
+        random_stats = SelfplayStats.from_json(json.load(f))
 
-        # Random baseline selfplay
-        random_stats = run_selfplay(
-            output_dir=random_dir,
-            num_games=config.num_games,
-            board_type=config.board_type,
-            num_players=config.num_players,
-            seed=config.seed,
-            use_gpu=False,  # Random mode
-        )
-
-        if random_stats is None:
-            logger.error("Random selfplay failed")
-            return 1
-
-        # Hybrid GPU heuristic selfplay
-        hybrid_stats = run_selfplay(
-            output_dir=hybrid_dir,
-            num_games=config.num_games,
-            board_type=config.board_type,
-            num_players=config.num_players,
-            seed=config.seed,
-            use_gpu=True,  # Heuristic mode
-        )
-
-        if hybrid_stats is None:
-            logger.error("Hybrid selfplay failed")
-            return 1
-    else:
-        # Load existing stats
-        logger.info("\n=== Loading Existing Data ===")
-
-        random_stats_file = random_dir / "stats.json"
-        hybrid_stats_file = hybrid_dir / "stats.json"
-
-        if not random_stats_file.exists() or not hybrid_stats_file.exists():
-            logger.error("Stats files not found. Run without --skip-generation first.")
-            return 1
-
-        with open(random_stats_file) as f:
-            random_stats = SelfplayStats.from_json(json.load(f))
-
-        with open(hybrid_stats_file) as f:
-            hybrid_stats = SelfplayStats.from_json(json.load(f))
-
-    # Phase 2: Compare results
-    logger.info("\n=== Phase 2: Comparing Results ===")
+    with open(hybrid_stats_file) as f:
+        hybrid_stats = SelfplayStats.from_json(json.load(f))
 
     result = compare_selfplay_runs(random_stats, hybrid_stats, config)
 
     # Save comparison report
-    data_dir.mkdir(parents=True, exist_ok=True)
     report_file = data_dir / "comparison_report.json"
     with open(report_file, "w") as f:
         json.dump(result.to_dict(), f, indent=2)
