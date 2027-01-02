@@ -94,8 +94,83 @@ describe('BoardView accessibility announcements', () => {
     );
 
     const announcement = screen.getByRole('status');
-    expect(announcement).toHaveTextContent('Piece selected. 2 valid moves available');
+    expect(announcement).toHaveTextContent('Piece selected. 2 valid move targets');
   });
+
+  it.each([
+    ['square8', 'Enter'],
+    ['hex8', ' '],
+  ] as const)('waits for the selection after keyboard input on %s', (boardType, key) => {
+    const { board } = createTestGameState({ boardType });
+    const from = boardType === 'hex8' ? { x: 0, y: -1, z: 1 } : { x: 0, y: 0 };
+    const to = boardType === 'hex8' ? { x: 0, y: -2, z: 2 } : { x: 0, y: 1 };
+    board.stacks.set(positionToString(from), {
+      position: from,
+      rings: [1],
+      controllingPlayer: 1,
+      stackHeight: 1,
+      capHeight: 1,
+    });
+    const click = jest.fn();
+    const view = (selectedPosition?: Position, validTargets: Position[] = []) => (
+      <BoardView
+        boardType={boardType}
+        board={board}
+        onCellClick={click}
+        selectedPosition={selectedPosition}
+        validTargets={validTargets}
+      />
+    );
+    const { container, rerender } = render(view());
+    const status = screen.getByRole('status');
+    const press = (y: number) => {
+      const cell = container.querySelector<HTMLButtonElement>(`button[data-x="0"][data-y="${y}"]`);
+      if (!cell) throw new Error('Missing board cell');
+      act(() => cell.focus());
+      fireEvent.keyDown(cell, { key });
+    };
+
+    // A press alone cannot tell us whether the host accepted the pick.
+    press(from.y);
+    expect(click).toHaveBeenLastCalledWith(from);
+    expect(status).toBeEmptyDOMElement();
+    rerender(view(from));
+    expect(status).toHaveTextContent('Height 1, controlled by player 1');
+    rerender(view(from, [to]));
+    expect(status).toHaveTextContent('1 valid move target');
+
+    press(to.y);
+    expect(click).toHaveBeenLastCalledWith(to);
+    rerender(view());
+    expect(status).toBeEmptyDOMElement();
+  });
+
+  it.each(['square8', 'hex8'] as const)(
+    'counts each marked cell once after picking a stack on %s',
+    (boardType) => {
+      const { board } = createTestGameState({ boardType });
+      const stack = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 0, y: 0 };
+      const empty = boardType === 'hex8' ? { x: 1, y: 0, z: -1 } : { x: 1, y: 0 };
+      board.stacks.set(positionToString(stack), {
+        position: stack,
+        rings: [2, 1],
+        stackHeight: 2,
+        capHeight: 1,
+        controllingPlayer: 2,
+      });
+      // One ring can go on the opposing stack, or one to three on the same empty cell.
+      render(
+        <BoardView
+          boardType={boardType}
+          board={board}
+          selectedPosition={stack}
+          validTargets={[stack, empty, { ...empty }, { ...empty }]}
+        />
+      );
+      expect(screen.getAllByRole('button', { name: /Valid move target/ })).toHaveLength(2);
+      expect(screen.getByRole('status')).toHaveTextContent('Piece selected. 2 valid move targets');
+    }
+  );
 
   it('clears the move count on Undo and announces the same placement again', () => {
     const placed = (
@@ -108,12 +183,12 @@ describe('BoardView accessibility announcements', () => {
     );
     const { rerender } = render(placed);
     const status = screen.getByRole('status');
-    expect(status).toHaveTextContent('Piece selected. 1 valid move available');
+    expect(status).toHaveTextContent('Piece selected. 1 valid move target');
 
     rerender(<BoardView boardType="square8" board={emptyBoard()} />);
     expect(status).toBeEmptyDOMElement();
     rerender(placed);
-    expect(status).toHaveTextContent('Piece selected. 1 valid move available');
+    expect(status).toHaveTextContent('Piece selected. 1 valid move target');
   });
 
   it.each([
