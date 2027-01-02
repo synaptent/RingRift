@@ -2346,7 +2346,7 @@ export const SandboxGameHost: React.FC = () => {
             topic: null,
           }}
           liveTimeMs={running && !positionDialogOpen ? timeLeft : undefined}
-          actions={<Button onClick={backToGame}>Back to the game</Button>}
+          actions={<Button onClick={rematch.guardDismiss(backToGame)}>Back to the game</Button>}
         />
       );
     }
@@ -2592,11 +2592,11 @@ export const SandboxGameHost: React.FC = () => {
             setIntroPreset(null);
             markWelcomeSeen();
           }}
-          onStartTutorial={() => {
+          onStartTutorial={rematch.guardDismiss(() => {
             if (!introPreset) return;
             setIntroPreset(null);
             applyQuickStartPreset(introPreset);
-          }}
+          })}
         />
       </div>
     );

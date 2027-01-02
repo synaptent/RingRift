@@ -109,10 +109,10 @@ export function usePressGuard(playing = true) {
     last.current = event ? remember(event, 8) : null;
   }
 
-  function guardDismiss(close: () => void) {
-    return (event?: MouseEvent) => {
+  function guardDismiss<E extends MouseEvent>(close: (event?: E) => void) {
+    return (event?: E) => {
       rememberDismiss(event);
-      close();
+      close(event);
     };
   }
 

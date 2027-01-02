@@ -61,8 +61,8 @@ export function useHistoryReturn(
     else exitHistory();
   }
 
-  function backToGame(event: MouseEvent<HTMLButtonElement>) {
-    returnFocus.current = captureFocusReturn(event.currentTarget);
+  function backToGame(event?: MouseEvent<HTMLButtonElement>) {
+    returnFocus.current = captureFocusReturn(event?.currentTarget ?? null);
     // A recording can cover a rewound board. Return to play in one step.
     stopLoad();
     clearReplay();

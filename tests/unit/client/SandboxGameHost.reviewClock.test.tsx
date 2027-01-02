@@ -374,3 +374,38 @@ it('lets a keyboard player resume board navigation straight from the guide', asy
   expect(engine().getGameState().moveHistory).toEqual(originalMoves);
   expect(slider).toHaveValue(String(originalMoves.length));
 });
+
+it.each(['history', 'recording'])(
+  'a second tap on Back to the game in the %s guide cannot place a ring',
+  async (mode) => {
+    const { slider, engine, watch } = await open(true, true);
+    const originalMoves = [...engine().getGameState().moveHistory];
+    if (mode === 'recording') watch(true);
+    else fireEvent.change(slider, { target: { value: '1' } });
+
+    const tap = (target: Element, time: number) =>
+      act(async () => {
+        for (const type of ['pointerdown', 'click']) {
+          const event = new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+            clientX: 201,
+            clientY: 252,
+          });
+          Object.defineProperty(event, 'timeStamp', { value: time });
+          fireEvent(target, event);
+        }
+      });
+    const back = within(screen.getByTestId('turn-guide')).getByRole('button', {
+      name: 'Back to the game',
+    });
+    await tap(back, 1000);
+    const cell = screen.getByTestId('board-view').querySelector('button[data-x="1"][data-y="1"]');
+    if (!cell) throw new Error('Missing empty space');
+    await tap(cell, 1150);
+    expect(engine().getGameState().moveHistory).toEqual(originalMoves);
+    await tap(cell, 1400);
+    expect(engine().getGameState().moveHistory).toHaveLength(originalMoves.length + 1);
+  }
+);
