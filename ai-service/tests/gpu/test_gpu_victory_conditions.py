@@ -217,8 +217,15 @@ class TestVictoryTypeDerivation:
 
         victory_type, tiebreaker = state.derive_victory_type(0, max_moves=500)
         assert victory_type == "stalemate"
-        # Tiebreaker should be determined
-        assert tiebreaker is not None or tiebreaker is None  # Either is valid
+        # Empty tied board with no move history has no decisive tiebreaker rung
+        assert tiebreaker == "none"
+
+        # Adding a territory lead resolves stalemate via the territory rung
+        state.territory_count[0, 1] = 3
+        state.territory_count[0, 2] = 1
+        victory_type, tiebreaker = state.derive_victory_type(0, max_moves=500)
+        assert victory_type == "stalemate"
+        assert tiebreaker == "territory"
 
 
 class TestMoveHistoryRecording:

@@ -390,13 +390,11 @@ class TestIsType:
         assert validator("42").valid is False
 
     def test_bool_is_not_int(self):
-        """Test bool is considered separate from int with is_type."""
-        # Note: bool is a subclass of int, but is_type checks exact type
+        """Test bool is rejected by is_type(int) because exact type matching is used."""
         validator = is_type(int)
-        # Depends on implementation - check actual behavior
         result = validator(True)
-        # If using type(value) in types, True has type bool, not int
-        assert result.valid is False or result.valid is True  # Implementation dependent
+        assert result.valid is False
+        assert "bool" in result.error_message
 
 
 class TestIsInstance:

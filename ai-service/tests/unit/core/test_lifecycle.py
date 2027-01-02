@@ -609,47 +609,54 @@ class TestParallelStart:
 
     @pytest.mark.asyncio
     async def test_start_all_parallel(self):
-        """Independent services can start in parallel."""
+        """Independent services start concurrently rather than serially."""
         manager = LifecycleManager()
+        entered = 0
+        all_entered = asyncio.Event()
 
-        class SlowService(MockService):
+        class ConcurrentService(MockService):
             async def on_start(self) -> None:
-                await asyncio.sleep(0.05)
+                nonlocal entered
+                entered += 1
+                if entered == 3:
+                    all_entered.set()
+                # Blocks until all 3 services have entered on_start concurrently;
+                # serial execution would time out instead of completing.
+                await asyncio.wait_for(all_entered.wait(), timeout=2.0)
                 self.start_called = True
 
         # Three independent services
-        s1 = SlowService("s1")
-        s2 = SlowService("s2")
-        s3 = SlowService("s3")
+        s1 = ConcurrentService("s1")
+        s2 = ConcurrentService("s2")
+        s3 = ConcurrentService("s3")
         manager.register(s1)
         manager.register(s2)
         manager.register(s3)
 
-        start = time.time()
         await manager.start_all(parallel=True)
-        elapsed = time.time() - start
 
-        # If truly parallel, should take ~0.05s not ~0.15s
-        assert elapsed < 0.15
+        assert entered == 3
+        assert all_entered.is_set()
         assert all(s.start_called for s in [s1, s2, s3])
 
     @pytest.mark.asyncio
     async def test_start_parallel_respects_deps(self):
-        """Parallel start still respects dependencies."""
+        """Parallel start still waits for dependency completion before dependents start."""
         manager = LifecycleManager()
-        start_times = {}
+        events: list[tuple[str, str]] = []
 
-        class TimedService(MockService):
+        class OrderedService(MockService):
             async def on_start(self) -> None:
-                start_times[self.name] = time.time()
-                await asyncio.sleep(0.02)
+                events.append(("start", self.name))
+                await asyncio.sleep(0)
+                events.append(("end", self.name))
 
-        manager.register(TimedService("a"))
-        manager.register(TimedService("b", deps=["a"]))
+        manager.register(OrderedService("a"))
+        manager.register(OrderedService("b", deps=["a"]))
 
         await manager.start_all(parallel=True)
 
-        assert start_times["a"] < start_times["b"]
+        assert events == [("start", "a"), ("end", "a"), ("start", "b"), ("end", "b")]
 
 
 # =============================================================================

@@ -470,7 +470,7 @@ class TestPromotionEventsModule:
 
     def test_emit_auto_promoted(self):
         """emit_auto_promoted convenience function works."""
-        from app.training.promotion_events import emit_auto_promoted
+        from app.training.promotion_events import PromotionEventType, emit_auto_promoted
 
         with patch('app.training.promotion_events._get_safe_emit') as mock_get:
             mock_emit = MagicMock(return_value=True)
@@ -486,12 +486,15 @@ class TestPromotionEventsModule:
                 promoted_path="models/canonical_hex8_2p.pth",
             )
 
-            # Should call the emit function
-            assert mock_emit.called or result is False  # May fail if module not available
+            assert result is True
+            mock_emit.assert_called_once()
+            event_name, payload = mock_emit.call_args[0]
+            assert event_name == PromotionEventType.MODEL_AUTO_PROMOTED.value
+            assert payload["approved"] is True
 
     def test_emit_promotion_rejected(self):
         """emit_promotion_rejected convenience function works."""
-        from app.training.promotion_events import emit_promotion_rejected
+        from app.training.promotion_events import PromotionEventType, emit_promotion_rejected
 
         with patch('app.training.promotion_events._get_safe_emit') as mock_get:
             mock_emit = MagicMock(return_value=True)
@@ -505,5 +508,8 @@ class TestPromotionEventsModule:
                 estimated_elo=1200.0,
             )
 
-            # Should call the emit function
-            assert mock_emit.called or result is False
+            assert result is True
+            mock_emit.assert_called_once()
+            event_name, payload = mock_emit.call_args[0]
+            assert event_name == PromotionEventType.MODEL_PROMOTION_REJECTED.value
+            assert payload["approved"] is False

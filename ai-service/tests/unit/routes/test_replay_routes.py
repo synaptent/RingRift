@@ -523,8 +523,9 @@ class TestGetMoves:
         assert "moveType" in move
         assert "move" in move
 
-        # Optional v2 fields
-        assert "engineEval" in move or move.get("engineEval") is None
+        # Optional v2 fields are present in MoveRecord schema (None when unset)
+        assert "engineEval" in move
+        assert move["engineEval"] is None or isinstance(move["engineEval"], (int, float))
 
     def test_get_moves_nonexistent_game(self, client, populated_db):
         """Test getting moves for non-existent game returns 404."""
