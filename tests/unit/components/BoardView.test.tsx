@@ -1,4 +1,3 @@
-import React from 'react';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { BoardView } from '../../../src/client/components/BoardView';
@@ -104,7 +103,9 @@ describe('BoardView', () => {
 
     it('renders an empty container for unknown board type', () => {
       const board = createEmptyBoardState('square8');
-      const { container } = render(<BoardView boardType={'unknown' as any} board={board} />);
+      const { container } = render(
+        <BoardView boardType={'unknown' as BoardState['type']} board={board} />
+      );
 
       // The accessibility wrapper remains, but no interactive board cells
       // should be rendered when the board type is unknown.
@@ -282,6 +283,7 @@ describe('BoardView', () => {
 
       const cell = container.querySelector('button[data-x="3"][data-y="3"]');
       expect(cell).toHaveClass('decision-pulse-elimination');
+      expect(cell).toHaveAttribute('data-ring-payment');
 
       // Stack within the cell should also receive the stack-level pulse.
       const stackPulse = cell?.querySelector('.decision-elimination-stack-pulse');
@@ -324,6 +326,7 @@ describe('BoardView', () => {
       );
       const territoryCell = territoryContainer.querySelector('button[data-x="4"][data-y="4"]');
       expect(territoryCell).toHaveClass('decision-pulse-territory');
+      expect(territoryCell).not.toHaveAttribute('data-ring-payment');
     });
 
     it('applies elimination and territory decision pulses on hex boards', () => {
@@ -367,6 +370,7 @@ describe('BoardView', () => {
         'button[data-x="0"][data-y="0"][data-z="0"]'
       ) as HTMLElement;
       expect(elimCell).toHaveClass('decision-pulse-elimination');
+      expect(elimCell).toHaveAttribute('data-ring-payment');
       const elimStackPulse = elimCell.querySelector('.decision-elimination-stack-pulse');
       expect(elimStackPulse).toBeInTheDocument();
 
@@ -377,6 +381,7 @@ describe('BoardView', () => {
         'button[data-x="0"][data-y="0"][data-z="0"]'
       ) as HTMLElement;
       expect(territoryCell).toHaveClass('decision-pulse-territory');
+      expect(territoryCell).not.toHaveAttribute('data-ring-payment');
     });
 
     it('applies capture decision pulses on hex boards', () => {
@@ -723,9 +728,7 @@ describe('BoardView', () => {
       const board = createEmptyBoardState('square8');
       const chainCapturePath = [{ x: 2, y: 2 }]; // Only one position
 
-      const { container } = render(
-        <BoardView boardType="square8" board={board} chainCapturePath={chainCapturePath} />
-      );
+      render(<BoardView boardType="square8" board={board} chainCapturePath={chainCapturePath} />);
 
       // One position is no path yet.
       expect(screen.queryByTestId('chain-capture-path')).toBeNull();
@@ -734,7 +737,7 @@ describe('BoardView', () => {
     it('does not render chain capture overlay when path is undefined', () => {
       const board = createEmptyBoardState('square8');
 
-      const { container } = render(<BoardView boardType="square8" board={board} />);
+      render(<BoardView boardType="square8" board={board} />);
 
       expect(screen.queryByTestId('chain-capture-path')).toBeNull();
     });
@@ -846,7 +849,7 @@ describe('BoardView', () => {
         board.size = 3;
 
         // squareRankFromBottom should have no effect on hex boards
-        const { container } = render(
+        render(
           <BoardView
             boardType="hexagonal"
             board={board}

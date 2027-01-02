@@ -1267,6 +1267,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
             ? 'true'
             : undefined
         }
+        data-ring-payment={isEliminationTarget || undefined}
         data-decision-highlight={intensity}
         data-line-overlay={lineOverlayPlayer !== undefined ? 'true' : undefined}
         data-line-overlay-player={lineOverlayPlayer}
