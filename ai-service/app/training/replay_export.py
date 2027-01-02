@@ -183,10 +183,9 @@ def _is_db_locked_error(e: Exception) -> bool:
     """Check if exception is a database lock error."""
     error_str = str(e).lower()
     return (
-        "database is locked" in error_str or
-        "database is locked" in error_str or
-        "locked" in error_str and "database" in error_str or
-        isinstance(e, sqlite3.OperationalError) and "locked" in str(e)
+        "database is locked" in error_str
+        or ("locked" in error_str and "database" in error_str)
+        or (isinstance(e, sqlite3.OperationalError) and "locked" in error_str)
     )
 
 
@@ -567,6 +566,89 @@ def export_replay_dataset_multi(
     Raises:
         MoveDataValidationError: If fail_on_orphans=True and orphan games are found.
     """
+    owned_dbs = _OwnedDBCloser()
+    with contextlib.closing(owned_dbs):
+        return _export_replay_dataset_multi(
+            db_paths,
+            board_type,
+            num_players,
+            output_path,
+            owned_dbs=owned_dbs,
+            history_length=history_length,
+            feature_version=feature_version,
+            sample_every=sample_every,
+            max_games=max_games,
+            max_samples=max_samples,
+            require_completed=require_completed,
+            min_moves=min_moves,
+            max_moves=max_moves,
+            max_move_index=max_move_index,
+            use_rank_aware_values=use_rank_aware_values,
+            parity_fixtures_dir=parity_fixtures_dir,
+            exclude_recovery=exclude_recovery,
+            use_board_aware_encoding=use_board_aware_encoding,
+            append=append,
+            encoder_version=encoder_version,
+            require_moves=require_moves,
+            min_quality=min_quality,
+            min_elo=min_elo,
+            include_heuristics=include_heuristics,
+            full_heuristics=full_heuristics,
+            include_sources=include_sources,
+            exclude_sources=exclude_sources,
+            fail_on_orphans=fail_on_orphans,
+            quality_weighted=quality_weighted,
+            quality_tier=quality_tier,
+            policy_targets=policy_targets,
+            learn_from=learn_from,
+            on_published=on_published,
+            progress_callback=progress_callback,
+            report=report,
+            register_with_manifest=register_with_manifest,
+            readers=readers,
+        )
+
+
+def _export_replay_dataset_multi(
+    db_paths: list[str],
+    board_type: BoardType,
+    num_players: int,
+    output_path: str,
+    *,
+    owned_dbs: _OwnedDBCloser,
+    history_length: int = 3,
+    feature_version: int = 2,
+    sample_every: int = 1,
+    max_games: int | None = None,
+    max_samples: int | None = None,
+    require_completed: bool = False,
+    min_moves: int | None = None,
+    max_moves: int | None = None,
+    max_move_index: int | None = None,
+    use_rank_aware_values: bool = True,
+    parity_fixtures_dir: str | None = None,
+    exclude_recovery: bool = False,
+    use_board_aware_encoding: bool = True,
+    append: bool = False,
+    encoder_version: str = "default",
+    require_moves: bool = True,
+    min_quality: float | None = None,
+    min_elo: float | None = None,
+    include_heuristics: bool = False,
+    full_heuristics: bool = False,
+    include_sources: set[str] | None = None,
+    exclude_sources: set[str] | None = None,
+    fail_on_orphans: bool = True,
+    quality_weighted: bool = False,
+    quality_tier: str | None = None,
+    policy_targets: str = "all",
+    learn_from: str = "all",
+    on_published: Callable[[os.stat_result], None] | None = None,
+    progress_callback: Callable[[ExportProgress], None] | None = None,
+    report: ExportResult | None = None,
+    register_with_manifest: bool = True,
+    readers: dict[str, GameReplayDB] | None = None,
+) -> bool:
     from app.training.export_source_policy import resolve_sample_limit
     from app.training.learnable_games import (
         LEARN_FROM_ALL,
@@ -648,7 +730,6 @@ def export_replay_dataset_multi(
     # Each game is used once, however many copies and ids it has
     tally = Tally()
     databases: dict[str, GameReplayDB] = {}
-    owned_dbs = _OwnedDBCloser()
     keys: dict[tuple[str, str], str] = {}  # Database and id to the key of the game
     copies_by_key: dict[str, list[Copy]] = {}
     refused: set[str] = set()
