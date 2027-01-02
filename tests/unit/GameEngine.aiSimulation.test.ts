@@ -122,11 +122,17 @@ maybeDescribe(
 
     /**
      * Seed and position for the failure output. deserializeGameState loads the
-     * position again; the moves are left out because the seed plays them again.
+     * position again. Only the last move is kept: without it the engine offers no
+     * moves in the middle of a capture or an elimination. The exact game needs the
+     * seed. recordedMoves also counts the moves that the server adds by itself.
      */
-    function describeGame(seed: number, state: GameState): string {
-      const position = { ...serializeGameState(state), moveHistory: [] };
-      return `seed=${seed} moves=${state.moveHistory.length} position=${JSON.stringify(position)}`;
+    function describeGame(seed: number, steps: number, state: GameState): string {
+      const serialized = serializeGameState(state);
+      const position = { ...serialized, moveHistory: serialized.moveHistory.slice(-1) };
+      return (
+        `seed=${seed} steps=${steps} recordedMoves=${state.moveHistory.length} ` +
+        `position=${JSON.stringify(position)}`
+      );
     }
 
     for (const boardType of boardTypes) {
@@ -139,8 +145,10 @@ maybeDescribe(
 
           const scenarioClassifications: SeedRunClassification[] = [];
           const failedGames: string[] = [];
+          let steps = 0;
 
           const playGame = async (run: number, seed: number, engine: GameEngine): Promise<void> => {
+            steps = 0;
             const rng = makePrng(seed);
 
             const snapshots: SimulationStepSnapshot[] = [];
@@ -165,6 +173,7 @@ maybeDescribe(
                 );
                 break;
               }
+              steps = i + 1;
 
               const before = engine.getGameState();
               const beforeProgress = computeProgressSnapshot(before);
@@ -333,7 +342,7 @@ maybeDescribe(
             if (unfinished || getSeedRunStatus(classification) !== 'ok') {
               failedGames.push(
                 `${unfinished ? 'still open' : 'finished'} after ${Date.now() - gameStartTime} ms: ` +
-                  describeGame(seed, finalState)
+                  describeGame(seed, steps, finalState)
               );
             }
 
@@ -379,9 +388,8 @@ maybeDescribe(
             try {
               await playGame(run, seed, engine);
             } catch (error) {
-              throw new Error(`Game stopped: ${describeGame(seed, engine.getGameState())}`, {
-                cause: error,
-              });
+              const stopped = `Game stopped: ${describeGame(seed, steps, engine.getGameState())}`;
+              throw new Error([stopped, ...failedGames].join('\n'), { cause: error });
             }
           }
 

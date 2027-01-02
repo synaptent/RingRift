@@ -1127,7 +1127,7 @@ To debug a tricky AI/parity failure locally:
 
 ## Sandbox AI simulation diagnostics
 
-A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal. GitHub runs them once a night (`orchestrator-soak-nightly.yml`), not on pull requests.
+A separate set of AI-vs-AI sandbox diagnostics lives in `tests/unit/ClientSandboxEngine.aiSimulation.test.ts`. These tests run seeded games entirely in `ClientSandboxEngine` and are intended as **diagnostic tools**, not as part of the default CI signal. GitHub runs only the `square8` tests, once a night (`orchestrator-soak-nightly.yml`). The tests on `square19` and `hexagonal` currently reach the limit of 10 seconds; see [AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
 RINGRIFT_ENABLE_SANDBOX_AI_SIM=1 npm test -- ClientSandboxEngine.aiSimulation
@@ -1163,8 +1163,10 @@ These tests are safe to run in normal CI and serve as targeted, reproducible gua
 For backend-focused termination and S-invariant diagnostics, there is a
 companion AI-vs-AI harness under `tests/unit/GameEngine.aiSimulation.test.ts`.
 Like the sandbox fuzz harness, it is intended as a **diagnostic** tool rather
-than a default CI gate and is disabled unless explicitly opted in. GitHub runs it
-once a night (`orchestrator-soak-nightly.yml`), not on pull requests:
+than a default CI gate and is disabled unless explicitly opted in. GitHub runs only
+the `square8` tests, once a night (`orchestrator-soak-nightly.yml`). Many games on
+`square19` and `hexagonal` are still open at the test's limit of 500 steps; see
+[AI Simulation Tests](../docs/testing/TEST_CATEGORIES.md#ai-simulation-tests).
 
 ```bash
 RINGRIFT_ENABLE_BACKEND_AI_SIM=1 npm run test:ai-backend:quiet
