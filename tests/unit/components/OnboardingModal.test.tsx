@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { OnboardingModal } from '../../../src/client/components/OnboardingModal';
@@ -34,6 +33,42 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
   beforeEach(() => {
     mockSendRulesUxEvent.mockReset();
     mockLogHelpOpenEvent.mockReset();
+  });
+
+  it.each(['start', 'backdrop'])('ignores a repeated final Next tap on %s', (target) => {
+    const onStartTutorial = jest.fn();
+    const onClose = jest.fn();
+    render(<OnboardingModal isOpen onStartTutorial={onStartTutorial} onClose={onClose} />);
+
+    const press = (button: Element, time: number) => {
+      for (const type of ['pointerdown', 'click']) {
+        const event = new MouseEvent(type, {
+          bubbles: true,
+          clientX: 267,
+          clientY: 515,
+          detail: 1,
+        });
+        fireEvent(button, Object.defineProperty(event, 'timeStamp', { value: time }));
+      }
+    };
+
+    const next = screen.getByRole('button', { name: 'Next' });
+    press(next, 1000);
+    press(next, 1100);
+    press(next, 1200);
+    // A shorter page can put the backdrop where Next was.
+    const exposed =
+      target === 'start'
+        ? screen.getByRole('button', { name: 'Start the guided game' })
+        : screen.getByRole('dialog').previousElementSibling;
+    if (!exposed) throw new Error('Expected the introduction backdrop');
+    press(exposed, 1300);
+    expect(onStartTutorial).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    press(exposed, 1600);
+    expect(onStartTutorial).toHaveBeenCalledTimes(target === 'start' ? 1 : 0);
+    expect(onClose).toHaveBeenCalledTimes(target === 'backdrop' ? 1 : 0);
   });
 
   it('renders canonical points victory copy from UX_RULES_COPY_SPEC', () => {

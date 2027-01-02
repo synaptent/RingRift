@@ -10,6 +10,7 @@ import {
   newHelpSessionId,
   sendRulesUxEvent,
 } from '../utils/rulesUxTelemetry';
+import { usePressGuard } from '../hooks/useRematchPress';
 import { Dialog } from './ui/Dialog';
 import {
   WelcomeIllustration,
@@ -232,6 +233,8 @@ export function OnboardingModal({ isOpen, setup, onClose, onStartTutorial }: Onb
 
   const isLastStep = currentStep === STEPS.length - 1;
   const isFirstStep = currentStep === 0;
+  // Let Next turn pages quickly. On the last page a repeat can hit Start or the backdrop.
+  const { guard: openingGuard, guardDismiss: guardNext } = usePressGuard(isLastStep);
 
   const helpSessionIdRef = useRef<string | null>(null);
   const openedAtRef = useRef<number | null>(null);
@@ -395,6 +398,7 @@ export function OnboardingModal({ isOpen, setup, onClose, onStartTutorial }: Onb
     <Dialog
       isOpen={isOpen}
       onClose={onClose}
+      openingGuard={openingGuard}
       labelledBy="onboarding-title"
       initialFocusRef={primaryButtonRef}
       backdropClassName="bg-black/70 backdrop-blur-sm"
@@ -446,7 +450,7 @@ export function OnboardingModal({ isOpen, setup, onClose, onStartTutorial }: Onb
 
         <button
           ref={primaryButtonRef}
-          onClick={isLastStep ? onStartTutorial : () => changeStep(currentStep + 1)}
+          onClick={isLastStep ? onStartTutorial : guardNext(() => changeStep(currentStep + 1))}
           className="bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-slate-900"
         >
           {isLastStep ? 'Start the guided game' : 'Next'}
