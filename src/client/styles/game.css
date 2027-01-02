@@ -93,6 +93,15 @@
      row so Play again stays in sight with the scoring calculation. */
   @media (orientation: landscape) and (height < 22rem) {
     @container local-guide (width < 10rem) {
+      /* In the shortest landscape view, six lines at double text size
+         need the same size and line spacing as the heading to fit both buttons. */
+      @media (height < 20rem) {
+        .game-table-guide section:has([data-rematch-choice] + [data-rematch-choice]) p {
+          font-size: 1rem;
+          line-height: 1;
+        }
+      }
+
       .game-table-guide div:has(> [data-rematch-choice] + [data-rematch-choice]) {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
