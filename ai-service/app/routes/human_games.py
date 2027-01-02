@@ -16,6 +16,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.db.game_replay import GameReplayDB
 from app.models import BoardType
+from app.models.core import MOST_LEVELS
 from app.routes.replay import _decoded_metadata
 from app.utils.game_discovery import GameDiscovery
 
@@ -86,7 +87,7 @@ def _summary(row: dict[str, Any]) -> HumanGameMetadata:
         human_player=person,
         human_won=person is not None and winner == person,
         ai_difficulty=difficulty
-        if type(difficulty) is int and 1 <= difficulty <= 10
+        if type(difficulty) is int and 1 <= difficulty <= MOST_LEVELS
         else None,
         ai_type=kind if isinstance(kind, str) else None,
         total_moves=row["total_moves"],

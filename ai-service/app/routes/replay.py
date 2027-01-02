@@ -35,6 +35,7 @@ from app.db.replay_snapshot_queries import (
 )
 from app.db.replay_validation import ReplayIntegrityError, apply_recorded_action
 from app.models import GameState
+from app.models.core import MOST_LEVELS
 from app.utils.error_utils import sanitize_error_detail
 
 logger = logging.getLogger(__name__)
@@ -226,7 +227,7 @@ def _with_opponents(state: Any, game: dict[str, Any], move_number: int) -> dict[
         if type(after) is not int or not 0 <= after <= move_number:
             continue
         level = seat.get("requestedDifficulty")
-        if type(level) is int and 1 <= level <= 10:
+        if type(level) is int and 1 <= level <= MOST_LEVELS:
             player["aiDifficulty"] = None
             player["aiProfile"] = {
                 "difficulty": level,
@@ -375,7 +376,7 @@ async def get_game(game_id: str):
                 level = seat.get("requestedDifficulty")
                 if type(after) is int and 0 <= after <= game["total_moves"]:
                     player.localAfterMove = after
-                if type(level) is int and 1 <= level <= 10:
+                if type(level) is int and 1 <= level <= MOST_LEVELS:
                     player.requestedDifficulty = level
 
         return GameMetadata(
@@ -1016,7 +1017,7 @@ def _record_opponents(
             seat["aiMode"] = mode
             metadata[f"player_{number}_ai_mode"] = mode
             level = profile.get("difficulty", player.ai_difficulty)
-            if type(level) is int and 1 <= level <= 10:
+            if type(level) is int and 1 <= level <= MOST_LEVELS:
                 seat["requestedDifficulty"] = level
             after = profile.get("localAfterMove")
             if after is not None:
