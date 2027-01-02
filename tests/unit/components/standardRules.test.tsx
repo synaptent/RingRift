@@ -15,7 +15,11 @@ import { getClientEnv } from '../../../src/client/utils/clientEnv';
 import type { SandboxOpponents } from '../../../src/client/utils/aiOpponent';
 import { describeGameResult } from '../../../src/client/utils/gameResultText';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
-import { rulesForNewGame, type RulesChoice } from '../../../src/shared/engine/standardRules';
+import {
+  onlineRulesChoice,
+  rulesForNewGame,
+  type RulesChoice,
+} from '../../../src/shared/engine/standardRules';
 import type { GameState } from '../../../src/shared/types/game';
 
 const newGame = (choice?: RulesChoice) => {
@@ -269,6 +273,14 @@ describe('practice games with the standard rules', () => {
     expect(rulesName('hexagonal', 3, { claimStacks: true })).toBe('stricter claims');
     expect(rulesName('hexagonal', 3, { claimStacks: false })).toBeNull();
   });
+});
+
+it('asks the server only for choices that the board has', () => {
+  // The picker keeps a choice when the board changes.
+  const kept: RulesChoice = { level: 'expert', claim: 'last-stack', edges: 'sides' };
+  expect(onlineRulesChoice('hex8', kept)).toEqual({ level: 'expert' });
+  expect(onlineRulesChoice('square19', kept)).toEqual({ claim: 'last-stack' });
+  expect(onlineRulesChoice('square19', { ...kept, classic: true })).toEqual({ classic: true });
 });
 
 describe('joined edges stay on the practice board', () => {

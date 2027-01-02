@@ -130,6 +130,13 @@ function joinedRules(
   };
 }
 
+/** What the server is asked for: only the parts of the choice that online games on this board have. */
+export const onlineRulesChoice = (
+  boardType: BoardType,
+  { classic, level, claim }: RulesChoice
+): Pick<RulesChoice, 'classic' | 'level' | 'claim'> =>
+  classic ? { classic } : hasLevels(boardType) ? { level } : { claim };
+
 /** The full rules of a new game, with everything that differs from the old ones written out. */
 export function rulesForNewGame(
   boardType: BoardType,

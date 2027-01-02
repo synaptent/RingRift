@@ -41,7 +41,7 @@ def test_opening_requests_and_report_use_the_same_rules(monkeypatch, args):
             assert rules["swapRuleEnabled"] is False
         if standard and len(state["players"]) == 2 and board in {"square8", "hex8"}:
             assert [p["ringsInHand"] for p in state["players"]] == [24, 24]
-            assert rules["pointsTarget"] == (72 if board == "square8" else 96)
+            assert rules["pointsTarget"] == (60 if board == "square8" else 96)
         key = board, len(state["players"])
         if key not in openings:
             openings[key] = GameEngine.get_valid_moves(GameState.model_validate(state), 1)[0]

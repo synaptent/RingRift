@@ -1,5 +1,5 @@
 import { RulesPicker } from '../components/RulesPicker';
-import type { RulesChoice } from '../../shared/engine/standardRules';
+import { onlineRulesChoice, type RulesChoice } from '../../shared/engine/standardRules';
 import { LobbyLevelChoice } from '../components/LobbyLevelChoice';
 import { CopyInviteLinkButton } from '../components/CopyInviteLinkButton';
 import { useAuth } from '../contexts/AuthContext';
@@ -785,7 +785,10 @@ function AccountLobby({ user }: { user: ReturnType<typeof useAuth>['user'] }) {
       ...(effectiveMaxPlayers === 2 && formState.pieRuleEnabled
         ? { rulesOptions: { swapRuleEnabled: true } }
         : {}),
-      ...(!isCalibration && formState.rules && { rulesChoice: formState.rules }),
+      ...(!isCalibration &&
+        formState.rules && {
+          rulesChoice: onlineRulesChoice(effectiveBoardType, formState.rules),
+        }),
       ...(isCalibration
         ? {
             isCalibrationGame: true,

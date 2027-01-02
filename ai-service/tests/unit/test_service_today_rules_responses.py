@@ -190,7 +190,7 @@ def _build_midturn_states(
     )
     states["line"] = line
 
-    # Territory processing (area) under keep-a-stack: >=2 outside stacks (claimable) vs 1 stack (cannot claim).
+    # Territory processing (area) with two stacks outside it, and with one.
     def _build_area(*, one_stack: bool) -> GameState:
         area_state = create_initial_state(board, num_players, rules=rules)
         area_state.id = f"tr-area{'1' if one_stack else ''}-{board.value}-{num_players}p"
@@ -242,7 +242,9 @@ def _build_midturn_states(
     states["area_pay"] = area_pay
 
     area_one_stack = _build_area(one_stack=True)
-    assert not any(
+    # Where a claim must leave a stack, the only one cannot pay.
+    must_keep = (area_one_stack.rules_options or {}).get("territoryClaim") == "keep-a-stack"
+    assert must_keep != any(
         m.type == MoveType.CHOOSE_TERRITORY_OPTION
         for m in _RULES_ENGINE.get_valid_moves(area_one_stack, 1)
     )
@@ -926,12 +928,12 @@ def test_auxiliary_endpoints_variants_turn_clock_and_forced_elimination_under_to
         )
         assert d_fe["move"]["type"] == MoveType.FORCED_ELIMINATION.value
 
-    # 5. Optional today's-rules variants (sudden-death, claim_stacks, real_moves, leave_ring).
+    # 5. The other rules a new game can have, and the claim rule for three players switched by itself.
     for board, nplayers, rules_name, opts in (
-        (BoardType.SQUARE8, 2, "sudden-death", {}),
-        (BoardType.SQUARE8, 3, "standard", {"claim_stacks": True}),
-        (BoardType.SQUARE8, 2, "standard", {"real_moves": True}),
-        (BoardType.SQUARE8, 2, "standard", {"leave_ring": True}),
+        (BoardType.SQUARE8, 2, "simple", {}),
+        (BoardType.SQUARE8, 2, "expert", {}),
+        (BoardType.SQUARE8, 3, "standard", {"claim_stacks": False}),
+        (BoardType.SQUARE19, 2, "sudden-death", {}),
     ):
         base = create_initial_state(board, nplayers, rules=rules_name)
         ro = rules_for_new_game(board, nplayers, rules=rules_name, **opts)

@@ -270,6 +270,20 @@ describe('Game lifecycle routes safety regressions', () => {
       });
     });
 
+    it.each([
+      ['square8', 400],
+      ['hex8', 400],
+      ['square19', 201],
+    ])('answers a request for sudden death on %s with %i', async (boardType, status) => {
+      mockGameCreate.mockResolvedValue({ id: 'g', gameState: {} });
+      const answer = await request(buildApp(null, errorHandler))
+        .post('/api/games')
+        .send({ ...validCreatePayload, boardType, rulesChoice: { claim: 'last-stack' } });
+      expect(answer.status).toBe(status);
+      expect(mockGameCreate).toHaveBeenCalledTimes(status === 201 ? 1 : 0);
+      if (status === 400) expect(answer.body.error.message).toMatch(/Reload the page/);
+    });
+
     it('retries prisma.game.create on P2002 inviteCode race collision instead of failing 500', async () => {
       const p2002 = Object.assign(new Error('Unique constraint failed'), {
         code: 'P2002',
