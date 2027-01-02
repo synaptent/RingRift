@@ -23,16 +23,19 @@ import os
 import time
 from typing import TYPE_CHECKING
 
-from .inference_evidence import record_fallback
+from app.core.zobrist import ZobristHash
+
 from ..models import AIConfig, BoardType, GamePhase, GameState, Move, MoveType
-from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from ..rules.exact_mutable_state import ExactMutableGameState
+from ..rules.legacy.move_type_aliases import convert_legacy_move_type
 from .bounded_transposition_table import BoundedTranspositionTable
 from .game_state_utils import infer_num_players
 from .heuristic_ai import HeuristicAI
+from .inference_evidence import record_fallback
+from .mcts_tree import _move_key
+from .move_ordering import moves_equal
 from .tt_key import tt_key
 from .turn_budget import check_search_cancelled
-from app.core.zobrist import ZobristHash
 
 # Lazy imports for neural network components to avoid loading torch when not needed
 # These are only imported when use_neural_net=True (D4+ difficulty)
@@ -859,48 +862,8 @@ class MinimaxAI(HeuristicAI):
         # Determine if the CURRENT player in the simulation is ME or OPPONENT
         is_me = (current_player_num == self.player_number)
 
-        # Move ordering with Killer Heuristic
-        # 1. Killer moves
-        # 2. Captures/Noisy moves
-        # 3. History/Others
-
-        ordered_moves = []
-        killer_moves_at_depth = self.killer_moves.get(depth) or []
-
-        # Separate killer moves
-        killers = []
-        others = []
-
-        for move in valid_moves:
-            check_search_cancelled()
-            is_killer = False
-            for k in killer_moves_at_depth:
-                # Bookkeeping actions can lack a destination in either list.
-                if self._moves_equal(move, k):
-                    is_killer = True
-                    break
-
-            if is_killer:
-                killers.append(move)
-            else:
-                others.append(move)
-
-        # Sort others by priority (captures first)
-        others.sort(
-            key=lambda m: 1
-            if self._canonical_move_type(m) in {
-                "overtaking_capture",
-                "continue_capture_segment",
-                "process_line",
-                "choose_line_option",
-                "choose_territory_option",
-                "eliminate_rings_from_stack",
-            }
-            else 0,
-            reverse=True,
-        )
-
-        ordered_moves = killers + others
+        # Immutable search uses the same cutoffs and capture ordering, without a policy model.
+        ordered_moves = self._order_moves_with_killers(valid_moves, depth)
 
         if is_me:
             # Maximizing player (Me)
@@ -933,15 +896,7 @@ class MinimaxAI(HeuristicAI):
                 max_eval = max(max_eval, eval)
                 alpha = max(alpha, eval)
                 if beta <= alpha:
-                    # Beta cutoff - store killer move
-                    killer_list = self.killer_moves.get(depth) or []
-                    # Add if not already present
-                    if move not in killer_list:
-                        killer_list.insert(0, move)
-                        # Keep only 2 recent killer moves
-                        if len(killer_list) > 2:
-                            killer_list.pop()
-                        self.killer_moves.put(depth, killer_list)
+                    self._store_killer_move(move, depth)
                     break
 
             flag = 'exact'
@@ -987,13 +942,7 @@ class MinimaxAI(HeuristicAI):
                 min_eval = min(min_eval, eval)
                 beta = min(beta, eval)
                 if beta <= alpha:
-                    # Alpha cutoff - store killer move
-                    killer_list = self.killer_moves.get(depth) or []
-                    if move not in killer_list:
-                        killer_list.insert(0, move)
-                        if len(killer_list) > 2:
-                            killer_list.pop()
-                        self.killer_moves.put(depth, killer_list)
+                    self._store_killer_move(move, depth)
                     break
 
             flag = 'exact'
@@ -1400,20 +1349,16 @@ class MinimaxAI(HeuristicAI):
         3. Capture moves
         4. Other moves
         """
-        killer_moves_at_depth = self.killer_moves.get(depth) or []
+        # Each cutoff can match just one decision, even if several legal
+        # choices have the same endpoints. Return the current legal objects.
+        killer_keys = {_move_key(m) for m in self.killer_moves.get(depth) or []}
 
         killers = []
         others = []
 
         for move in valid_moves:
             check_search_cancelled()
-            is_killer = False
-            for k in killer_moves_at_depth:
-                if self._moves_equal(move, k):
-                    is_killer = True
-                    break
-
-            if is_killer:
+            if killer_keys and _move_key(move) in killer_keys:
                 killers.append(move)
             else:
                 others.append(move)
@@ -1427,38 +1372,23 @@ class MinimaxAI(HeuristicAI):
             and others
         ):
             try:
-                others = self._order_by_policy(others, state)
+                return killers + self._order_by_policy(others, state)
             except Exception as e:
                 logger.debug(f"Policy ordering failed, using heuristic: {e}")
-                # Fall back to capture-first ordering
-                others.sort(
-                    key=lambda m: 1
-                    if self._canonical_move_type(m) in {
-                        "overtaking_capture",
-                        "continue_capture_segment",
-                        "process_line",
-                        "choose_line_option",
-                        "choose_territory_option",
-                        "eliminate_rings_from_stack",
-                    }
-                    else 0,
-                    reverse=True,
-                )
-        else:
-            # Sort others by priority (captures first)
-            others.sort(
-                key=lambda m: 1
-                if self._canonical_move_type(m) in {
-                    "overtaking_capture",
-                    "continue_capture_segment",
-                    "process_line",
-                    "choose_line_option",
-                    "choose_territory_option",
-                    "eliminate_rings_from_stack",
-                }
-                else 0,
-                reverse=True,
-            )
+
+        others.sort(
+            key=lambda m: 1
+            if self._canonical_move_type(m) in {
+                "overtaking_capture",
+                "continue_capture_segment",
+                "process_line",
+                "choose_line_option",
+                "choose_territory_option",
+                "eliminate_rings_from_stack",
+            }
+            else 0,
+            reverse=True,
+        )
 
         return killers + others
 
@@ -1506,27 +1436,12 @@ class MinimaxAI(HeuristicAI):
         return [m for _, m in scored_moves]
 
     def _moves_equal(self, move1: Move, move2: Move) -> bool:
-        """Check if two moves are equal for killer move matching."""
-        if move1.type != move2.type:
-            return False
-        # Handle moves where `to` may be None (e.g., NO_ACTION, start_ring)
-        if move1.to is None and move2.to is None:
-            pass  # Both None, continue to check from_pos
-        elif move1.to is None or move2.to is None:
-            return False  # One is None, the other is not
-        elif move1.to.x != move2.to.x or move1.to.y != move2.to.y:
-            return False
-        if move1.from_pos is None and move2.from_pos is None:
-            return True
-        if move1.from_pos and move2.from_pos:
-            return (move1.from_pos.x == move2.from_pos.x and
-                    move1.from_pos.y == move2.from_pos.y)
-        return False
+        return moves_equal(move1, move2)
 
     def _store_killer_move(self, move: Move, depth: int) -> None:
         """Store a killer move for the given depth."""
         killer_list = self.killer_moves.get(depth) or []
-        if move not in killer_list:
+        if not any(self._moves_equal(move, cached) for cached in killer_list):
             killer_list.insert(0, move)
             if len(killer_list) > 2:
                 killer_list.pop()
