@@ -30,6 +30,8 @@ from typing import Any
 
 import numpy as np
 
+from .turn_budget import check_search_cancelled
+
 logger = logging.getLogger(__name__)
 
 NETWORK_HISTORY: dict[str, str] = {}
@@ -171,16 +173,20 @@ class PositionHistory:
         first = max(0, len(moves) - self.length)
         target = self._encode(state)
         for trace_mode in (True, False):
+            check_search_cancelled()
             try:
                 current = self._start(state)
                 frames = []
                 for i, move in enumerate(moves):
+                    check_search_cancelled()
                     if i >= first:
                         frames.append(self._encode(current)[0])
                     current = GameEngine.apply_move(current, move, trace_mode=trace_mode)
                 got = self._encode(current)
                 if all(np.array_equal(a, b) for a, b in zip(got, target, strict=True)):
                     return frames
+            except TimeoutError:
+                raise
             except Exception:  # noqa: BLE001 - a move that cannot be replayed
                 logger.debug("replay for earlier positions failed", exc_info=True)
         self.stats["failed_replays"] += 1
@@ -252,6 +258,7 @@ class PositionHistory:
         while nodes[j].state is None:
             j -= 1
         for k in range(j, i):
+            check_search_cancelled()
             nodes[k + 1].state = GameEngine.apply_move(nodes[k].state, steps[k])
         self._set_frame(node, self._encode(node.state)[0])
         self.stats["replayed"] += i - j
