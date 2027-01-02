@@ -159,9 +159,7 @@ for (const [boardType, goal] of [
   });
 }
 
-test('a guest can see how the computer passed 48 points and start over', async ({ page }, info) => {
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+async function computerWins(page: Page) {
   // The marker landing from multiplierScoring.test.ts, with the computer to move.
   // Supply the move, not the score or result: the sandbox must finish the turn.
   const state = createTestGameState({
@@ -191,6 +189,50 @@ test('a guest can see how the computer passed 48 points and start over', async (
     currentPlayer: 2,
     turnPoints: { points: [32, 47] },
   });
+}
+
+test('tapping through the last move does not start another game', async ({ page }) => {
+  await computerWins(page);
+  await page.setViewportSize({ width: 667, height: 375 });
+  const result = page.getByTestId('victory-modal');
+  const again = result.getByRole('button', { name: 'Play again' });
+  await expect(again).toBeInViewport({ ratio: 1 });
+  const box = await again.boundingBox();
+  const spot = box && { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (!spot) throw new Error('Play again has no place on the screen');
+
+  // The same ending again, this time with a finger on the spot where the button appears.
+  // Only taps that follow each other within 300 ms count as one, so a slow run tries again.
+  let pause = Infinity;
+  for (let round = 0; round < 4 && pause >= 300; round++) {
+    await computerWins(page);
+    await page.setViewportSize({ width: 667, height: 375 });
+    await page.evaluate(() => {
+      const taps: number[] = [];
+      Object.assign(window, { taps });
+      document.addEventListener('pointerdown', (event) => taps.push(event.timeStamp), true);
+    });
+    await expect(async () => {
+      await page.touchscreen.tap(spot.x, spot.y);
+      await expect(result).toBeVisible({ timeout: 100 });
+    }).toPass({ intervals: [0] });
+    await page.touchscreen.tap(spot.x, spot.y);
+    pause = await page.evaluate(() => {
+      const [before, last] = (window as unknown as { taps: number[] }).taps.slice(-2);
+      return last - before;
+    });
+  }
+  expect(pause).toBeLessThan(300);
+  await page.waitForTimeout(400);
+  await expect(result.getByRole('heading', { name: 'You lost' })).toBeVisible();
+  await again.tap();
+  await expect(result).toBeHidden();
+});
+
+test('a guest can see how the computer passed 48 points and start over', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await computerWins(page);
   const result = page.getByTestId('victory-modal');
   const explanation =
     'The computer scored 49 points. The first to 48 wins. Winning turn: 1 ring out × 2 stacks = 2 points.';

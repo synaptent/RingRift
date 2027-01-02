@@ -48,6 +48,36 @@ function tap(target: Element, time: number, x = 325) {
   }
 }
 
+it.each(['Last cell', 'Final position'])(
+  'does not turn a double tap skipping the final position on %s into a rematch',
+  (target) => {
+    const start = jest.fn();
+    function Ending({ done }: { done: boolean }) {
+      const { playAgain } = useRematchPress(start, false);
+      return done ? (
+        <button data-rematch-choice="" onClick={playAgain}>
+          Play again
+        </button>
+      ) : (
+        <main data-local-game="">
+          <button>Last cell</button>
+          <p>Final position</p>
+        </main>
+      );
+    }
+
+    const { rerender } = render(<Ending done={false} />);
+    tap(screen.getByText(target), 1000);
+    rerender(<Ending done />);
+    const next = screen.getByText('Play again');
+    tap(next, 1110, 332);
+    tap(next, 1230);
+    expect(start).not.toHaveBeenCalled();
+    tap(next, 1299, 345);
+    expect(start).toHaveBeenCalledTimes(1);
+  }
+);
+
 it.each(['Continue the game', 'Play again'])(
   'keeps a second tap on %s from placing a ring on the newly exposed board',
   (label) => {
