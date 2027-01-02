@@ -330,3 +330,75 @@ def test_human_games_get_discovery_initializes_once_under_concurrency(
 
     assert len(created) == 1
     assert all(item is created[0] for item in results)
+
+
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "1.5e-4"])
+def test_move_metadata_exponents(replay_env, number: str) -> None:
+    """Reject a numeric overflow before the HTTP response can silently turn it into null."""
+    client, db_path = replay_env
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            "UPDATE game_moves SET move_json = ? WHERE game_id = 'replay-corrupt-1' AND move_number = 0",
+            ('{"id":"m1","metadata":{"score":' + number + "}}",),
+        )
+    response = client.get("/api/replay/games/replay-corrupt-1/moves")
+    if number == "1.5e-4":
+        assert response.status_code == 200, response.text
+        assert response.json()["moves"][0]["move"]["metadata"]["score"] == 1.5e-4
+    else:
+        assert response.status_code == 409, response.text
+        assert "moves" not in response.json()
+
+
+@pytest.mark.parametrize("number", ["1e400", "-1e400", "Infinity", "1.5e-4"])
+def test_get_choices_rejects_exponent_overflow_and_preserves_finite(replay_env, number: str) -> None:
+    """GET /choices must reject non-finite numeric exponents with 409 and keep finite values intact."""
+    client, db_path = replay_env
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            """
+            INSERT INTO game_choices (
+                game_id, move_number, choice_type, player, options_json, selected_option_json, ai_reasoning
+            ) VALUES ('replay-corrupt-1', 0, 'ring_elimination', 1, ?, '{"id":"opt1"}', NULL)
+            """,
+            ('[{"id":"opt1","score":' + number + "}]",),
+        )
+        conn.commit()
+    response = client.get("/api/replay/games/replay-corrupt-1/choices?move_number=0")
+    if number == "1.5e-4":
+        assert response.status_code == 200, response.text
+        assert response.json()["choices"][0]["options"][0]["score"] == 1.5e-4
+    else:
+        assert response.status_code == 409, response.text
+        assert "choices" not in response.json()
+
+
+def test_get_choices_invalid_utf8_returns_409(replay_env) -> None:
+    """GET /choices must return 409 (not 500 OperationalError) on invalid UTF-8 bytes."""
+    client, db_path = replay_env
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            """
+            INSERT INTO game_choices (
+                game_id, move_number, choice_type, player, options_json, selected_option_json, ai_reasoning
+            ) VALUES ('replay-corrupt-1', 0, 'ring_elimination', 1, CAST(X'FFFE' AS TEXT), '{}', NULL)
+            """
+        )
+        conn.commit()
+    response = client.get("/api/replay/games/replay-corrupt-1/choices?move_number=0")
+    assert response.status_code == 409, response.text
+    assert "choices" not in response.json()
+
+
+@pytest.mark.parametrize("bad_sql", ["'{\"a1\": 1e400}'", "'{\"a1\": Infinity}'", "CAST(X'FFFE' AS TEXT)"])
+def test_get_move_probs_batch_rejects_nonfinite_and_invalid_utf8(replay_env, bad_sql: str) -> None:
+    """get_move_probs_batch must raise ValueError on exponent overflow, Infinity, or invalid UTF-8."""
+    _, db_path = replay_env
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            f"UPDATE game_moves SET move_probs = {bad_sql} "
+            "WHERE game_id = 'replay-corrupt-1' AND move_number = 0"
+        )
+        conn.commit()
+    with GameReplayDB(str(db_path)) as db, pytest.raises(ValueError, match="Malformed move_probs JSON"):
+        db.get_move_probs_batch(["replay-corrupt-1"])
