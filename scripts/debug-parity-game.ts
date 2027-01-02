@@ -212,7 +212,8 @@ async function debugGame(dbPath: string, gameId: string, limit: number): Promise
       const move = buildCanonicalMoveFromSelfPlayRecord(record, k + 1);
 
       console.log(`\n--- Move k=${k}: ${move.type} by p${move.player} ---`);
-      // The built move has a placeholder target where none was recorded.
+      // The built move always has a target, so print the recorded one. For a move
+      // without a target, such as no_line_action, Python records (0,0).
       const recorded = (record.move ?? {}) as Partial<Move>;
       if (recorded.from) console.log(`  From: (${positionToString(recorded.from)})`);
       if (recorded.to) console.log(`  To: (${positionToString(recorded.to)})`);

@@ -243,6 +243,40 @@ describe('debug-parity-game', () => {
     expect(out).toContain('Extra in TS: stack at 5,6 (p2 h1)');
   });
 
+  it('notices a stack that differs only in the order of its rings', async () => {
+    const states = structuredClone(after);
+    states[CAPTURE].board.stacks['3,6'].rings.reverse();
+    record({ states });
+
+    const { code, out } = await run();
+
+    expect(code).toBe(1);
+    expect(count(out, 'DIVERGENCE DETECTED')).toBe(1);
+    expect(count(out, 'States match')).toBe(TURN.length - 1);
+  });
+
+  it('shows the third number of a hex coordinate', async () => {
+    record();
+    change(
+      `UPDATE game_moves SET move_json = json_set(move_json, '$.from.z', -6, '$.to.z', -9) WHERE move_number = ${CAPTURE}`
+    );
+
+    expect((await run()).out).toContain('  From: (3,3,-6)\n  To: (3,6,-9)\n');
+  });
+
+  it('gives no hint about a missing step when the move type is an old one', async () => {
+    record();
+    change(
+      `UPDATE game_moves SET move_type = 'choose_line_reward' WHERE move_number = ${LINE_STEP}`
+    );
+
+    const { code, err } = await run();
+
+    expect(code).toBe(1);
+    expect(err).toContain(`ERROR applying move k=${LINE_STEP} (choose_line_reward by p1): `);
+    expect(err).not.toContain('is still in');
+  });
+
   it.each([
     { step: LINE_STEP, phase: 'line_processing', next: 'no_territory_action by p1' },
     { step: TERRITORY_STEP, phase: 'territory_processing', next: 'place_ring by p2' },
