@@ -165,6 +165,7 @@ These modules exist only to re-export from canonical locations with deprecation 
 | `app/coordination/queue_populator.py`          | `unified_queue_populator.py`          |
 | `app/coordination/cluster/sync.py`             | `sync_facade.py`                      |
 | `app/coordination/bandwidth_manager.py`        | `sync_bandwidth.py`                   |
+| `app/coordination/sync_safety.py`              | `sync_integrity.py`                   |
 | `app/coordination/base_handler.py`             | `handler_base.py`                     |
 | `app/coordination/event_subscription_mixin.py` | `handler_base.py`                     |
 | `app/core/singleton_mixin.py`                  | `app/coordination/singleton_mixin.py` |
