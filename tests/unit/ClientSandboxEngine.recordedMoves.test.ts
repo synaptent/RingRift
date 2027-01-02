@@ -56,9 +56,11 @@ async function expectRefused(
   move: Move,
   reason: string
 ): Promise<void> {
-  const before = engine.getSerializedState();
+  // The saved form copies every stack but leaves out the history, so compare both.
+  const look = () => ({ state: engine.getGameState(), saved: engine.getSerializedState() });
+  const before = look();
   await expect(engine.applyCanonicalMove(move)).rejects.toThrow(reason);
-  expect(engine.getSerializedState()).toEqual(before);
+  expect(look()).toEqual(before);
 }
 
 const typesOf = (engine: ClientSandboxEngine) =>
