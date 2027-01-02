@@ -303,6 +303,13 @@ class _GlobalNNMicroBatcher:
         history_len = int(getattr(req.neural_net, "history_length", 0) or 0)
         has_history = bool(getattr(req.neural_net, "game_history", {}))
 
+        # evaluate_batch builds every input with the first wrapper. Sharing
+        # weights does not imply that the earlier frames use the same filling.
+        history_for = getattr(req.neural_net, "_history_mode", None)
+        modes = {history_for(state) for state in game_states} if callable(history_for) else {None}
+        mode = next(iter(modes)) if len(modes) == 1 else None
+        has_history = has_history or len(modes) > 1 or mode == "real"
+
         # Coalesce by model only when the wrapper has no per-game history state.
         share_key = ("instance", id(req.neural_net)) if has_history else ("model", id(model))
 
@@ -311,6 +318,7 @@ class _GlobalNNMicroBatcher:
             str(first_type),
             int(first_size),
             history_len,
+            mode,
             share_key,
             req.value_head,
         )

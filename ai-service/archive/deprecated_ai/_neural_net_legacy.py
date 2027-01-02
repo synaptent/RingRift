@@ -4574,22 +4574,67 @@ class NeuralNetAI(BaseAI):
             logger.debug("Could not read %s to infer architecture: %s", resolved_path, e)
             return None
 
+    def _resolve_versioned_model_path(
+        self,
+        board_type: BoardType,
+        num_players: int | None,
+        default_prefix: str,
+    ) -> str:
+        """Resolve explicit or default checkpoint path for versioned hex architectures."""
+        import os
+
+        model_id = getattr(self.config, "nn_model_id", None)
+        if model_id:
+            if model_id.endswith(".pth"):
+                model_path = model_id
+                if not os.path.isabs(model_path):
+                    for prefix in [".", "models", os.path.join(self._base_dir, "models")]:
+                        candidate = os.path.join(prefix, model_path)
+                        if os.path.exists(candidate):
+                            return candidate
+                return model_path
+            return os.path.join(self._base_dir, "models", f"{model_id}.pth")
+        board_name = board_type.name.lower()
+        return os.path.join(
+            self._base_dir, "models", f"arch_test_{default_prefix}_{board_name}_{num_players or 2}p.pth"
+        )
+
+    @staticmethod
+    def _extract_checkpoint_state_dict(checkpoint: Any) -> dict[str, Any]:
+        if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
+            state_dict = checkpoint["model_state_dict"]
+        elif isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+            state_dict = checkpoint["state_dict"]
+        else:
+            state_dict = checkpoint
+        return _strip_module_prefix(state_dict)
+
+    def _init_v3_v4_hex_encoder(self, board_type: BoardType, board_size: int) -> None:
+        """Initialize V3/V4 16-channel hex encoder and mark board initialized."""
+        try:
+            from app.training.encoding import HexStateEncoderV3
+        except ImportError:
+            from app.training.encoding import HexStateEncoder as HexStateEncoderV3
+            logger.warning("HexStateEncoderV3 not found, using V2 encoder")
+        feature_version = self._network_feature_version or self.feature_version
+        if not uses_corrected_threat(feature_version):
+            feature_version = 2
+        self._hex_encoder = HexStateEncoderV3(
+            board_size=board_size,
+            feature_version=feature_version,
+        )
+        self.encoder = self._hex_encoder
+        self.history_length = 3
+        self.feature_version = feature_version
+        self._initialized_board_type = board_type
+
     def _init_v5_heavy_model(
         self,
         board_type: BoardType,
         num_players: int | None = None,
         model_version: str = "v5-heavy",
     ) -> None:
-        """Initialize a V5-Heavy or V5-Heavy-Large model (Jan 2026).
-
-        This is the specialized path for loading HexNeuralNet_v5_Heavy models
-        which have a different architecture than the default v2 models.
-
-        Args:
-            board_type: Board type (should be HEX8 or HEXAGONAL)
-            num_players: Optional player count override
-            model_version: Version string ('v5-heavy' or 'v5-heavy-large')
-        """
+        """Initialize a V5-Heavy or V5-Heavy-Large model (Jan 2026)."""
         import os
 
         logger.info(
@@ -4597,7 +4642,6 @@ class NeuralNetAI(BaseAI):
             board_type, num_players, model_version,
         )
 
-        # Import the v5-heavy factory
         try:
             if model_version.lower() in ("v5-heavy-large", "v5heavylarge"):
                 from .neural_net.v5_heavy_large import create_v5_heavy_large
@@ -4609,26 +4653,9 @@ class NeuralNetAI(BaseAI):
             logger.error("Failed to import v5-heavy modules: %s", e)
             raise RuntimeError(f"v5-heavy architecture not available: {e}")
 
-        # Resolve model path
-        model_id = getattr(self.config, "nn_model_id", None)
-        if model_id:
-            if model_id.endswith(".pth"):
-                model_path = model_id
-                if not os.path.isabs(model_path):
-                    for prefix in [".", "models", os.path.join(self._base_dir, "models")]:
-                        candidate = os.path.join(prefix, model_path)
-                        if os.path.exists(candidate):
-                            model_path = candidate
-                            break
-            else:
-                model_path = os.path.join(self._base_dir, "models", f"{model_id}.pth")
-        else:
-            # Default path based on board type
-            board_name = board_type.name.lower()
-            players = num_players or 2
-            model_path = os.path.join(
-                self._base_dir, "models", f"arch_test_{model_version.replace('-', '')}_{board_name}_{players}p.pth"
-            )
+        model_path = self._resolve_versioned_model_path(
+            board_type, num_players, model_version.replace("-", "")
+        )
 
         logger.info("V5-Heavy model path: %s", model_path)
         digest = _runtime_digest(model_path)
@@ -4822,319 +4849,197 @@ class NeuralNetAI(BaseAI):
         board_type: BoardType,
         num_players: int | None = None,
     ) -> None:
-        """Initialize a V3 model (Jan 2026).
-
-        V3 uses spatial policy heads with 64 input channels (16 base × 4 frames).
-
-        Args:
-            board_type: Board type (HEX8 or HEXAGONAL)
-            num_players: Optional player count override
-        """
+        """Initialize a V3 model (64 input channels = 16 base x 4 frames)."""
         import os
 
-        logger.info(
-            "Initializing V3 model: board=%s, players=%s",
-            board_type, num_players,
-        )
-
-        # Import v3 architecture
+        logger.info("Initializing V3 model: board=%s, players=%s", board_type, num_players)
         try:
             from .neural_net.hex_architectures import HexNeuralNet_v3, HexNeuralNet_v3_Flat
         except ImportError as e:
             logger.error("Failed to import v3 module: %s", e)
             raise RuntimeError(f"v3 architecture not available: {e}")
 
-        # Resolve model path
-        model_id = getattr(self.config, "nn_model_id", None)
-        if model_id:
-            if model_id.endswith(".pth"):
-                model_path = model_id
-                if not os.path.isabs(model_path):
-                    for prefix in [".", "models", os.path.join(self._base_dir, "models")]:
-                        candidate = os.path.join(prefix, model_path)
-                        if os.path.exists(candidate):
-                            model_path = candidate
-                            break
-            else:
-                model_path = os.path.join(self._base_dir, "models", f"{model_id}.pth")
-        else:
-            # Default path based on board type
-            board_name = board_type.name.lower()
-            players = num_players or 2
-            model_path = os.path.join(
-                self._base_dir, "models", f"arch_test_v3_{board_name}_{players}p.pth"
-            )
-
+        model_path = self._resolve_versioned_model_path(board_type, num_players, "v3")
         logger.info("V3 model path: %s", model_path)
         digest = _runtime_digest(model_path)
-
-        # Get board configuration
         board_size = get_spatial_size_for_board(board_type)
         players = num_players or 2
-
-        # Determine hex_radius from board_size
         hex_radius = (board_size - 1) // 2
-
-        # V3 uses 64 input channels (16 base × 4 frames)
         in_channels = 64
-
-        # max_distance is board_size - 1 (hex8 uses 8, hexagonal uses 24)
         max_distance = board_size - 1
 
-        # Load checkpoint first to auto-detect flat vs spatial policy heads
-        use_flat_model = False
-        state_dict = None
-
-        if os.path.exists(model_path):
-            from ..utils.torch_utils import safe_load_checkpoint
-            checkpoint = safe_load_checkpoint(model_path, map_location=self.device)
-
-            # Handle versioned checkpoint format
-            if 'model_state_dict' in checkpoint:
-                state_dict = checkpoint['model_state_dict']
-            elif 'state_dict' in checkpoint:
-                state_dict = checkpoint['state_dict']
-            else:
-                state_dict = checkpoint
-
-            # Strip module prefix (DDP compatibility)
-            state_dict = _strip_module_prefix(state_dict)
-
-            # Detect flat vs spatial policy heads from checkpoint keys
-            # Flat model has: policy_conv, policy_bn, policy_fc1, policy_fc2
-            # Spatial model has: placement_conv, movement_conv, special_fc
-            has_flat_policy = "policy_fc1.weight" in state_dict or "policy_conv.weight" in state_dict
-            has_spatial_policy = "placement_conv.weight" in state_dict or "movement_conv.weight" in state_dict
-
-            if has_flat_policy and not has_spatial_policy:
-                use_flat_model = True
-                logger.info("Detected flat policy head checkpoint, using HexNeuralNet_v3_Flat")
-            else:
-                logger.info("Detected spatial policy head checkpoint, using HexNeuralNet_v3")
-
-        # Create the appropriate model class based on checkpoint type
-        if use_flat_model:
-            # Infer policy_size from checkpoint's policy_fc2.weight shape
-            # policy_fc2.weight has shape [policy_size, intermediate_size]
-            checkpoint_policy_size = None
-            if state_dict is not None and "policy_fc2.weight" in state_dict:
-                checkpoint_policy_size = state_dict["policy_fc2.weight"].shape[0]
-                logger.info("Inferred policy_size=%d from checkpoint", checkpoint_policy_size)
-
-            model_kwargs = {
-                "in_channels": in_channels,
-                "board_size": board_size,
-                "num_players": players,
-                "hex_radius": hex_radius,
-            }
-            if checkpoint_policy_size is not None:
-                model_kwargs["policy_size"] = checkpoint_policy_size
-
-            self.model = HexNeuralNet_v3_Flat(**model_kwargs)
-        else:
-            self.model = HexNeuralNet_v3(
-                in_channels=in_channels,
-                board_size=board_size,
-                num_players=players,
-                hex_radius=hex_radius,
-                max_distance=max_distance,
+        board_key = board_type.value if hasattr(board_type, "value") else str(board_type)
+        cache_key = (
+            f"v3:{num_players or 'auto'}",
+            str(self.device),
+            os.path.realpath(model_path),
+            digest,
+            board_key,
+        )
+        cached_model = _get_cached_model(cache_key) if digest else None
+        if cached_model is not None:
+            self.model = cached_model
+            self._record_loaded_checkpoint(
+                model_path,
+                digest,
+                feature_version=getattr(self.model, "_ringrift_feature_version", None),
             )
-
-        self.model.to(self.device)
-
-        # Load weights if checkpoint exists and was loaded
-        if state_dict is not None:
-            # Load weights — strict only (Mar 30, 2026)
-            try:
-                load_network_weights(self.model, state_dict, strict=True)
-                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
-                self._record_loaded_checkpoint(model_path, digest)
-                logger.info("Loaded V3 weights from %s", model_path)
-            except RuntimeError as e:
-                logger.error("V3 strict loading FAILED: %s — refusing non-strict fallback", e)
-                raise
-
-            self.model.to(self.device)  # Fix MPS CPU/GPU type mismatch
-            self.model.eval()
         else:
-            allow_fresh = getattr(self.config, "allow_fresh_weights", False)
-            if allow_fresh:
+            has_checkpoint = os.path.exists(model_path)
+            if not has_checkpoint:
+                if not getattr(self.config, "allow_fresh_weights", False):
+                    raise FileNotFoundError(
+                        f"V3 checkpoint not found: {model_path}. "
+                        "Set AIConfig.allow_fresh_weights=True to use random weights."
+                    )
+                self.model = HexNeuralNet_v3(
+                    in_channels=in_channels,
+                    board_size=board_size,
+                    num_players=players,
+                    hex_radius=hex_radius,
+                    max_distance=max_distance,
+                )
+                self.model.to(self.device)
                 logger.info("V3 checkpoint not found at %s; using fresh weights", model_path)
                 self.model.eval()
             else:
-                raise FileNotFoundError(
-                    f"V3 checkpoint not found: {model_path}. "
-                    "Set AIConfig.allow_fresh_weights=True to use random weights."
-                )
+                from ..utils.torch_utils import safe_load_checkpoint
 
-        # Initialize encoder for v3 (uses V3 encoder with 16 base channels)
-        try:
-            from app.training.encoding import HexStateEncoderV3
-        except ImportError:
-            # Fallback to v2 encoder if V3 not available
-            from app.training.encoding import HexStateEncoder as HexStateEncoderV3
-            logger.warning("HexStateEncoderV3 not found, using V2 encoder")
-        # Version 2 for all networks before version 4, as they have always been played
-        feature_version = self._network_feature_version or self.feature_version
-        if not uses_corrected_threat(feature_version):
-            feature_version = 2
-        self._hex_encoder = HexStateEncoderV3(
-            board_size=board_size,
-            feature_version=feature_version,
-        )
-        self.encoder = self._hex_encoder  # Also set encoder for compatibility
-        self.history_length = 3
-        self.feature_version = feature_version
+                checkpoint = safe_load_checkpoint(model_path, map_location=self.device)
+                checkpoint_contract = _extract_runtime_checkpoint_contract(checkpoint)
+                state_dict = self._extract_checkpoint_state_dict(checkpoint)
+                has_flat = "policy_fc1.weight" in state_dict or "policy_conv.weight" in state_dict
+                has_spatial = "placement_conv.weight" in state_dict or "movement_conv.weight" in state_dict
+                if has_flat and not has_spatial:
+                    model_kwargs: dict[str, Any] = {
+                        "in_channels": in_channels,
+                        "board_size": board_size,
+                        "num_players": players,
+                        "hex_radius": hex_radius,
+                    }
+                    if "policy_fc2.weight" in state_dict:
+                        model_kwargs["policy_size"] = state_dict["policy_fc2.weight"].shape[0]
+                    self.model = HexNeuralNet_v3_Flat(**model_kwargs)
+                else:
+                    self.model = HexNeuralNet_v3(
+                        in_channels=in_channels,
+                        board_size=board_size,
+                        num_players=players,
+                        hex_radius=hex_radius,
+                        max_distance=max_distance,
+                    )
+                self.model.to(self.device)
+                try:
+                    load_network_weights(self.model, state_dict, strict=True)
+                    self._restore_value_head_marker(
+                        checkpoint.get("_versioning_metadata") if isinstance(checkpoint, dict) else None
+                    )
+                    recorded_fv = checkpoint_contract.get("feature_version") or 1
+                    self._record_loaded_checkpoint(model_path, digest, feature_version=recorded_fv)
+                    logger.info("Loaded V3 weights from %s", model_path)
+                except RuntimeError as e:
+                    logger.error("V3 strict loading FAILED: %s — refusing non-strict fallback", e)
+                    raise
+                self.model.to(self.device)
+                self.model.eval()
+                if digest:
+                    self.model._ringrift_feature_version = recorded_fv
+                    _put_cached_model(cache_key, self.model)
 
-        self._initialized_board_type = board_type
-        logger.info(
-            "V3 model initialized: %s, device=%s",
-            type(self.model).__name__, self.device,
-        )
+        self._init_v3_v4_hex_encoder(board_type, board_size)
+        logger.info("V3 model initialized: %s, device=%s", type(self.model).__name__, self.device)
 
     def _init_v4_model(
         self,
         board_type: BoardType,
         num_players: int | None = None,
     ) -> None:
-        """Initialize a V4 model (Jan 2026).
-
-        V4 uses NAS-optimized attention with 64 input channels (16 base × 4 frames).
-
-        Args:
-            board_type: Board type (HEX8 or HEXAGONAL)
-            num_players: Optional player count override
-        """
+        """Initialize a V4 model (NAS-optimized attention, 64 input channels)."""
         import os
 
-        logger.info(
-            "Initializing V4 model: board=%s, players=%s",
-            board_type, num_players,
-        )
-
-        # Import v4 architecture
+        logger.info("Initializing V4 model: board=%s, players=%s", board_type, num_players)
         try:
             from .neural_net.hex_architectures import HexNeuralNet_v4
         except ImportError as e:
             logger.error("Failed to import v4 module: %s", e)
             raise RuntimeError(f"v4 architecture not available: {e}")
 
-        # Resolve model path
-        model_id = getattr(self.config, "nn_model_id", None)
-        if model_id:
-            if model_id.endswith(".pth"):
-                model_path = model_id
-                if not os.path.isabs(model_path):
-                    for prefix in [".", "models", os.path.join(self._base_dir, "models")]:
-                        candidate = os.path.join(prefix, model_path)
-                        if os.path.exists(candidate):
-                            model_path = candidate
-                            break
-            else:
-                model_path = os.path.join(self._base_dir, "models", f"{model_id}.pth")
-        else:
-            # Default path based on board type
-            board_name = board_type.name.lower()
-            players = num_players or 2
-            model_path = os.path.join(
-                self._base_dir, "models", f"arch_test_v4_{board_name}_{players}p.pth"
-            )
-
+        model_path = self._resolve_versioned_model_path(board_type, num_players, "v4")
         logger.info("V4 model path: %s", model_path)
         digest = _runtime_digest(model_path)
-        checkpoint_contract = _inspect_runtime_checkpoint_contract(model_path)
-
-        # Get board configuration
         board_size = get_spatial_size_for_board(board_type)
-        players = num_players or checkpoint_contract.get("num_players") or 2
-        if num_players is None and checkpoint_contract.get("num_players"):
-            logger.info(
-                "V4 checkpoint value head indicates num_players=%d",
-                players,
-            )
-
-        # Determine hex_radius from board_size
         hex_radius = (board_size - 1) // 2
-
-        # V4 uses 64 input channels (16 base × 4 frames), same as v3
         in_channels = 64
-
-        # max_distance is board_size - 1 (hex8 uses 8, hexagonal uses 24)
         max_distance = board_size - 1
 
-        self.model = HexNeuralNet_v4(
-            in_channels=in_channels,
-            board_size=board_size,
-            num_players=players,
-            hex_radius=hex_radius,
-            max_distance=max_distance,
+        board_key = board_type.value if hasattr(board_type, "value") else str(board_type)
+        cache_key = (
+            f"v4:{num_players or 'auto'}",
+            str(self.device),
+            os.path.realpath(model_path),
+            digest,
+            board_key,
         )
-
-        self.model.to(self.device)
-
-        # Load weights if checkpoint exists
-        if os.path.exists(model_path):
-            from ..utils.torch_utils import safe_load_checkpoint
-            checkpoint = safe_load_checkpoint(model_path, map_location=self.device)
-
-            # Handle versioned checkpoint format
-            if 'model_state_dict' in checkpoint:
-                state_dict = checkpoint['model_state_dict']
-            elif 'state_dict' in checkpoint:
-                state_dict = checkpoint['state_dict']
-            else:
-                state_dict = checkpoint
-
-            # Strip module prefix (DDP compatibility)
-            state_dict = _strip_module_prefix(state_dict)
-
-            # Load weights — strict only (Mar 30, 2026)
-            try:
-                load_network_weights(self.model, state_dict, strict=True)
-                self._restore_value_head_marker(checkpoint.get("_versioning_metadata"))
-                self._record_loaded_checkpoint(model_path, digest)
-                logger.info("Loaded V4 weights from %s", model_path)
-            except RuntimeError as e:
-                logger.error("V4 strict loading FAILED: %s — refusing non-strict fallback", e)
-                raise
-
-            self.model.to(self.device)  # Fix MPS CPU/GPU type mismatch
-            self.model.eval()
+        cached_model = _get_cached_model(cache_key) if digest else None
+        if cached_model is not None:
+            self.model = cached_model
+            self._record_loaded_checkpoint(
+                model_path,
+                digest,
+                feature_version=getattr(self.model, "_ringrift_feature_version", None),
+            )
         else:
-            allow_fresh = getattr(self.config, "allow_fresh_weights", False)
-            if allow_fresh:
+            has_checkpoint = os.path.exists(model_path)
+            if not has_checkpoint:
+                if not getattr(self.config, "allow_fresh_weights", False):
+                    raise FileNotFoundError(
+                        f"V4 checkpoint not found: {model_path}. "
+                        "Set AIConfig.allow_fresh_weights=True to use random weights."
+                    )
+                self.model = HexNeuralNet_v4(
+                    in_channels=in_channels,
+                    board_size=board_size,
+                    num_players=num_players or 2,
+                    hex_radius=hex_radius,
+                    max_distance=max_distance,
+                )
+                self.model.to(self.device)
                 logger.info("V4 checkpoint not found at %s; using fresh weights", model_path)
                 self.model.eval()
             else:
-                raise FileNotFoundError(
-                    f"V4 checkpoint not found: {model_path}. "
-                    "Set AIConfig.allow_fresh_weights=True to use random weights."
+                from ..utils.torch_utils import safe_load_checkpoint
+
+                checkpoint = safe_load_checkpoint(model_path, map_location=self.device)
+                checkpoint_contract = _extract_runtime_checkpoint_contract(checkpoint)
+                players = num_players or checkpoint_contract.get("num_players") or 2
+                state_dict = self._extract_checkpoint_state_dict(checkpoint)
+                self.model = HexNeuralNet_v4(
+                    in_channels=in_channels,
+                    board_size=board_size,
+                    num_players=players,
+                    hex_radius=hex_radius,
+                    max_distance=max_distance,
                 )
+                self.model.to(self.device)
+                try:
+                    load_network_weights(self.model, state_dict, strict=True)
+                    self._restore_value_head_marker(
+                        checkpoint.get("_versioning_metadata") if isinstance(checkpoint, dict) else None
+                    )
+                    recorded_fv = checkpoint_contract.get("feature_version") or 1
+                    self._record_loaded_checkpoint(model_path, digest, feature_version=recorded_fv)
+                    logger.info("Loaded V4 weights from %s", model_path)
+                except RuntimeError as e:
+                    logger.error("V4 strict loading FAILED: %s — refusing non-strict fallback", e)
+                    raise
+                self.model.to(self.device)
+                self.model.eval()
+                if digest:
+                    self.model._ringrift_feature_version = recorded_fv
+                    _put_cached_model(cache_key, self.model)
 
-        # Initialize encoder for v4 (uses V3 encoder with 16 base channels)
-        try:
-            from app.training.encoding import HexStateEncoderV3
-        except ImportError:
-            # Fallback to v2 encoder if V3 not available
-            from app.training.encoding import HexStateEncoder as HexStateEncoderV3
-            logger.warning("HexStateEncoderV3 not found, using V2 encoder")
-        # Version 2 for all networks before version 4, as they have always been played
-        feature_version = self._network_feature_version or self.feature_version
-        if not uses_corrected_threat(feature_version):
-            feature_version = 2
-        self._hex_encoder = HexStateEncoderV3(
-            board_size=board_size,
-            feature_version=feature_version,
-        )
-        self.encoder = self._hex_encoder  # Also set encoder for compatibility
-        self.history_length = 3
-        self.feature_version = feature_version
-
-        self._initialized_board_type = board_type
-        logger.info(
-            "V4 model initialized: %s, device=%s",
-            type(self.model).__name__, self.device,
-        )
+        self._init_v3_v4_hex_encoder(board_type, board_size)
+        logger.info("V4 model initialized: %s, device=%s", type(self.model).__name__, self.device)
 
     def _init_from_state_dict(
         self,
