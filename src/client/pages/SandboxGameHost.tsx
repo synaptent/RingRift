@@ -1417,6 +1417,9 @@ export const SandboxGameHost: React.FC = () => {
   }, [canShareReplay, initialGameStateRef, reviewWinner, sandboxEngine, sandboxGameState]);
 
   function exitHistory() {
+    // If the disappearing Play button still owns focus, leave Home and the
+    // arrow keys with the live board instead of rewinding the timeline.
+    if (historyControl) toBoard(historyControl, null);
     setIsViewingHistory(false);
     if (sandboxGameState) setHistoryViewIndex(sandboxGameState.moveHistory.length);
   }

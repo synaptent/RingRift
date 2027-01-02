@@ -409,6 +409,32 @@ it('does not undo a live turn on a second tap when fast playback finishes', asyn
   expect(engine().getGameState().moveHistory.length).toBeLessThan(moves.length);
 });
 
+it.each(['Play history', 'Change setup'])(
+  'leaves the keyboard with the right control after the last tick from %s',
+  async (label) => {
+    const { slider, engine } = await open(false, true);
+    const moves = [...engine().getGameState().moveHistory];
+    const header = within(screen.getByRole('banner'));
+    fireEvent.change(slider, { target: { value: String(moves.length - 1) } });
+    const play = header.getByLabelText('Play history');
+    const target = header.getByRole('button', { name: label });
+    play.focus();
+    fireEvent.click(play);
+    target.focus();
+    await act(() => jest.advanceTimersByTimeAsync(1000));
+    if (target === play) {
+      const board = screen.getByTestId('board-view');
+      expect(board).toHaveFocus();
+      fireEvent.keyDown(board, { key: 'Home' });
+      expect(within(board).getByRole('grid').contains(document.activeElement)).toBe(true);
+    } else {
+      expect(target).toHaveFocus();
+    }
+    expect(slider).toHaveValue(String(moves.length));
+    expect(engine().getGameState().moveHistory).toEqual(moves);
+  }
+);
+
 it('lets a keyboard player resume board navigation straight from the guide', async () => {
   const { slider, engine } = await open(false, true);
   const originalMoves = [...engine().getGameState().moveHistory];
