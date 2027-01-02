@@ -1,0 +1,245 @@
+"""Regression tests for live AI service reliability fixes in app/main.py."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
+
+import pytest
+from fastapi import Response
+
+from app import main as app_main
+from app.ai.move_capacity import MoveCapacity
+from app.config.ladder_config import LadderTierConfig
+from app.game_engine import GameEngine
+from app.models import AIType, BoardType
+from app.training.initial_state import create_initial_state
+
+
+def _square8_state():
+    state = create_initial_state(BoardType.SQUARE8, 2)
+    state.id = str(uuid4())
+    return state
+
+
+@pytest.mark.asyncio
+async def test_evaluate_position_offloads_to_worker_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /ai/evaluate must not execute HeuristicAI synchronously on the asyncio event loop."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+
+    class RecordingHeuristicAI:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def evaluate_position(self, _state) -> float:
+            seen_tids.append(threading.get_ident())
+            return 1.25
+
+        def get_evaluation_breakdown(self, _state) -> dict[str, float]:
+            seen_tids.append(threading.get_ident())
+            return {"total": 1.25}
+
+    monkeypatch.setattr(app_main, "HeuristicAI", RecordingHeuristicAI)
+    req = app_main.EvaluationRequest(game_state=_square8_state(), player_number=1)
+    resp = await app_main.evaluate_position(req)
+
+    assert resp.score == pytest.approx(1.25)
+    assert resp.breakdown == {"total": 1.25}
+    assert len(seen_tids) == 2
+    assert all(tid != loop_tid for tid in seen_tids)
+
+
+@pytest.mark.asyncio
+async def test_evaluate_position_multi_offloads_to_worker_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /ai/evaluate_position must offload per-player heuristic work off the event loop."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+
+    class RecordingHeuristicAI:
+        def __init__(self, player_number: int, *_args, **_kwargs) -> None:
+            self.player_number = player_number
+
+        def get_evaluation_breakdown(self, _state) -> dict[str, float]:
+            seen_tids.append(threading.get_ident())
+            return {"total": float(self.player_number), "territory": 0.0, "eliminated_rings": 0.0}
+
+        def evaluate_position(self, _state) -> float:
+            return float(self.player_number)
+
+    monkeypatch.setattr(app_main, "HeuristicAI", RecordingHeuristicAI)
+    req = app_main.PositionEvaluationRequest(game_state=_square8_state())
+    resp = await app_main.evaluate_position_multi(req)
+
+    assert set(resp.per_player.keys()) == {1, 2}
+    assert len(seen_tids) == 2
+    assert all(tid != loop_tid for tid in seen_tids)
+
+
+@pytest.mark.asyncio
+async def test_rules_evaluate_move_offloads_to_worker_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /rules/evaluate_move must offload rules validation and apply_move off the event loop."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+    state = _square8_state()
+    legal_move = GameEngine.get_valid_moves(state, 1)[0]
+
+    orig_validate = app_main.DefaultRulesEngine.validate_move
+
+    def _recording_validate(self, s, m):
+        seen_tids.append(threading.get_ident())
+        return orig_validate(self, s, m)
+
+    monkeypatch.setattr(app_main.DefaultRulesEngine, "validate_move", _recording_validate)
+    req = app_main.RulesEvalRequest(game_state=state, move=legal_move)
+    resp = await app_main.evaluate_move(req)
+
+    assert resp.valid is True
+    assert resp.next_state is not None
+    assert len(seen_tids) == 1
+    assert seen_tids[0] != loop_tid
+
+
+def test_put_cached_ai_enforces_max_size_without_off_by_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inserting into a full AI cache must keep len(ai_instances) <= AI_INSTANCE_CACHE_MAX."""
+    released: list[object] = []
+    ai1 = SimpleNamespace(tag="ai1")
+    ai2 = SimpleNamespace(tag="ai2")
+    ai3 = SimpleNamespace(tag="ai3")
+
+    monkeypatch.setattr(app_main, "ai_instances", {})
+    monkeypatch.setattr(app_main, "AI_INSTANCE_CACHE_MAX", 2)
+    monkeypatch.setattr(app_main._move_capacity, "is_active", lambda _seat: False)
+    monkeypatch.setattr(app_main, "release_player", released.append)
+    # Identical timestamps verify the newly inserted entry is never evicted.
+    monkeypatch.setattr(app_main.time, "time", lambda: 1000.0)
+
+    app_main._put_cached_ai("k1", ai1, ("g1", 1))
+    app_main._put_cached_ai("k2", ai2, ("g2", 1))
+    app_main._put_cached_ai("k3", ai3, ("g3", 1))
+
+    assert len(app_main.ai_instances) == 2
+    assert "k3" in app_main.ai_instances
+    assert len(released) == 1
+    assert released[0] in (ai1, ai2)
+
+
+def test_put_cached_ai_overwrite_releases_only_inactive_previous_ai(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Overwriting a cached key must release the replaced AI when its seat is idle."""
+    released: list[object] = []
+    old_idle = SimpleNamespace(tag="old_idle")
+    new_idle = SimpleNamespace(tag="new_idle")
+    old_active = SimpleNamespace(tag="old_active")
+    new_active = SimpleNamespace(tag="new_active")
+
+    monkeypatch.setattr(app_main, "ai_instances", {})
+    monkeypatch.setattr(app_main, "AI_INSTANCE_CACHE_MAX", 4)
+    monkeypatch.setattr(
+        app_main._move_capacity,
+        "is_active",
+        lambda seat: seat == ("g-active", 1),
+    )
+    monkeypatch.setattr(app_main, "release_player", released.append)
+
+    app_main._put_cached_ai("k-idle", old_idle, ("g-idle", 1))
+    app_main._put_cached_ai("k-idle", new_idle, ("g-idle", 1))
+    app_main._put_cached_ai("k-active", old_active, ("g-active", 1))
+    app_main._put_cached_ai("k-active", new_active, ("g-active", 1))
+
+    assert released == [old_idle]
+    assert app_main.ai_instances["k-idle"].ai is new_idle
+    assert app_main.ai_instances["k-active"].ai is new_active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "eval_behavior",
+    [
+        lambda _s: float("nan"),
+        lambda _s: float("inf"),
+        lambda _s: (_ for _ in ()).throw(RuntimeError("eval boom")),
+    ],
+)
+async def test_whole_turn_move_isolates_non_finite_and_failing_evaluation(
+    monkeypatch: pytest.MonkeyPatch, eval_behavior
+) -> None:
+    """Non-finite or failing diagnostic evaluation must not crash or drop a valid whole-turn move."""
+    state = _square8_state()
+    legal_move = GameEngine.get_valid_moves(state, 1)[0]
+
+    fake_ai = SimpleNamespace(
+        rng=MagicMock(),
+        thoughts=[{"rated": False}],
+        covered_move=lambda _s: legal_move,
+        evaluate_position=eval_behavior,
+    )
+    tier = LadderTierConfig(
+        difficulty=5,
+        board_type=BoardType.SQUARE8,
+        num_players=2,
+        ai_type=AIType.HEURISTIC,
+        model_id=None,
+        heuristic_profile_id="v1-heuristic-5",
+        randomness=0.0,
+        think_time_ms=1000,
+        use_neural_net=False,
+        whole_turn_ms=500,
+    )
+
+    monkeypatch.setattr(app_main, "ai_instances", {})
+    with (
+        patch("app.ai.bot_program.takes_turn", return_value=True),
+        patch("app.ai.bot_program.level_player", return_value=fake_ai),
+    ):
+        cap = MoveCapacity(2)
+        slot = cap.reserve(state.id, 1)
+        try:
+            req = app_main.MoveRequest(game_state=state, player_number=1, difficulty=5)
+            resp = await app_main._whole_turn_move(req, Response(), slot, tier, seed=42)
+        finally:
+            slot.close()
+
+    assert resp is not None
+    assert resp.move is not None
+    assert resp.evaluation is None
+
+
+def test_startup_trained_profiles_loader_handles_oserror_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Directory or unreadable RINGRIFT_TRAINED_HEURISTIC_PROFILES must not crash startup."""
+    monkeypatch.setenv("RINGRIFT_TRAINED_HEURISTIC_PROFILES", str(tmp_path))
+    loaded = app_main._load_startup_trained_profiles()
+    assert loaded == {}
+
+
+@pytest.mark.asyncio
+async def test_model_freshness_rejects_directory_named_as_model_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GET /ai/model_freshness must not treat a directory named canonical_*.pth as a model file."""
+    fake_main = tmp_path / "app" / "main.py"
+    fake_main.parent.mkdir(parents=True)
+    fake_main.write_text("", encoding="utf-8")
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "canonical_hex8_2p.pth").mkdir()
+
+    monkeypatch.setattr(app_main, "__file__", str(fake_main))
+    result = await app_main.ai_model_freshness(stale_threshold_hours=72.0)
+
+    assert result["models"]["hex8_2p"] == {"error": "not_found"}
+    assert result["stale_count"] == result["total_configs"]

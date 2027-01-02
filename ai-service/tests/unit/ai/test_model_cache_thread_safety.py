@@ -159,3 +159,49 @@ def test_put_and_get_cached_model_helpers_preserve_created_at_and_refresh_lru(
     assert model_cache.get_cached_model(key) is model
     assert isolated_model_cache[key][1] == created_at
     assert isolated_model_cache[key][2] >= first_access
+
+
+def test_put_cached_model_enforces_max_size_and_keeps_inserted_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_model_cache,
+) -> None:
+    """put_cached_model must enforce MODEL_CACHE_MAX_SIZE even for callers like V5-heavy."""
+    monkeypatch.setattr(model_cache, "MODEL_CACHE_MAX_SIZE", 2)
+    monkeypatch.setattr(model_cache.time, "time", lambda: 1000.0)
+
+    k1 = ("v5-heavy", "cpu", "/m1.pth", "1" * 64, "hex8")
+    k2 = ("v5-heavy", "cpu", "/m2.pth", "2" * 64, "hex8")
+    k3 = ("v5-heavy", "cpu", "/m3.pth", "3" * 64, "hex8")
+
+    assert model_cache.put_cached_model(k1, _DummyModel()) == 1
+    assert model_cache.put_cached_model(k2, _DummyModel()) == 2
+    size_after = model_cache.put_cached_model(k3, _DummyModel())
+
+    assert size_after == 2
+    assert model_cache.get_cached_model_count() == 2
+    assert k3 in isolated_model_cache
+
+
+def test_set_tournament_mode_shrink_evicts_excess_models(
+    monkeypatch: pytest.MonkeyPatch,
+    isolated_model_cache,
+) -> None:
+    """Shrinking MODEL_CACHE_MAX_SIZE via set_tournament_mode must evict excess cached models."""
+    saved_max = model_cache.MODEL_CACHE_MAX_SIZE
+    try:
+        model_cache.set_tournament_mode(True, max_models=4)
+        for idx in range(4):
+            key = ("v2", "cpu", f"/m{idx}.pth", str(idx) * 64, "square8")
+            model_cache.put_cached_model(key, _DummyModel())
+        assert model_cache.get_cached_model_count() == 4
+
+        model_cache.set_tournament_mode(True, max_models=2)
+        assert model_cache.get_cached_model_count() == 2
+    finally:
+        monkeypatch.setattr(model_cache, "MODEL_CACHE_MAX_SIZE", saved_max)
+
+
+def test_set_tournament_mode_rejects_bool_max_models() -> None:
+    """Boolean max_models must be rejected instead of silently setting cap to 1."""
+    with pytest.raises(ValueError, match="max_models"):
+        model_cache.set_tournament_mode(True, max_models=True)

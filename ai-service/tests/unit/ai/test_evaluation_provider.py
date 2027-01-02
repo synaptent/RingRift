@@ -26,24 +26,21 @@ class TestEvaluationProviderProtocol:
 
     def test_protocol_is_runtime_checkable(self):
         """Test EvaluationProvider is runtime checkable."""
-        assert hasattr(EvaluationProvider, '__protocol_attrs__') or True
+        assert getattr(EvaluationProvider, "_is_runtime_protocol", False) is True
         # Protocol should be usable with isinstance checks
         assert isinstance(EvaluationProvider, type)
 
     def test_protocol_requires_player_number(self):
         """Test protocol requires player_number attribute."""
-        # Protocol should define player_number
-        assert 'player_number' in dir(EvaluationProvider) or True
+        assert "player_number" in getattr(EvaluationProvider, "__annotations__", {})
 
     def test_protocol_requires_evaluate_method(self):
         """Test protocol requires evaluate method."""
-        # Protocol should define evaluate
-        assert hasattr(EvaluationProvider, 'evaluate') or True
+        assert callable(getattr(EvaluationProvider, "evaluate", None))
 
     def test_protocol_requires_get_breakdown_method(self):
         """Test protocol requires get_breakdown method."""
-        # Protocol should define get_breakdown
-        assert hasattr(EvaluationProvider, 'get_breakdown') or True
+        assert callable(getattr(EvaluationProvider, "get_breakdown", None))
 
 
 class TestEvaluatorConfigDataclass:

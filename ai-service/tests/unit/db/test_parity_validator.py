@@ -292,14 +292,15 @@ class TestNpxFinder:
         import app.db.parity_validator as pv
         pv._NPX_PATH_CACHE = None
 
-        with patch("shutil.which", return_value=None):
-            with patch.dict(os.environ, {}, clear=True):
-                os.environ.pop("RINGRIFT_NPX_PATH", None)
-                # Mock Path.exists to return False for all paths
-                with patch.object(Path, "exists", return_value=False):
-                    result = _find_npx()
-                    # May be None or cached path from previous tests
-                    # The important thing is it doesn't crash
+        with (
+            patch("shutil.which", return_value=None),
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(Path, "exists", return_value=False),
+        ):
+            os.environ.pop("RINGRIFT_NPX_PATH", None)
+            result = _find_npx()
+            assert result is None
+            assert pv._NPX_PATH_CACHE == ""
 
         pv._NPX_PATH_CACHE = None
 
@@ -314,11 +315,13 @@ class TestTsReplayAvailable:
 
     def test_ts_replay_not_available_no_script(self):
         """Test TS replay unavailable when script doesn't exist."""
-        with patch("app.db.parity_validator._find_npx", return_value="/usr/bin/npx"):
-            with patch.object(Path, "exists", return_value=False):
-                # The script check happens on the script path
-                result = _is_ts_replay_available()
-                # Result depends on script existence
+        with (
+            patch("app.db.parity_validator._find_npx", return_value="/usr/bin/npx"),
+            patch.object(Path, "exists", return_value=False),
+        ):
+            # The script check happens on the script path
+            result = _is_ts_replay_available()
+            assert result is False
 
     def test_ts_replay_available(self):
         """Test TS replay available when npx and script exist."""
