@@ -56,9 +56,9 @@ async function expectRefused(
   move: Move,
   reason: string
 ): Promise<void> {
-  const before = engine.getGameState();
+  const before = engine.getSerializedState();
   await expect(engine.applyCanonicalMove(move)).rejects.toThrow(reason);
-  expect(engine.getGameState()).toEqual(before);
+  expect(engine.getSerializedState()).toEqual(before);
 }
 
 const typesOf = (engine: ClientSandboxEngine) =>
@@ -160,9 +160,19 @@ describe('ClientSandboxEngine: recorded moves it accepts (classic rules)', () =>
     engine.initFromSerializedState(start, ['human', 'ai'], handler, [1, 2]);
     engine.configureOpponents(true);
     await engine.maybeRunAITurn(() => 0);
+    const legal = engine.getValidMoves(2);
+    expect(new Set(legal.map((m) => m.type))).toEqual(new Set(['recovery_slide', 'skip_recovery']));
     await engine.maybeRunAITurn(() => example.rng);
     const played = engine.getGameState();
-    expect(typesOf(engine).slice(0, 2)).toEqual(['no_placement_action', example.answer]);
+    expect(played.moveHistory.map((m) => [m.type, m.player, m.moveNumber])).toEqual([
+      ['no_placement_action', 2, 1],
+      [example.answer, 2, 2],
+      ['no_line_action', 2, 3],
+      ['no_territory_action', 2, 4],
+    ]);
+
+    const { type, to } = played.moveHistory[1];
+    expect(legal).toContainEqual(expect.objectContaining({ type, to }));
 
     const { engine: again } = newGame({ traceMode: true });
     again.initFromSerializedState(start, ['human', 'ai'], handler, [1, 2]);

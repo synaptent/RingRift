@@ -235,15 +235,17 @@ describe('ClientSandboxEngine: claiming cut-off areas (classic rules)', () => {
 
 describe('Areas on offer in a whole game between computer players (classic rules)', () => {
   it('are the same in the sandbox and on the server', async () => {
-    const trace = await runSandboxAITrace('square8', 2, 5, 60);
-    expect(trace.initialState.rulesOptions).toEqual(CLASSIC_TWO);
+    const trace = await runSandboxAITrace('square8', 2, 5, 60, CLASSIC_TWO);
     const claim = trace.entries.findIndex(
       ({ action }) => action.type === 'choose_territory_option' && action.player === 2
     );
     expect(claim).toBeGreaterThanOrEqual(0);
 
-    const sandbox = createSandboxEngineFromInitialState(trace.initialState);
-    const server = createBackendEngineFromInitialState(trace.initialState);
+    const sandbox = createSandboxEngineFromInitialState(trace.initialState, CLASSIC_TWO);
+    const server = createBackendEngineFromInitialState(trace.initialState, CLASSIC_TWO);
+    for (const state of [trace.initialState, sandbox.getGameState(), server.getGameState()]) {
+      expect(state.rulesOptions).toEqual(CLASSIC_TWO);
+    }
     for (const { action } of trace.entries.slice(0, claim)) {
       await sandbox.applyCanonicalMove(action);
       const legal = server.getValidMoves(server.getGameState().currentPlayer);
