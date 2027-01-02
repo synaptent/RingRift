@@ -68,6 +68,7 @@ import { PracticeNotes } from '../components/sandbox/PracticeNotes';
 import { SandboxResultGuide } from '../components/sandbox/SandboxResultGuide';
 import { boardSkip, turnAction } from '../components/sandbox/turnAction';
 import { SandboxTurnGuide } from '../components/sandbox/SandboxTurnGuide';
+import { UndoButton } from '../components/sandbox/UndoButton';
 import { toSandboxVictoryViewModel } from '../components/sandbox/lastTurnScore';
 import { OnboardingModal } from '../components/OnboardingModal';
 // Sandbox components for decomposed view
@@ -135,7 +136,6 @@ import { useSandboxLaunch } from '../hooks/useSandboxLaunch';
 import { usePositionCheck, type PositionCheckOptions } from '../hooks/usePositionCheck';
 import { checkOpponents } from '../utils/aiOpponent';
 import { chainPathOf } from '../utils/chainPath';
-import { preventHeldEnter } from '../utils/playbackShortcuts';
 import { sandboxReplayOpponents, sandboxReplayPlayer } from '../sandbox/sandboxReplayPlayers';
 import { continueRecording, useSandboxPersistence } from '../hooks/useSandboxPersistence';
 import { useSandboxEvaluation } from '../hooks/useSandboxEvaluation';
@@ -2627,23 +2627,14 @@ export const SandboxGameHost: React.FC = () => {
             Reset
           </Button>
         )}
-        {!onlyComputers &&
-          !isInReplayMode &&
-          (isViewingHistory && showAdvancedSidebarPanels && hasHistorySnapshots ? (
-            <span ref={setHistoryControl} />
-          ) : (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
-              title="Take back your last move (Ctrl+Z or ⌘Z)"
-              disabled={!canUndo}
-              onClick={undoLastStep}
-              onKeyDown={preventHeldEnter}
-            >
-              Undo
-            </Button>
-          ))}
+        {!onlyComputers && !isInReplayMode && (
+          <UndoButton
+            disabled={!canUndo}
+            onClick={undoLastStep}
+            reviewing={isViewingHistory && showAdvancedSidebarPanels && hasHistorySnapshots}
+            historyRef={setHistoryControl}
+          />
+        )}
         <Button
           variant="secondary"
           size="sm"
