@@ -45,11 +45,16 @@ To delete models trained on non-canonical DBs (databases are never deleted):
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
 from pathlib import Path
 from typing import Any
+
+_AI_SERVICE_ROOT = str(Path(__file__).resolve().parents[1])
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
 
 from scripts.check_canonical_phase_history import ReplayInputError, check_db
 
@@ -60,17 +65,62 @@ _DELETE_BAD_DBS_REFUSAL_MSG = (
 )
 
 
+def _path_keys(path_str: str) -> set[str]:
+    """Return raw, absolute-normalized, and resolved forms for reliable DB path matching."""
+    keys = {path_str, os.path.normpath(os.path.abspath(path_str))}
+    with contextlib.suppress(OSError):
+        keys.add(str(Path(path_str).resolve()))
+    return keys
+
+
 def load_model_registry(path: Path) -> dict[str, Any]:
-    if not path.exists():
+    try:
+        path.lstat()
+    except FileNotFoundError:
         return {"models": []}
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    # Normalise to {"models": [...]} shape
+    except OSError as exc:
+        raise ValueError(f"Cannot access model registry {path}: {exc}") from exc
+
+    try:
+        is_file = path.is_file()
+    except OSError as exc:
+        raise ValueError(f"Cannot access model registry {path}: {exc}") from exc
+    if not is_file:
+        raise ValueError(f"Model registry is not a readable file: {path}")
+
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read model registry {path}: {exc}") from exc
+
+    # Normalise to {"models": [...]} shape and validate entries before any deletion.
     if isinstance(data, list):
-        return {"models": data}
-    if "models" not in data:
-        data = {"models": data}
-    return data
+        models = data
+    elif isinstance(data, dict) and "models" in data:
+        models = data["models"]
+    else:
+        raise ValueError(
+            f"Invalid model registry {path}: expected a JSON list or an object with a 'models' list"
+        )
+
+    if not isinstance(models, list):
+        raise ValueError(
+            f"Invalid model registry {path}: 'models' must be a list, got {type(models).__name__}"
+        )
+
+    for idx, entry in enumerate(models):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"Invalid model registry {path}: entry {idx} must be a JSON object, got {type(entry).__name__}"
+            )
+        sources = entry.get("training_sources")
+        if sources is not None and not isinstance(sources, (list, tuple, str)):
+            raise ValueError(
+                f"Invalid model registry {path}: entry {idx} training_sources must be a list or string"
+            )
+
+    return {"models": models}
 
 
 def scan_databases(
@@ -80,6 +130,17 @@ def scan_databases(
 ) -> dict[str, Any]:
     if delete_bad_dbs:
         raise ValueError(_DELETE_BAD_DBS_REFUSAL_MSG)
+
+    try:
+        is_dir = root.is_dir()
+    except OSError as exc:
+        raise ValueError(f"Cannot access root directory {root}: {exc}") from exc
+    if not is_dir:
+        raise ValueError(f"Root directory does not exist or is not a directory: {root}")
+    try:
+        os.listdir(root)
+    except OSError as exc:
+        raise ValueError(f"Cannot read root directory {root}: {exc}") from exc
 
     db_paths = sorted(root.glob(pattern))
     report: dict[str, Any] = {
@@ -120,6 +181,9 @@ def scan_models(
 ) -> dict[str, Any]:
     registry = load_model_registry(registry_path)
     models = registry.get("models", [])
+    bad_db_keys: set[str] = set()
+    for bad_db in bad_db_set:
+        bad_db_keys.update(_path_keys(bad_db))
 
     bad_models: list[dict[str, Any]] = []
     for entry in models:
@@ -128,9 +192,14 @@ def scan_models(
         if not model_path:
             continue
         sources = entry.get("training_sources", []) or []
-        # Normalise DB paths to strings for comparison
-        source_set = {str(s) for s in sources}
-        if not source_set & bad_db_set:
+        if isinstance(sources, str):
+            sources = [sources]
+        # Normalise DB paths to strings for reporting and match normalized/resolved forms
+        source_set = {str(s) for s in sources if s is not None and str(s)}
+        source_keys: set[str] = set()
+        for src in source_set:
+            source_keys.update(_path_keys(src))
+        if not source_keys & bad_db_keys:
             continue
 
         bad_entry: dict[str, Any] = {
@@ -195,18 +264,26 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     root = Path(args.root)
-    db_result = scan_databases(root, args.pattern, delete_bad_dbs=False)
+    try:
+        db_result = scan_databases(root, args.pattern, delete_bad_dbs=False)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     bad_db_set: set[str] = db_result["bad_db_set"]
     incomplete = bool(db_result["report"]["input_errors"])
 
     model_report: dict[str, Any] = {}
     if args.model_registry:
         registry_path = Path(args.model_registry)
-        model_report = scan_models(
-            registry_path,
-            bad_db_set,
-            delete_bad_models=args.delete_bad_models and not incomplete,
-        )
+        try:
+            model_report = scan_models(
+                registry_path,
+                bad_db_set,
+                delete_bad_models=args.delete_bad_models and not incomplete,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         if args.delete_bad_models and incomplete:
             print("Skipped model deletion because some inputs could not be checked.", file=sys.stderr)
 

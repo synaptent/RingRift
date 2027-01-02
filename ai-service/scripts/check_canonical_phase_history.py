@@ -27,6 +27,10 @@ from contextlib import closing
 from pathlib import Path
 from typing import Literal
 
+_AI_SERVICE_ROOT = str(Path(__file__).resolve().parents[1])
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
+
 from app.db.game_replay import GameReplayDB
 from app.db.replay_serialization import UnreadableInitialStateError, UnreadableMovesError
 from app.game_engine import GameEngine
@@ -45,16 +49,23 @@ def check_db(db_path: str, game_ids: list[str] | None = None) -> int:
     # The directory scanner calls this function directly. GameReplayDB would
     # otherwise initialize missing files and unrelated databases as empty replays.
     path = Path(db_path)
-    if not path.is_file():
+    try:
+        is_file = path.is_file()
+    except OSError as exc:
+        raise ReplayInputError(f"cannot access replay database {db_path}: {exc}") from exc
+    if not is_file:
         raise ReplayInputError(f"expected an existing replay database file: {db_path}")
     try:
         if not _has_replay_schema(path):
             raise ReplayInputError(f"not a recognized replay database: {db_path}")
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
         raise ReplayInputError(f"cannot read replay database {db_path}: {exc}") from exc
 
-    with GameReplayDB(db_path) as db:
-        return _check_games(db, game_ids)
+    try:
+        with GameReplayDB(db_path) as db:
+            return _check_games(db, game_ids)
+    except (sqlite3.Error, OSError) as exc:
+        raise ReplayInputError(f"cannot read replay database {db_path}: {exc}") from exc
 
 
 def _check_games(db: GameReplayDB, game_ids: list[str] | None) -> int:
