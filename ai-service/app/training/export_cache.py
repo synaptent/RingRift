@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import sqlite3
+import stat
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -57,7 +58,19 @@ def _ordered_paths(paths: list[str]) -> list[str]:
 
 def _file_identity(path: Path) -> list[int]:
     info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Not a regular file: {path}")
     return [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+
+
+def _wal_paths(path: Path) -> tuple[Path, ...]:
+    """Return candidate SQLite WAL paths beside both caller path and symlink target."""
+    candidates = [Path(f"{path}-wal")]
+    if os.path.islink(path):
+        resolved_wal = Path(f"{os.path.realpath(path)}-wal")
+        if resolved_wal != candidates[0]:
+            candidates.append(resolved_wal)
+    return tuple(candidates)
 
 
 @dataclass
@@ -101,28 +114,35 @@ class ExportCacheEntry:
 def _get_db_stats(db_path: str) -> dict[str, Any]:
     """Get stats for a database file (mtime, size, WAL state, game count)."""
     path = Path(db_path)
-    if not path.exists():
+    try:
+        db_stat = path.stat()
+    except OSError:
+        return {"exists": False}
+    if not stat.S_ISREG(db_stat.st_mode):
         return {"exists": False}
 
-    stat = path.stat()
     stats: dict[str, Any] = {
         "exists": True,
-        "mtime": stat.st_mtime,
-        "mtime_ns": stat.st_mtime_ns,
-        "size": stat.st_size,
+        "mtime": db_stat.st_mtime,
+        "mtime_ns": db_stat.st_mtime_ns,
+        "size": db_stat.st_size,
         "wal_size": 0,
         "wal_mtime_ns": 0,
     }
-    wal_path = Path(f"{db_path}-wal")
-    if wal_path.exists():
+    for wal_path in _wal_paths(path):
+        if not os.path.lexists(wal_path):
+            continue
         try:
             wal_stat = wal_path.stat()
+            if not stat.S_ISREG(wal_stat.st_mode):
+                raise OSError(f"Not a regular WAL file: {wal_path}")
             if wal_stat.st_size > 0:
-                stats["wal_size"] = wal_stat.st_size
-                stats["wal_mtime_ns"] = wal_stat.st_mtime_ns
+                stats["wal_size"] += wal_stat.st_size
+                stats["wal_mtime_ns"] = max(stats["wal_mtime_ns"], wal_stat.st_mtime_ns)
         except OSError:
             stats["wal_size"] = -1
             stats["wal_mtime_ns"] = -1
+            break
 
     # Try to get game count from database
     try:
@@ -337,12 +357,19 @@ class ExportCache:
         identities = []
         try:
             for name in _ordered_paths(db_paths):
-                main = _file_identity(Path(name))
-                try:
-                    wal = _file_identity(Path(name + "-wal"))
-                except FileNotFoundError:
-                    wal = None
-                identities.append((name, main, wal if wal and wal[0] else None))
+                path = Path(name)
+                main = _file_identity(path)
+                wal_entries = []
+                for wal_path in _wal_paths(path):
+                    try:
+                        wal = _file_identity(wal_path)
+                    except FileNotFoundError:
+                        if os.path.lexists(wal_path):
+                            return ""
+                        continue
+                    if wal[0]:
+                        wal_entries.append((str(wal_path), wal))
+                identities.append((name, main, wal_entries or None))
         except OSError:
             return ""
         return json.dumps(identities, separators=(",", ":"))
@@ -398,9 +425,9 @@ class ExportCache:
         if force:
             return True
 
-        # Check if output exists
+        # Check if output exists as a regular file
         output = Path(output_path)
-        if not output.exists():
+        if not output.is_file():
             return True
 
         # Load cache entry
@@ -469,7 +496,9 @@ class ExportCache:
 
             # Check WAL sidecar changes (uncheckpointed writes that leave main .db mtime unchanged)
             if (
-                current_stats.get("wal_size", 0) != cached_stats.get("wal_size", 0)
+                cached_stats.get("wal_size", 0) < 0
+                or current_stats.get("wal_size", 0) < 0
+                or current_stats.get("wal_size", 0) != cached_stats.get("wal_size", 0)
                 or current_stats.get("wal_mtime_ns", 0) != cached_stats.get("wal_mtime_ns", 0)
             ):
                 return True

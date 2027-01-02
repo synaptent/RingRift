@@ -359,3 +359,88 @@ def test_record_export_does_not_store_empty_game_ids_on_unreadable_db(
     )
     assert delta["needs_full_export"] is True
 
+
+def test_symlinked_wal_db_writes_invalidate_both_guarded_and_unguarded_export_cache(
+    tmp_path: Path,
+) -> None:
+    """Uncheckpointed writes to real.db-wal must invalidate cache entries keyed through alias.db -> real.db."""
+    target_dir = tmp_path / "target"
+    link_dir = tmp_path / "link"
+    target_dir.mkdir()
+    link_dir.mkdir()
+
+    real_db = _create_canonical_games_db(
+        target_dir / "real.db",
+        [("g-1", "square8", 2, "completed")],
+    )
+    alias = link_dir / "alias.db"
+    alias.symlink_to(real_db)
+
+    output_path = tmp_path / "out.npz"
+    output_path.write_bytes(b"v1")
+    cache = ExportCache(tmp_path / "cache")
+    ctx = {"board_type": "square8", "num_players": 2}
+
+    writer = sqlite3.connect(real_db)
+    try:
+        assert writer.execute("PRAGMA journal_mode=wal").fetchone()[0] == "wal"
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.commit()
+
+        before_identity = cache.capture_sources([str(alias)])
+        assert before_identity != ""
+
+        cache.record_export(
+            db_paths=[str(alias)],
+            output_path=str(output_path),
+            board_type="square8",
+            num_players=2,
+            export_context=ctx,
+            source_snapshot=before_identity,
+        )
+        assert cache.needs_export([str(alias)], str(output_path), "square8", 2, export_context=ctx) is False
+        assert cache.needs_export([str(alias)], str(output_path), "square8", 2) is False
+
+        main_stamp_ns = Path(real_db).stat().st_mtime_ns
+        writer.execute("UPDATE games SET game_id = 'g-updated'")
+        writer.commit()
+        assert Path(real_db).stat().st_mtime_ns == main_stamp_ns
+        assert Path(f"{real_db}-wal").stat().st_size > 0
+        assert not Path(f"{alias}-wal").exists()
+
+        assert cache.capture_sources([str(alias)]) != before_identity
+        assert cache.needs_export([str(alias)], str(output_path), "square8", 2, export_context=ctx) is True
+        assert cache.needs_export([str(alias)], str(output_path), "square8", 2) is True
+    finally:
+        writer.close()
+
+
+def test_capture_sources_and_db_stats_reject_directory_paths(tmp_path: Path) -> None:
+    """Directory paths must not produce a verifiable source_identity or exists=True db stats."""
+    from app.training.export_cache import _get_db_stats
+
+    assert ExportCache.capture_sources([str(tmp_path)]) == ""
+    assert _get_db_stats(str(tmp_path)) == {"exists": False}
+
+
+def test_broken_symlink_wal_sidecar_fails_closed(tmp_path: Path) -> None:
+    """A broken-symlink -wal sidecar must fail closed in capture_sources and needs_export."""
+    db_path = _create_canonical_games_db(
+        tmp_path / "games.db",
+        [("g-1", "square8", 2, "completed")],
+    )
+    output_path = tmp_path / "out.npz"
+    output_path.write_bytes(b"v1")
+    cache = ExportCache(tmp_path / "cache")
+
+    Path(f"{db_path}-wal").symlink_to(tmp_path / "missing-target-wal")
+
+    assert cache.capture_sources([str(db_path)]) == ""
+    cache.record_export(
+        db_paths=[str(db_path)],
+        output_path=str(output_path),
+        board_type="square8",
+        num_players=2,
+    )
+    assert cache.needs_export([str(db_path)], str(output_path), "square8", 2) is True
+
