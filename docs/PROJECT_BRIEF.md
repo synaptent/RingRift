@@ -43,7 +43,7 @@ The repository is historically layered. Not every subsystem is equally current.
 
 Do not start with:
 
-- `archive/`
+- `ai-service/archive/`
 - `docs/archive/`
 - the full cluster automation surface under [`ai-service/scripts`](/ai-service/scripts)
 - internal assistant memory files such as `CLAUDE.md`

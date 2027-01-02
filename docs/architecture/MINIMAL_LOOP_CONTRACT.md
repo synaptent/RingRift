@@ -47,7 +47,7 @@ Self-play uses `make_env(TrainingEnvConfig(...))` and caps moves at `int(theoret
 
 Each move is serialized from the Pydantic move model, includes the phase if missing, includes `moveNumber`, and includes an `mcts_policy` target when visit counts are available.
 
-The default live training deployments currently use explicit self-play and evaluation budgets passed by the deploy script rather than relying on the generic `--budget` fallback.
+Fleet deployments use explicit self-play and evaluation budgets passed by the deploy script rather than relying on the generic `--budget` fallback.
 
 ## NPZ Export Contract
 
@@ -131,9 +131,9 @@ Each metrics JSONL entry records iteration, timestamps, self-play metrics, train
 
 S3 heartbeats are best effort and are written under `s3://ringrift-models-20251214/consolidated/heartbeats/<node>.json` with node, config, iteration, Elo, promotions, stage, data-quality score, and experiment parameters.
 
-## Supported Rollout Contract
+## Fleet Rollout Contract
 
-The supported canary deployment path is `ai-service/scripts/deploy_minimal_loops.sh`.
+No training fleet is running now. With a fleet, the canary deployment path is `ai-service/scripts/deploy_minimal_loops.sh`, which still contains the addresses of the old computers.
 
 That script is expected to:
 

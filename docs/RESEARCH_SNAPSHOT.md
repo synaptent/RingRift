@@ -42,7 +42,7 @@ The project is not finished.
 
 - the older `hex8_2p` v3-family line plateaued at `1979.8`, and the newer v5-heavy + fv3 reference lane has now broken above it to `2583.9` estimated promotion-ladder Elo; the seed_d replica has also reached `2193.4`
 - `hex8_3p` finally produced a first clean result, but it was a `35%` reject
-- `square8_3p` still needs another clean promotion before it should count as persuasive multiplayer evidence
+- `square8_3p` has later promotions on record, but they are too narrow to count as persuasive multiplayer evidence
 - `square8_4p` and the larger-board paths remain unproven
 - larger boards and slower multiplayer configurations remain much less mature than the 2-player path
 - cluster runs still produce the strongest evidence; local reproduction is useful but smaller in scale

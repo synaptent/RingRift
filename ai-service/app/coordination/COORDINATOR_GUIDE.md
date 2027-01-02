@@ -3,9 +3,10 @@
 **Created**: December 2025
 **Purpose**: Clarify class roles and consolidation path
 
-This guide is about in-process class responsibilities. For supported trainer
-canaries, operators should use `ai-service/scripts/deploy_minimal_loops.sh`
-instead of treating these classes as the fleet rollout contract.
+This guide is about in-process class responsibilities. No training fleet is
+running now. With a fleet, operators should deploy trainer canaries with
+`ai-service/scripts/deploy_minimal_loops.sh` instead of treating these classes
+as the fleet rollout contract.
 
 ## Overview
 

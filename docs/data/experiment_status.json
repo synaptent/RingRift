@@ -164,17 +164,6 @@
         "source_type": "fleet_manifest",
         "path": "docs/data/training_fleet_manifest.json"
       }
-    },
-    {
-      "config": "hex8_2p",
-      "model_version": "v4",
-      "status": "launching",
-      "work_dir": "data/minimal_loop_hex8_2p_v4",
-      "note": "This is an active experiment, not a completed result.",
-      "evidence": {
-        "source_type": "results_snapshot_current_experiments",
-        "path": "docs/data/results_snapshot.json"
-      }
     }
   ]
 }

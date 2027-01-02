@@ -1692,6 +1692,24 @@ def test_replay_credits_promotion_with_decisive_games(num_players):
     assert elo == pytest.approx(1500.0 + loop._promotion_elo_delta(0.6, num_players))
 
 
+@pytest.mark.parametrize(
+    ("history", "num_players", "promotions", "elo"),
+    [
+        ("2026-05-12/gh200-14_fv3_iter47_frontier/metrics.jsonl", 2, 19, 2583.9),
+        ("2026-05-11/gh200-10_seed_d_iter36_replication/metrics.jsonl", 2, 20, 2193.4),
+        ("2026-04-28/sq8_3p_gh200-12.metrics.jsonl", 3, 6, 1717.6),
+    ],
+)
+def test_published_ratings_follow_from_recorded_win_rates(history, num_players, promotions, elo):
+    runs = Path(__file__).resolve().parents[4] / "docs" / "data" / "training_runs"
+    records = [json.loads(line) for line in (runs / history).read_text().splitlines() if line.strip()]
+
+    promos, recomputed = loop._recompute_progress_from_metrics(records, num_players)
+
+    assert promos == promotions
+    assert recomputed == pytest.approx(elo, abs=0.05)
+
+
 def test_truncate_jsonl_preserves_file_mode(tmp_path):
     path = tmp_path / "metrics.jsonl"
     path.write_text('{"a": 1}\n{"a": 2}\n')

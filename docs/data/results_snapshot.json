@@ -1,8 +1,8 @@
 {
-  "as_of": "2026-12-17",
+  "as_of": "2027-01-02",
   "training_as_of": "2026-05-12",
   "replay_check": {
-    "date": "2026-12-17",
+    "date": "2027-01-02",
     "test": "tests/unit/verifySearchPair.test.ts",
     "format": "legacy-v1",
     "scope": "Empty-board historical fixtures, reversed seats. Replay agreement only.",
@@ -17,6 +17,34 @@
       "affected_metric": "estimated_elo",
       "note": "Pre-dfb3d20c1 3p/4p estimated_elo values in trainer metrics used a 2-player-only promotion formula. Historical values are preserved as recorded for provenance and should be recomputed before comparing pre-fix multiplayer runs against new data. 2p headline numbers were always correct.",
       "issue_url": "https://github.com/synaptent/RingRift/issues/90"
+    },
+    {
+      "id": "hex8_2p_network_no_longer_exists",
+      "added_at": "2027-01-01",
+      "affected_configs": ["hex8_2p"],
+      "affected_metric": "best_elo",
+      "note": "The network behind 2583.9 no longer exists, so its strength cannot be tested again. The recorded win rates are checked in, and the rating recalculated from them matches."
+    },
+    {
+      "id": "square8_2p_source_unavailable",
+      "added_at": "2027-01-01",
+      "affected_configs": ["square8_2p"],
+      "affected_metric": "best_elo",
+      "note": "Source no longer available, not checked again. The training log behind 1782.0 was never checked in, and its archive copy is gone."
+    },
+    {
+      "id": "hex8_3p_source_unavailable",
+      "added_at": "2027-01-01",
+      "affected_configs": ["hex8_3p"],
+      "affected_metric": "win_rate",
+      "note": "Source no longer available, not checked again. This covers the 35% reject of iteration 1."
+    },
+    {
+      "id": "square8_3p_later_record",
+      "added_at": "2027-01-01",
+      "affected_configs": ["square8_3p"],
+      "affected_metric": "best_elo",
+      "note": "The headline keeps the first promotion, 1534.9. The later record in docs/data/training_status.json ends at 1717.6 with 6 promotions after iteration 42. Its ratings up to iteration 25 used the old formula. Recalculated with the current formula, all 6 promotions give 1717.6."
     }
   ],
   "headline": [
@@ -104,7 +132,7 @@
       "games_played": 50,
       "decision": "promote",
       "estimated_elo": 1782.0,
-      "note": "Second consecutive 62% promotion; evidence source is gh200-9 metrics.jsonl plus S3 archive."
+      "note": "Second consecutive 62% promotion. Source no longer available, not checked again."
     },
     {
       "config": "square8_2p",
@@ -113,7 +141,7 @@
       "games_played": 50,
       "decision": "promote",
       "estimated_elo": 1697.3,
-      "note": "First of two back-to-back 62% promotions in the published 2-player line."
+      "note": "First of two back-to-back 62% promotions in the published 2-player line. Source no longer available, not checked again."
     },
     {
       "config": "hex8_2p",
@@ -131,7 +159,7 @@
       "games_played": 400,
       "decision": "reject",
       "estimated_elo": 1500.0,
-      "note": "First completed hex multiplayer result."
+      "note": "First completed hex multiplayer result. Source no longer available, not checked again."
     },
     {
       "config": "square8_3p",
@@ -140,16 +168,8 @@
       "games_played": 50,
       "decision": "reject",
       "estimated_elo": 1534.9,
-      "note": "Still stuck under corrected multiplayer evaluation."
+      "note": "Rejected under corrected multiplayer evaluation. The later record adds 5 promotions; see the caveat square8_3p_later_record."
     }
   ],
-  "current_experiments": [
-    {
-      "config": "hex8_2p",
-      "model_version": "v4",
-      "status": "launching",
-      "work_dir": "data/minimal_loop_hex8_2p_v4",
-      "note": "This is an active experiment, not a completed result."
-    }
-  ]
+  "current_experiments": []
 }
