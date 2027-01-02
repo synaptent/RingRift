@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,13 +23,15 @@ from app.utils.game_discovery import GameDiscovery
 
 router = APIRouter(prefix="/human-games", tags=["human-games"])
 _discovery: GameDiscovery | None = None
+_discovery_lock = threading.Lock()
 
 
 def get_discovery() -> GameDiscovery:
     global _discovery
-    if _discovery is None:
-        _discovery = GameDiscovery()
-    return _discovery
+    with _discovery_lock:
+        if _discovery is None:
+            _discovery = GameDiscovery()
+        return _discovery
 
 
 class HumanGameMetadata(BaseModel):

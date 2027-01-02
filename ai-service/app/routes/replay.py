@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -136,7 +137,7 @@ class MoveRecord(BaseModel):
     thinkTimeMs: int | None = None
     # v2 fields
     timeRemainingMs: int | None = None
-    engineEval: float | None = None
+    engineEval: float | None = Field(None, allow_inf_nan=False)
     engineEvalType: str | None = None
     engineDepth: int | None = None
     engineNodes: int | None = None
@@ -157,7 +158,7 @@ class ReplayStateResponse(BaseModel):
     gameState: dict[str, Any]
     moveNumber: int
     totalMoves: int
-    engineEval: float | None = None
+    engineEval: float | None = Field(None, allow_inf_nan=False)
     enginePV: list[str] | None = None
 
 
@@ -481,7 +482,11 @@ async def get_state_at_move(
                 move_records = []
             if move_records:
                 raw_eval = move_records[0].get("engineEval")
-                if isinstance(raw_eval, (int, float)) and not isinstance(raw_eval, bool):
+                if (
+                    isinstance(raw_eval, (int, float))
+                    and not isinstance(raw_eval, bool)
+                    and math.isfinite(raw_eval)
+                ):
                     engine_eval = float(raw_eval)
                 engine_pv = _valid_engine_pv(move_records[0].get("enginePV"))
 
@@ -1101,13 +1106,78 @@ def _validate_replay_sequence(
     return True, None
 
 
+def _prepare_store_game(
+    request: StoreGameRequest, game_id: str
+) -> tuple[GameState, GameState, list[Any], list[dict[str, Any]] | None, dict[str, Any]]:
+    """Validate upload payloads and quality gate in a worker thread."""
+    from app.db.unified_recording import RecordingQualityGate
+    from app.models import Move
+
+    try:
+        initial_state = _upload_initial_state(request.initialState)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid initialState payload",
+        ) from exc
+
+    try:
+        final_state = GameState.model_validate(request.finalState)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid finalState payload",
+        ) from exc
+
+    if not _valid_upload_seats(initial_state, final_state):
+        raise HTTPException(status_code=400, detail="Inconsistent replay board or player seats.")
+
+    # Parse moves
+    moves = []
+    for index, raw_move in enumerate(request.moves):
+        try:
+            moves.append(Move.model_validate(raw_move))
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid move payload at moves[{index}]",
+            ) from exc
+    choices = _choices_for_storage(request.choices)
+
+    # Prepare metadata and classify human/sandbox provenance before validation.
+    metadata = _normalize_store_metadata(request.metadata or {})
+    _record_opponents(metadata, request.finalState, final_state, len(moves))
+
+    # Infer a canonical termination reason for completed games when callers
+    # omit it. This keeps sandbox callers lightweight while still satisfying
+    # the recording quality gate.
+    if metadata.get("termination_reason") is None:
+        from app.utils.victory_type import derive_victory_type
+
+        final_status = (
+            final_state.game_status.value
+            if hasattr(final_state.game_status, "value")
+            else str(final_state.game_status)
+        )
+        if final_status in ("completed", "finished"):
+            termination_reason, _ = derive_victory_type(final_state)
+            metadata["termination_reason"] = termination_reason
+
+    # Validate game quality before storing
+    gate = RecordingQualityGate()
+    valid, error = gate.validate(initial_state, final_state, moves, metadata)
+    if not valid:
+        logger.warning(f"Game {game_id} rejected by quality gate: {error}")
+        raise HTTPException(status_code=400, detail=f"Invalid game data: {error}")
+
+    return initial_state, final_state, moves, choices, metadata
+
+
 @router.post("/games", response_model=StoreGameResponse)
 async def store_game(request: StoreGameRequest):
     """Archive sandbox games for replay only. Uploads never authorize training."""
     try:
         import uuid
-
-        from app.models import Move
 
         db = await asyncio.to_thread(get_replay_db)
 
@@ -1117,64 +1187,9 @@ async def store_game(request: StoreGameRequest):
         if existing is not None:
             return await asyncio.to_thread(_confirm_identical_upload, db, existing, game_id, digest, request)
 
-        try:
-            initial_state = _upload_initial_state(request.initialState)
-        except ValidationError as exc:
-            raise HTTPException(
-                status_code=422,
-                detail="Invalid initialState payload",
-            ) from exc
-
-        try:
-            final_state = GameState.model_validate(request.finalState)
-        except ValidationError as exc:
-            raise HTTPException(
-                status_code=422,
-                detail="Invalid finalState payload",
-            ) from exc
-
-        if not _valid_upload_seats(initial_state, final_state):
-            raise HTTPException(status_code=400, detail="Inconsistent replay board or player seats.")
-
-        # Parse moves
-        moves = []
-        for index, raw_move in enumerate(request.moves):
-            try:
-                moves.append(Move.model_validate(raw_move))
-            except ValidationError as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Invalid move payload at moves[{index}]",
-                ) from exc
-        choices = _choices_for_storage(request.choices)
-
-        # Prepare metadata and classify human/sandbox provenance before validation.
-        metadata = _normalize_store_metadata(request.metadata or {})
-        _record_opponents(metadata, request.finalState, final_state, len(moves))
-
-        # Infer a canonical termination reason for completed games when callers
-        # omit it. This keeps sandbox callers lightweight while still satisfying
-        # the recording quality gate.
-        if metadata.get("termination_reason") is None:
-            from app.utils.victory_type import derive_victory_type
-
-            final_status = (
-                final_state.game_status.value
-                if hasattr(final_state.game_status, "value")
-                else str(final_state.game_status)
-            )
-            if final_status in ("completed", "finished"):
-                termination_reason, _ = derive_victory_type(final_state)
-                metadata["termination_reason"] = termination_reason
-
-        # Validate game quality before storing
-        from app.db.unified_recording import RecordingQualityGate
-
-        gate = RecordingQualityGate()
-        valid, error = gate.validate(initial_state, final_state, moves, metadata)
-        if not valid:
-            logger.warning(f"Game {game_id} rejected by quality gate: {error}")
-            raise HTTPException(status_code=400, detail=f"Invalid game data: {error}")
+        initial_state, final_state, moves, choices, metadata = await asyncio.to_thread(
+            _prepare_store_game, request, game_id
+        )
 
         replay_ok, replay_error = await asyncio.to_thread(
             _validate_replay_sequence, initial_state, moves, final_state
