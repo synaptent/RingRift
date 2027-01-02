@@ -254,6 +254,8 @@ class MinimaxAI(HeuristicAI):
                 logger.info(f"MinimaxAI: Loaded policy model from {model_path}")
             else:
                 logger.debug(f"MinimaxAI: No policy model found at {model_path}")
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.warning(f"Failed to load policy model: {e}")
         if not self.use_policy_ordering:
@@ -298,6 +300,8 @@ class MinimaxAI(HeuristicAI):
         if self.use_nnue and self.nnue_evaluator is not None:
             try:
                 return self.nnue_evaluator.evaluate_gamestate(game_state)
+            except TimeoutError:
+                raise
             except Exception as exc:
                 self._disable_failed_nnue(exc)
 
@@ -394,6 +398,8 @@ class MinimaxAI(HeuristicAI):
                         f"MinimaxAI(player={self.player_number}): NNUE model not available, "
                         "falling back to heuristic"
                     )
+            except TimeoutError:
+                raise
             except Exception as e:
                 logger.warning(f"Failed to initialize NNUE evaluator: {e}")
                 self.use_nnue = False
@@ -1162,6 +1168,7 @@ class MinimaxAI(HeuristicAI):
         quiescence from exceeding time budgets on large boards.
         """
         # Track quiescence nodes for limit enforcement
+        check_search_cancelled()
         self.quiescence_nodes += 1
 
         # Ensure max/min tracking matches the actual side-to-move; this matters
@@ -1226,6 +1233,7 @@ class MinimaxAI(HeuristicAI):
 
         if is_me:
             for _, move in scored_moves:
+                check_search_cancelled()
                 # Time and node limit check inside move loop (Dec 2025)
                 if (self.time_limit > 0 and
                     (time.time() - self.start_time) > self.time_limit):
@@ -1234,15 +1242,17 @@ class MinimaxAI(HeuristicAI):
                     return alpha
 
                 undo = state.make_move(move)
-                next_is_me = (state.current_player == self.player_number)
-                score = self._quiescence_search_mutable(
-                    state,
-                    alpha,
-                    beta,
-                    next_is_me,
-                    depth - 1,
-                )
-                state.unmake_move(undo)
+                try:
+                    next_is_me = (state.current_player == self.player_number)
+                    score = self._quiescence_search_mutable(
+                        state,
+                        alpha,
+                        beta,
+                        next_is_me,
+                        depth - 1,
+                    )
+                finally:
+                    state.unmake_move(undo)
 
                 if score >= beta:
                     return beta
@@ -1251,6 +1261,7 @@ class MinimaxAI(HeuristicAI):
             return alpha
         else:
             for _, move in scored_moves:
+                check_search_cancelled()
                 # Time and node limit check inside move loop (Dec 2025)
                 if (self.time_limit > 0 and
                     (time.time() - self.start_time) > self.time_limit):
@@ -1259,11 +1270,13 @@ class MinimaxAI(HeuristicAI):
                     return beta
 
                 undo = state.make_move(move)
-                next_is_me = (state.current_player == self.player_number)
-                score = self._quiescence_search_mutable(
-                    state, alpha, beta, next_is_me, depth - 1
-                )
-                state.unmake_move(undo)
+                try:
+                    next_is_me = (state.current_player == self.player_number)
+                    score = self._quiescence_search_mutable(
+                        state, alpha, beta, next_is_me, depth - 1
+                    )
+                finally:
+                    state.unmake_move(undo)
 
                 if score <= alpha:
                     return alpha
@@ -1308,6 +1321,8 @@ class MinimaxAI(HeuristicAI):
                 # NNUE evaluator now applies zero-sum transformation internally
                 # when RINGRIFT_NNUE_ZERO_SUM_EVAL=true (default)
                 return self.nnue_evaluator.evaluate_mutable(state)
+            except TimeoutError:
+                raise
             except Exception as exc:
                 self._disable_failed_nnue(exc)
 
@@ -1354,6 +1369,8 @@ class MinimaxAI(HeuristicAI):
         ):
             try:
                 return killers + self._order_by_policy(others, state)
+            except TimeoutError:
+                raise
             except Exception as e:
                 logger.debug(f"Policy ordering failed, using heuristic: {e}")
 
@@ -1463,6 +1480,7 @@ class MinimaxAI(HeuristicAI):
         (Legacy version using immutable state cloning)
         """
         # Track quiescence nodes for limit enforcement (Dec 2025)
+        check_search_cancelled()
         self.quiescence_nodes += 1
 
         # Ensure max/min tracking matches the actual side-to-move; this matters
@@ -1527,6 +1545,7 @@ class MinimaxAI(HeuristicAI):
 
         if is_me:
             for _, move in scored_moves:
+                check_search_cancelled()
                 # Time and node limit check inside move loop (Dec 2025)
                 if (
                     self.time_limit > 0
@@ -1553,6 +1572,7 @@ class MinimaxAI(HeuristicAI):
             return alpha
         else:
             for _, move in scored_moves:
+                check_search_cancelled()
                 # Time and node limit check inside move loop (Dec 2025)
                 if (
                     self.time_limit > 0

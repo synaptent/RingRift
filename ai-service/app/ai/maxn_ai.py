@@ -44,6 +44,7 @@ from .search_state import RulesSearchState
 from .bounded_transposition_table import BoundedTranspositionTable
 from .heuristic_ai import RACE_VALUE_SCALE, HeuristicAI
 from .tt_key import tt_key
+from .turn_budget import check_search_cancelled
 from .turn_race import scored_value
 
 if TYPE_CHECKING:
@@ -93,6 +94,8 @@ def _load_trained_network(
 
         config = config.model_copy(update={"allow_fresh_weights": False})
         return None, NeuralNetAI(player_number, config, board_type=board_type, num_players=num_players)
+    except TimeoutError:
+        raise
     except Exception as e:
         board = board_type.value if board_type is not None else "unknown board"
         raise NetworkRequiredError(
@@ -335,6 +338,8 @@ class MaxNAI(_SeatValues, HeuristicAI):
                     f"MaxNAI: No GPU available (device={self._gpu_device.type}), "
                     "using CPU evaluation"
                 )
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.warning(f"MaxNAI: GPU initialization failed, using CPU: {e}")
             self._gpu_available = False
@@ -395,6 +400,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
             return
 
         try:
+            check_search_cancelled()
             from .gpu_parallel_games import BatchGameState
             from .gpu_heuristic import evaluate_positions_batch
             from .heuristic_weights import get_weights_for_player_count
@@ -429,12 +435,15 @@ class MaxNAI(_SeatValues, HeuristicAI):
 
             logger.debug(f"MaxNAI: GPU batch evaluated {len(self._leaf_buffer)} leaves (full parity)")
 
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.warning(f"MaxNAI: GPU batch flush failed, falling back to CPU: {e}")
             import traceback
             logger.debug(f"MaxNAI: Traceback: {traceback.format_exc()}")
             # Fall back to CPU evaluation for this batch
             for state, state_hash in self._leaf_buffer:
+                check_search_cancelled()
                 mutable = RulesSearchState.from_immutable(state, self.rules_engine)
                 self._leaf_results[state_hash] = self._evaluate_all_players_cpu(mutable)
 
@@ -727,6 +736,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
             The move that maximizes this player's score component
             in the resulting score vector.
         """
+        check_search_cancelled()
         valid_moves = self.get_valid_moves(game_state)
         if not valid_moves:
             return None
@@ -785,6 +795,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
 
         # Iterative deepening
         for depth in range(1, max_depth + 1):
+            check_search_cancelled()
             if time.time() - self.start_time > self.time_limit:
                 break
 
@@ -812,6 +823,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
             searched = 0
             last_started_depth = depth
             for idx in root_order:
+                check_search_cancelled()
                 if time.time() - self.start_time > self.time_limit:
                     break
                 move = valid_moves[idx]
@@ -912,6 +924,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
         """
         scores: dict[int, float] = {}
         for i, move in enumerate(moves):
+            check_search_cancelled()
             if scores and time.time() - self.start_time > self.time_limit / 4:
                 break
             undo = state.make_move(move)
@@ -939,6 +952,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
         if self.completed_depth_only:
             return self._maxn_search_ply(state, depth)
 
+        check_search_cancelled()
         self.nodes_visited += 1
 
         # Time check
@@ -998,6 +1012,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
         best_my_score = float('-inf')
 
         for move in valid_moves:
+            check_search_cancelled()
             if time.time() - self.start_time > self.time_limit:
                 self._time_aborted = True
                 break
@@ -1075,6 +1090,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
         At nodes with >=2 plies left only the top ply_interior_k moves, ranked by a
         one-ply static evaluation for the mover, are searched.
         """
+        check_search_cancelled()
         self.nodes_visited += 1
 
         self._ply_line = ()
@@ -1133,6 +1149,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
         if depth >= 2 and k > 0 and len(valid_moves) > k:
             ranked = []
             for i, mv in enumerate(valid_moves):
+                check_search_cancelled()
                 if time.time() - self.start_time > self.time_limit:
                     self._time_aborted = True
                     break
@@ -1153,6 +1170,7 @@ class MaxNAI(_SeatValues, HeuristicAI):
         best_move = None
         best_line: tuple = ()
         for move in valid_moves:
+            check_search_cancelled()
             if time.time() - self.start_time > self.time_limit:
                 self._time_aborted = True
                 break
@@ -1549,6 +1567,7 @@ class BRSAI(_SeatValues, HeuristicAI):
         For each candidate move, simulates future rounds where each
         player plays their greedy best response.
         """
+        check_search_cancelled()
         valid_moves = self.get_valid_moves(game_state)
         if not valid_moves:
             return None
@@ -1583,6 +1602,7 @@ class BRSAI(_SeatValues, HeuristicAI):
         best_score = float('-inf')
 
         for move in valid_moves:
+            check_search_cancelled()
             if time.time() - self.start_time > self.time_limit:
                 break
 
@@ -1619,6 +1639,7 @@ class BRSAI(_SeatValues, HeuristicAI):
         - Max branching factor: limit moves evaluated when finding best reply
         - Turn-based round counting: only decrement when player changes
         """
+        check_search_cancelled()
         self.nodes_visited += 1
 
         if remaining_rounds <= 0 or state.is_game_over():
@@ -1671,6 +1692,7 @@ class BRSAI(_SeatValues, HeuristicAI):
         best_score = float('-inf')
 
         for move in moves_to_evaluate:
+            check_search_cancelled()
             if time.time() - self.start_time > self.time_limit:
                 break
 
