@@ -140,14 +140,18 @@ def cmd_compare(args: argparse.Namespace) -> int:
         mcts_sims = 50
         num_games = min(num_games, 20)
 
-    comparator = ModelComparator(
-        model_a_path=str(model_a),
-        model_b_path=str(model_b),
-        board_type=args.board_type,
-        num_players=args.num_players,
-        mcts_simulations=mcts_sims,
-        parallel_games=args.parallel,
-    )
+    try:
+        comparator = ModelComparator(
+            model_a_path=str(model_a),
+            model_b_path=str(model_b),
+            board_type=args.board_type,
+            num_players=args.num_players,
+            mcts_simulations=mcts_sims,
+            parallel_games=args.parallel,
+        )
+    except ValueError as e:
+        logger.error(str(e))
+        return 1
 
     try:
         result = comparator.run(num_games)
@@ -532,7 +536,7 @@ Examples:
     )
     compare_parser.add_argument(
         "--num-players", type=int, default=2,
-        help="Number of players",
+        help="Number of players (only 2 is supported)",
     )
     compare_parser.add_argument(
         "--games", type=int, default=100,

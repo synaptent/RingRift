@@ -439,6 +439,12 @@ def calculate_elo_ratings(
     return ratings
 
 
+def _require_two_players(num_players: int) -> None:
+    """Raise ValueError unless a matchup of two architectures fills every seat."""
+    if num_players != 2:
+        raise ValueError(f"Architecture comparison supports two-player games only, got {num_players} players")
+
+
 def run_comparison(config: ComparisonConfig) -> ComparisonReport:
     """Run full architecture comparison.
 
@@ -447,7 +453,12 @@ def run_comparison(config: ComparisonConfig) -> ComparisonReport:
 
     Returns:
         ComparisonReport with all results
+
+    Raises:
+        ValueError: If config.num_players isn't 2
     """
+    _require_two_players(config.num_players)
+
     logger.info(f"Starting architecture comparison")
     logger.info(f"  Board: {config.board_type}, Players: {config.num_players}")
     logger.info(f"  Architectures: {config.architectures}")
@@ -645,7 +656,7 @@ def main():
     # Run command
     run_parser = subparsers.add_parser("run", help="Run architecture comparison")
     run_parser.add_argument("--board-type", default="hex8", help="Board type")
-    run_parser.add_argument("--num-players", type=int, default=2, help="Number of players")
+    run_parser.add_argument("--num-players", type=int, default=2, help="Number of players (only 2 is supported)")
     run_parser.add_argument("--games-per-matchup", type=int, default=100, help="Games per matchup")
     run_parser.add_argument("--architectures", nargs="+", default=["v3", "v4", "v5", "v5_heavy", "v6"],
                           help="Architectures to compare")
@@ -668,6 +679,11 @@ def main():
     args = parser.parse_args()
 
     if args.command == "run":
+        try:
+            _require_two_players(args.num_players)
+        except ValueError as e:
+            run_parser.error(str(e))
+
         # Build config
         config = ComparisonConfig(
             architectures=args.architectures,
