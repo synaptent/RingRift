@@ -252,6 +252,7 @@ jest.mock('../../../src/client/hooks/useFirstTimePlayer', () => ({
 
 jest.mock('../../../src/client/hooks/useSandboxPersistence', () => ({
   __esModule: true,
+  openRecording: () => undefined,
   useSandboxPersistence: () => ({
     saveStatus: 'idle',
     pendingLocalGames: 0,

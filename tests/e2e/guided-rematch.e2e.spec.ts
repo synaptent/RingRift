@@ -174,6 +174,13 @@ test.describe('Reading the result on a short phone', () => {
       await expect(board).toBeInViewport({ ratio: 1 });
       await expect(guide.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
       await expect(guide.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
+
+      // The browser can pin the rematch choices to the top edge when
+      // turning upright, hiding the entire final board above them.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByText('You ran out of time.')).toBeInViewport({ ratio: 1 });
+      await expect(guide.getByRole('button', { name: 'Play again' })).toBeInViewport({ ratio: 1 });
     });
 
     test(`${preset} keeps the clock loss clear of the save notice on rotation`, async ({

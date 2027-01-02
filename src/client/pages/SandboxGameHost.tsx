@@ -153,22 +153,17 @@ import { useGlobalGameShortcuts } from '../hooks/useKeyboardNavigation';
 import { useSoundOptional } from '../contexts/SoundContext';
 import { AIServiceStatusBanner } from '../components/AIServiceStatusBanner';
 import { getSandboxAiDiagnostics } from '../sandbox/sandboxAiDiagnostics';
-
-interface SandboxSessionRecord {
-  wins: number;
-  losses: number;
-}
+import {
+  loadSandboxSessionRecord,
+  persistSandboxSessionRecord,
+  type SandboxSessionRecord,
+} from '../utils/sandboxSessionRecord';
+import { useUnfinishedGame } from '../hooks/useUnfinishedGame';
 
 interface SandboxAiTimingTotals {
   totalMs: number;
   moveCount: number;
 }
-
-const SANDBOX_SESSION_RECORD_STORAGE_KEY = 'ringrift_sandbox_session_record';
-
-// The navigation entry still reports reload on every route change in this
-// document. Clear the old session only once, before recording new games.
-let resetAfterReload = false;
 
 // SandboxProvider retains the engine across route changes. A rematch or a
 // freshly loaded scenario gets a new engine, even if it reuses a game ID.
@@ -228,55 +223,6 @@ const noReview: TrainingSubmissionState = {
   isSubmitting: false,
   wasSubmitted: false,
 };
-
-function loadSandboxSessionRecord(): SandboxSessionRecord {
-  if (typeof window === 'undefined') {
-    return { wins: 0, losses: 0 };
-  }
-
-  try {
-    const navigationEntries = window.performance?.getEntriesByType?.('navigation') as
-      PerformanceNavigationTiming[] | undefined;
-    const navigationEntry = navigationEntries?.[0];
-
-    if (navigationEntry?.type === 'reload' && !resetAfterReload) {
-      window.sessionStorage.removeItem(SANDBOX_SESSION_RECORD_STORAGE_KEY);
-      resetAfterReload = true;
-      return { wins: 0, losses: 0 };
-    }
-
-    const raw = window.sessionStorage.getItem(SANDBOX_SESSION_RECORD_STORAGE_KEY);
-    if (!raw) {
-      return { wins: 0, losses: 0 };
-    }
-
-    const parsed = JSON.parse(raw) as Partial<SandboxSessionRecord> | null;
-    const wins =
-      typeof parsed?.wins === 'number' && Number.isFinite(parsed.wins) && parsed.wins >= 0
-        ? Math.floor(parsed.wins)
-        : 0;
-    const losses =
-      typeof parsed?.losses === 'number' && Number.isFinite(parsed.losses) && parsed.losses >= 0
-        ? Math.floor(parsed.losses)
-        : 0;
-
-    return { wins, losses };
-  } catch {
-    return { wins: 0, losses: 0 };
-  }
-}
-
-function persistSandboxSessionRecord(record: SandboxSessionRecord): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  try {
-    window.sessionStorage.setItem(SANDBOX_SESSION_RECORD_STORAGE_KEY, JSON.stringify(record));
-  } catch {
-    // Storage might be disabled; ignore.
-  }
-}
 
 /** Marks a payment prompt this page worked out from the board, not one the engine waits for. */
 const DERIVED_PAYMENT_ID = 'derived-territory-elim-';
@@ -1082,6 +1028,27 @@ export const SandboxGameHost: React.FC = () => {
       return { ...prev, aiDifficulties: next };
     });
   };
+
+  const unfinished = useUnfinishedGame({
+    engine: sandboxEngine,
+    version: _sandboxStateVersion,
+    position: sandboxGameState,
+    account,
+    clock: sandboxClockEnabled ? { ...sandboxTimeControl, times: sandboxPlayerTimes } : undefined,
+    choosing: !!sandboxPendingChoice,
+    check: (board, count, levels) =>
+      runPosition((signal) => checkLoad(board, count, levels, signal)),
+    setConfig,
+    createHandler: createSandboxInteractionHandler,
+    createEngine: initLocalSandboxEngine,
+    onOpen: (engine, timed) => {
+      clearScenarioContext();
+      resetGameUIState();
+      setSandboxClockEnabled(timed);
+      restorePlacedStack(engine);
+      handleStateVersionChange();
+    },
+  });
 
   const { setupFieldset, changeSetup } = useSetupFocus(
     setup.fields,
@@ -2547,6 +2514,7 @@ export const SandboxGameHost: React.FC = () => {
             <SandboxGameConfig
               key={`setup-${session.generation}`}
               config={config}
+              unfinished={unfinished}
               onConfigChange={handleSetupChange}
               onPlayerTypeChange={handlePlayerTypeChange}
               onAIDifficultyChange={handleAIDifficultyChange}

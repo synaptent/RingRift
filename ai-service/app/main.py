@@ -132,16 +132,21 @@ def get_ladder_tier_config(
 # RINGRIFT_TRAINED_HEURISTIC_PROFILES points at a JSON bundle. This keeps the
 # stable heuristic_profile_id values used by ladder_config.py while allowing
 # deployments to override weights without code changes.
-_trained_profiles: dict[str, Any] = {}
-try:
-    _trained_profiles = load_trained_profiles_if_available()
-    if _trained_profiles:
-        logger.info(
-            "Loaded trained heuristic profiles",
-            extra={"profile_count": len(_trained_profiles)},
-        )
-except (ImportError, FileNotFoundError, ValueError, KeyError):  # pragma: no cover - defensive startup path
-    logger.warning("Failed to load trained heuristic profiles", exc_info=True)
+def _load_startup_trained_profiles() -> dict[str, Any]:
+    try:
+        loaded = load_trained_profiles_if_available()
+        if loaded:
+            logger.info(
+                "Loaded trained heuristic profiles",
+                extra={"profile_count": len(loaded)},
+            )
+        return loaded
+    except (ImportError, OSError, ValueError, KeyError):  # pragma: no cover - defensive startup path
+        logger.warning("Failed to load trained heuristic profiles", exc_info=True)
+        return {}
+
+
+_trained_profiles: dict[str, Any] = _load_startup_trained_profiles()
 
 # Cluster code is imported only when it is used, so that a fault in it can't stop the
 # service from starting. These switches turn its parts off.
@@ -501,7 +506,7 @@ def _ai_cache_key(
     )
 
 
-def _prune_ai_cache(now: float) -> None:
+def _prune_ai_cache(now: float, *, keep_key: str | None = None) -> None:
     """Best-effort pruning to bound memory from cached search trees."""
     if not ai_instances:
         return
@@ -511,8 +516,11 @@ def _prune_ai_cache(now: float) -> None:
     dropped = [key for key, entry in idle.items() if now - entry.last_access > AI_INSTANCE_CACHE_TTL_SEC]
     overflow = len(ai_instances) - len(dropped) - AI_INSTANCE_CACHE_MAX
     if overflow > 0:
-        # Evict least-recently-used entries.
-        rest = sorted(idle.keys() - set(dropped), key=lambda key: idle[key].last_access)
+        # Evict least-recently-used entries, preserving a just-inserted key when max >= 1.
+        candidates = idle.keys() - set(dropped)
+        if keep_key is not None and AI_INSTANCE_CACHE_MAX >= 1:
+            candidates.discard(keep_key)
+        rest = sorted(candidates, key=lambda key: idle[key].last_access)
         dropped += rest[:overflow]
     for key in dropped:
         release_player(ai_instances.pop(key).ai)
@@ -550,10 +558,16 @@ def _get_cached_ai(key: str) -> Any | None:
 
 def _put_cached_ai(key: str, ai: Any, seat: tuple[str, int] | None = None) -> None:
     now = time.time()
+    replaced: CachedAIInstance | None = None
     with _ai_cache_lock:
-        _prune_ai_cache(now)
+        previous = ai_instances.get(key)
+        if previous is not None and previous.ai is not ai:
+            replaced = previous
         ai_instances[key] = CachedAIInstance(ai=ai, created_at=now, last_access=now, seat=seat)
+        _prune_ai_cache(now, keep_key=key)
         AI_INSTANCE_CACHE_SIZE.set(len(ai_instances))
+    if replaced is not None and not _move_capacity.is_active(replaced.seat):
+        release_player(replaced.ai)
 
 
 def _evict_slot_cache(slot: MoveSlot) -> None:
@@ -1672,12 +1686,26 @@ async def _whole_turn_move(
         if move is None or not await slot.run(_valid_ai_move, state, player, move):
             logger.warning("Level %d plays without the whole-turn player in game %s", level, state.id)
             return None
-        evaluation = await slot.run(ai.evaluate_position, state)
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="whole-turn move selection timed out") from exc
     except Exception:
         logger.exception("The whole-turn player failed; level %d plays without it", level)
         return None
+
+    try:
+        evaluation = await asyncio.wait_for(
+            slot.run(ai.evaluate_position, state),
+            timeout=min(2.0, AI_OPERATION_TIMEOUT),
+        )
+        if (
+            isinstance(evaluation, bool)
+            or not isinstance(evaluation, Real)
+            or not math.isfinite(evaluation)
+        ):
+            evaluation = None
+    except Exception:
+        evaluation = None
+        logger.warning("Whole-turn position evaluation failed, omitting score", exc_info=True)
 
     seconds = time.time() - started
     AI_MOVE_REQUESTS.labels(WHOLE_TURN, str(level), "success").inc()
@@ -2346,10 +2374,7 @@ async def evaluate_position(request: EvaluationRequest):
     Returns:
         EvaluationResponse with position score and breakdown
     """
-    try:
-        # Use heuristic AI for evaluation. We tie this to the same canonical
-        # heuristic profile as difficulty 5 so that offline evaluations and
-        # online play remain aligned.
+    def _evaluate_sync() -> EvaluationResponse:
         config = AIConfig(
             difficulty=5,
             randomness=0,
@@ -2357,14 +2382,16 @@ async def evaluate_position(request: EvaluationRequest):
             heuristic_profile_id="v1-heuristic-5",
         )
         ai = HeuristicAI(request.player_number, config)
-
-        score = ai.evaluate_position(request.game_state)
-        breakdown = ai.get_evaluation_breakdown(request.game_state)
-
         return EvaluationResponse(
-            score=score,
-            breakdown=breakdown
+            score=ai.evaluate_position(request.game_state),
+            breakdown=ai.get_evaluation_breakdown(request.game_state),
         )
+
+    try:
+        # Use heuristic AI for evaluation. We tie this to the same canonical
+        # heuristic profile as difficulty 5 so that offline evaluations and
+        # online play remain aligned.
+        return await asyncio.to_thread(_evaluate_sync)
 
     except Exception as e:
         logger.error(f"Error evaluating position: {e!s}", exc_info=True)
@@ -2409,15 +2436,8 @@ async def evaluate_position_multi(request: PositionEvaluationRequest):
     a compact, per-player summary suitable for streaming over WebSockets and
     rendering in an evaluation panel.
     """
-    try:
+    def _evaluate_multi_sync() -> PositionEvaluationResponse:
         state = request.game_state
-
-        # For the initial implementation we reuse the heuristic evaluator at a
-        # fixed profile roughly aligned with difficulty 5. This keeps the
-        # analysis surface consistent with existing /ai/evaluate while
-        # remaining fast enough for live usage. Stronger engines
-        # (Minimax/Descent+NN) can be plugged in behind the same contract
-        # later.
         engine_profile = "heuristic_v1_d5"
         base_seed = _select_effective_eval_seed(state, request.random_seed)
 
@@ -2429,12 +2449,7 @@ async def evaluate_position_multi(request: PositionEvaluationRequest):
             player_number = getattr(player, "player_number", None)
             if player_number is None:
                 continue
-
-            # Derive a per-player seed so that evaluations are deterministic
-            # for a given (game_state, base_seed) pair but do not share RNG
-            # streams.
             player_seed = (base_seed + (idx + 1) * 100_003) & 0x7FFFFFFF
-
             config = AIConfig(
                 difficulty=5,
                 randomness=0.0,
@@ -2442,61 +2457,49 @@ async def evaluate_position_multi(request: PositionEvaluationRequest):
                 heuristic_profile_id="v1-heuristic-5",
             )
             ai = HeuristicAI(player_number, config)
-
             breakdown = ai.get_evaluation_breakdown(state)
-            total = float(breakdown["total"] if "total" in breakdown else ai.evaluate_position(state))
-            territory = float(breakdown.get("territory", 0.0))
-            eliminated_rings = float(breakdown.get("eliminated_rings", 0.0))
-
-            raw_total[player_number] = total
-            raw_territory[player_number] = territory
-            raw_rings[player_number] = eliminated_rings
+            raw_total[player_number] = float(
+                breakdown["total"] if "total" in breakdown else ai.evaluate_position(state)
+            )
+            raw_territory[player_number] = float(breakdown.get("territory", 0.0))
+            raw_rings[player_number] = float(breakdown.get("eliminated_rings", 0.0))
 
         if not raw_total:
-            raise HTTPException(
-                status_code=400,
-                detail="No players found in game_state",
-            )
+            raise HTTPException(status_code=400, detail="No players found in game_state")
 
         def _to_zero_sum(source: dict[int, float]) -> dict[int, float]:
             if not source:
                 return {}
-            count = float(len(source))
-            mean = float(sum(source.values())) / count
+            mean = float(sum(source.values())) / float(len(source))
             return {p: float(v - mean) for p, v in source.items()}
 
         total_zero_sum = _to_zero_sum(raw_total)
         territory_zero_sum = _to_zero_sum(raw_territory)
         rings_zero_sum = _to_zero_sum(raw_rings)
 
-        per_player: dict[int, PositionEvaluationByPlayer] = {}
-        for player_number, total in total_zero_sum.items():
-            per_player[player_number] = PositionEvaluationByPlayer(
+        per_player = {
+            player_number: PositionEvaluationByPlayer(
                 totalEval=total,
                 territoryEval=territory_zero_sum.get(player_number, 0.0),
                 ringEval=rings_zero_sum.get(player_number, 0.0),
                 winProbability=None,
             )
-
-        move_number = len(getattr(state, "move_history", []) or [])
-
+            for player_number, total in total_zero_sum.items()
+        }
         board_type = getattr(state, "board_type", "")
-        if hasattr(board_type, "value"):
-            board_type_str = str(board_type.value)
-        else:
-            board_type_str = str(board_type)
-
-        response = PositionEvaluationResponse(
+        board_type_str = str(board_type.value) if hasattr(board_type, "value") else str(board_type)
+        return PositionEvaluationResponse(
             engine_profile=engine_profile,
             board_type=board_type_str,
             game_id=getattr(state, "id", ""),
-            move_number=move_number,
+            move_number=len(getattr(state, "move_history", []) or []),
             per_player=per_player,
             evaluation_scale="zero_sum_margin",
             generated_at=datetime.now(timezone.utc).isoformat(),
         )
-        return response
 
+    try:
+        return await asyncio.to_thread(_evaluate_multi_sync)
     except HTTPException:
         raise
     except Exception as e:
@@ -2527,25 +2530,18 @@ async def evaluate_move(request: RulesEvalRequest):
     ``GameEngine.get_valid_moves`` (which may differ in non-semantic
     fields such as ``id``, ``timestamp``, or sentinel ``to`` values).
     """
-    try:
+    def _evaluate_move_sync() -> RulesEvalResponse:
         state = request.game_state
         move = request.move
 
         engine = DefaultRulesEngine()
-        is_valid = engine.validate_move(state, move)
-
-        if not is_valid:
+        if not engine.validate_move(state, move):
             return RulesEvalResponse(
                 valid=False,
-                validation_error=(
-                    "Move rejected by DefaultRulesEngine.validate_move"
-                ),
+                validation_error="Move rejected by DefaultRulesEngine.validate_move",
             )
 
-        # Apply the move using the Python GameEngine (TS-aligned semantics).
         next_state = GameEngine.apply_move(state, move)
-
-        # Compute hash and S-invariant using BoardManager helpers.
         state_hash = BoardManager.hash_game_state(next_state)
         progress = BoardManager.compute_progress_snapshot(next_state)
 
@@ -2556,6 +2552,9 @@ async def evaluate_move(request: RulesEvalRequest):
             s_invariant=progress.S,
             game_status=next_state.game_status,
         )
+
+    try:
+        return await asyncio.to_thread(_evaluate_move_sync)
     except Exception as e:
         logger.error(
             "Error in /rules/evaluate_move: %s",
@@ -3026,7 +3025,7 @@ async def ai_model_freshness(stale_threshold_hours: float = Query(72.0, gt=0.0, 
         stale_count = 0
         for config_key in configs:
             model_path = models_dir / f"canonical_{config_key}.pth"
-            if model_path.exists():
+            if model_path.is_file():
                 try:
                     stat = model_path.stat()
                     age_hours = (time.time() - stat.st_mtime) / 3600.0

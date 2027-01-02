@@ -198,9 +198,7 @@ class TestUnifiedFeedbackOrchestrator:
     def test_get_config_state_returns_none_if_not_exists(self, orchestrator):
         """Should return None if state doesn't exist."""
         state = orchestrator.get_config_state("nonexistent")
-        # Depending on implementation, may create or return None
-        # The implementation creates on demand
-        assert state is not None or state is None  # Accept both behaviors
+        assert state is None
 
     def test_emit_signals_updated_uses_publish_sync(self, orchestrator):
         """Consolidated signal emission should use the unified router helper."""

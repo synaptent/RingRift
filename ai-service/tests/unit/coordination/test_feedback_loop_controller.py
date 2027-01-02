@@ -956,8 +956,8 @@ class TestFeedbackLoopEventHandlers:
         controller._on_work_failed(event)
 
         state = controller.get_state("hex8_2p")
-        # Tracks work_failed_count, not consecutive_failures
-        assert hasattr(state, 'work_failed_count') or True  # May be added dynamically
+        assert state is not None
+        assert state.work_failed_count == 1
 
     def test_event_handler_exception_safety(self):
         """Test event handlers don't raise on malformed events."""

@@ -305,7 +305,27 @@ test('a guest can see how the computer passed 48 points and start over', async (
   await result.getByRole('button', { name: 'See the board' }).tap();
   const guide = page.getByTestId('turn-guide');
   await expect(guide).toContainText(explanation);
-  await guide.getByRole('button', { name: 'Play again' }).tap();
+
+  // With the toolbar scrolled away, even the longer scoring explanation
+  // should leave both choices beside the board at double text size.
+  const finalBoard = page.getByTestId('board-view');
+  const again = guide.getByRole('button', { name: 'Play again' });
+  for (const height of [320, 300]) {
+    await page.setViewportSize({ width: 568, height });
+    await finalBoard.evaluate((el) => {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      window.scrollBy({ top: Math.floor(el.getBoundingClientRect().top), behavior: 'instant' });
+    });
+    await expect(finalBoard).toBeInViewport({ ratio: 1 });
+    await expect(guide.getByRole('heading')).toBeInViewport({ ratio: 1 });
+    await expect(guide.getByText(explanation)).toBeInViewport({ ratio: 1 });
+    await expect(guide.getByRole('button', { name: 'See the result' })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(again).toBeInViewport({ ratio: 1 });
+  }
+  await page.setViewportSize({ width: 320, height: 480 });
+  await again.tap();
   await expect(guide).toContainText('Your turn: place a ring');
   await expect(guide).not.toContainText('Winning turn');
   await expect(page.getByTestId('player-panel-2')).toContainText('0 of 48');

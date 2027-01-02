@@ -42,7 +42,7 @@ export const DEFAULT_SANDBOX_TIME_CONTROL: SandboxTimeControl = {
 };
 
 // The local board outlives its page. Key by the engine, since rematches and
-// freshly loaded positions can reuse a game ID. Nothing survives a reload.
+// freshly loaded positions can reuse a game ID. Only restoreClock outlasts a reload.
 interface PausedClock {
   gameId: string;
   historyLen: number;
@@ -60,6 +60,21 @@ const takenBackFrom = new WeakMap<object, object>();
 /** The game goes on from an earlier move, so its clocks go back with it. */
 export function continueClock(from: object, to: object) {
   takenBackFrom.set(to, from);
+}
+
+// The clocks of a game that was kept on the device while its page was gone.
+const keptClocks = new WeakMap<
+  object,
+  { timeControl: SandboxTimeControl; times: Record<number, number> }
+>();
+
+/** Go on with these times on this board. The time away costs nobody anything. */
+export function restoreClock(
+  engine: object,
+  timeControl: SandboxTimeControl,
+  times: Record<number, number>
+) {
+  keptClocks.set(engine, { timeControl, times });
 }
 
 function resumeClock(key: object, game: GameState) {
@@ -166,8 +181,10 @@ export function useSandboxClock(
   // clearing the old clocks can produce a second render.
   const historyLen = gameState?.moveHistory?.length ?? 0;
   const gameId = gameState?.id ?? null;
+  const kept = engine ? keptClocks.get(engine) : undefined;
   const isTakenBack =
-    !!engine && !!prevEngineRef.current && takenBackFrom.get(engine) === prevEngineRef.current;
+    !!engine &&
+    (!!kept || (!!prevEngineRef.current && takenBackFrom.get(engine) === prevEngineRef.current));
   const isNewGame =
     !isTakenBack &&
     ((!!prevEngineRef.current && prevEngineRef.current !== engine) ||
@@ -179,7 +196,9 @@ export function useSandboxClock(
   // Keep them with the engine, including when its final balance is zero.
   const timesByMoveRef = useRef(restored?.timesByMove ?? new Map<number, Record<number, number>>());
   let earlierTimes = playerTimes;
-  if (isTakenBack) {
+  if (kept) {
+    earlierTimes = kept.times;
+  } else if (isTakenBack) {
     // A reopened save has no times from before it was opened. Going back past
     // that point gives back the times it opened with, the earliest recorded.
     const latestFirst = [...timesByMoveRef.current].sort(([a], [b]) => b - a);
@@ -193,9 +212,13 @@ export function useSandboxClock(
     }
     if (isTakenBack && engine) {
       takenBackFrom.delete(engine);
+      keptClocks.delete(engine);
+      if (kept) setTimeControl(kept.timeControl);
       // Fork the timeline without changing the board we just left.
       timesByMoveRef.current = new Map(
-        [...timesByMoveRef.current].filter(([move]) => move <= historyLen)
+        kept
+          ? [[historyLen, kept.times]]
+          : [...timesByMoveRef.current].filter(([move]) => move <= historyLen)
       );
       setPlayerTimes(earlierTimes);
       waitingForBoardRef.current = false;
@@ -214,6 +237,7 @@ export function useSandboxClock(
     historyLen,
     isNewGame,
     isTakenBack,
+    kept,
     earlierTimes,
     resetPlayerTimes,
   ]);
@@ -233,7 +257,8 @@ export function useSandboxClock(
 
   // Initialize player times when clock is enabled and game is active
   useEffect(() => {
-    if (!clockEnabled || !gameState) {
+    // A kept game brings its own times, set in this same commit.
+    if (!clockEnabled || !gameState || kept) {
       return;
     }
 
@@ -250,7 +275,7 @@ export function useSandboxClock(
       turnStartTimeRef.current = terminal ? null : Date.now();
       prevCurrentPlayerRef.current = gameState.currentPlayer;
     }
-  }, [clockEnabled, gameState, timeControl.initialTimeMs, playerTimes, terminal]);
+  }, [clockEnabled, gameState, timeControl.initialTimeMs, playerTimes, terminal, kept]);
 
   // Capture the final turn once, even if the engine already advanced the
   // current player. Show this same value on the first terminal render.
