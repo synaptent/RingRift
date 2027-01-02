@@ -237,12 +237,19 @@ class _GlobalNNMicroBatcher:
         rep = group[0].neural_net
         combined_states: list[GameState] = []
         offsets: list[tuple[_EvalRequest, int, int]] = []
+        # A search can submit more than one chunk of the same physical batch.
+        searches: dict[int, tuple[SearchEvidence, int]] = {}
         for req in group:
+            if req.evidence is not None:
+                key_id = id(req.evidence)
+                evidence, count = searches.get(key_id, (req.evidence, 0))
+                searches[key_id] = (evidence, count + len(req.game_states))
             start = len(combined_states)
             combined_states.extend(req.game_states)
             end = len(combined_states)
             offsets.append((req, start, end))
 
+        error: Exception | None = None
         with observe_search() as batch_evidence:
             try:
                 value_head = group[0].value_head
@@ -253,17 +260,22 @@ class _GlobalNNMicroBatcher:
                         f"evaluate_batch returned mismatched batch size: expected {expected}, "
                         f"got values={len(values)}, policies={len(policies)}"
                     )
-            except Exception as e:  # noqa: BLE001
-                # Propagate any evaluation failure to the waiting futures without
-                # letting the global microbatcher thread terminate.
-                for req, start, end in offsets:
-                    merge_search_evidence(req.evidence, batch_evidence, cnn_positions=end - start)
-                    self._safe_set_exception(req.future, e)
-                return
+                # Validate every slice before resolving any caller.
+                results = [
+                    (req.future, values[start:end], policies[start:end])
+                    for req, start, end in offsets
+                ]
+            except Exception as exc:  # noqa: BLE001
+                error = exc
 
-        for req, start, end in offsets:
-            merge_search_evidence(req.evidence, batch_evidence, cnn_positions=end - start)
-            self._safe_set_result(req.future, (values[start:end], policies[start:end]))
+        for target, positions in searches.values():
+            merge_search_evidence(target, batch_evidence, cnn_positions=positions)
+        if error is not None:
+            for req in group:
+                self._safe_set_exception(req.future, error)
+            return
+        for future, chunk_values, chunk_policies in results:
+            self._safe_set_result(future, (chunk_values, chunk_policies))
 
     def _request_key(self, req: _EvalRequest) -> tuple:
         game_states = req.game_states

@@ -383,3 +383,132 @@ def test_live_service_cached_move_and_verify_checkpoint_with_microbatcher(
     # Lifespan shutdown clears AI cache via release_player(), releasing global batcher refs cleanly to 0.
     assert async_nn_eval._GLOBAL_BATCHER_REFS == 0
     assert async_nn_eval._GLOBAL_BATCHER is None
+
+
+def test_microbatcher_coalesced_chunks_from_same_search_count_forward_once(
+    monkeypatch: pytest.MonkeyPatch,
+    clean_global_batcher,
+) -> None:
+    """Two chunks from one search in one physical batch credit cnn_forward_passes once, not twice."""
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_QUEUE", "1")
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_MAX_BATCH", "64")
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_BATCH_TIMEOUT_MS", "25")
+
+    calls: list[int] = []
+
+    class _CoalescedNet(_FakeNet):
+        def evaluate_batch(self, game_states, value_head=None, **kwargs):
+            calls.append(len(game_states))
+            return super().evaluate_batch(game_states, value_head=value_head, **kwargs)
+
+    net = _CoalescedNet(device="cuda")
+    batcher = AsyncNeuralBatcher(net)  # type: ignore[arg-type]
+    state = create_initial_state(BoardType.HEX8, 2)
+    try:
+        with observe_search() as ev_a:
+            f_a1 = batcher.submit([state] * 32)
+            f_a2 = batcher.submit([state])
+            with observe_search() as ev_b:
+                f_b = batcher.submit([state] * 2)
+                vals_b, _ = f_b.result(timeout=2.0)
+            vals_a1, _ = f_a1.result(timeout=2.0)
+            vals_a2, _ = f_a2.result(timeout=2.0)
+
+        assert calls == [35]
+        assert len(vals_a1) == 32 and len(vals_a2) == 1 and len(vals_b) == 2
+        assert ev_a.cnn_forward_passes == 1
+        assert ev_a.cnn_positions == 33
+        assert ev_b.cnn_forward_passes == 1
+        assert ev_b.cnn_positions == 2
+    finally:
+        batcher.shutdown()
+
+
+def test_microbatcher_coalesced_chunks_with_recorded_failure_count_forward_once(
+    monkeypatch: pytest.MonkeyPatch,
+    clean_global_batcher,
+) -> None:
+    """Recorded fallback after a coalesced forward attributes failure to each search and counts forward once."""
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_QUEUE", "1")
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_MAX_BATCH", "64")
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_BATCH_TIMEOUT_MS", "25")
+
+    class _FallbackAfterForwardNet(_FakeNet):
+        def evaluate_batch(self, game_states, value_head=None, **kwargs):
+            vals, pols = super().evaluate_batch(game_states, value_head=value_head, **kwargs)
+            record_fallback("gpu_oom")
+            return vals, pols
+
+    net = _FallbackAfterForwardNet(device="cuda")
+    batcher = AsyncNeuralBatcher(net)  # type: ignore[arg-type]
+    state = create_initial_state(BoardType.HEX8, 2)
+    try:
+        with observe_search() as ev_a:
+            f_a1 = batcher.submit([state] * 32)
+            f_a2 = batcher.submit([state])
+            with observe_search() as ev_b:
+                f_b = batcher.submit([state] * 2)
+                f_b.result(timeout=2.0)
+            f_a1.result(timeout=2.0)
+            f_a2.result(timeout=2.0)
+
+        assert ev_a.cnn_forward_passes == 1
+        assert ev_a.cnn_positions == 33
+        assert ev_a.failure == "gpu_oom"
+        assert ev_b.cnn_forward_passes == 1
+        assert ev_b.cnn_positions == 2
+        assert ev_b.failure == "gpu_oom"
+    finally:
+        batcher.shutdown()
+
+
+def test_microbatcher_malformed_policy_slice_does_not_kill_worker_or_strand_next_request(
+    monkeypatch: pytest.MonkeyPatch,
+    clean_global_batcher,
+) -> None:
+    """Slicing errors on malformed policy containers must fail callers cleanly and keep the worker alive."""
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_QUEUE", "1")
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_MAX_BATCH", "64")
+    monkeypatch.setenv("RINGRIFT_NN_EVAL_BATCH_TIMEOUT_MS", "20")
+
+    class _UnsliceablePolicies:
+        def __init__(self, n: int) -> None:
+            self._n = n
+
+        def __len__(self) -> int:
+            return self._n
+
+        def __getitem__(self, item):
+            raise TypeError("malformed policy container cannot be sliced")
+
+    class _FlakySliceNet(_FakeNet):
+        def __init__(self) -> None:
+            super().__init__(device="cuda")
+            self.calls = 0
+
+        def evaluate_batch(self, game_states, value_head=None, **kwargs):
+            self.calls += 1
+            vals, pols = super().evaluate_batch(game_states, value_head=value_head, **kwargs)
+            if self.calls == 1:
+                return vals, _UnsliceablePolicies(len(game_states))
+            return vals, pols
+
+    net = _FlakySliceNet()
+    batcher = AsyncNeuralBatcher(net)  # type: ignore[arg-type]
+    state = create_initial_state(BoardType.HEX8, 2)
+    try:
+        f1 = batcher.submit([state] * 2)
+        f2 = batcher.submit([state])
+        f3 = batcher.submit([state])
+        for fut in (f1, f2, f3):
+            with pytest.raises(TypeError, match="cannot be sliced"):
+                fut.result(timeout=1.0)
+
+        # Worker must remain alive and serve the next valid request cleanly.
+        with observe_search() as ev_next:
+            vals, pols = batcher.submit([state] * 2).result(timeout=1.0)
+        assert len(vals) == 2 and len(pols) == 2
+        assert ev_next.cnn_forward_passes == 1
+        assert ev_next.cnn_positions == 2
+    finally:
+        batcher.shutdown()
