@@ -99,7 +99,12 @@ from app.models import (  # type: ignore
     Player,
     TimeControl,
 )
-from app.rules.core import BOARD_CONFIGS, infer_total_rings_in_play  # type: ignore
+from app.rules.core import (  # type: ignore
+    BOARD_CONFIGS,
+    get_territory_victory_threshold,
+    get_victory_threshold,
+    infer_total_rings_in_play,
+)
 from app.rules.default_engine import (  # type: ignore
     DefaultRulesEngine,
 )
@@ -393,8 +398,8 @@ def create_game_state(
         maxPlayers=2,
         totalRingsInPlay=infer_total_rings_in_play(players, board),
         totalRingsEliminated=0,
-        victoryThreshold=18,  # RR-CANON-R061: ringsPerPlayer
-        territoryVictoryThreshold=33,  # >50% of 64 spaces
+        victoryThreshold=get_victory_threshold(board_type, len(players)),
+        territoryVictoryThreshold=get_territory_victory_threshold(board_type),
         chainCaptureState=None,
         mustMoveFromStackKey=None,
         zobristHash=None,
@@ -608,9 +613,9 @@ def evaluate_fitness(
         Logical identifier for the evaluation state pool when using
         ``eval_mode='multi-start'``. If None, defaults to "v1".
     eval_randomness:
-        Randomness parameter forwarded to HeuristicAI instances. ``0.0``
-        keeps evaluation fully deterministic; small positive values enable
-        controlled stochastic tie-breaking.
+        Randomness parameter forwarded to HeuristicAI instances. Small positive
+        values are reproducible with the same ``seed``. ``0.0`` ignores ``seed``
+        and breaks ties at random, so the same evaluation can give another result.
     seed:
         Optional base seed used to derive per-game RNG seeds when
         ``eval_randomness > 0.0``. When ``None``, a default base seed of 0
@@ -2541,7 +2546,8 @@ def main():
             "Optional randomness parameter for heuristic evaluation. "
             "By default this is 0.02, which introduces light stochastic "
             "tie-breaking while remaining reproducible when a seed is set. "
-            "Use 0.0 to keep evaluation fully deterministic."
+            "0.0 ignores the seed and breaks ties at random, so repeating a "
+            "run can give a different result."
         ),
     )
     parser.add_argument(

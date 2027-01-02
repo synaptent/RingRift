@@ -24,7 +24,7 @@ jobs:
   cpu-regression:
     name: CPU Training Regression Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout code
@@ -92,6 +92,17 @@ jobs:
             --durations=0 \
             --junit-xml=results/self_play_results.xml
 
+      - name: Check on three boards that a player without any weights loses
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        working-directory: ai-service
+        run: |
+          python -m pytest tests/test_multi_board_evaluation.py -v \
+            --tb=short \
+            -m slow \
+            --durations=0 \
+            --junit-xml=results/multi_board_results.xml
+
       # Only speed tests that use less than a third of their limit on GitHub, so that a
       # busy runner doesn't fail them. Left out: the training step, which trains a small
       # network; the comparison of batch sizes, which is too close to its limit; and
@@ -121,6 +132,7 @@ jobs:
           at_least = {
               "search_table_results.xml": 1,
               "self_play_results.xml": 1,
+              "multi_board_results.xml": 2,
               "speed_results.xml": 22,
           }
           too_few = False

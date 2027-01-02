@@ -26,6 +26,8 @@ from app.ai.heuristic_weights import (
     HeuristicWeights,
 )
 from app.models import BoardType
+from app.models.core import AI_BOARDS
+from app.training.initial_state import create_initial_state
 
 # Import the functions to test from the script
 sys.path.insert(
@@ -173,6 +175,29 @@ class TestGameStateCreation:
 
         assert state.board_type == BoardType.HEXAGONAL
         assert state.board.size == 25  # HEXAGONAL has radius 12, so size = 2*radius + 1 = 25
+
+    @pytest.mark.parametrize(
+        ("board_type", "rings", "spaces"),
+        [
+            (BoardType.SQUARE8, 18, 33),
+            (BoardType.HEX8, 18, 31),
+            (BoardType.SQUARE19, 72, 181),
+            (BoardType.HEXAGONAL, 96, 235),
+        ],
+    )
+    def test_win_limits_of_each_board(self, board_type, rings, spaces):
+        """The numbers of RR-CANON-R061 and R062 for two players, not those of square8."""
+        state = create_game_state(board_type)
+
+        assert (state.victory_threshold, state.territory_victory_threshold) == (rings, spaces)
+
+    @pytest.mark.parametrize("board_type", AI_BOARDS)
+    def test_starts_like_any_other_training_game(self, board_type):
+        state, usual = create_game_state(board_type), create_initial_state(board_type, 2)
+
+        for field in ("victory_threshold", "territory_victory_threshold", "total_rings_in_play"):
+            assert getattr(state, field) == getattr(usual, field), field
+        assert [p.rings_in_hand for p in state.players] == [p.rings_in_hand for p in usual.players]
 
 
 class TestHeuristicAICreation:

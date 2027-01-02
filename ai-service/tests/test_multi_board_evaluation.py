@@ -1,9 +1,8 @@
 """
 Multi-board evaluation fitness tests for CMA-ES optimization.
 
-NOTE: These tests play full AI games across multiple board types and can
-exceed the default pytest timeout (60s). They are skipped by default in CI.
-Run locally with: pytest tests/test_multi_board_evaluation.py -v --timeout=300
+The slow tests play whole games on several boards, which takes a few minutes. They run
+every night (gpu-regression-nightly.yml), not on pull requests.
 """
 
 import os
@@ -20,17 +19,9 @@ from app.ai.heuristic_weights import (  # type: ignore
     BASE_V1_BALANCED_WEIGHTS,
 )
 from app.models import BoardType  # type: ignore
+from app.rules.core import get_max_game_moves
 from scripts.run_cmaes_optimization import (  # type: ignore
     evaluate_fitness_over_boards,
-)
-
-RUN_MULTI_BOARD_EVAL_TESTS = os.environ.get("RUN_MULTI_BOARD_EVAL_TESTS") == "1"
-skip_expensive_multi_board_in_ci = pytest.mark.skipif(
-    os.environ.get("CI") and not RUN_MULTI_BOARD_EVAL_TESTS,
-    reason=(
-        "Full multi-board CMA-ES game evaluation is intentionally excluded from "
-        "core CI; set RUN_MULTI_BOARD_EVAL_TESTS=1 for the dedicated slow gate."
-    ),
 )
 
 
@@ -57,57 +48,43 @@ class MultiBoardEvaluationTest(unittest.TestCase):
         self.assertGreaterEqual(agg, 0.0)
         self.assertLessEqual(agg, 1.0)
 
-    @pytest.mark.slow
-    @pytest.mark.timeout(300)
-    @skip_expensive_multi_board_in_ci
-    def test_zero_profile_is_worse_than_baseline_across_boards(self) -> None:
-        """
-        Sanity-check that the multi-board fitness helper meaningfully
-        distinguishes a clearly bad heuristic profile (all weights = 0)
-        from the canonical balanced baseline when evaluating across the
-        standard board set.
 
-        This mirrors the single-board CMA-ES sanity tests but exercises
-        evaluate_fitness_over_boards over multiple BoardType values.
-        """
-        baseline = dict(BASE_V1_BALANCED_WEIGHTS)
-        zero_profile = dict.fromkeys(baseline.keys(), 0.0)
+@pytest.mark.slow
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize(
+    ("boards", "games"),
+    [
+        # On this small board the zero profile does win a game now and then.
+        ([BoardType.SQUARE8], 16),
+        ([BoardType.SQUARE19, BoardType.HEXAGONAL], 2),
+    ],
+    ids=["small-board", "large-boards"],
+)
+def test_zero_profile_loses_to_baseline_on_every_board(boards: list[BoardType], games: int) -> None:
+    """A profile without any weights must lose most games that are played to the end.
 
-        boards = [BoardType.SQUARE8, BoardType.SQUARE19, BoardType.HEXAGONAL]
+    With win limits that are too low for a large board, it wins most of them instead.
+    """
+    baseline = dict(BASE_V1_BALANCED_WEIGHTS)
+    stats: list[dict] = []
 
-        baseline_agg, _baseline_per_board = evaluate_fitness_over_boards(
-            candidate_weights=baseline,
-            baseline_weights=baseline,
-            games_per_eval=2,
-            boards=boards,
-            opponent_mode="baseline-only",
-            max_moves=50,
-            verbose=False,
-            eval_mode="initial-only",
-            state_pool_id=None,
-            seed=12345,
-        )
+    aggregate, per_board = evaluate_fitness_over_boards(
+        candidate_weights=dict.fromkeys(baseline, 0.0),
+        baseline_weights=baseline,
+        games_per_eval=games,
+        boards=boards,
+        opponent_mode="baseline-only",
+        max_moves=max(get_max_game_moves(board, 2) for board in boards),
+        eval_mode="initial-only",
+        seed=10777,  # With square8's limits, the zero profile wins these games on both large boards.
+        eval_randomness=0.02,  # With 0.0 the seed is ignored.
+        debug_hook=stats.append,
+    )
 
-        zero_agg, _zero_per_board = evaluate_fitness_over_boards(
-            candidate_weights=zero_profile,
-            baseline_weights=baseline,
-            games_per_eval=2,
-            boards=boards,
-            opponent_mode="baseline-only",
-            max_moves=50,
-            verbose=False,
-            eval_mode="initial-only",
-            state_pool_id=None,
-            seed=12345,
-        )
-
-        # Aggregate fitness must remain in [0,1] and the zero profile
-        # should not outperform the baseline across the combined boards.
-        self.assertGreaterEqual(baseline_agg, 0.0)
-        self.assertLessEqual(baseline_agg, 1.0)
-        self.assertGreaterEqual(zero_agg, 0.0)
-        self.assertLessEqual(zero_agg, 1.0)
-        self.assertLessEqual(zero_agg, baseline_agg)
+    assert [(s["board_type"], s["draws"]) for s in stats] == [(board, 0) for board in boards], "a game has no winner"
+    assert list(per_board) == boards
+    assert all(fitness < 0.5 for fitness in per_board.values()), per_board
+    assert aggregate == pytest.approx(sum(per_board.values()) / len(boards))
 
 
 if __name__ == "__main__":
