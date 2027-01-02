@@ -938,7 +938,8 @@ When set, this overrides the default `data/games/selfplay.db` used by `ai-servic
 For `/sandbox`:
 
 - Finished games can be saved to this DB through `POST /api/replay/games`.
-- No page reads games back from it. The **Game Replay** panel lists the signed-in player's completed games from the game server.
+- The **Game Replay** panel doesn't read this DB. It lists the signed-in player's completed games from the game server.
+- The self-play list (**Browse self-play games**) can open games from it if the file is in the game server's `ai-service/data/games` folder, as in a default local setup.
 
 ---
 
