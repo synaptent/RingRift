@@ -24,6 +24,12 @@
 /* A local player can sit on either side of the board. Keep the running
    clock beside the instruction, outside the live announcement. */
 @media (width < 64rem) {
+  /* A line offer or recap can change height after a tap. Anchoring to
+     the score below it shifts the board and choices under the finger. */
+  [data-local-game] .game-table {
+    overflow-anchor: none;
+  }
+
   .game-table:has([data-turn-clock]) {
     position: relative;
   }
@@ -261,12 +267,6 @@
   [data-local-game] .game-table {
     grid-template-areas: 'board' 'guide' 'others' 'near' 'tools';
     row-gap: var(--guide-y, 10px);
-  }
-
-  /* The opponent's score can peek out below a line offer. Anchoring
-     to that score moves the choices under a finger as their labels wrap. */
-  [data-local-game] .game-table:has([data-line-reward]) .game-table-others {
-    overflow-anchor: none;
   }
 
   /* The clock already sits above the heading when space is tight.
@@ -596,7 +596,6 @@
 
     padding-inline: 4px;
     column-gap: 8px;
-    overflow-anchor: none;
     grid-template:
       'board guide' auto
       'board others' auto
@@ -689,12 +688,6 @@
   .game-top-bar > div > button {
     --spacing: 4px;
     --spacing-3: 12px;
-  }
-
-  /* When the next player places a ring the recap disappears. Anchoring
-     to a score below it can shift the board under the player's finger. */
-  [data-local-game] .game-table {
-    overflow-anchor: none;
   }
 
   /* The alternate cards and the active clock share an inset. Leave room

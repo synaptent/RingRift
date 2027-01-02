@@ -208,15 +208,19 @@ function useLocalGuide(
     }
     let resize: ResizeObserver | undefined;
     const restore = () => {
-      if (
-        layout.matches ||
-        !window.matchMedia('(width < 35rem) and (orientation: portrait)').matches
-      )
-        return;
       const guide = panel.current?.closest('.game-table-guide');
       // Leave the reader at a focused control or further down at the scores.
       if (!guide || guide.getBoundingClientRect().bottom <= 0) return;
       const table = guide.closest<HTMLElement>('.game-table');
+      if (layout.matches) {
+        // A pinned board can stay visible while the clock scrolls off screen.
+        // Keep a separate scoring menu in place while reading its choices.
+        if (!scoring || table?.querySelector('[data-board-choice]')) {
+          revealInstruction(panel.current, false);
+        }
+        return;
+      }
+      if (!window.matchMedia('(width < 35rem) and (orientation: portrait)').matches) return;
       const focus = document.activeElement;
       const readingBoard = focus === document.body || focus?.closest('.game-table-board');
       if (
@@ -274,7 +278,6 @@ function useLocalGuide(
     };
     const rotate = () => {
       cancelRestore();
-      if (layout.matches) return;
       frame = requestAnimationFrame(() => {
         frame = requestAnimationFrame(() => {
           // At large text the menu can already fit while its heading is

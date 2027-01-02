@@ -12,8 +12,8 @@ export interface GameTopBarProps {
   /** Leaves the game page's own buttons to each kind of game. */
   children?: ReactNode;
   onShowControls: MouseEventHandler<HTMLButtonElement>;
-  /** A line choice can scroll Undo or Reset under the player's finger. */
-  pressGuard?: ReturnType<typeof usePressGuard>['guard'];
+  /** Share the board's repeat check with controls that can uncover a legal move. */
+  pressGuard: Pick<ReturnType<typeof usePressGuard>, 'guard' | 'guardDismiss'>;
 }
 
 /** A slim bar in place of the full site menu, so that the board keeps the room. */
@@ -26,7 +26,7 @@ export function GameTopBar({
 }: GameTopBarProps) {
   return (
     <header
-      {...pressGuard}
+      {...pressGuard.guard}
       className="game-top-bar flex min-h-14 flex-wrap items-center gap-x-1 px-3 max-[400px]:px-1 sm:gap-2 lg:min-h-16 lg:px-[max(1rem,4vw)]"
     >
       <Link
@@ -55,7 +55,7 @@ export function GameTopBar({
           moving the group below the board name on very narrow screens. */}
       <div className="ml-auto flex flex-wrap items-center justify-end gap-1 max-[400px]:gap-0.5 max-[480px]:[&>button]:w-min max-[480px]:[&>button]:px-1.5 max-[480px]:[&>button]:whitespace-normal max-[400px]:[&>button]:text-xs sm:gap-2 [&>button]:min-w-11">
         {children}
-        <ThemeButton compact />
+        <ThemeButton compact guardDismiss={pressGuard.guardDismiss} />
         <Button
           variant="ghost"
           size="sm"

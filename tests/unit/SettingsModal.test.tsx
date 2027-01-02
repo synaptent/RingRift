@@ -1,6 +1,10 @@
 import React from 'react';
 import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { MemoryRouter } from 'react-router-dom';
+import { GameTopBar } from '../../src/client/components/game/GameTopBar';
+import { ThemeButton } from '../../src/client/components/game/ThemeButton';
+import { usePressGuard } from '../../src/client/hooks/useRematchPress';
 import { SettingsModal } from '../../src/client/components/SettingsModal';
 import { SoundSettingsPanel } from '../../src/client/components/SoundSettingsPanel';
 import { SoundProvider, useSound } from '../../src/client/contexts/SoundContext';
@@ -162,6 +166,68 @@ describe('SettingsModal', () => {
   });
 
   describe('Close Behavior', () => {
+    it.each(['backdrop', 'button'])(
+      'keeps Settings open on a repeat and protects the board after closing via the %s',
+      (target) => {
+        const move = jest.fn();
+        function Game() {
+          const press = usePressGuard();
+          return (
+            <MemoryRouter>
+              <GameTopBar title="Small square" onShowControls={jest.fn()} pressGuard={press} />
+              <main {...press.guard}>
+                <button onClick={move}>Land</button>
+              </main>
+            </MemoryRouter>
+          );
+        }
+        render(<Game />, { wrapper: Wrapper });
+        const tap = (element: Element, time: number) => {
+          for (const type of ['pointerdown', 'click']) {
+            const event = new MouseEvent(type, {
+              bubbles: true,
+              detail: 1,
+              clientX: 136,
+              clientY: 89,
+            });
+            Object.defineProperty(event, 'timeStamp', { value: time });
+            fireEvent(element, event);
+          }
+        };
+        tap(screen.getByRole('button', { name: 'Theme and settings' }), 500);
+        const dialog = screen.getByRole('dialog');
+        const close =
+          target === 'button'
+            ? screen.getByRole('button', { name: 'Close settings' })
+            : dialog.parentElement?.querySelector('[aria-hidden="true"]');
+        if (!close) throw new Error('Missing settings backdrop');
+        tap(close, 580);
+        expect(dialog).toBeInTheDocument();
+        tap(close, 1000);
+        expect(dialog).not.toBeInTheDocument();
+        const land = screen.getByText('Land');
+        tap(land, 1080);
+        expect(move).not.toHaveBeenCalled();
+        tap(land, 1300);
+        expect(move).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('requires a fresh Enter after focus moves between Theme and Close', () => {
+      render(<ThemeButton compact />, { wrapper: Wrapper });
+      const theme = screen.getByRole('button', { name: 'Theme and settings' });
+      theme.focus();
+      fireEvent.click(theme);
+      const close = screen.getByRole('button', { name: 'Close settings' });
+      expect(close).toHaveFocus();
+      expect(fireEvent.keyDown(close, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(close, { key: 'Enter' })).toBe(true);
+      fireEvent.click(close);
+      expect(theme).toHaveFocus();
+      expect(fireEvent.keyDown(theme, { key: 'Enter', repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(theme, { key: 'Enter' })).toBe(true);
+    });
+
     it('calls onClose when close button is clicked', () => {
       const onClose = jest.fn();
       render(<SettingsModal isOpen={true} onClose={onClose} />, { wrapper: Wrapper });

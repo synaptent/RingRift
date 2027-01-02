@@ -2581,7 +2581,7 @@ export const SandboxGameHost: React.FC = () => {
   );
   return (
     <div {...setup.keys} className="min-h-screen bg-ground text-ink">
-      <GameTopBar title={boardName} onShowControls={controls.open} pressGuard={rematch.guard}>
+      <GameTopBar title={boardName} onShowControls={controls.open} pressGuard={rematch}>
         {lastLoadedScenario && (
           <Button
             variant="ghost"
