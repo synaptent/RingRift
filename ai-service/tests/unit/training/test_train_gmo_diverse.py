@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("app.ai.gmo_ai")
-
 from app.ai.random_ai import RandomAI
 from app.game_engine import GameEngine
 from app.models import AIConfig, GameStatus

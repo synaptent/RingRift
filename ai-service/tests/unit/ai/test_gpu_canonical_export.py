@@ -426,35 +426,32 @@ class TestConvertGpuHistoryToCanonical(unittest.TestCase):
 
     def test_conversion_requires_batch_game_state(self):
         """Test that conversion works with BatchGameState."""
-        try:
-            from app.ai.gpu_batch_state import BatchGameState
-            from app.ai.gpu_canonical_export import convert_gpu_history_to_canonical
+        from app.ai.gpu_batch_state import BatchGameState
+        from app.ai.gpu_canonical_export import convert_gpu_history_to_canonical
 
-            # Create minimal batch state
-            batch = BatchGameState.create_batch(
-                batch_size=1,
-                board_size=8,
-                num_players=2,
-                device=torch.device("cpu"),
-            )
+        # Create minimal batch state
+        batch = BatchGameState.create_batch(
+            batch_size=1,
+            board_size=8,
+            num_players=2,
+            device=torch.device("cpu"),
+        )
 
-            # Initialize move history with one placement move
-            batch.move_history[0, 0, 0] = MoveType.PLACEMENT  # move_type
-            batch.move_history[0, 0, 1] = 1  # player
-            batch.move_history[0, 0, 2] = -1  # from_y
-            batch.move_history[0, 0, 3] = -1  # from_x
-            batch.move_history[0, 0, 4] = 3  # to_y
-            batch.move_history[0, 0, 5] = 4  # to_x
-            batch.move_history[0, 0, 6] = GamePhase.RING_PLACEMENT  # phase
+        # Initialize move history with one placement move
+        batch.move_history[0, 0, 0] = MoveType.PLACEMENT  # move_type
+        batch.move_history[0, 0, 1] = 1  # player
+        batch.move_history[0, 0, 2] = -1  # from_y
+        batch.move_history[0, 0, 3] = -1  # from_x
+        batch.move_history[0, 0, 4] = 3  # to_y
+        batch.move_history[0, 0, 5] = 4  # to_x
+        batch.move_history[0, 0, 6] = GamePhase.RING_PLACEMENT  # phase
 
-            moves = convert_gpu_history_to_canonical(batch, game_idx=0, board_type="square8")
+        moves = convert_gpu_history_to_canonical(batch, game_idx=0, board_type="square8")
 
-            self.assertEqual(len(moves), 1)
-            self.assertEqual(moves[0]["type"], "place_ring")
-            self.assertEqual(moves[0]["player"], 1)
-            self.assertEqual(moves[0]["to"], {"x": 4, "y": 3})
-        except ImportError:
-            self.skipTest("gpu_batch_state not available")
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(moves[0]["type"], "place_ring")
+        self.assertEqual(moves[0]["player"], 1)
+        self.assertEqual(moves[0]["to"], {"x": 4, "y": 3})
 
 
 class TestExportGameToCanonicalDict(unittest.TestCase):
@@ -462,45 +459,42 @@ class TestExportGameToCanonicalDict(unittest.TestCase):
 
     def test_export_creates_valid_game_dict(self):
         """Test export creates valid game dictionary."""
-        try:
-            from app.ai.gpu_batch_state import BatchGameState
-            from app.ai.gpu_canonical_export import export_game_to_canonical_dict
+        from app.ai.gpu_batch_state import BatchGameState
+        from app.ai.gpu_canonical_export import export_game_to_canonical_dict
 
-            # Create minimal batch state
-            batch = BatchGameState.create_batch(
-                batch_size=1,
-                board_size=8,
-                num_players=2,
-                device=torch.device("cpu"),
-            )
+        # Create minimal batch state
+        batch = BatchGameState.create_batch(
+            batch_size=1,
+            board_size=8,
+            num_players=2,
+            device=torch.device("cpu"),
+        )
 
-            # Set winner
-            batch.winner[0] = 1
+        # Set winner
+        batch.winner[0] = 1
 
-            # Add a placement move
-            batch.move_history[0, 0, 0] = MoveType.PLACEMENT
-            batch.move_history[0, 0, 1] = 1
-            batch.move_history[0, 0, 2] = -1
-            batch.move_history[0, 0, 3] = -1
-            batch.move_history[0, 0, 4] = 3
-            batch.move_history[0, 0, 5] = 4
-            batch.move_history[0, 0, 6] = GamePhase.RING_PLACEMENT
+        # Add a placement move
+        batch.move_history[0, 0, 0] = MoveType.PLACEMENT
+        batch.move_history[0, 0, 1] = 1
+        batch.move_history[0, 0, 2] = -1
+        batch.move_history[0, 0, 3] = -1
+        batch.move_history[0, 0, 4] = 3
+        batch.move_history[0, 0, 5] = 4
+        batch.move_history[0, 0, 6] = GamePhase.RING_PLACEMENT
 
-            game_dict = export_game_to_canonical_dict(
-                batch, game_idx=0, board_type="square8", num_players=2
-            )
+        game_dict = export_game_to_canonical_dict(
+            batch, game_idx=0, board_type="square8", num_players=2
+        )
 
-            # Check required fields
-            self.assertEqual(game_dict["board_type"], "square8")
-            self.assertEqual(game_dict["num_players"], 2)
-            self.assertEqual(game_dict["winner"], 1)
-            self.assertEqual(game_dict["status"], "completed")
-            self.assertIn("moves", game_dict)
-            self.assertEqual(len(game_dict["moves"]), 1)
-            self.assertIn("game_id", game_dict)
-            self.assertIn("timestamp", game_dict)
-        except ImportError:
-            self.skipTest("gpu_batch_state not available")
+        # Check required fields
+        self.assertEqual(game_dict["board_type"], "square8")
+        self.assertEqual(game_dict["num_players"], 2)
+        self.assertEqual(game_dict["winner"], 1)
+        self.assertEqual(game_dict["status"], "completed")
+        self.assertIn("moves", game_dict)
+        self.assertEqual(len(game_dict["moves"]), 1)
+        self.assertIn("game_id", game_dict)
+        self.assertIn("timestamp", game_dict)
 
 
 if __name__ == "__main__":

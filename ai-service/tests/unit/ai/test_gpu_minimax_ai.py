@@ -443,12 +443,9 @@ class TestBatchCreation(unittest.TestCase):
         # Board info should be None before
         self.assertIsNone(ai._board_type)
 
-        try:
-            ai._create_batch_from_states(states)
-            # Board info should be detected
-            self.assertEqual(ai._board_type, BoardType.SQUARE8)
-        except ImportError:
-            self.skipTest("gpu_parallel_games not available")
+        ai._create_batch_from_states(states)
+        # Board info should be detected
+        self.assertEqual(ai._board_type, BoardType.SQUARE8)
 
 
 class TestSelectMove(unittest.TestCase):
@@ -555,28 +552,25 @@ class TestCopyStateToBatch(unittest.TestCase):
         ai._gpu_device = torch.device("cpu")
 
         # Create a mock batch
-        try:
-            from app.ai.gpu_parallel_games import BatchGameState
+        from app.ai.gpu_parallel_games import BatchGameState
 
-            batch = BatchGameState.create_batch(
-                batch_size=1,
-                board_size=25,
-                num_players=2,
-                device=torch.device("cpu"),
-            )
+        batch = BatchGameState.create_batch(
+            batch_size=1,
+            board_size=25,
+            num_players=2,
+            device=torch.device("cpu"),
+        )
 
-            state = create_mock_game_state(BoardType.HEXAGONAL)
-            # Add a stack at hex coordinates
-            state.board.stacks = {"0,0": MagicMock(controlling_player=1, rings=[[1]], cap_height=1)}
+        state = create_mock_game_state(BoardType.HEXAGONAL)
+        # Add a stack at hex coordinates
+        state.board.stacks = {"0,0": MagicMock(controlling_player=1, rings=[[1]], cap_height=1)}
 
-            ai._copy_state_to_batch(state, batch, idx=0, is_hex=True, board_size=25)
+        ai._copy_state_to_batch(state, batch, idx=0, is_hex=True, board_size=25)
 
-            # Center offset for hex
-            center = 12
-            # (0,0) in axial -> (0+12, 0+12) = (12, 12) in grid
-            self.assertEqual(batch.stack_owner[0, center, center].item(), 1)
-        except ImportError:
-            self.skipTest("gpu_parallel_games not available")
+        # Center offset for hex
+        center = 12
+        # (0,0) in axial -> (0+12, 0+12) = (12, 12) in grid
+        self.assertEqual(batch.stack_owner[0, center, center].item(), 1)
 
 
 class TestPlayerNumberConsistency(unittest.TestCase):

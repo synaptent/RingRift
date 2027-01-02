@@ -9,7 +9,9 @@ consumers expect.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+from pathlib import Path
 
 from scripts.lib.model_quality_gate import QualityGateTracker, check_model_quality
 
@@ -47,6 +49,16 @@ def _serialize_like_loop(quality) -> dict:
     }
     # Roundtrip through JSON as the loop does (default=str fallback).
     return json.loads(json.dumps(raw_record, default=str))
+
+
+def _load_status_script():
+    """By path, because `scripts` is ai-service/scripts here and this one is in the top folder."""
+    path = Path(__file__).resolve().parents[4] / "scripts" / "refresh_experiment_status.py"
+    spec = importlib.util.spec_from_file_location("refresh_experiment_status", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class TestQualityGateSerialization:
@@ -92,21 +104,7 @@ class TestQualityGateSerialization:
         """Spot-check: refresh_experiment_status.extract_seat_fairness
         accepts the loop's output format.  Guards against plumbing drift.
         """
-        # Late import so the test doesn't hard-depend on repo-root scripts path
-        # when pytest is run from ai-service/.
-        import sys
-        from pathlib import Path
-
-        repo_root = Path(__file__).resolve().parents[4]
-        sys.path.insert(0, str(repo_root))
-        try:
-            from scripts.refresh_experiment_status import extract_seat_fairness
-        except ImportError:
-            # If repo layout changes, skip rather than fail — the loop side is
-            # what this test is locking in.
-            return
-        finally:
-            sys.path.pop(0)
+        extract_seat_fairness = _load_status_script().extract_seat_fairness
 
         tracker = QualityGateTracker()
         _populate_imbalanced_seats(tracker)

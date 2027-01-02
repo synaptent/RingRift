@@ -57,10 +57,7 @@ class TestGMOAIDeprecation:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                import app.ai.gmo_ai  # noqa: F401
-            except ImportError:
-                pytest.skip("gmo_ai archive module not available")
+            import app.ai.gmo_ai  # noqa: F401
 
             # Check for deprecation warning
             deprecation_warnings = [
@@ -81,10 +78,7 @@ class TestGMOV2Deprecation:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                import app.ai.gmo_v2  # noqa: F401
-            except ImportError:
-                pytest.skip("gmo_v2 archive module not available")
+            import app.ai.gmo_v2  # noqa: F401
 
             deprecation_warnings = [
                 x for x in w if issubclass(x.category, DeprecationWarning)
@@ -103,10 +97,7 @@ class TestEBMOAIDeprecation:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                import app.ai.ebmo_ai  # noqa: F401
-            except ImportError:
-                pytest.skip("ebmo_ai archive module not available")
+            import app.ai.ebmo_ai  # noqa: F401
 
             deprecation_warnings = [
                 x for x in w if issubclass(x.category, DeprecationWarning)
@@ -125,10 +116,7 @@ class TestIGGMODeprecation:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                import app.ai.ig_gmo  # noqa: F401
-            except ImportError:
-                pytest.skip("ig_gmo archive module not available")
+            import app.ai.ig_gmo  # noqa: F401
 
             deprecation_warnings = [
                 x for x in w if issubclass(x.category, DeprecationWarning)
@@ -147,10 +135,7 @@ class TestGMOGumbelHybridDeprecation:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                import app.ai.gmo_gumbel_hybrid  # noqa: F401
-            except ImportError:
-                pytest.skip("gmo_gumbel_hybrid dependencies not available")
+            import app.ai.gmo_gumbel_hybrid  # noqa: F401
 
             deprecation_warnings = [
                 x for x in w if issubclass(x.category, DeprecationWarning)
@@ -174,10 +159,7 @@ class TestGMOMCTSHybridDeprecation:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                import app.ai.gmo_mcts_hybrid  # noqa: F401
-            except ImportError:
-                pytest.skip("gmo_mcts_hybrid dependencies not available")
+            import app.ai.gmo_mcts_hybrid  # noqa: F401
 
             deprecation_warnings = [
                 x for x in w if issubclass(x.category, DeprecationWarning)
@@ -200,10 +182,7 @@ class TestGMOPolicyProviderDeprecation:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                import app.ai.gmo_policy_provider  # noqa: F401
-            except ImportError:
-                pytest.skip("gmo_policy_provider dependencies not available")
+            import app.ai.gmo_policy_provider  # noqa: F401
 
             deprecation_warnings = [
                 x for x in w if issubclass(x.category, DeprecationWarning)
@@ -221,10 +200,7 @@ class TestGMOSharedNote:
 
     def test_module_docstring_contains_deprecation_note(self) -> None:
         """Verify gmo_shared has deprecation note in docstring."""
-        try:
-            import app.ai.gmo_shared as gmo_shared
-        except ImportError:
-            pytest.skip("gmo_shared dependencies not available")
+        import app.ai.gmo_shared as gmo_shared
 
         docstring = gmo_shared.__doc__ or ""
         assert "deprecated" in docstring.lower(), "gmo_shared should note it supports deprecated code"
@@ -253,10 +229,7 @@ class TestDeprecationMessageFormat:
 
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            try:
-                importlib.import_module(module_name)
-            except ImportError:
-                pytest.skip(f"{module_name} dependencies not available")
+            importlib.import_module(module_name)
 
             deprecation_warnings = [
                 x for x in w if issubclass(x.category, DeprecationWarning)
