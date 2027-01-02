@@ -5,6 +5,7 @@
 import type { SerializedGameState } from '../../shared/engine/contracts/serialization';
 import { isKeptOutOfSaves } from '../../shared/engine/standardRules';
 import type { BoardType, GameState } from '../../shared/types/game';
+import { isAILevel } from '../../shared/utils/aiLevels';
 import { BEST_OF_TWO } from '../utils/aiLevels';
 import { getSerializedState } from './sandboxStateManager';
 import { scenarioPositionError } from './scenarioValidation';
@@ -126,10 +127,23 @@ function isSeat(value: unknown): value is UnfinishedSeat {
   if (!value || typeof value !== 'object') return false;
   const { type, aiDifficulty } = value as Partial<UnfinishedSeat>;
   return (
-    (type === 'human' || type === 'ai') &&
-    (aiDifficulty === undefined ||
-      (Number.isInteger(aiDifficulty) && aiDifficulty >= 1 && aiDifficulty <= 10))
+    (type === 'human' || type === 'ai') && (aiDifficulty === undefined || isAILevel(aiDifficulty))
   );
+}
+
+// Old local games omitted the required placeholder when a person ran out
+// of rings. Repair only that writer's step in the parsed copy, before validation.
+function restoreEmptyHandTargets(state: SerializedGameState): void {
+  if (!Array.isArray(state?.moveHistory)) return;
+  for (const move of state.moveHistory) {
+    if (
+      move?.type === 'no_placement_action' &&
+      move.to === undefined &&
+      move.id === `no-placement-action-human-0rings-${move.moveNumber}`
+    ) {
+      move.to = { x: 0, y: 0 };
+    }
+  }
 }
 
 function read(): UnfinishedGame | null {
@@ -140,6 +154,8 @@ function read(): UnfinishedGame | null {
     } | null;
     const game = saved?.version === VERSION ? saved.game : undefined;
     if (!game || typeof game.gameId !== 'string' || !Array.isArray(game.seats)) return null;
+    restoreEmptyHandTargets(game.state);
+    restoreEmptyHandTargets(game.opening);
     const count = game.seats.length;
     if (
       !(game.accountId === null || typeof game.accountId === 'string') ||

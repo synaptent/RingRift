@@ -7,19 +7,20 @@ import {
   readUnfinishedGame,
 } from '../../../src/client/sandbox/unfinishedGame';
 import { ClientSandboxEngine } from '../../../src/client/sandbox/ClientSandboxEngine';
+import { getSerializedState } from '../../../src/client/sandbox/sandboxStateManager';
 import { rulesForNewGame } from '../../../src/shared/engine/standardRules';
 import type { BoardType, GameState } from '../../../src/shared/types/game';
 
 const KEY = 'ringrift:unfinished-game';
 const handler = { requestChoice: jest.fn() };
 
-async function startedGame(boardType: BoardType = 'square8') {
+async function startedGame(boardType: BoardType = 'square8', level = 3) {
   const engine = new ClientSandboxEngine({
     config: {
       boardType,
       numPlayers: 2,
       playerKinds: ['human', 'ai'],
-      aiDifficulties: [4, 3],
+      aiDifficulties: [4, level],
       rulesOptions: rulesForNewGame(boardType, 2, undefined),
     },
     interactionHandler: handler as never,
@@ -32,6 +33,25 @@ async function startedGame(boardType: BoardType = 'square8') {
 beforeEach(() => localStorage.clear());
 
 describe('the unfinished local game', () => {
+  it.each([
+    ['square8', 17],
+    ['hex8', 11],
+    ['square8', 20],
+  ] as const)('can reopen a %s game at level %i', async (board, level) => {
+    const { engine, opening, state } = await startedGame(board, level);
+    expect(keepUnfinishedGame(state, opening, { board: engine, accountId: null })).toBe(true);
+    expect(readUnfinishedGame(null)?.seats[1]).toEqual({ type: 'ai', aiDifficulty: level });
+  });
+
+  it.each([0, 11.5, 21, '17'])('rejects a malformed saved level %p', async (level) => {
+    const { engine, opening, state } = await startedGame();
+    expect(keepUnfinishedGame(state, opening, { board: engine, accountId: null })).toBe(true);
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    saved.game.seats[1].aiDifficulty = level;
+    localStorage.setItem(KEY, JSON.stringify(saved));
+    expect(readUnfinishedGame(null)).toBeNull();
+  });
+
   it.each(['square8', 'hex8'] as const)('comes back with moves and Undo on %s', async (board) => {
     const { engine, opening, state } = await startedGame(board);
     expect(state.moveHistory.length).toBeGreaterThan(0);
@@ -78,6 +98,56 @@ describe('the unfinished local game', () => {
     expect(back.rulesOptions).toEqual(state.rulesOptions);
     expect(next.getUndoIndex()).toBe(engine.getUndoIndex());
   });
+
+  it.each(['square8', 'hex8'] as const)(
+    'keeps an empty-hand turn and reopens earlier saves on %s',
+    async (board) => {
+      const { engine, opening, state } = await startedGame(board);
+      opening.players[0].ringsInHand = 0;
+      opening.board.stacks = state.board.stacks;
+      engine.initFromSerializedState(
+        getSerializedState(opening),
+        ['human', 'ai'],
+        handler as never
+      );
+      // Pick the existing two-ring stack, then move it before the automatic step fires.
+      const hex = board === 'hex8';
+      await engine.handleHumanCellClick({ x: 0, y: 0, ...(hex && { z: 0 }) });
+      await engine.handleHumanCellClick({ x: 2, y: 0, ...(hex && { z: -2 }) });
+      const after = engine.getGameState();
+      expect(after.moveHistory.slice(0, 2).map((move) => move.type)).toEqual([
+        'no_placement_action',
+        'move_stack',
+      ]);
+      expect(keepUnfinishedGame(after, opening, { board: engine, accountId: null })).toBe(true);
+      const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+      const [empty, movement] = saved.game.state.moveHistory;
+      expect(empty.to).toEqual({ x: 0, y: 0 });
+      const current = readUnfinishedGame(null);
+      expect(current).not.toBeNull();
+
+      // The previous writer omitted the non-spatial target on this step alone.
+      delete empty.to;
+      const old = JSON.stringify(saved);
+      localStorage.setItem(KEY, old);
+      expect(readUnfinishedGame(null)).toEqual(current);
+      expect(localStorage.getItem(KEY)).toBe(old);
+      expect(readUnfinishedGame('another player')).toBeNull();
+
+      const originalId = empty.id;
+      empty.id = 'another-writer';
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      expect(readUnfinishedGame(null)).toBeNull();
+      empty.id = originalId;
+      empty.to = null;
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      expect(readUnfinishedGame(null)).toBeNull();
+      delete empty.to;
+      delete movement.to;
+      localStorage.setItem(KEY, JSON.stringify(saved));
+      expect(readUnfinishedGame(null)).toBeNull();
+    }
+  );
 
   it.each([0, 500])(
     'keeps the playable step and current times during a decision (after %i ms)',
