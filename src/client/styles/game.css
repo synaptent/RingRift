@@ -535,6 +535,23 @@
   }
 }
 
+/* A loaded opening adds Reset beside the visible Theme label. Keep the
+   board name on one line and let the buttons share its row, or Help can
+   wrap onto a third row and push the lowest landings out of sight. */
+@media (40rem <= width < 64rem) and (orientation: landscape) {
+  .game-top-bar:has(~ [data-local-game]):has(> div > [data-game-start]) {
+    justify-content: end;
+
+    & > div:has(> h1) {
+      min-width: max-content;
+    }
+
+    & > div:last-child {
+      display: contents;
+    }
+  }
+}
+
 /* Put the next action beside the board in landscape. The scores may
    need several rows, so show them below the guide and give tools the full width. */
 @media (35rem <= width < 64rem) and (orientation: landscape) {
