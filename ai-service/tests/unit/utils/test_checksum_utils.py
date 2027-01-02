@@ -121,6 +121,28 @@ class TestComputeFileChecksum:
 
         assert result1 == result2
 
+    @pytest.mark.parametrize("bad_chunk_size", [0, -1, -4096, True, False])
+    def test_invalid_chunk_size_raises(self, tmp_path, bad_chunk_size):
+        filepath = tmp_path / "nonempty.bin"
+        filepath.write_bytes(b"real checkpoint bytes")
+
+        with pytest.raises(ValueError, match="chunk_size"):
+            compute_file_checksum(filepath, chunk_size=bad_chunk_size)
+
+    @pytest.mark.parametrize("bad_truncate", [0, -4, True, False])
+    def test_invalid_truncate_raises(self, tmp_path, bad_truncate):
+        filepath = tmp_path / "test.txt"
+        filepath.write_text("hello")
+
+        with pytest.raises(ValueError, match="truncate"):
+            compute_file_checksum(filepath, truncate=bad_truncate)
+
+    def test_invalid_algorithm_raises_even_when_missing(self, tmp_path):
+        filepath = tmp_path / "missing.txt"
+
+        with pytest.raises(ValueError, match="Unsupported hash algorithm"):
+            compute_file_checksum(filepath, algorithm="invalid", return_empty_for_missing=True)
+
 
 class TestComputeBytesChecksum:
     """Tests for compute_bytes_checksum()."""
@@ -157,6 +179,11 @@ class TestComputeBytesChecksum:
     def test_invalid_algorithm_raises(self):
         with pytest.raises(ValueError, match="Unsupported hash algorithm"):
             compute_bytes_checksum(b"test", algorithm="invalid")
+
+    @pytest.mark.parametrize("bad_truncate", [0, -4, True, False])
+    def test_invalid_truncate_raises(self, bad_truncate):
+        with pytest.raises(ValueError, match="truncate"):
+            compute_bytes_checksum(b"test", truncate=bad_truncate)
 
 
 class TestComputeStringChecksum:
@@ -228,6 +255,27 @@ class TestVerifyFileChecksum:
         filepath = tmp_path / "nonexistent.txt"
 
         assert verify_file_checksum(filepath, "somehash") is False
+
+    def test_directory_path_returns_false(self, tmp_path):
+        expected = hashlib.sha256(b"").hexdigest()
+
+        assert verify_file_checksum(tmp_path, expected) is False
+
+    def test_uppercase_hex_matches(self, tmp_path):
+        filepath = tmp_path / "test.txt"
+        content = "hello world"
+        filepath.write_text(content)
+
+        expected = hashlib.sha256(content.encode()).hexdigest().upper()
+        assert verify_file_checksum(filepath, expected) is True
+        assert verify_file_checksum(filepath, expected[:16]) is True
+        assert verify_file_checksum(filepath, "F" * 64) is False
+
+    def test_non_ascii_expected_returns_false(self, tmp_path):
+        filepath = tmp_path / "test.txt"
+        filepath.write_text("hello world")
+
+        assert verify_file_checksum(filepath, "caf\u00e9") is False
 
 
 class TestComputeContentId:
