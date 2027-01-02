@@ -26,9 +26,10 @@ jest.mock('../../../src/client/hooks/useSandboxAIServiceStatus', () => ({
   useSandboxAIServiceStatus: () => ({ state: {}, actions: { resetForNewGame: jest.fn() } }),
 }));
 
-async function open(choice: string) {
+async function open(choice: string, { renderTools = false } = {}) {
   const surface = jest.spyOn(board, 'SandboxBoardSection').mockReturnValue(null);
-  const panel = jest.spyOn(tools, 'SandboxGameTools').mockReturnValue(null);
+  const panel = jest.spyOn(tools, 'SandboxGameTools');
+  if (!renderTools) panel.mockReturnValue(null);
   let state!: ReturnType<typeof useSandbox>;
   function Host() {
     state = useSandbox();
@@ -104,11 +105,9 @@ describe('playing on from a replay', () => {
   it.each([0, 1])(
     'returns from Game tools to the table on a tap only (detail %i)',
     async (detail) => {
-      const liveTools = tools.SandboxGameTools;
-      const game = await open('You and a friend');
+      const game = await open('You and a friend', { renderTools: true });
       await game.press(3, 4);
       await game.press(3, 2);
-      jest.spyOn(tools, 'SandboxGameTools').mockImplementation(liveTools);
       await game.lookBack(1);
       const panel = screen.getByTestId('sandbox-advanced-sidebar-panels') as HTMLDetailsElement;
       panel.open = true;
@@ -200,7 +199,12 @@ describe('playing on from a replay', () => {
           forkInitializations: init.mock.calls.length,
           aborted,
           offeredRematch,
-        }).toEqual({ sameEngine: true, forkInitializations: 0, aborted: true, offeredRematch: true });
+        }).toEqual({
+          sameEngine: true,
+          forkInitializations: 0,
+          aborted: true,
+          offeredRematch: true,
+        });
         expect(game.engine().getVictoryResult()).toEqual(result);
         expect(screen.getByTestId('victory-modal')).toBeVisible();
       } else {
