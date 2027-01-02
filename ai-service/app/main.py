@@ -937,13 +937,16 @@ class BatchMoveRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_lengths(self) -> Self:
-        """Ensure game_states and player_numbers have matching lengths."""
+        """Ensure game_states and player_numbers have matching lengths and batch shape."""
         if len(self.game_states) != len(self.player_numbers):
             raise ValueError(
                 f"game_states ({len(self.game_states)}) and player_numbers "
                 f"({len(self.player_numbers)}) must have the same length"
             )
+        first_board, first_players = self.game_states[0].board.type, len(self.game_states[0].players)
         for i, (state, seat) in enumerate(zip(self.game_states, self.player_numbers, strict=True)):
+            if state.board.type != first_board or len(state.players) != first_players:
+                raise ValueError("All game_states in a batch must share the same board type and player count")
             if not 1 <= seat <= len(state.players) or seat != state.current_player:
                 raise ValueError(f"player_numbers[{i}] must identify the current seat")
             if (
@@ -1443,19 +1446,18 @@ async def admin_velocity_dashboard(
 
     Returns velocity (Elo points/day) and ETA to 2000 Elo for each config.
     """
-    from pathlib import Path
     from .utils.sqlite_utils import open_readonly_sqlite
 
     TARGET_ELO = 2000.0
-    candidates = [
+    candidates = (
         Path(__file__).parent.parent / "data" / "unified_elo.db",
         Path("/lambda/nfs/RingRift/elo/unified_elo.db"),
-    ]
-    db_path = next((c for c in candidates if c.exists()), None)
-    if not db_path:
-        return {"error": "Elo database not found", "configs": []}
+    )
 
-    def _read_rows() -> list[tuple[Any, ...]]:
+    def _read_rows() -> list[tuple[Any, ...]] | None:
+        db_path = next((c for c in candidates if c.exists()), None)
+        if not db_path:
+            return None
         with closing(open_readonly_sqlite(db_path)) as conn:
             return conn.cursor().execute(
                 "SELECT board_type, num_players, MAX(rating) as best_elo, "
@@ -1465,24 +1467,24 @@ async def admin_velocity_dashboard(
 
     try:
         rows = await asyncio.to_thread(_read_rows)
+        if rows is None:
+            return {"error": "Elo database not found", "configs": []}
 
-        configs = []
-        for board_type, num_players, best_elo, model_id, games in rows:
-            gap = max(0, TARGET_ELO - best_elo)
-            # Velocity would need historical data - for now show current state
-            configs.append({
-                "config": f"{board_type}_{num_players}p",
-                "current_elo": round(best_elo, 1),
-                "target_elo": TARGET_ELO,
-                "gap": round(gap, 1),
-                "games_played": games or 0,
-                "best_model": model_id,
-                "target_met": best_elo >= TARGET_ELO,
-            })
-
-        # Sort by gap (smallest first - closest to target)
-        configs.sort(key=lambda x: x["gap"])
-
+        configs = sorted(
+            (
+                {
+                    "config": f"{board_type}_{num_players}p",
+                    "current_elo": round(best_elo, 1),
+                    "target_elo": TARGET_ELO,
+                    "gap": round(max(0, TARGET_ELO - best_elo), 1),
+                    "games_played": games or 0,
+                    "best_model": model_id,
+                    "target_met": best_elo >= TARGET_ELO,
+                }
+                for board_type, num_players, best_elo, model_id, games in rows
+            ),
+            key=lambda x: x["gap"],
+        )
         met_count = sum(1 for c in configs if c["target_met"])
 
         return {
@@ -1667,26 +1669,30 @@ async def _whole_turn_move(
         return None
     started = time.time()
     # Without the seed: a step finds its turn's plan by the position, whatever seed it comes with.
+    cache_enabled = bool(AI_INSTANCE_CACHE_ENABLED and state.id)
     key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
-    ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
-    if ai is None:
-        ai = level_player(tier, player, state)
-        if ai is None:
-            return None
-        if AI_INSTANCE_CACHE_ENABLED and state.id:
-            _put_cached_ai(key, ai, (state.id, player))
-    slot.cache_keys.add(key)
-    ai.rng.seed(_per_move_seed(seed, state, player))
+    ai = _get_cached_ai(key) if cache_enabled else None
     try:
+        if ai is None:
+            ai = await slot.run(level_player, tier, player, state)
+            if ai is None:
+                return None
+            if cache_enabled:
+                _put_cached_ai(key, ai, (state.id, player))
+        if cache_enabled:
+            slot.cache_keys.add(key)
+        ai.rng.seed(_per_move_seed(seed, state, player))
         with selection_deadline(think_ms):
             move = await asyncio.wait_for(slot.run(ai.covered_move, state), timeout=_selection_timeout(think_ms))
         if move is None or not await slot.run(_valid_ai_move, state, player, move):
             logger.warning("Level %d plays without the whole-turn player in game %s", level, state.id)
+            _evict_slot_cache(slot)
             return None
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="whole-turn move selection timed out") from exc
     except Exception:
         logger.exception("The whole-turn player failed; level %d plays without it", level)
+        _evict_slot_cache(slot)
         return None
 
     try:
@@ -3214,21 +3220,13 @@ async def ladder_health(
     the rules it covers. A level that lacks a part is reported as without the new
     ladder, and names the part under ``artifacts``.
     """
-    from pathlib import Path
-
     base_tiers = list_ladder_tiers()
-
     requested_board = checked_board(board_type, num_players, difficulty)
     models_dir = Path(__file__).resolve().parent.parent / "models"
-    nnue_dir = models_dir / "nnue"
+    nnue_dir, nnue_root_present = models_dir / "nnue", None
 
     tiers: list[dict[str, Any]] = []
-    overrides_count = 0
-    missing_profiles = 0
-    missing_nnue = 0
-    missing_nn = 0
-    missing_new_ladder = 0
-
+    overrides_count = missing_profiles = missing_nnue = missing_nn = missing_new_ladder = 0
     combos = [(board, count) for board in AI_BOARDS for count in (2, 3, 4)]
 
     def _board_matches(tier_board_value: str) -> bool:
@@ -3297,11 +3295,13 @@ async def ladder_health(
         if effective.use_neural_net:
             path = serving_path(models_dir, effective)
             digest = await asyncio.to_thread(checkpoint_digest, path) if path else None
-            artifact_stat = _safe_file_stat(path) if path else None
+            artifact_stat = await asyncio.to_thread(_safe_file_stat, path) if path else None
             if effective.ai_type == AIType.MINIMAX:
+                if nnue_root_present is None:
+                    nnue_root_present = await asyncio.to_thread(nnue_dir.exists)
                 missing_nnue += int(not digest)
                 artifacts["nnue"] = {"model_id": effective.model_id,
-                                     "file": artifact_stat, "root_present": nnue_dir.exists()}
+                                     "file": artifact_stat, "root_present": nnue_root_present}
             else:
                 missing_nn += int(not digest)
                 artifacts["neural_net"] = {"model_id": effective.model_id,

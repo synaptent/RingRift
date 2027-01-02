@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import Response
+from pydantic import ValidationError
 
 from app import main as app_main
 from app.ai.move_capacity import MoveCapacity
@@ -243,3 +244,176 @@ async def test_model_freshness_rejects_directory_named_as_model_file(
 
     assert result["models"]["hex8_2p"] == {"error": "not_found"}
     assert result["stale_count"] == result["total_configs"]
+
+
+def test_batch_move_request_rejects_mixed_board_type() -> None:
+    """POST /ai/moves_batch must reject mixed board types instead of running all states on game 0's board."""
+    sq8 = _square8_state()
+    hex8 = create_initial_state(BoardType.HEX8, 2)
+    hex8.id = str(uuid4())
+
+    with pytest.raises(ValidationError, match="board type and player count"):
+        app_main.BatchMoveRequest(
+            game_states=[sq8, hex8],
+            player_numbers=[1, 1],
+            mode="tensor",
+            device="cpu",
+        )
+
+
+def test_batch_move_request_rejects_mixed_player_count() -> None:
+    """POST /ai/moves_batch must reject mixed player counts in a single batch."""
+    two_p = _square8_state()
+    three_p = create_initial_state(BoardType.SQUARE8, 3)
+    three_p.id = str(uuid4())
+
+    with pytest.raises(ValidationError, match="board type and player count"):
+        app_main.BatchMoveRequest(
+            game_states=[two_p, three_p],
+            player_numbers=[1, 1],
+            mode="tensor",
+            device="cpu",
+        )
+
+
+def _whole_turn_tier() -> LadderTierConfig:
+    return LadderTierConfig(
+        difficulty=5,
+        board_type=BoardType.SQUARE8,
+        num_players=2,
+        ai_type=AIType.HEURISTIC,
+        model_id=None,
+        heuristic_profile_id="v1-heuristic-5",
+        randomness=0.0,
+        think_time_ms=1000,
+        use_neural_net=False,
+        whole_turn_ms=500,
+    )
+
+
+@pytest.mark.asyncio
+async def test_whole_turn_move_offloads_level_player_and_falls_back_on_init_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_whole_turn_move must construct level_player off the event loop and fall back cleanly if init fails."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+    state = _square8_state()
+
+    def failing_level_player(_tier, _player, _state):
+        seen_tids.append(threading.get_ident())
+        raise RuntimeError("broken whole-turn player init")
+
+    monkeypatch.setattr(app_main, "ai_instances", {})
+    with (
+        patch("app.ai.bot_program.takes_turn", return_value=True),
+        patch("app.ai.bot_program.level_player", side_effect=failing_level_player),
+    ):
+        cap = MoveCapacity(2)
+        slot = cap.reserve(state.id, 1)
+        try:
+            req = app_main.MoveRequest(game_state=state, player_number=1, difficulty=5)
+            resp = await app_main._whole_turn_move(req, Response(), slot, _whole_turn_tier(), seed=42)
+        finally:
+            slot.close()
+            cap.executor.shutdown(wait=True)
+
+    assert resp is None
+    assert len(seen_tids) == 1
+    assert seen_tids[0] != loop_tid
+    assert not app_main.ai_instances
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "covered_behavior",
+    [
+        lambda _s: None,
+        lambda _s: (_ for _ in ()).throw(RuntimeError("covered_move boom")),
+    ],
+)
+async def test_whole_turn_move_evicts_failed_cached_ai_on_fallback(
+    monkeypatch: pytest.MonkeyPatch, covered_behavior
+) -> None:
+    """A failed whole-turn player must be evicted from ai_instances before falling back."""
+    state = _square8_state()
+    released: list[object] = []
+    fake_ai = SimpleNamespace(
+        rng=MagicMock(),
+        thoughts=[],
+        covered_move=covered_behavior,
+        evaluate_position=lambda _s: 0.0,
+    )
+
+    monkeypatch.setattr(app_main, "ai_instances", {})
+    monkeypatch.setattr(app_main, "release_player", released.append)
+    with (
+        patch("app.ai.bot_program.takes_turn", return_value=True),
+        patch("app.ai.bot_program.level_player", return_value=fake_ai),
+    ):
+        cap = MoveCapacity(2)
+        slot = cap.reserve(state.id, 1)
+        try:
+            req = app_main.MoveRequest(game_state=state, player_number=1, difficulty=5)
+            resp = await app_main._whole_turn_move(req, Response(), slot, _whole_turn_tier(), seed=42)
+        finally:
+            slot.close()
+            cap.executor.shutdown(wait=True)
+
+    assert resp is None
+    assert not app_main.ai_instances
+    assert released == [fake_ai]
+
+
+@pytest.mark.asyncio
+async def test_admin_velocity_offloads_candidate_exists_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GET /admin/velocity must probe candidate Elo DB paths off the event loop."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+    fake_main = tmp_path / "app" / "main.py"
+    fake_main.parent.mkdir(parents=True)
+    fake_main.write_text("", encoding="utf-8")
+    monkeypatch.setattr(app_main, "__file__", str(fake_main))
+
+    orig_exists = Path.exists
+
+    def recording_exists(self: Path) -> bool:
+        if self.name == "unified_elo.db":
+            seen_tids.append(threading.get_ident())
+            return False
+        return orig_exists(self)
+
+    monkeypatch.setattr(Path, "exists", recording_exists)
+    result = await app_main.admin_velocity_dashboard(_=True)
+
+    assert result == {"error": "Elo database not found", "configs": []}
+    assert len(seen_tids) >= 1
+    assert all(tid != loop_tid for tid in seen_tids)
+
+
+@pytest.mark.asyncio
+async def test_ladder_health_offloads_file_stat_and_nnue_dir_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GET /internal/ladder/health must not call _safe_file_stat synchronously on the event loop."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+    fake_ckpt = tmp_path / "nnue_square8_2p.pt"
+    fake_ckpt.write_bytes(b"fake")
+
+    orig_stat = app_main._safe_file_stat
+
+    def recording_stat(path: Path):
+        seen_tids.append(threading.get_ident())
+        return orig_stat(path)
+
+    monkeypatch.setattr(app_main, "_safe_file_stat", recording_stat)
+    monkeypatch.setattr(app_main, "serving_path", lambda _models, _tier: fake_ckpt)
+    monkeypatch.setattr(app_main, "checkpoint_digest", lambda _path: None)
+    result = await app_main.ladder_health(board_type="square8", num_players=2, difficulty=4)
+
+    assert result["tiers"]
+    assert len(seen_tids) >= 1
+    assert all(tid != loop_tid for tid in seen_tids)
