@@ -31,10 +31,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+_AI_SERVICE_ROOT = str(Path(__file__).resolve().parents[2])
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
 
 from app.utils.paths import AI_SERVICE_ROOT
 
@@ -93,7 +98,9 @@ class ConfigValidator:
             if legacy_hosts.config_path:
                 results.append(legacy_hosts)
         results.append(self.validate_hyperparameters())
-        results.append(self.validate_resource_limits())
+        results.append(
+            self.validate_resource_limits(include_unified_loop=include_unified_loop)
+        )
 
         # Optional configs
         elo_alerts = self.validate_elo_alerts()
@@ -125,11 +132,22 @@ class ConfigValidator:
             )
 
         try:
-            with open(config_path) as f:
+            with open(config_path, encoding="utf-8") as f:
                 config = yaml.safe_load(f)
 
             if not config:
                 errors.append("Config file is empty")
+                return ValidationResult(
+                    valid=False,
+                    config_name="unified_loop.yaml",
+                    config_path=str(config_path),
+                    errors=errors,
+                )
+
+            if not isinstance(config, dict):
+                errors.append(
+                    f"Expected YAML mapping in unified_loop.yaml, got {type(config).__name__}"
+                )
                 return ValidationResult(
                     valid=False,
                     config_name="unified_loop.yaml",
@@ -209,23 +227,45 @@ class ConfigValidator:
             )
 
         try:
-            with open(config_path) as f:
+            with open(config_path, encoding="utf-8") as f:
                 config = yaml.safe_load(f)
 
             if not config:
-                warnings.append("Config file is empty")
+                errors.append("Config file is empty")
                 return ValidationResult(
                     valid=False,
                     config_name="distributed_hosts.yaml",
                     config_path=str(config_path),
+                    errors=errors,
                     warnings=warnings,
                 )
 
-            hosts = config.get("hosts", {})
+            if not isinstance(config, dict):
+                errors.append(
+                    f"Expected YAML mapping in distributed_hosts.yaml, got {type(config).__name__}"
+                )
+                return ValidationResult(
+                    valid=False,
+                    config_name="distributed_hosts.yaml",
+                    config_path=str(config_path),
+                    errors=errors,
+                    warnings=warnings,
+                )
+
+            hosts = config.get("hosts")
             if not hosts:
                 errors.append("No hosts defined under 'hosts'")
+                hosts = {}
+            elif not isinstance(hosts, dict):
+                errors.append(
+                    f"Expected YAML mapping under 'hosts', got {type(hosts).__name__}"
+                )
+                hosts = {}
 
             for name, info in hosts.items():
+                if not isinstance(info, dict):
+                    errors.append(f"Host '{name}' entry must be a mapping")
+                    continue
                 ssh_host = info.get("tailscale_ip") or info.get("ssh_host", "")
                 role = str(info.get("role", "")).lower()
                 proxy_only = role == "proxy" or (
@@ -322,15 +362,36 @@ class ConfigValidator:
             )
 
         try:
-            with open(config_path) as f:
+            with open(config_path, encoding="utf-8") as f:
                 config = json.load(f)
 
+            if not isinstance(config, dict):
+                errors.append(
+                    f"Expected JSON object in hyperparameters.json, got {type(config).__name__}"
+                )
+                return ValidationResult(
+                    valid=False,
+                    config_name="hyperparameters.json",
+                    config_path=str(config_path),
+                    errors=errors,
+                    warnings=warnings,
+                )
+
             # Validate configs section
-            configs = config.get("configs", {})
+            configs = config.get("configs")
             if not configs:
                 warnings.append("No board configurations defined")
+                configs = {}
+            elif not isinstance(configs, dict):
+                errors.append(
+                    f"Expected JSON object under 'configs', got {type(configs).__name__}"
+                )
+                configs = {}
 
             for config_key, params in configs.items():
+                if not isinstance(params, dict):
+                    errors.append(f"Config '{config_key}' entry must be a JSON object")
+                    continue
                 # Validate config key format
                 if not re.match(r"^[a-z]+\d*_\d+p$", config_key):
                     warnings.append(f"Config key '{config_key}' doesn't match expected format (e.g., 'square8_2p')")
@@ -378,24 +439,44 @@ class ConfigValidator:
         errors = []
         warnings = []
 
-        if not config_path.exists():
+        try:
+            config_path.lstat()
+        except FileNotFoundError:
             return ValidationResult(
                 valid=True,
                 config_name="elo_alerts.yml",
                 config_path=None,  # Signal optional file not present
                 warnings=[],
             )
+        except OSError as e:
+            return ValidationResult(
+                valid=False,
+                config_name="elo_alerts.yml",
+                config_path=str(config_path),
+                errors=[f"Cannot access elo_alerts.yml: {e}"],
+            )
 
         try:
-            with open(config_path) as f:
+            with open(config_path, encoding="utf-8") as f:
                 config = yaml.safe_load(f)
 
-            if config:
-                # Validate alert thresholds
-                thresholds = config.get("thresholds", {})
-                for name, value in thresholds.items():
-                    if isinstance(value, (int, float)) and value < 0:
-                        errors.append(f"Threshold '{name}' cannot be negative: {value}")
+            if config is not None:
+                if not isinstance(config, dict):
+                    errors.append(
+                        f"Expected YAML mapping in elo_alerts.yml, got {type(config).__name__}"
+                    )
+                else:
+                    # Validate alert thresholds
+                    thresholds = config.get("thresholds")
+                    if thresholds is not None:
+                        if not isinstance(thresholds, dict):
+                            errors.append(
+                                f"Expected YAML mapping under 'thresholds', got {type(thresholds).__name__}"
+                            )
+                        else:
+                            for name, value in thresholds.items():
+                                if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
+                                    errors.append(f"Threshold '{name}' cannot be negative: {value}")
 
         except yaml.YAMLError as e:
             errors.append(f"YAML parse error: {e}")
@@ -438,7 +519,7 @@ class ConfigValidator:
             warnings=warnings,
         )
 
-    def validate_resource_limits(self) -> ValidationResult:
+    def validate_resource_limits(self, *, include_unified_loop: bool = True) -> ValidationResult:
         """Validate resource limit configurations across modules.
 
         Ensures consistent 80% utilization limits are enforced.
@@ -448,13 +529,31 @@ class ConfigValidator:
 
         # Check unified_loop.yaml safety section
         config_path = self.base_path / "config" / "unified_loop.yaml"
-        if config_path.exists():
+        if include_unified_loop and config_path.exists():
             try:
-                with open(config_path) as f:
+                with open(config_path, encoding="utf-8") as f:
                     config = yaml.safe_load(f)
 
+                if config is not None and not isinstance(config, dict):
+                    errors.append(
+                        f"Expected YAML mapping in unified_loop.yaml, got {type(config).__name__}"
+                    )
+                    return ValidationResult(
+                        valid=False,
+                        config_name="resource_limits",
+                        errors=errors,
+                        warnings=warnings,
+                    )
+
+                config_map = config or {}
+
                 # Check safety thresholds
-                safety = config.get("safety", {})
+                safety = config_map.get("safety") or {}
+                if not isinstance(safety, dict):
+                    errors.append(
+                        f"Expected YAML mapping under 'safety', got {type(safety).__name__}"
+                    )
+                    safety = {}
 
                 # Memory limit check (should not exceed 80% of available)
                 min_mem = safety.get("min_memory_gb", 0)
@@ -467,7 +566,12 @@ class ConfigValidator:
                     warnings.append(f"safety.overfit_threshold={overfit} is high - may allow overfitted models")
 
                 # Check safeguards section for process limits
-                safeguards = config.get("safeguards", {})
+                safeguards = config_map.get("safeguards") or {}
+                if not isinstance(safeguards, dict):
+                    errors.append(
+                        f"Expected YAML mapping under 'safeguards', got {type(safeguards).__name__}"
+                    )
+                    safeguards = {}
 
                 max_python = safeguards.get("max_python_processes_per_host", 0)
                 if max_python > 100:

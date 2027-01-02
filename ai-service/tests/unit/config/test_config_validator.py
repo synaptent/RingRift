@@ -412,3 +412,137 @@ invalid: yaml: content:
             result = validator.validate_unified_loop_config()
             assert result.valid is False
             assert any("YAML" in e or "parse" in e.lower() for e in result.errors)
+
+
+class TestConfigValidatorHardening:
+    """Regression tests for inference-only startup, malformed roots, symlinks, and standalone CLI."""
+
+    def test_inference_only_skips_broken_unified_loop_in_resource_limits(
+        self, tmp_path: Path
+    ) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "distributed_hosts.yaml").write_text(
+            "hosts:\n  node-1:\n    tailscale_ip: 100.64.0.1\n    ssh_user: ubuntu\n",
+            encoding="utf-8",
+        )
+        (config_dir / "hyperparameters.json").write_text('{"configs": {}}', encoding="utf-8")
+        # Broken/empty unified_loop.yaml must not fail inference-only startup validation.
+        (config_dir / "unified_loop.yaml").write_text("{bad: yaml: [", encoding="utf-8")
+
+        validator = ConfigValidator(base_path=tmp_path)
+        result = validator.validate_all(
+            include_unified_loop=False,
+            include_deprecated_hosts=False,
+        )
+        assert result.valid is True
+        assert result.errors == []
+
+    def test_empty_distributed_hosts_records_error(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "distributed_hosts.yaml").write_text("", encoding="utf-8")
+
+        result = ConfigValidator(base_path=tmp_path).validate_distributed_hosts()
+        assert result.valid is False
+        assert any("empty" in e.lower() for e in result.errors)
+
+    def test_non_dict_roots_and_null_sections_handled_cleanly(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        validator = ConfigValidator(base_path=tmp_path)
+
+        # List YAML matching required section names must be rejected as non-mapping.
+        (config_dir / "unified_loop.yaml").write_text(
+            "- data_ingestion\n- evaluation\n- training\n- promotion\n",
+            encoding="utf-8",
+        )
+        ul = validator.validate_unified_loop_config()
+        assert ul.valid is False
+        assert any("mapping" in e.lower() for e in ul.errors)
+
+        # Empty unified_loop.yaml and null sections must not raise AttributeError in resource_limits.
+        (config_dir / "unified_loop.yaml").write_text("", encoding="utf-8")
+        rl_empty = validator.validate_resource_limits()
+        assert rl_empty.valid is True
+
+        (config_dir / "unified_loop.yaml").write_text(
+            "safety: null\nsafeguards: null\n",
+            encoding="utf-8",
+        )
+        rl_null = validator.validate_resource_limits()
+        assert rl_null.valid is True
+
+        # Null host entry must produce a host-specific error and still validate later hosts.
+        (config_dir / "distributed_hosts.yaml").write_text(
+            "hosts:\n  bad-node: null\n  missing-ip: {}\n",
+            encoding="utf-8",
+        )
+        dh = validator.validate_distributed_hosts()
+        assert dh.valid is False
+        assert any("bad-node" in e for e in dh.errors)
+        assert any("missing-ip" in e for e in dh.errors)
+
+        # JSON array root and null configs must be handled cleanly.
+        (config_dir / "hyperparameters.json").write_text("[]", encoding="utf-8")
+        hp_list = validator.validate_hyperparameters()
+        assert hp_list.valid is False
+        assert any("object" in e.lower() or "mapping" in e.lower() for e in hp_list.errors)
+
+        (config_dir / "hyperparameters.json").write_text('{"configs": null}', encoding="utf-8")
+        hp_null = validator.validate_hyperparameters()
+        assert hp_null.valid is True
+        assert any("no board" in w.lower() for w in hp_null.warnings)
+
+        # Null thresholds in elo_alerts.yml must not raise AttributeError; non-mapping must fail.
+        (config_dir / "elo_alerts.yml").write_text("thresholds: null\n", encoding="utf-8")
+        ea_null = validator.validate_elo_alerts()
+        assert ea_null.valid is True
+
+        (config_dir / "elo_alerts.yml").write_text("- bad\n", encoding="utf-8")
+        ea_list = validator.validate_elo_alerts()
+        assert ea_list.valid is False
+        assert any("mapping" in e.lower() for e in ea_list.errors)
+
+    def test_broken_symlink_elo_alerts_reports_error(self, tmp_path: Path) -> None:
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "distributed_hosts.yaml").write_text(
+            "hosts:\n  node-1:\n    tailscale_ip: 100.64.0.1\n    ssh_user: ubuntu\n",
+            encoding="utf-8",
+        )
+        (config_dir / "hyperparameters.json").write_text('{"configs": {}}', encoding="utf-8")
+        broken = config_dir / "elo_alerts.yml"
+        broken.symlink_to(config_dir / "missing_alerts.yml")
+
+        validator = ConfigValidator(base_path=tmp_path)
+        ea = validator.validate_elo_alerts()
+        assert ea.valid is False
+        assert ea.config_path == str(broken)
+        assert ea.errors
+
+        combined = validator.validate_all(
+            include_unified_loop=False,
+            include_deprecated_hosts=False,
+        )
+        assert combined.valid is False
+
+    def test_standalone_cli_runs_without_pythonpath(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        from app.config import config_validator
+
+        script = Path(config_validator.__file__).resolve()
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        proc = subprocess.run(
+            [sys.executable, str(script)],
+            cwd=script.parents[2],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert "ModuleNotFoundError" not in proc.stderr
+        assert "=== Configuration Validation ===" in proc.stdout
