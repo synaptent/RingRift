@@ -89,6 +89,7 @@ def _parse_board(value: str | None) -> BoardType | None:
         "sq8": BoardType.SQUARE8,
         "square19": BoardType.SQUARE19,
         "sq19": BoardType.SQUARE19,
+        "hex8": BoardType.HEX8,
         "hexagonal": BoardType.HEXAGONAL,
         "hex": BoardType.HEXAGONAL,
     }
@@ -99,7 +100,11 @@ def _parse_board(value: str | None) -> BoardType | None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--board-type", default=None, help="Filter by board type (square8/square19/hexagonal).")
+    parser.add_argument(
+        "--board-type",
+        default=None,
+        help="Filter by board type (square8/square19/hex8/hexagonal).",
+    )
     parser.add_argument("--num-players", type=int, default=None, help="Filter by num players (2/3/4).")
     parser.add_argument("--difficulty", type=int, default=None, help="Filter by difficulty (1..10).")
     parser.add_argument("--fail-on-missing", action="store_true", help="Exit non-zero when any artifacts are missing.")
@@ -120,14 +125,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--verbose", action="store_true", help="Include per-tier details.")
     args = parser.parse_args(argv)
 
-    board_type = _parse_board(args.board_type)
+    try:
+        board_type = _parse_board(args.board_type)
+    except ValueError as exc:
+        parser.error(str(exc))
     num_players = args.num_players
     difficulty = args.difficulty
 
     if num_players is not None and num_players not in (2, 3, 4):
-        raise ValueError("num_players must be 2, 3, or 4")
+        parser.error("num_players must be 2, 3, or 4")
     if difficulty is not None and (difficulty < 1 or difficulty > 10):
-        raise ValueError("difficulty must be between 1 and 10")
+        parser.error("difficulty must be between 1 and 10")
 
     project_root = Path(__file__).resolve().parents[2]
     models_dir = project_root / "ai-service" / "models"
@@ -136,6 +144,7 @@ def main(argv: list[str]) -> int:
     base_combos = sorted({(t.board_type, t.num_players) for t in tiers}, key=lambda x: (x[0].value, x[1]))
 
     rows: list[dict[str, Any]] = []
+    matched_tiers = 0
     missing_profiles = 0
     missing_nnue = 0
     missing_nn = 0
@@ -144,12 +153,16 @@ def main(argv: list[str]) -> int:
     def _difficulty_matches(level: int) -> bool:
         return difficulty is None or level == difficulty
 
+    configured_d1 = {(t.board_type, t.num_players) for t in tiers if t.difficulty == 1}
     if _difficulty_matches(1):
         for bt, np in base_combos:
+            if (bt, np) in configured_d1:
+                continue
             if board_type is not None and bt != board_type:
                 continue
             if num_players is not None and np != num_players:
                 continue
+            matched_tiers += 1
             rows.append(
                 {
                     "difficulty": 1,
@@ -166,6 +179,7 @@ def main(argv: list[str]) -> int:
     for base in tiers:
         if not _difficulty_matches(base.difficulty):
             continue
+        matched_tiers += 1
 
         eff = get_effective_ladder_config(base.difficulty, base.board_type, base.num_players)
         artifacts: dict[str, Any] = {}
@@ -182,7 +196,7 @@ def main(argv: list[str]) -> int:
                 num_players=eff.num_players,
                 model_id=eff.model_id,
             )
-            exists = nnue_path.exists()
+            exists = nnue_path.is_file()
             if exists:
                 try:
                     exists = nnue_path.stat().st_size > 0
@@ -234,7 +248,7 @@ def main(argv: list[str]) -> int:
             "difficulty": difficulty,
         },
         "summary": {
-            "tiers": len(rows) if args.verbose else len(tiers) + (len(base_combos) if _difficulty_matches(1) else 0),
+            "tiers": matched_tiers,
             "missing_heuristic_profiles": missing_profiles,
             "missing_nnue_checkpoints": missing_nnue,
             "missing_neural_checkpoints": missing_nn,
