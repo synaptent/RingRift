@@ -15,6 +15,7 @@ first and then works in short slices, to leave most of the time to searches.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 import threading
@@ -97,7 +98,17 @@ tree_cleaner = TreeCleaner()
 
 
 def release_player(player: Any) -> None:
-    """Free the trees of a player that will not move again."""
+    """Free the trees and batcher resources of a player that will not move again."""
+    batcher = getattr(player, "nn_batcher", None)
+    if batcher is not None:
+        shutdown = getattr(batcher, "shutdown", None)
+        if callable(shutdown):
+            try:
+                shutdown()
+            except Exception:
+                logger.exception("could not shut down player nn_batcher")
+        with contextlib.suppress(AttributeError, TypeError):
+            player.nn_batcher = None
     trees = [getattr(player, name, None) for name in _TREES]
     if any(tree is not None for tree in trees):
         tree_cleaner.add(trees, [])

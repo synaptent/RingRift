@@ -772,6 +772,15 @@ class DescentAI(BaseAI):
         # side-to-move value, negated when an opponent is to move.
         return value if mover_is_root else -value
 
+    def _close_nn_batcher(self) -> None:
+        batcher = self.nn_batcher
+        self.nn_batcher = None
+        if batcher is not None:
+            try:
+                batcher.shutdown()
+            except Exception:  # noqa: BLE001
+                logger.debug("DescentAI failed to shut down nn_batcher", exc_info=True)
+
     def _warm_network(self, game_state: GameState) -> None:
         """Load the network before the move clock starts.
 
@@ -796,7 +805,7 @@ class DescentAI(BaseAI):
             )
             self.neural_net = None
             self.hex_encoder = None
-            self.nn_batcher = None
+            self._close_nn_batcher()
             self.use_neural_net = False
         except Exception:  # noqa: BLE001 - the search path handles failures
             logger.debug("DescentAI network warm-up failed", exc_info=True)
@@ -2006,7 +2015,7 @@ class DescentAI(BaseAI):
             )
             self.neural_net = None
             self.hex_encoder = None
-            self.nn_batcher = None
+            self._close_nn_batcher()
             self.use_neural_net = False
             scores = []
             for position in game_states:
@@ -2200,7 +2209,7 @@ class DescentAI(BaseAI):
                 )
                 self.neural_net = None
                 self.hex_encoder = None
-                self.nn_batcher = None
+                self._close_nn_batcher()
                 self.use_neural_net = False
                 # Fall through to the heuristic evaluation below.
                 val = self._heuristic_fallback_eval(game_state)
