@@ -6,12 +6,15 @@ Legacy options are retained for callers that explicitly run diagnostics.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import hashlib
+import os
 import re
 import sqlite3
+import stat
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 
 from app.utils.sqlite_utils import open_readonly_sqlite
@@ -23,10 +26,26 @@ AI_SERVICE_ROOT = Path(__file__).resolve().parents[2]
 def stable_database_digest(path: Path) -> str | None:
     """Fingerprint a closed SQLite snapshot, rejecting uncheckpointed writes."""
     try:
-        wal = path.with_name(path.name + "-wal")
-        journal = path.with_name(path.name + "-journal")
-        def pending():
-            return any(p.exists() and p.stat().st_size for p in (wal, journal))
+        bases = [path]
+        if os.path.islink(path):
+            resolved = path.resolve(strict=True)
+            if resolved != path:
+                bases.append(resolved)
+        sidecars = [
+            base.with_name(base.name + suffix)
+            for base in bases
+            for suffix in ("-wal", "-journal")
+        ]
+
+        def pending() -> bool:
+            for sidecar in sidecars:
+                if not os.path.lexists(sidecar):
+                    continue
+                sidecar_stat = sidecar.stat()
+                if not stat.S_ISREG(sidecar_stat.st_mode) or sidecar_stat.st_size > 0:
+                    return True
+            return False
+
         if pending() or not path.is_file():
             return None
         before = path.stat()
@@ -41,7 +60,7 @@ def stable_database_digest(path: Path) -> str | None:
         after = path.stat()
         if not pending() and before.st_ino == after.st_ino and before.st_mtime_ns == after.st_mtime_ns:
             return digest
-    except OSError:
+    except (OSError, RuntimeError):
         pass
     return None
 
@@ -53,10 +72,12 @@ def resolve_registry_path(registry_path: Path | None = None) -> Path:
 
 def parse_registry(registry_path: Path) -> dict[str, dict[str, str]]:
     """Parse TRAINING_DATA_REGISTRY.md and return DB info keyed by filename."""
-    if not registry_path.exists():
+    try:
+        if not registry_path.is_file():
+            return {}
+        content = registry_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return {}
-
-    content = registry_path.read_text(encoding="utf-8")
     result: dict[str, dict[str, str]] = {}
 
     table_row_pattern = re.compile(
@@ -101,8 +122,9 @@ def load_gate_summary(registry_dir: Path, gate_summary_name: str) -> dict | None
             return None
 
     try:
-        return json.loads(summary_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(summary_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return None
 
 
@@ -119,21 +141,19 @@ def check_database_parity_status(db_path: Path) -> tuple[bool, str]:
         (passed, reason) tuple
     """
     try:
-        conn = open_readonly_sqlite(db_path)
-        cursor = conn.cursor()
+        with closing(open_readonly_sqlite(db_path)) as conn:
+            cursor = conn.cursor()
 
-        # Check if parity_status column exists
-        cursor.execute("PRAGMA table_info(games)")
-        columns = [row[1] for row in cursor.fetchall()]
-        if "parity_status" not in columns:
-            conn.close()
-            return False, "parity_status column not found"
+            # Check if parity_status column exists
+            cursor.execute("PRAGMA table_info(games)")
+            columns = [row[1] for row in cursor.fetchall()]
+            if "parity_status" not in columns:
+                return False, "parity_status column not found"
 
-        # Check game counts by parity status
-        where = "WHERE COALESCE(excluded_from_training, 0) = 0" if "excluded_from_training" in columns else ""
-        cursor.execute(f"SELECT parity_status, COUNT(*) FROM games {where} GROUP BY parity_status")
-        status_counts = dict(cursor.fetchall())
-        conn.close()
+            # Check game counts by parity status
+            where = "WHERE COALESCE(excluded_from_training, 0) = 0" if "excluded_from_training" in columns else ""
+            cursor.execute(f"SELECT parity_status, COUNT(*) FROM games {where} GROUP BY parity_status")
+            status_counts = dict(cursor.fetchall())
 
         total = sum(status_counts.values())
         passed = status_counts.get("passed", 0)
