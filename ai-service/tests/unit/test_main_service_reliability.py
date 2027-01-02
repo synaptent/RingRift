@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import Response
+from fastapi.testclient import TestClient
 
 from app import main as app_main
 from app.ai.move_capacity import MoveCapacity
@@ -243,3 +244,234 @@ async def test_model_freshness_rejects_directory_named_as_model_file(
 
     assert result["models"]["hex8_2p"] == {"error": "not_found"}
     assert result["stale_count"] == result["total_configs"]
+
+
+@pytest.mark.parametrize("mode", ["batch", "tensor"])
+def test_select_batch_groups_mixed_board_and_player_counts_in_input_order(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """POST /ai/moves_batch must search each (board_type, num_players) group with its own MCTS and return moves in input order."""
+    hex8_2p_a = create_initial_state(BoardType.HEX8, 2)
+    hex8_2p_a.id = str(uuid4())
+    sq8_3p = create_initial_state(BoardType.SQUARE8, 3)
+    sq8_3p.id = str(uuid4())
+    hex8_2p_b = create_initial_state(BoardType.HEX8, 2)
+    hex8_2p_b.id = str(uuid4())
+    states = [hex8_2p_a, sq8_3p, hex8_2p_b]
+
+    seen_groups: list[tuple[BoardType, int, int]] = []
+
+    class RecordingMCTS:
+        def __init__(self, board_type: BoardType, num_players: int, batch_size: int) -> None:
+            self.board_type = board_type
+            self.num_players = num_players
+            self.batch_size = batch_size
+            self.device = "cpu"
+
+        def _pick(self, group_states):
+            assert all(
+                s.board.type == self.board_type and len(s.players) == self.num_players
+                for s in group_states
+            )
+            return [GameEngine.get_valid_moves(s, s.current_player)[0] for s in group_states]
+
+        def search_batch(self, group_states, _nn):
+            return self._pick(group_states), []
+
+        def select_moves_batch(self, group_states):
+            return self._pick(group_states)
+
+    def fake_create_mcts(*, board_type, num_players, batch_size, **_kwargs):
+        seen_groups.append((board_type, num_players, batch_size))
+        return RecordingMCTS(board_type, num_players, batch_size)
+
+    monkeypatch.setattr("app.ai.factory.create_mcts", fake_create_mcts)
+    req = app_main.BatchMoveRequest(
+        game_states=states,
+        player_numbers=[1, 1, 1],
+        mode=mode,
+        device="cpu",
+    )
+    resp = app_main._select_batch(req)
+
+    assert seen_groups == [(BoardType.HEX8, 2, 2), (BoardType.SQUARE8, 3, 1)]
+    assert resp.games_processed == 3
+    assert [item.game_index for item in resp.moves] == [0, 1, 2]
+    assert all(item.move is not None for item in resp.moves)
+    assert resp.moves[0].move.to.z is not None  # hex8 coordinate
+    assert resp.moves[1].move.to.z is None  # square8 coordinate
+    assert resp.moves[2].move.to.z is not None  # hex8 coordinate
+
+
+def test_batch_same_shape_controls_preserve_wrong_seat_503_and_partial_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same-shape controls must keep wrong-seat (422), unavailable CUDA (503), and partial results (>=500)."""
+    s1 = _square8_state()
+    s2 = _square8_state()
+    base = {
+        "game_states": [
+            s1.model_dump(mode="json", by_alias=True),
+            s2.model_dump(mode="json", by_alias=True),
+        ],
+        "player_numbers": [1, 1],
+        "mode": "tensor",
+        "device": "cpu",
+        "simulation_budget": 10,
+    }
+    client = TestClient(app_main.app)
+
+    wrong_seat = {**base, "player_numbers": [2, 1]}
+    assert client.post("/ai/moves_batch", json=wrong_seat).status_code == 422
+
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    cuda_req = {**base, "device": "cuda"}
+    assert client.post("/ai/moves_batch", json=cuda_req).status_code == 503
+
+    from app.ai.tensor_gumbel_tree import MultiTreeMCTS
+
+    monkeypatch.setattr(MultiTreeMCTS, "search_batch", lambda *_a: ([None], []))
+    assert client.post("/ai/moves_batch", json=base).status_code >= 500
+
+
+def _whole_turn_tier() -> LadderTierConfig:
+    return LadderTierConfig(
+        difficulty=5,
+        board_type=BoardType.SQUARE8,
+        num_players=2,
+        ai_type=AIType.HEURISTIC,
+        model_id=None,
+        heuristic_profile_id="v1-heuristic-5",
+        randomness=0.0,
+        think_time_ms=1000,
+        use_neural_net=False,
+        whole_turn_ms=500,
+    )
+
+
+@pytest.mark.asyncio
+async def test_whole_turn_move_offloads_level_player_and_falls_back_on_init_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_whole_turn_move must construct level_player off the event loop and fall back cleanly if init fails."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+    state = _square8_state()
+
+    def failing_level_player(_tier, _player, _state):
+        seen_tids.append(threading.get_ident())
+        raise RuntimeError("broken whole-turn player init")
+
+    monkeypatch.setattr(app_main, "ai_instances", {})
+    with (
+        patch("app.ai.bot_program.takes_turn", return_value=True),
+        patch("app.ai.bot_program.level_player", side_effect=failing_level_player),
+    ):
+        cap = MoveCapacity(2)
+        slot = cap.reserve(state.id, 1)
+        try:
+            req = app_main.MoveRequest(game_state=state, player_number=1, difficulty=5)
+            resp = await app_main._whole_turn_move(req, Response(), slot, _whole_turn_tier(), seed=42)
+        finally:
+            slot.close()
+            cap.executor.shutdown(wait=True)
+
+    assert resp is None
+    assert len(seen_tids) == 1
+    assert seen_tids[0] != loop_tid
+    assert not app_main.ai_instances
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "covered_behavior",
+    [
+        lambda _s: None,
+        lambda _s: (_ for _ in ()).throw(RuntimeError("covered_move boom")),
+    ],
+)
+async def test_whole_turn_move_evicts_failed_cached_ai_on_fallback(
+    monkeypatch: pytest.MonkeyPatch, covered_behavior
+) -> None:
+    """A failed whole-turn player must be evicted from ai_instances before falling back."""
+    state = _square8_state()
+    released: list[object] = []
+    fake_ai = SimpleNamespace(
+        rng=MagicMock(),
+        thoughts=[],
+        covered_move=covered_behavior,
+        evaluate_position=lambda _s: 0.0,
+    )
+
+    monkeypatch.setattr(app_main, "ai_instances", {})
+    monkeypatch.setattr(app_main, "release_player", released.append)
+    with (
+        patch("app.ai.bot_program.takes_turn", return_value=True),
+        patch("app.ai.bot_program.level_player", return_value=fake_ai),
+    ):
+        cap = MoveCapacity(2)
+        slot = cap.reserve(state.id, 1)
+        try:
+            req = app_main.MoveRequest(game_state=state, player_number=1, difficulty=5)
+            resp = await app_main._whole_turn_move(req, Response(), slot, _whole_turn_tier(), seed=42)
+        finally:
+            slot.close()
+            cap.executor.shutdown(wait=True)
+
+    assert resp is None
+    assert not app_main.ai_instances
+    assert released == [fake_ai]
+
+
+@pytest.mark.asyncio
+async def test_admin_velocity_offloads_candidate_exists_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GET /admin/velocity must probe candidate Elo DB paths off the event loop."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+    fake_main = tmp_path / "app" / "main.py"
+    fake_main.parent.mkdir(parents=True)
+    fake_main.write_text("", encoding="utf-8")
+    monkeypatch.setattr(app_main, "__file__", str(fake_main))
+
+    orig_exists = Path.exists
+
+    def recording_exists(self: Path) -> bool:
+        if self.name == "unified_elo.db":
+            seen_tids.append(threading.get_ident())
+            return False
+        return orig_exists(self)
+
+    monkeypatch.setattr(Path, "exists", recording_exists)
+    result = await app_main.admin_velocity_dashboard(_=True)
+
+    assert result == {"error": "Elo database not found", "configs": []}
+    assert len(seen_tids) >= 1
+    assert all(tid != loop_tid for tid in seen_tids)
+
+
+@pytest.mark.asyncio
+async def test_ladder_health_offloads_file_stat_and_nnue_dir_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GET /internal/ladder/health must not call _safe_file_stat synchronously on the event loop."""
+    loop_tid = threading.get_ident()
+    seen_tids: list[int] = []
+    fake_ckpt = tmp_path / "nnue_square8_2p.pt"
+    fake_ckpt.write_bytes(b"fake")
+
+    orig_stat = app_main._safe_file_stat
+
+    def recording_stat(path: Path):
+        seen_tids.append(threading.get_ident())
+        return orig_stat(path)
+
+    monkeypatch.setattr(app_main, "_safe_file_stat", recording_stat)
+    monkeypatch.setattr(app_main, "serving_path", lambda _models, _tier: fake_ckpt)
+    monkeypatch.setattr(app_main, "checkpoint_digest", lambda _path: None)
+    result = await app_main.ladder_health(board_type="square8", num_players=2, difficulty=4)
+
+    assert result["tiers"]
+    assert len(seen_tids) >= 1
+    assert all(tid != loop_tid for tid in seen_tids)

@@ -1443,19 +1443,18 @@ async def admin_velocity_dashboard(
 
     Returns velocity (Elo points/day) and ETA to 2000 Elo for each config.
     """
-    from pathlib import Path
     from .utils.sqlite_utils import open_readonly_sqlite
 
     TARGET_ELO = 2000.0
-    candidates = [
+    candidates = (
         Path(__file__).parent.parent / "data" / "unified_elo.db",
         Path("/lambda/nfs/RingRift/elo/unified_elo.db"),
-    ]
-    db_path = next((c for c in candidates if c.exists()), None)
-    if not db_path:
-        return {"error": "Elo database not found", "configs": []}
+    )
 
-    def _read_rows() -> list[tuple[Any, ...]]:
+    def _read_rows() -> list[tuple[Any, ...]] | None:
+        db_path = next((c for c in candidates if c.exists()), None)
+        if not db_path:
+            return None
         with closing(open_readonly_sqlite(db_path)) as conn:
             return conn.cursor().execute(
                 "SELECT board_type, num_players, MAX(rating) as best_elo, "
@@ -1465,24 +1464,24 @@ async def admin_velocity_dashboard(
 
     try:
         rows = await asyncio.to_thread(_read_rows)
+        if rows is None:
+            return {"error": "Elo database not found", "configs": []}
 
-        configs = []
-        for board_type, num_players, best_elo, model_id, games in rows:
-            gap = max(0, TARGET_ELO - best_elo)
-            # Velocity would need historical data - for now show current state
-            configs.append({
-                "config": f"{board_type}_{num_players}p",
-                "current_elo": round(best_elo, 1),
-                "target_elo": TARGET_ELO,
-                "gap": round(gap, 1),
-                "games_played": games or 0,
-                "best_model": model_id,
-                "target_met": best_elo >= TARGET_ELO,
-            })
-
-        # Sort by gap (smallest first - closest to target)
-        configs.sort(key=lambda x: x["gap"])
-
+        configs = sorted(
+            (
+                {
+                    "config": f"{board_type}_{num_players}p",
+                    "current_elo": round(best_elo, 1),
+                    "target_elo": TARGET_ELO,
+                    "gap": round(max(0, TARGET_ELO - best_elo), 1),
+                    "games_played": games or 0,
+                    "best_model": model_id,
+                    "target_met": best_elo >= TARGET_ELO,
+                }
+                for board_type, num_players, best_elo, model_id, games in rows
+            ),
+            key=lambda x: x["gap"],
+        )
         met_count = sum(1 for c in configs if c["target_met"])
 
         return {
@@ -1667,26 +1666,30 @@ async def _whole_turn_move(
         return None
     started = time.time()
     # Without the seed: a step finds its turn's plan by the position, whatever seed it comes with.
+    cache_enabled = bool(AI_INSTANCE_CACHE_ENABLED and state.id)
     key = f"{state.id}|{state.board_type.value}|{player}|{level}|whole_turn|{think_ms}"
-    ai = _get_cached_ai(key) if AI_INSTANCE_CACHE_ENABLED and state.id else None
-    if ai is None:
-        ai = level_player(tier, player, state)
-        if ai is None:
-            return None
-        if AI_INSTANCE_CACHE_ENABLED and state.id:
-            _put_cached_ai(key, ai, (state.id, player))
-    slot.cache_keys.add(key)
-    ai.rng.seed(_per_move_seed(seed, state, player))
+    ai = _get_cached_ai(key) if cache_enabled else None
     try:
+        if ai is None:
+            ai = await slot.run(level_player, tier, player, state)
+            if ai is None:
+                return None
+            if cache_enabled:
+                _put_cached_ai(key, ai, (state.id, player))
+        if cache_enabled:
+            slot.cache_keys.add(key)
+        ai.rng.seed(_per_move_seed(seed, state, player))
         with selection_deadline(think_ms):
             move = await asyncio.wait_for(slot.run(ai.covered_move, state), timeout=_selection_timeout(think_ms))
         if move is None or not await slot.run(_valid_ai_move, state, player, move):
             logger.warning("Level %d plays without the whole-turn player in game %s", level, state.id)
+            _evict_slot_cache(slot)
             return None
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="whole-turn move selection timed out") from exc
     except Exception:
         logger.exception("The whole-turn player failed; level %d plays without it", level)
+        _evict_slot_cache(slot)
         return None
 
     try:
@@ -2267,27 +2270,27 @@ def _select_batch(request: BatchMoveRequest) -> BatchMoveResponse:
             detail=f"Invalid mode '{mode}'. Must be 'batch' or 'tensor'."
         )
 
-    # Create the appropriate MCTS instance
-    mcts = create_mcts(
-        board_type=request.game_states[0].board.type,
-        num_players=len(request.game_states[0].players),
-        mode=mode,
-        device=device,
-        simulation_budget=request.simulation_budget,
-        batch_size=len(request.game_states),
-        eval_mode="heuristic",  # Fast mode for batch processing
-    )
+    # Group mixed batches by (board_type, num_players) and reassemble moves in input order.
+    groups: dict[tuple[BoardType, int], list[tuple[int, GameState]]] = {}
+    for idx, state in enumerate(request.game_states):
+        groups.setdefault((state.board.type, len(state.players)), []).append((idx, state))
 
-    if mode == "tensor":
-        moves, _ = mcts.search_batch(request.game_states, None)
-    else:
-        moves = mcts.select_moves_batch(request.game_states)
+    moves: list[Move | None] = [None] * len(request.game_states)
+    device_label = device
+    for (board_type, num_players), entries in groups.items():
+        group_states = [state for _, state in entries]
+        mcts = create_mcts(
+            board_type=board_type, num_players=num_players, mode=mode, device=device,
+            simulation_budget=request.simulation_budget, batch_size=len(group_states), eval_mode="heuristic",
+        )
+        device_label = str(mcts.device)
+        group_moves = mcts.search_batch(group_states, None)[0] if mode == "tensor" else mcts.select_moves_batch(group_states)
+        for (idx, _), move in zip(entries, group_moves, strict=True):
+            moves[idx] = move
 
     thinking_time_ms = int((time.monotonic() - start_time) * 1000)
     games_processed = len(request.game_states)
     throughput = games_processed / max(0.001, time.monotonic() - start_time)
-
-    # Build response items
     move_items = []
     rules = DefaultRulesEngine()
     for idx, (state, move) in enumerate(zip(request.game_states, moves, strict=True)):
@@ -2299,30 +2302,16 @@ def _select_batch(request: BatchMoveRequest) -> BatchMoveResponse:
                 raise ValueError(f"Missing or invalid batch move at index {idx}")
         elif move is not None:
             raise ValueError(f"Unexpected batch move for finished game {idx}")
-        move_items.append(BatchMoveItem(
-            move=move,
-            evaluation=0.0,  # Batch mode doesn't compute per-game evaluation
-            game_index=idx,
-        ))
+        move_items.append(BatchMoveItem(move=move, evaluation=0.0, game_index=idx))
 
     logger.info(
         "Batch AI moves: mode=%s, games=%d, time=%dms, throughput=%.1f games/sec",
-        mode,
-        games_processed,
-        thinking_time_ms,
-        throughput,
+        mode, games_processed, thinking_time_ms, throughput,
     )
-
     return BatchMoveResponse(
-        moves=move_items,
-        total_thinking_time_ms=thinking_time_ms,
-        games_processed=games_processed,
-        mode=mode,
-        throughput_games_per_sec=throughput,
-        device=str(mcts.device),
-        eval_mode="heuristic",
-        difficulty_applied=False,
-        evaluation_available=False,
+        moves=move_items, total_thinking_time_ms=thinking_time_ms, games_processed=games_processed,
+        mode=mode, throughput_games_per_sec=throughput, device=device_label,
+        eval_mode="heuristic", difficulty_applied=False, evaluation_available=False,
     )
 
 @app.post("/ai/moves_batch", response_model=BatchMoveResponse, name="get_ai_moves_batch")
@@ -3214,21 +3203,13 @@ async def ladder_health(
     the rules it covers. A level that lacks a part is reported as without the new
     ladder, and names the part under ``artifacts``.
     """
-    from pathlib import Path
-
     base_tiers = list_ladder_tiers()
-
     requested_board = checked_board(board_type, num_players, difficulty)
     models_dir = Path(__file__).resolve().parent.parent / "models"
-    nnue_dir = models_dir / "nnue"
+    nnue_dir, nnue_root_present = models_dir / "nnue", None
 
     tiers: list[dict[str, Any]] = []
-    overrides_count = 0
-    missing_profiles = 0
-    missing_nnue = 0
-    missing_nn = 0
-    missing_new_ladder = 0
-
+    overrides_count = missing_profiles = missing_nnue = missing_nn = missing_new_ladder = 0
     combos = [(board, count) for board in AI_BOARDS for count in (2, 3, 4)]
 
     def _board_matches(tier_board_value: str) -> bool:
@@ -3297,11 +3278,13 @@ async def ladder_health(
         if effective.use_neural_net:
             path = serving_path(models_dir, effective)
             digest = await asyncio.to_thread(checkpoint_digest, path) if path else None
-            artifact_stat = _safe_file_stat(path) if path else None
+            artifact_stat = await asyncio.to_thread(_safe_file_stat, path) if path else None
             if effective.ai_type == AIType.MINIMAX:
+                if nnue_root_present is None:
+                    nnue_root_present = await asyncio.to_thread(nnue_dir.exists)
                 missing_nnue += int(not digest)
                 artifacts["nnue"] = {"model_id": effective.model_id,
-                                     "file": artifact_stat, "root_present": nnue_dir.exists()}
+                                     "file": artifact_stat, "root_present": nnue_root_present}
             else:
                 missing_nn += int(not digest)
                 artifacts["neural_net"] = {"model_id": effective.model_id,
