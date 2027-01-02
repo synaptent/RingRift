@@ -53,8 +53,25 @@ def is_sqlite_cantopen(exc: BaseException) -> bool:
     return "unable to open database file" in str(exc).lower()
 
 
+def _sidecar_bases(path: Path) -> list[Path]:
+    """Return *path* and, if it is a symlink, its resolved target path."""
+    bases = [path]
+    if os.path.islink(path):
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            resolved = None
+        if resolved is not None and resolved != path:
+            bases.append(resolved)
+    return bases
+
+
 def has_sqlite_sidecar(path: Path) -> bool:
-    return any(os.path.lexists(f"{path}{suffix}") for suffix in SQLITE_SIDECAR_SUFFIXES)
+    return any(
+        os.path.lexists(f"{base}{suffix}")
+        for base in _sidecar_bases(path)
+        for suffix in SQLITE_SIDECAR_SUFFIXES
+    )
 
 
 class _SafeConnection:
@@ -163,14 +180,16 @@ def open_readonly_sqlite(
       keep reading the last committed state.
     """
     path = Path(db_path)
-    wal_path = path.with_name(path.name + "-wal")
+    bases = _sidecar_bases(path)
+    wal_paths = [base.with_name(base.name + "-wal") for base in bases]
     try:
         size: int | None = path.stat().st_size
     except OSError:
         size = None
     if size == 0 and (not allow_empty or has_sqlite_sidecar(path)):
-        if wal_path.exists():
-            msg = f"Refusing to open empty database {path} beside WAL file {wal_path.name}"
+        existing_wal = next((wp for wp in wal_paths if wp.exists()), None)
+        if existing_wal is not None:
+            msg = f"Refusing to open empty database {path} beside WAL file {existing_wal.name}"
         else:
             msg = f"Refusing to open empty database {path}"
         raise sqlite_cantopen_error(msg)
@@ -184,17 +203,22 @@ def open_readonly_sqlite(
     except sqlite3.OperationalError as e:
         conn.close()
         err_code = getattr(e, "sqlite_errorcode", None)
-        is_closed_wal = is_sqlite_cantopen(e) and not wal_path.exists()
+        is_closed_wal = is_sqlite_cantopen(e) and not any(wp.exists() for wp in wal_paths)
         is_readonly_err = (
             err_code in _READONLY_SQLITE_ERRORS
             if err_code is not None
             else "readonly" in str(e).lower()
         )
-        journal_path = path.with_name(path.name + "-journal")
-        try:
-            has_hot_journal = bool(size) and journal_path.stat().st_size > 0
-        except OSError:
-            has_hot_journal = False
+        has_hot_journal = False
+        if size:
+            for base in bases:
+                journal_path = base.with_name(base.name + "-journal")
+                try:
+                    if journal_path.stat().st_size > 0:
+                        has_hot_journal = True
+                        break
+                except OSError:
+                    continue
         if recover_hot_journal and is_readonly_err and has_hot_journal:
             needs_journal_recovery = True
         elif not is_closed_wal:
@@ -271,29 +295,33 @@ SNAPSHOT_FREE_SPACE_MARGIN_BYTES = 64 * 1024 * 1024
 
 def has_nonempty_sqlite_journal(db_path: Path) -> bool:
     """Return True if *db_path* is a .db file with a non-empty -wal or -journal sidecar."""
-    if db_path.suffix.lower() != ".db":
+    bases = _sidecar_bases(db_path)
+    if not any(base.suffix.lower() == ".db" for base in bases):
         return False
-    for suffix in ("-wal", "-journal"):
-        try:
-            if db_path.with_name(f"{db_path.name}{suffix}").stat().st_size > 0:
-                return True
-        except OSError:
-            pass
+    for base in bases:
+        for suffix in ("-wal", "-journal"):
+            try:
+                if base.with_name(f"{base.name}{suffix}").stat().st_size > 0:
+                    return True
+            except OSError:
+                pass
     return False
 
 
 def sqlite_effective_mtime(db_path: Path) -> float:
     """Return the newest mtime across *db_path* and any non-empty -wal/-journal sidecars."""
     effective = db_path.stat().st_mtime
-    if db_path.suffix.lower() != ".db":
+    bases = _sidecar_bases(db_path)
+    if not any(base.suffix.lower() == ".db" for base in bases):
         return effective
-    for suffix in ("-wal", "-journal"):
-        try:
-            st = db_path.with_name(f"{db_path.name}{suffix}").stat()
-            if st.st_size > 0 and st.st_mtime > effective:
-                effective = st.st_mtime
-        except OSError:
-            pass
+    for base in bases:
+        for suffix in ("-wal", "-journal"):
+            try:
+                st = base.with_name(f"{base.name}{suffix}").stat()
+                if st.st_size > 0 and st.st_mtime > effective:
+                    effective = st.st_mtime
+            except OSError:
+                pass
     return effective
 
 
@@ -310,11 +338,10 @@ def write_sqlite_snapshot_file(
     Returns the snapshot byte size.
     """
     required_bytes = source.stat().st_size + free_space_margin_bytes
-    for suffix in ("-wal", "-journal"):
-        try:
-            required_bytes += source.with_name(f"{source.name}{suffix}").stat().st_size
-        except OSError:
-            pass
+    for base in _sidecar_bases(source):
+        for suffix in ("-wal", "-journal"):
+            with contextlib.suppress(OSError):
+                required_bytes += base.with_name(f"{base.name}{suffix}").stat().st_size
     free_bytes = shutil.disk_usage(destination.parent).free
     if free_bytes < required_bytes:
         raise OSError(
