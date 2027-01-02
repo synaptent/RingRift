@@ -386,6 +386,58 @@ def test_write_sqlite_snapshot_file_rejects_same_file_and_invalid_margin(
             )
 
 
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_write_sqlite_snapshot_file_refuses_destination_with_sidecar_before_writing(
+    tmp_path: Path, suffix: str
+) -> None:
+    src = tmp_path / "src.db"
+    dst = tmp_path / "dst.db"
+    _make_sample_db(src, "from-src")
+    _make_sample_db(dst, "keep-existing")
+    dst_before = dst.read_bytes()
+    sidecar = tmp_path / f"dst.db{suffix}"
+    sidecar.write_bytes(b"existing-sidecar-bytes")
+
+    with (
+        patch.object(sqlite_utils, "open_readonly_sqlite") as mock_open,
+        pytest.raises(FileExistsError, match="sidecar"),
+    ):
+        sqlite_utils.write_sqlite_snapshot_file(src, dst, free_space_margin_bytes=0)
+
+    mock_open.assert_not_called()
+    assert dst.read_bytes() == dst_before
+    assert sidecar.read_bytes() == b"existing-sidecar-bytes"
+
+
+def test_write_sqlite_snapshot_file_refuses_live_wal_destination_leaving_db_valid(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "src.db"
+    dst = tmp_path / "live_wal_dst.db"
+    _make_sample_db(src, "new-row")
+    _make_sample_db(dst, "old-row")
+
+    # Keep an active uncheckpointed WAL beside dst (matching an existing WAL database).
+    holder = sqlite3.connect(str(dst))
+    try:
+        holder.execute("PRAGMA journal_mode=WAL")
+        holder.execute("PRAGMA wal_autocheckpoint=0")
+        holder.execute("INSERT INTO items VALUES ('wal-row')")
+        holder.commit()
+        assert tmp_path.joinpath("live_wal_dst.db-wal").stat().st_size > 0
+
+        with pytest.raises(FileExistsError, match="sidecar"):
+            sqlite_utils.write_sqlite_snapshot_file(src, dst, free_space_margin_bytes=0)
+
+        assert holder.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+        assert holder.execute("SELECT id FROM items ORDER BY id").fetchall() == [
+            ("old-row",),
+            ("wal-row",),
+        ]
+    finally:
+        holder.close()
+
+
 @pytest.mark.parametrize("bad_timeout", [0, -1.0, float("nan"), float("inf"), True])
 def test_write_sqlite_snapshot_rejects_invalid_timeout(
     tmp_path: Path, bad_timeout: object

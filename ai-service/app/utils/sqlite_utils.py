@@ -383,6 +383,10 @@ def write_sqlite_snapshot_file(
         and os.path.samefile(source, destination)
     ):
         raise ValueError(f"Refusing to snapshot database {source} onto itself")
+    if has_sqlite_sidecar(destination):
+        raise FileExistsError(
+            f"Refusing to overwrite snapshot destination {destination} beside existing SQLite sidecar"
+        )
 
     required_bytes = source.stat().st_size + free_space_margin_bytes
     for base in _sidecar_bases(source):
