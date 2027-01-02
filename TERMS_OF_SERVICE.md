@@ -1,9 +1,9 @@
 # RingRift Terms of Service
 
-**Last Updated:** 2025-12-11
+**Last Updated:** 2027-01-01
 **Effective Date:** 2025-12-11
 
-> **Note:** This is a placeholder document for an open-source, limited-scale project.
+> **Note:** This document is for an open-source, limited-scale project.
 > If RingRift grows significantly or handles sensitive data, professional legal review
 > is recommended before relying on these terms.
 
@@ -50,7 +50,7 @@ We reserve the right to suspend or terminate accounts that:
 - Engage in abusive or disruptive behavior
 - Attempt to exploit or hack the Service
 
-You may delete your account at any time through the account settings.
+You may delete your account at any time by using "Delete my account" at the end of your profile page.
 
 ---
 
@@ -139,13 +139,13 @@ For significant changes, we will make reasonable efforts to notify users (e.g., 
 
 ## 11. Governing Law
 
-These Terms shall be governed by and construed in accordance with the laws of [Your Jurisdiction], without regard to its conflict of law provisions.
+These Terms shall be governed by and construed in accordance with the laws of Illinois, USA, without regard to its conflict of law provisions.
 
 ---
 
 ## 12. Dispute Resolution
 
-Any disputes arising from these Terms or your use of the Service shall first be attempted to be resolved through informal negotiation. If informal resolution fails, disputes shall be resolved through binding arbitration or in the courts of [Your Jurisdiction], at the claimant's election.
+Any disputes arising from these Terms or your use of the Service shall first be attempted to be resolved through informal negotiation. If informal resolution fails, disputes shall be resolved through binding arbitration or in the courts of Illinois, USA, at the claimant's election.
 
 ---
 
@@ -165,14 +165,14 @@ These Terms, together with the Privacy Policy, constitute the entire agreement b
 
 For questions about these Terms, please contact:
 
-- Email: [your-email@example.com]
-- GitHub: [your-github-repo-url]
+- Email: privacy@ringrift.ai
+- GitHub: https://github.com/synaptent/RingRift
 
 ---
 
 ## 16. Open Source Acknowledgment
 
-RingRift is an open-source project developed by volunteers. By using this Service, you acknowledge that:
+RingRift is an open-source project. By using this Service, you acknowledge that:
 
 - The Service is provided free of charge
 - Development is done on a best-effort basis

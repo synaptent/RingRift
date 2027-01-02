@@ -595,8 +595,8 @@ Run `npm run check:parity-metrics` to validate these counts before updating this
 
 | Item                            | Status | Notes                                                           |
 | ------------------------------- | ------ | --------------------------------------------------------------- |
-| Terms of service prepared       | ⏳     | Placeholder ready: `TERMS_OF_SERVICE.md` (legal review pending) |
-| Privacy policy prepared         | ⏳     | Placeholder ready: `PRIVACY_POLICY.md` (legal review pending)   |
+| Terms of service prepared       | ⏳     | Corrected version: `TERMS_OF_SERVICE.md` (legal review pending) |
+| Privacy policy prepared         | ⏳     | Corrected version: `PRIVACY_POLICY.md` (legal review pending)   |
 | Data lifecycle documented       | ✅     | `DATA_LIFECYCLE_AND_PRIVACY.md`                                 |
 | GDPR compliance (if applicable) | ⬜     | Depends on target market                                        |
 
@@ -657,7 +657,7 @@ Issues that **must be resolved** before production launch:
 | Mobile responsiveness device QA pending | P2       | ⏳     | Implementation complete (W3-12/13); needs device QA report |
 | Touch controls device QA pending        | P2       | ⏳     | Implementation complete (W3-12/13); needs device QA report |
 | Automated matchmaking queue             | P2       | ⏳     | Basic lobby works                                          |
-| Terms of service/privacy policy         | P1       | ⏳     | Placeholders ready, legal review pending                   |
+| Terms of service/privacy policy         | P1       | ⏳     | Both texts corrected, legal review pending                 |
 | Cross-browser validation                | P2       | ⏳     | Playwright configured, needs CI run                        |
 
 ---
@@ -796,7 +796,7 @@ Based on the current checklist status, the recommended action sequence:
 
 5. ~~**W3-6: Bottleneck resolution**~~ ✅ No bottlenecks found (7.5% CPU at target load)
 6. ~~**W3-8: Alerting validation**~~ ✅ Complete (promtool synthetic alert tests; see `docs/testing/ALERTING_VALIDATION_REPORT.md`)
-7. **Legal: Terms/Privacy** - Placeholders created, legal review needed ⏳
+7. **Legal: Terms/Privacy** - Both texts corrected, legal review pending ⏳
 
 ### Medium Priority (Launch Week)
 
