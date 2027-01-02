@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -19,11 +21,67 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("policy_selfplay_worker")
 
 
+_CONFIG_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def _timestamp_slug() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def validate_args(args: argparse.Namespace) -> None:
+    """Validate worker arguments before creating directories or starting selfplay."""
+    config_key = getattr(args, "config_key", "")
+    if (
+        not isinstance(config_key, str)
+        or not _CONFIG_KEY_RE.fullmatch(config_key)
+        or ".." in config_key
+    ):
+        raise ValueError(
+            f"--config-key must be a safe filename token without path separators, got {config_key!r}"
+        )
+    if isinstance(args.batch_games, bool) or args.batch_games < 1:
+        raise ValueError(f"--batch-games must be >= 1, got {args.batch_games!r}")
+    if isinstance(args.simulation_budget, bool) or args.simulation_budget < 1:
+        raise ValueError(
+            f"--simulation-budget must be >= 1, got {args.simulation_budget!r}"
+        )
+    if isinstance(args.sleep_seconds, bool) or args.sleep_seconds < 0:
+        raise ValueError(f"--sleep-seconds must be >= 0, got {args.sleep_seconds!r}")
+    if isinstance(args.remote_port, bool) or not 1 <= args.remote_port <= 65535:
+        raise ValueError(
+            f"--remote-port must be between 1 and 65535, got {args.remote_port!r}"
+        )
+    if (
+        isinstance(args.policy_entropy_threshold, bool)
+        or not math.isfinite(args.policy_entropy_threshold)
+        or args.policy_entropy_threshold < 0.0
+    ):
+        raise ValueError(
+            "--policy-entropy-threshold must be finite and >= 0, "
+            f"got {args.policy_entropy_threshold!r}"
+        )
+    if (
+        isinstance(args.completion_rate_threshold, bool)
+        or not math.isfinite(args.completion_rate_threshold)
+        or not 0.0 <= args.completion_rate_threshold <= 1.0
+    ):
+        raise ValueError(
+            "--completion-rate-threshold must be finite and in [0, 1], "
+            f"got {args.completion_rate_threshold!r}"
+        )
+    if (
+        isinstance(args.min_value_std, bool)
+        or not math.isfinite(args.min_value_std)
+        or args.min_value_std < 0.0
+    ):
+        raise ValueError(
+            f"--min-value-std must be finite and >= 0, got {args.min_value_std!r}"
+        )
+
+
 def run_batch(args: argparse.Namespace) -> bool:
+    validate_args(args)
+
     from scripts.generate_gumbel_selfplay import GumbelSelfplayConfig, run_selfplay
     from scripts.ingest_policy_selfplay import ingest_policy_selfplay_files
 
@@ -111,6 +169,10 @@ def main() -> int:
     parser.add_argument("--remote-key", default="")
     parser.add_argument("--remote-port", type=int, default=22)
     args = parser.parse_args()
+    try:
+        validate_args(args)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     while True:
         try:
