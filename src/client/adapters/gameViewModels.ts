@@ -47,6 +47,7 @@ import {
   usesLandTarget,
 } from '../../shared/engine/core';
 import { hasAnyRecoveryMove } from '../../shared/engine/aggregates/RecoveryAggregate';
+import { hasAnyGlobalMovementOrCapture } from '../../shared/engine/globalActions';
 import { countsRealMoves, endedWithoutRealMove } from '../../shared/engine/realMoves';
 import {
   formatPosition as sharedFormatPosition,
@@ -805,8 +806,9 @@ function getLpsRoundsRequired(gameState: GameState | undefined): number {
  * Progress toward the two threshold victories, using the game's own targets:
  * - Ring elimination: GameState.victoryThreshold (RR-CANON-R061), e.g. 18 / 24 / 30
  *   on square8 with 2 / 3 / 4 players.
- * - Territory: GameState.territoryVictoryMinimum (RR-CANON-R062-v2), e.g. 33 on
- *   square8 2-player. In classic games a territory win also needs more territory than all
+ * - Territory: GameState.territoryVictoryMinimum (RR-CANON-R062-v2), e.g. 32 on
+ *   square8 2-player. With two players a territory win also needs more territory than the
+ *   opponent, and in classic games a territory win also needs more territory than all
  *   opponents combined. New games of three or four have the land target alone (`alone`, RR-CANON-R064).
  * Territory counts come from board.collapsedSpaces, as in the victory check.
  */
@@ -1017,8 +1019,8 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
     };
   }
 
-  // A player who controls no stacks can still slide a marker (RR-CANON-R110).
-  // The ordinary movement prompt asks for a stack they do not have.
+  // A player may slide a marker (RR-CANON-R110). Without a stack to move, the ordinary prompt asks
+  // for one they do not have.
   if (
     playing &&
     gameState.currentPhase === 'movement' &&
@@ -1026,10 +1028,19 @@ export function toHUDViewModel(gameState: GameState, options: ToHUDViewModelOpti
   ) {
     phase = {
       ...phase,
-      label: 'Slide a Marker',
-      description: 'No stacks left to move — slide a marker one space instead',
-      actionHint: 'Click one of your markers, then a highlighted space',
-      spectatorHint: 'Player is choosing a marker to slide',
+      ...(hasAnyGlobalMovementOrCapture(gameState, gameState.currentPlayer)
+        ? {
+            label: 'Move or Slide',
+            description: 'Move a stack, or slide a marker one space instead',
+            actionHint: 'Click a stack or one of your markers, then a highlighted space',
+            spectatorHint: 'Player is choosing a stack or a marker',
+          }
+        : {
+            label: 'Slide a Marker',
+            description: 'No stack left to move — slide a marker one space instead',
+            actionHint: 'Click one of your markers, then a highlighted space',
+            spectatorHint: 'Player is choosing a marker to slide',
+          }),
     };
   }
 

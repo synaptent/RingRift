@@ -91,11 +91,11 @@ describe('OnboardingModal – canonical copy & rules‑UX telemetry', () => {
   });
 
   it('uses the selected land target instead of requiring a lead over the other players', () => {
-    const setup = { boardType: 'square8', numPlayers: 3, rules: { landTarget: true } } as const;
+    const setup = { boardType: 'square8', numPlayers: 3, rules: {} } as const;
     render(<OnboardingModal {...defaultProps} setup={setup} />);
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
-    expect(screen.getByText('26 spaces win, whatever the others hold.')).toBeVisible();
+    expect(screen.getByText('24 spaces win, whatever the others hold.')).toBeVisible();
   });
 
   it('reports the selected board and seats throughout the introduction', () => {

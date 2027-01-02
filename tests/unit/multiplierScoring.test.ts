@@ -4,7 +4,13 @@
  */
 import { hashGameState, pointsOf, pointsTarget, scoreOfTurn } from '../../src/shared/engine';
 import { claimLimits } from '../../src/shared/engine/claimLimits';
-import { rulesForNewGame } from '../../src/shared/engine/standardRules';
+import { computeTerritoryVictoryMinimum } from '../../src/shared/engine/core';
+import {
+  DEFAULT_LEVEL,
+  RULES_LEVELS,
+  rulesForNewGame,
+  type RulesChoice,
+} from '../../src/shared/engine/standardRules';
 import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
 import { applyRecordedDeparture } from '../../src/shared/engine/recordedDeparture';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
@@ -14,7 +20,14 @@ import {
 } from '../../src/shared/engine/contracts/serialization';
 import { ZodSerializedGameStateSchema } from '../../src/shared/engine/contracts/validators';
 import { getValidMoves, processTurn } from '../../src/shared/engine/orchestration/turnOrchestrator';
-import type { GameState, Move, Player, RulesOptions } from '../../src/shared/types/game';
+import {
+  BOARD_CONFIGS,
+  type BoardType,
+  type GameState,
+  type Move,
+  type Player,
+  type RulesOptions,
+} from '../../src/shared/types/game';
 
 const ON: RulesOptions = { swapRuleEnabled: false, ringsPerPlayer: 24, scoring: 'multiplier' };
 const OFF: RulesOptions = { swapRuleEnabled: false, ringsPerPlayer: 24 };
@@ -341,62 +354,113 @@ describe('a player who leaves on their own turn', () => {
 });
 
 describe('the rules of a new game', () => {
-  const boards = ['square8', 'square19', 'hex8', 'hexagonal'] as const;
+  const numbers = (board: BoardType, choice?: RulesChoice) =>
+    [2, 3, 4].map((players) => {
+      const rules = rulesForNewGame(board, players, choice);
+      expect(rules.scoring).toBe('multiplier');
+      const { totalSpaces } = BOARD_CONFIGS[board];
+      const land = computeTerritoryVictoryMinimum(totalSpaces, players, rules);
+      return [rules.ringsPerPlayer, rules.pointsTarget, land];
+    });
 
-  it('score points on every board, with these rings and targets for 2, 3 and 4 players', () => {
-    const table = boards.map((board) =>
-      [2, 3, 4].map((players) => {
-        const rules = rulesForNewGame(board, players);
-        expect(rules.scoring).toBe('multiplier');
-        return [rules.ringsPerPlayer, rules.pointsTarget];
-      })
-    );
-    expect(Object.fromEntries(boards.map((board, i) => [board, table[i]]))).toEqual({
-      square8: [
-        [24, 72],
-        [24, 30],
-        [24, 27],
+  it('have these rings, points and spaces for 2, 3 and 4 players on the small boards', () => {
+    const rings8 = [24, 24, 24];
+    const ringsHex = [24, 15, 15];
+    const land8 = [32, 24, 20];
+    const landHex = [31, 23, 19];
+    for (const [board, rings, land, points] of [
+      [
+        'square8',
+        rings8,
+        land8,
+        { simple: [36, 30, 24], skilled: [60, 42, 36], expert: [72, 54, 48] },
       ],
-      square19: [
-        [72, 192],
-        [72, 144],
-        [72, 108],
+      [
+        'hex8',
+        ringsHex,
+        landHex,
+        { simple: [60, 27, 30], skilled: [96, 48, 48], expert: [120, 60, 60] },
       ],
-      hex8: [
-        [24, 96],
-        [15, 30],
-        [15, 30],
-      ],
-      hexagonal: [
-        [120, 720],
-        [96, 360],
-        [96, 240],
-      ],
-    });
-    expect(rulesForNewGame('square8', 2, { leaveRing: false })).toEqual({
-      swapRuleEnabled: false,
-      ringsPerPlayer: 24,
-      scoring: 'multiplier',
-      pointsTarget: 48,
-      territoryClaim: 'keep-a-stack',
-    });
-    expect(rulesForNewGame('square8', 4)).toMatchObject({
-      departureProtocol: 'play-on-v1',
-      ringsPerPlayer: 24,
-      pointsTarget: 27,
-      landTarget: 'alone',
-      claimStacks: 'one-player',
-      realMoves: 'played',
-    });
+    ] as const) {
+      for (const level of RULES_LEVELS) {
+        expect(numbers(board, { level })).toEqual(
+          [0, 1, 2].map((i) => [rings[i], points[level][i], land[i]])
+        );
+      }
+      // Nobody chose a level.
+      expect(numbers(board)).toEqual(numbers(board, { level: DEFAULT_LEVEL }));
+    }
   });
 
-  it('keep a stack on every board, with sudden death as the other choice', () => {
-    for (const board of boards) {
-      const keeps = (claim?: 'keep-a-stack' | 'last-stack') =>
-        rulesForNewGame(board, 2, { claim }).territoryClaim === 'keep-a-stack';
-      expect(keeps()).toBe(true);
-      expect(keeps('last-stack')).toBe(false);
-      expect(keeps('keep-a-stack')).toBe(true);
+  it('have these on the other boards', () => {
+    const level = { level: 'expert' } as const;
+    for (const choice of [undefined, level]) {
+      expect(numbers('square10', choice)).toEqual([
+        [36, 66, 50],
+        [36, 48, 38],
+        [36, 39, 31],
+      ]);
+      expect(numbers('square19', choice)).toEqual([
+        [72, 192, 181],
+        [72, 144, 136],
+        [72, 108, 109],
+      ]);
+      expect(numbers('hexagonal', choice)).toEqual([
+        [120, 720, 235],
+        [96, 360, 149],
+        [96, 240, 141],
+      ]);
+    }
+  });
+
+  it('let a player do the same at a level on both boards and with any number of players', () => {
+    const levels = {
+      simple: { territoryClaim: 'keep-a-stack', recovery: 'no-placement' },
+      skilled: {
+        territoryClaim: 'stack-at-start',
+        recovery: 'empty-hand',
+        leaveRing: 'jumps',
+        leftRings: 'safe',
+      },
+      expert: {
+        territoryClaim: 'any-when-ahead',
+        recovery: 'empty-hand-or-no-stack',
+        leaveRing: 'either',
+        leftRings: 'safe',
+      },
+    };
+    for (const level of RULES_LEVELS) {
+      for (const board of ['square8', 'hex8'] as const) {
+        for (const players of [2, 3, 4]) {
+          const {
+            ringsPerPlayer: _rings,
+            pointsTarget: _points,
+            landSpaces: _land,
+            ...rest
+          } = rulesForNewGame(board, players, { level });
+          expect(rest).toEqual({
+            scoring: 'multiplier',
+            realMoves: 'played',
+            ...levels[level],
+            ...(players === 2
+              ? { swapRuleEnabled: false }
+              : {
+                  departureProtocol: 'play-on-v1',
+                  landTarget: 'alone',
+                  claimStacks: 'one-player',
+                }),
+          });
+        }
+      }
+    }
+  });
+
+  it('keep a stack on the other boards, with sudden death as the other choice', () => {
+    for (const board of ['square10', 'square19', 'hexagonal'] as const) {
+      const claim = (choice?: RulesChoice) => rulesForNewGame(board, 2, choice).territoryClaim;
+      expect(claim()).toBe('keep-a-stack');
+      expect(claim({ claim: 'keep-a-stack' })).toBe('keep-a-stack');
+      expect(claim({ claim: 'last-stack' })).toBeUndefined();
     }
   });
 

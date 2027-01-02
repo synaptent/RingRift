@@ -1,26 +1,10 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { Game, Prisma } from '@prisma/client';
 import { departureRulesForNewGame } from '../../shared/engine/departures';
-import { rulesForNewGame } from '../../shared/engine/standardRules';
-import type { BoardType, RulesOptions } from '../../shared/types/game';
+import { staysOnDevice } from '../../shared/engine/standardRules';
+import type { RulesOptions } from '../../shared/types/game';
 import { CreateGameSchema, unavailableAIType } from '../../shared/validation/schemas';
 import { config } from '../config';
 import { readGameSnapshot } from './replayMetadata';
-
-/** The later settings that a new online game gets. */
-function standardLaterRules(boardType: BoardType, numPlayers: number): RulesOptions {
-  const { landTarget, claimStacks, realMoves, leaveRing, leftRings } = rulesForNewGame(
-    boardType,
-    numPlayers
-  );
-  return {
-    ...(landTarget && { landTarget }),
-    ...(claimStacks && { claimStacks }),
-    ...(realMoves && { realMoves }),
-    ...(leaveRing && { leaveRing }),
-    ...(leftRings && { leftRings }),
-  };
-}
 
 export const seatSelection = {
   player1Id: true,
@@ -71,15 +55,13 @@ export function rematchSetup(
     scoring,
     pointsTarget,
     territoryClaim,
-    landSpaces,
     ...laterRules
   } = CreateGameSchema.shape.rulesOptions.parse(saved.rulesOptions) ?? {};
-  // A game from before these settings has none of them and stays as it was. Any other set than the
-  // standard one is for practice only: dropping it would change the game, copying it would put
+  // A game from before these settings has none of them and stays as it was. Any other mix than that
+  // of a new game is for practice only: dropping it would change the game, copying it would put
   // trial rules online.
   if (
-    Object.keys(laterRules).length > 0 &&
-    !isDeepStrictEqual(laterRules, standardLaterRules(original.boardType, original.maxPlayers))
+    staysOnDevice(original.boardType, { scoring, territoryClaim, ...laterRules } as RulesOptions)
   ) {
     throw new Error('Practice rules are not available in online rematches');
   }
@@ -97,7 +79,6 @@ export function rematchSetup(
     ...(pointsTarget !== undefined && { pointsTarget }),
     ...(territoryClaim && { territoryClaim }),
     ...laterRules,
-    ...(laterRules.landTarget && landSpaces !== undefined && { landSpaces }),
     ...departureRulesForNewGame(original.maxPlayers),
   };
   return {

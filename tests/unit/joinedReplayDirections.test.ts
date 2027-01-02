@@ -165,7 +165,7 @@ describe('structured movement replays', () => {
   it.each([undefined, 'top', 'bottom'] as const)(
     'still reviews an unjoined move leaving %s',
     async (leaves) => {
-      const engine = movement({ leaveRing: !!leaves }, [1, 2]);
+      const engine = movement({ level: leaves ? 'expert' : 'simple' }, [1, 2]);
       const step = await playStep(engine, 2, undefined, leaves);
       expect(moveToMoveRecord(step)).not.toHaveProperty('direction');
       const review = await reviewSaved(engine);

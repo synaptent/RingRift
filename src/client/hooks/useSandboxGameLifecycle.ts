@@ -344,8 +344,8 @@ export function useSandboxGameLifecycle(deps: GameLifecycleDeps): UseSandboxGame
             rulesOptions: snapshot.numPlayers === 2 ? { swapRuleEnabled: false } : undefined,
             rulesChoice: snapshot.rules && {
               classic: snapshot.rules.classic,
+              level: snapshot.rules.level,
               claim: snapshot.rules.claim,
-              leaveRing: snapshot.rules.leaveRing,
             },
           };
 

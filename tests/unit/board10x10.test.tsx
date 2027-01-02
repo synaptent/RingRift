@@ -44,7 +44,7 @@ const game = (count: number): GameState =>
 
 describe('the 10x10 board', () => {
   it.each([
-    [2, 66, 51],
+    [2, 66, 50],
     [3, 48, 38],
     [4, 39, 31],
   ])('has the numbers for %i players', (count, points, land) => {

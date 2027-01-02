@@ -18,14 +18,15 @@ import type { BoardType, Move } from '../../src/shared/types/game';
 import { addMarker, addStack, createTestPlayer } from '../utils/fixtures';
 
 const boards: [BoardType, RulesChoice, number, Move['leaves']][] = [
-  ['square8', { leaveRing: false }, 48, undefined],
-  ['hex8', { leaveRing: false }, 60, undefined],
-  ['square8', {}, 72, undefined],
+  ['square8', { level: 'simple' }, 36, undefined],
+  ['hex8', { level: 'simple' }, 60, undefined],
+  ['square8', {}, 60, undefined],
+  ['square8', { level: 'expert' }, 72, undefined],
   ['hex8', {}, 96, undefined],
   ['square8', { edges: 'sides', leaveRing: false }, 40, undefined],
   ['square8', { edges: 'corners' }, 60, undefined],
-  ['square8', {}, 72, 'top'],
-  ['square8', {}, 72, 'bottom'],
+  ['square8', { level: 'expert' }, 72, 'top'],
+  ['square8', { level: 'expert' }, 72, 'bottom'],
 ];
 
 function lastChoice(board: BoardType, choice: RulesChoice, players = 2) {

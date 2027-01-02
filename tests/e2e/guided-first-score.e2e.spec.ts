@@ -44,7 +44,7 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
   await corner.tap();
   await expect(opponent).toContainText(/2[1-3] rings to place/);
   await expect(turn).toBeVisible();
-  await expect(you.getByText('0 of 48', { exact: true })).toBeVisible();
+  await expect(you.getByText('0 of 36', { exact: true })).toBeVisible();
 
   const marker = board.getByRole('button', { name: /Marker of player 2/ });
   await expect(marker).toBeVisible();
@@ -70,7 +70,7 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
   await expect(gain).toHaveText(`Your last turn: ${calculation}`);
   await expect(gain).toBeInViewport({ ratio: 1 });
   const points = held + 1;
-  await expect(you.getByText(`${points} of 48`, { exact: true })).toBeVisible();
+  await expect(you.getByText(`${points} of 36`, { exact: true })).toBeVisible();
   await info.attach('guided-first-score', {
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png',
@@ -134,7 +134,7 @@ test('a guided guest scores on the first Best of two marker', async ({ page }, i
   await expect(page.getByTestId('player-clock-1')).toHaveText('15:00');
   for (const panel of [you, opponent]) {
     await expect(panel).toContainText('24 rings to place');
-    await expect(panel.getByText('0 of 48', { exact: true })).toBeVisible();
+    await expect(panel.getByText('0 of 36', { exact: true })).toBeVisible();
   }
   await board.getByRole('button', { name: /^Cell a8\./ }).tap();
   await expect(guide).toContainText('Now move 1 or more spaces');

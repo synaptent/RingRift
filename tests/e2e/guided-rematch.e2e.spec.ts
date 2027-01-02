@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test';
 
 for (const [preset, width, cells, goal] of [
-  ['learn-basics', 375, 64, 48],
+  ['learn-basics', 375, 64, 36],
   ['learn-basics-hex8', 1280, 61, 60],
 ] as const) {
   const touch = width === 375;

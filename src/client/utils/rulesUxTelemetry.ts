@@ -418,13 +418,13 @@ export const ONBOARDING_COPY: OnboardingCopy = {
       id: 'onboarding.victory.territory',
       title: 'Territory Control',
       // UX_RULES_COPY_SPEC.md §3.2 – TeachingOverlay victory topic – territory
-      body: 'Own enough of the board: more than half with two players, less with three or four. Complete lines of markers or claim enclosed regions to gain permanent territory.',
+      body: 'Own enough of the board: at least half with two players, and more than your rival, less with three or four. Complete lines of markers or claim enclosed regions to gain permanent territory.',
     },
     {
       id: 'onboarding.victory.lps',
       title: 'Last Player Standing',
       // UX_RULES_COPY_SPEC.md §3.3 – TeachingOverlay victory topic – stalemate / LPS
-      body: 'Last Player Standing happens when, for THREE consecutive complete rounds, you are the only player who makes real moves (placements, movements, or captures). Placing one ring and losing it on a marker is not a real move. In the starter game for two, it is enough that you can act and nobody else can. Forced eliminations and automatic territory processing do not count as real actions for LPS.',
+      body: 'Last Player Standing happens when, for THREE consecutive complete rounds, you are the only player who makes real moves (placements, movements, or captures). Placing one ring and losing it on a marker is not a real move. In a classic game it is enough that you can act and nobody else can. Forced eliminations and automatic territory processing do not count as real actions for LPS.',
     },
   ],
 };

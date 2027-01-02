@@ -330,7 +330,7 @@ export interface CreateGameRequest {
    */
   rulesOptions?: RulesOptions | undefined;
   /** Which of the offered rules, when not the board's standard rules. */
-  rulesChoice?: Pick<RulesChoice, 'classic' | 'claim' | 'leaveRing'> | undefined;
+  rulesChoice?: Pick<RulesChoice, 'classic' | 'level' | 'claim'> | undefined;
   /** Optional RNG seed for deterministic games; auto-generated if not provided */
   seed?: number | undefined;
   /**

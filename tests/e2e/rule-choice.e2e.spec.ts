@@ -25,8 +25,11 @@ test('large rule and board edge labels stay inside their own tap targets', async
 
   const rules = page.getByRole('group', { name: 'Rules', exact: true });
   const edges = page.getByRole('group', { name: 'Board edges', exact: true });
-  await rules.getByText('Sudden death', { exact: true }).tap();
+  await rules.getByText('Expert', { exact: true }).tap();
+  await expect(rules.getByRole('radio', { name: /^Expert/ })).toBeChecked();
+  // Joined edges have rules of their own.
   await edges.getByText('Joined sides', { exact: true }).tap();
+  await rules.getByText('Sudden death', { exact: true }).tap();
   await page.setViewportSize({ width: 375, height: 667 });
   await expect(rules.getByRole('radio', { name: /^Sudden death/ })).toBeChecked();
   await expect(edges.getByRole('radio', { name: /^Joined sides Left/ })).toBeChecked();

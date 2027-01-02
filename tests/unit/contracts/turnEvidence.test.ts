@@ -65,8 +65,8 @@ describe('explicit turn evidence at the contract boundary', () => {
     ['hex8', {}, undefined],
     ['square8', { edges: 'sides' }, undefined],
     ['square8', { edges: 'corners' }, undefined],
-    ['square8', { leaveRing: true }, 'top'],
-    ['square8', { leaveRing: true }, 'bottom'],
+    ['square8', { level: 'expert' }, 'top'],
+    ['square8', { level: 'expert' }, 'bottom'],
   ] as const)('resumes a pending turn on %s %j %s', (board, options, leaves) => {
     const state = place(start(board, options));
     const saved = serializeGameState(state);

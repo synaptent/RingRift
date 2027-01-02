@@ -6,7 +6,8 @@
  *
  * Reads the games to play as JSON lines from stdin:
  * {"board":"square8","players":2,"seed":1,"rules":{...},"maxMoves":600,"leave":0}
- * `rules` can be "standard": those of a new game (standardRules.ts).
+ * `rules` can be "standard", "classic", "sudden-death" or a level: those of a new game (standardRules.ts).
+ * With --rules-only it prints these rules and plays nothing.
  * `loseRing` is how often a player places a single ring, or loses it on a marker, if possible.
  * `leave` is the chance per move that somebody leaves (needs departureProtocol play-on-v1).
  */
@@ -159,20 +160,28 @@ async function play(plan: Plan, listMoves: boolean) {
 }
 
 /** A path in a variable: checkouts from before the standard rules do not have the file. */
-async function rulesOf(plan: Plan & { rules: RulesOptions | 'standard' }): Promise<RulesOptions> {
-  if (plan.rules !== 'standard') return plan.rules;
+async function rulesOf(plan: Plan & { rules: RulesOptions | string }): Promise<RulesOptions> {
+  if (typeof plan.rules !== 'string') return plan.rules;
   const file = '../src/shared/engine/standardRules';
   const { rulesForNewGame } = await import(file);
-  return { ...rulesForNewGame(plan.board, plan.players), ...plan.extra };
+  const choices: Record<string, object> = {
+    standard: {},
+    classic: { classic: true },
+    'sudden-death': { claim: 'last-stack' },
+  };
+  const choice = choices[plan.rules] ?? { level: plan.rules };
+  return { ...rulesForNewGame(plan.board, plan.players, choice), ...plan.extra };
 }
 
 async function main(): Promise<void> {
   const listMoves = process.argv.includes('--list-moves');
+  const rulesOnly = process.argv.includes('--rules-only');
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line.trim()) continue;
     const plan = JSON.parse(line);
-    const game = await play({ ...plan, rules: await rulesOf(plan) }, listMoves);
-    process.stdout.write(JSON.stringify(game) + '\n');
+    const rules = await rulesOf(plan);
+    const answer = rulesOnly ? rules : await play({ ...plan, rules }, listMoves);
+    process.stdout.write(JSON.stringify(answer) + '\n');
   }
 }
 

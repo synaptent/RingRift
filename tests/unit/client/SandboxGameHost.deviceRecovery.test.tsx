@@ -113,7 +113,7 @@ it('distinguishes a loaded position from a recorded game and records a fresh rem
   expect(panel().getByText('This game won’t be saved as a replay.')).toBeInTheDocument();
   expect(panel().getByRole('checkbox', { name: 'Save future games' })).toBeChecked();
   const restored = engine();
-  expect(restored.getGameState().rulesOptions?.pointsTarget).toBe(48);
+  expect(restored.getGameState().rulesOptions?.pointsTarget).toBe(36);
   const result = await finishOnTime();
   expect(result.getByText(/You ran out of time/)).toBeVisible();
   expect(engine()).toBe(restored);

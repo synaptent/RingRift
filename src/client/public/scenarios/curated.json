@@ -54,11 +54,13 @@
           "swapRuleEnabled": false,
           "ringsPerPlayer": 24,
           "scoring": "multiplier",
-          "pointsTarget": 72,
-          "territoryClaim": "keep-a-stack",
+          "territoryClaim": "stack-at-start",
+          "recovery": "empty-hand",
+          "leaveRing": "jumps",
+          "leftRings": "safe",
+          "pointsTarget": 60,
           "realMoves": "played",
-          "leaveRing": "either",
-          "leftRings": "safe"
+          "landSpaces": 32
         }
       }
     },
@@ -115,11 +117,12 @@
           "swapRuleEnabled": false,
           "ringsPerPlayer": 24,
           "scoring": "multiplier",
-          "pointsTarget": 96,
-          "territoryClaim": "keep-a-stack",
-          "realMoves": "played",
+          "territoryClaim": "stack-at-start",
+          "recovery": "empty-hand",
           "leaveRing": "jumps",
-          "leftRings": "safe"
+          "leftRings": "safe",
+          "pointsTarget": 96,
+          "realMoves": "played"
         }
       }
     },
@@ -683,12 +686,15 @@
           "departureProtocol": "play-on-v1",
           "ringsPerPlayer": 15,
           "scoring": "multiplier",
-          "pointsTarget": 30,
-          "territoryClaim": "keep-a-stack",
+          "territoryClaim": "stack-at-start",
+          "recovery": "empty-hand",
+          "leaveRing": "jumps",
+          "leftRings": "safe",
+          "pointsTarget": 48,
+          "realMoves": "played",
           "landTarget": "alone",
           "landSpaces": 19,
-          "claimStacks": "one-player",
-          "realMoves": "played"
+          "claimStacks": "one-player"
         }
       }
     },
@@ -2688,11 +2694,12 @@
           "swapRuleEnabled": false,
           "ringsPerPlayer": 24,
           "scoring": "multiplier",
-          "pointsTarget": 96,
-          "territoryClaim": "keep-a-stack",
-          "realMoves": "played",
+          "territoryClaim": "stack-at-start",
+          "recovery": "empty-hand",
           "leaveRing": "jumps",
-          "leftRings": "safe"
+          "leftRings": "safe",
+          "pointsTarget": 96,
+          "realMoves": "played"
         }
       }
     },
@@ -2760,12 +2767,15 @@
           "departureProtocol": "play-on-v1",
           "ringsPerPlayer": 15,
           "scoring": "multiplier",
-          "pointsTarget": 30,
-          "territoryClaim": "keep-a-stack",
+          "territoryClaim": "stack-at-start",
+          "recovery": "empty-hand",
+          "leaveRing": "jumps",
+          "leftRings": "safe",
+          "pointsTarget": 48,
+          "realMoves": "played",
           "landTarget": "alone",
           "landSpaces": 23,
-          "claimStacks": "one-player",
-          "realMoves": "played"
+          "claimStacks": "one-player"
         }
       }
     },
@@ -2841,12 +2851,15 @@
           "departureProtocol": "play-on-v1",
           "ringsPerPlayer": 15,
           "scoring": "multiplier",
-          "pointsTarget": 30,
-          "territoryClaim": "keep-a-stack",
+          "territoryClaim": "stack-at-start",
+          "recovery": "empty-hand",
+          "leaveRing": "jumps",
+          "leftRings": "safe",
+          "pointsTarget": 48,
+          "realMoves": "played",
           "landTarget": "alone",
           "landSpaces": 19,
-          "claimStacks": "one-player",
-          "realMoves": "played"
+          "claimStacks": "one-player"
         }
       }
     }

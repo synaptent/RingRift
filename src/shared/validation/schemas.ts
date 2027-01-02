@@ -1,3 +1,4 @@
+import { RULES_LEVELS } from '../engine/standardRules';
 import { MAX_AI_LEVEL } from '../utils/aiLevels';
 import { z } from 'zod';
 import { Request } from 'express';
@@ -396,8 +397,8 @@ const createGameFields = z.object({
   rulesChoice: z
     .object({
       classic: z.boolean().optional(),
+      level: z.enum(RULES_LEVELS).optional(),
       claim: z.enum(['keep-a-stack', 'last-stack']).optional(),
-      leaveRing: z.literal(false).optional(),
     })
     .strict()
     .optional(),

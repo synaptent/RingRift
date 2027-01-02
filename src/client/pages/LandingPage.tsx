@@ -4,14 +4,20 @@ import { HeroBoardIllustration } from '../components/landing/HeroBoardIllustrati
 import { TurnSteps } from '../components/landing/TurnSteps';
 import { ButtonLink } from '../components/ui/ButtonLink';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { computeTerritoryVictoryMinimum } from '../../shared/engine/core';
 import { rulesForNewGame } from '../../shared/engine/standardRules';
+
+const SKILLED = rulesForNewGame('square8', 2, { level: 'skilled' });
 
 const WAYS_TO_WIN = [
   {
-    n: rulesForNewGame('square8', 2).pointsTarget,
+    n: SKILLED.pointsTarget,
     text: 'points: the rings you knock out in a turn, times your stacks when it ends',
   },
-  { n: 33, text: 'of the 64 spaces are your ground' },
+  {
+    n: computeTerritoryVictoryMinimum(64, 2, SKILLED),
+    text: 'of the 64 spaces are your ground, and your rival has less',
+  },
   { n: 3, text: 'rounds as the only player who can still move' },
 ];
 
@@ -81,10 +87,10 @@ export default function LandingPage() {
             ))}
           </ul>
           <p>
-            Numbers for two players on the small square board. The small hex board needs{' '}
-            {rulesForNewGame('hex8', 2).pointsTarget} points or 31 of its 61 spaces. The guided game
-            has simpler rules, and{' '}
-            {rulesForNewGame('square8', 2, { leaveRing: false }).pointsTarget} points win it.
+            Numbers for two players on the small square board with the Skilled rules. The small hex
+            board needs {rulesForNewGame('hex8', 2, { level: 'skilled' }).pointsTarget} points or 31
+            of its 61 spaces. The guided game has the Simple rules, and{' '}
+            {rulesForNewGame('square8', 2, { level: 'simple' }).pointsTarget} points win it.
           </p>
         </section>
 

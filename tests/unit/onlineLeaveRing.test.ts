@@ -22,7 +22,7 @@ const TO = { x: 1, y: 4 };
 
 function setUp(
   rings: number[],
-  choice?: RulesChoice,
+  choice: RulesChoice = { level: 'expert' },
   over: Partial<UseBackendBoardHandlersDeps> = {}
 ) {
   const state: GameState = createTestGameState({
@@ -83,7 +83,7 @@ it('offers one ring when both ends have the same colour', () => {
 
 it.each([
   ['a single ring', [1], undefined],
-  ['the starter rules', [1, 2], { leaveRing: false as const }],
+  ['the simple rules', [1, 2], { level: 'simple' as const }],
 ])('offers nothing with %s', (_name, rings, choice) => {
   const { press, submitMove, shown } = setUp(rings, choice);
   expect(shown()).toBeUndefined();

@@ -91,15 +91,16 @@ async function play(boardType: BoardType, count: number, seed: number, choice?: 
 describe('server games with the rules of a new game', () => {
   it.each([
     ['square8', 2, undefined],
-    ['square8', 2, { claim: 'last-stack' }],
+    ['square8', 2, { level: 'simple' }],
+    ['square8', 2, { level: 'expert' }],
     ['square8', 3, undefined],
     ['square8', 4, undefined],
-    ['square8', 3, { claim: 'last-stack' }],
+    ['square8', 3, { level: 'simple' }],
+    ['square8', 3, { level: 'expert' }],
     ['square8', 4, { claimStacks: false }],
-    ['square8', 2, { realMoves: true }],
-    ['square8', 2, { leaveRing: true }],
     ['hex8', 2, undefined],
-    ['hex8', 2, { claim: 'last-stack' }],
+    ['hex8', 2, { level: 'simple' }],
+    ['hex8', 2, { level: 'expert' }],
     ['hex8', 3, undefined],
     ['hex8', 4, undefined],
   ] as const)(

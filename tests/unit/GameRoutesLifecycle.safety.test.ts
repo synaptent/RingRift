@@ -237,18 +237,26 @@ describe('Game lifecycle routes safety regressions', () => {
         undefined,
         {
           scoring: 'multiplier',
-          pointsTarget: 72,
-          territoryClaim: 'keep-a-stack',
+          pointsTarget: 60,
+          territoryClaim: 'stack-at-start',
+          recovery: 'empty-hand',
           realMoves: 'played',
-          leaveRing: 'either',
+          leaveRing: 'jumps',
           leftRings: 'safe',
+          landSpaces: 32,
         },
       ],
       [
-        { leaveRing: false },
-        { scoring: 'multiplier', pointsTarget: 48, territoryClaim: 'keep-a-stack' },
+        { level: 'simple' },
+        {
+          scoring: 'multiplier',
+          pointsTarget: 36,
+          territoryClaim: 'keep-a-stack',
+          recovery: 'no-placement',
+          realMoves: 'played',
+          landSpaces: 32,
+        },
       ],
-      [{ claim: 'last-stack' }, { scoring: 'multiplier', pointsTarget: 48 }],
       [{ classic: true }, {}],
     ])('stores the full rules of a new game for the choice %j', async (rulesChoice, rules) => {
       mockGameCreate.mockResolvedValue({ id: 'g', gameState: {} });

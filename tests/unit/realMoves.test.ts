@@ -17,7 +17,7 @@ import {
   type ProcessTurnResult,
 } from '../../src/shared/engine/orchestration/turnOrchestrator';
 import { hasRealMove } from '../../src/shared/engine/realMoves';
-import { hasTrialRules, rulesForNewGame } from '../../src/shared/engine/standardRules';
+import { RULES_LEVELS, rulesForNewGame } from '../../src/shared/engine/standardRules';
 import { startsNextTurn } from '../../src/shared/engine/turnStartLps';
 import type { GameState, Move, Player, RulesOptions } from '../../src/shared/types/game';
 
@@ -364,24 +364,20 @@ describe('the count', () => {
 });
 
 describe('a new game', () => {
-  it('has the rule, except in the starter rules and sudden death for two', () => {
-    expect(rulesForNewGame('hex8', 2).realMoves).toBe('played');
-    expect(rulesForNewGame('square19', 2, { claim: 'last-stack' }).realMoves).toBe('played');
-    expect(rulesForNewGame('hex8', 2, { claim: 'last-stack' }).realMoves).toBeUndefined();
-    for (const players of [2, 3, 4]) {
-      const usual = rulesForNewGame('hex8', players, { leaveRing: false });
-      expect(usual.realMoves).toBe(players > 2 ? 'played' : undefined);
-      const rules = rulesForNewGame('hex8', players, { leaveRing: false, realMoves: true });
-      expect(rules).toEqual({ ...usual, realMoves: 'played' });
-      expect(hasTrialRules('hex8', rules)).toBe(players === 2);
+  it('has the rule, except on joined corners and in a classic game', () => {
+    for (const level of RULES_LEVELS) {
+      for (const players of [2, 3, 4]) {
+        expect(rulesForNewGame('hex8', players, { level }).realMoves).toBe('played');
+      }
     }
-    expect(rulesForNewGame('square8', 2, { classic: true, realMoves: true })).toEqual(
-      rulesForNewGame('square8', 2, { classic: true })
-    );
+    expect(rulesForNewGame('square19', 2, { claim: 'last-stack' }).realMoves).toBe('played');
+    expect(rulesForNewGame('square8', 2, { edges: 'sides' }).realMoves).toBe('played');
+    expect(rulesForNewGame('square8', 2, { edges: 'corners' }).realMoves).toBeUndefined();
+    expect(rulesForNewGame('square8', 2, { classic: true }).realMoves).toBeUndefined();
   });
 
   it('keeps it in its notation', () => {
-    const rulesOptions = rulesForNewGame('square8', 2, { realMoves: true });
+    const rulesOptions = rulesForNewGame('square8', 2);
     const text = serializeGameNotation({
       boardType: 'square8',
       numPlayers: 2,

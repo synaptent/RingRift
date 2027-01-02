@@ -7,6 +7,7 @@
  */
 
 import swaggerJsdoc from 'swagger-jsdoc';
+import { DEFAULT_LEVEL, RULES_LEVELS } from '../../shared/engine/standardRules';
 
 const options: swaggerJsdoc.Options = {
   definition: {
@@ -601,17 +602,16 @@ Rate limit headers are included in responses:
                   type: 'boolean',
                   description: 'The rules from before 28 December 2026, without points',
                 },
+                level: {
+                  type: 'string',
+                  enum: [...RULES_LEVELS],
+                  description: `The ruleset on square8 and hex8. Without it: ${DEFAULT_LEVEL}.`,
+                },
                 claim: {
                   type: 'string',
                   enum: ['keep-a-stack', 'last-stack'],
                   description:
-                    'What a territory claim may cost. keep-a-stack is the standard, last-stack is "sudden death".',
-                },
-                leaveRing: {
-                  type: 'boolean',
-                  enum: [false],
-                  description:
-                    'false gives the starter rules on a board where a stack may leave a ring behind: stacks leave only markers.',
+                    'What a territory claim may cost on the other boards. keep-a-stack is the standard, last-stack is "sudden death".',
                 },
               },
             },

@@ -1,4 +1,4 @@
-import { canLeaveRings, type RulesChoice } from '../../shared/engine/standardRules';
+import { hasLevels, type RulesChoice } from '../../shared/engine/standardRules';
 import type { BoardType } from '../../shared/types/game';
 import type { LocalPlayerType } from '../contexts/SandboxContext';
 
@@ -46,8 +46,7 @@ export const guided = (id: string, boardType: BoardType, numPlayers = 2): QuickS
     playerTypes: [...guidedSeats(numPlayers), ...Array(4 - numPlayers).fill('human')],
     // Not this game's opponent: the level the setup offers for the next one.
     aiDifficulty: 2,
-    // A first game is simpler when a stack that moves always leaves a marker.
-    ...(canLeaveRings(boardType, numPlayers) && { rules: { leaveRing: false } }),
+    ...(hasLevels(boardType) && { rules: { level: 'simple' } }),
   },
 });
 

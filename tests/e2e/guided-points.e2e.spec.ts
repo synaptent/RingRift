@@ -159,7 +159,7 @@ for (const [boardType, goal] of [
   });
 }
 
-test('a guest can see how the computer passed 48 points and start over', async ({ page }, info) => {
+test('a guest can see how the computer passed 36 points and start over', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   // The marker landing from multiplierScoring.test.ts, with the computer to move.
@@ -167,8 +167,8 @@ test('a guest can see how the computer passed 48 points and start over', async (
   const state = createTestGameState({
     currentPhase: 'movement',
     currentPlayer: 2,
-    rulesOptions: rulesForNewGame('square8', 2, { leaveRing: false }),
-    turnPoints: { points: [32, 47], ringsAtTurnStart: 0 },
+    rulesOptions: rulesForNewGame('square8', 2, { level: 'simple' }),
+    turnPoints: { points: [32, 35], ringsAtTurnStart: 0 },
     totalRingsInPlay: 48,
   });
   const from = { x: 0, y: 0 };
@@ -189,11 +189,11 @@ test('a guest can see how the computer passed 48 points and start over', async (
   ]);
   expect(request.postDataJSON().state).toMatchObject({
     currentPlayer: 2,
-    turnPoints: { points: [32, 47] },
+    turnPoints: { points: [32, 35] },
   });
   const result = page.getByTestId('victory-modal');
   const explanation =
-    'The computer scored 49 points. The first to 48 wins. Winning turn: 1 ring out × 2 stacks = 2 points.';
+    'The computer scored 37 points. The first to 36 wins. Winning turn: 1 ring out × 2 stacks = 2 points.';
   await expect(result.getByRole('heading', { name: 'You lost' })).toBeVisible();
   await expect(result.getByText(explanation)).toBeInViewport({ ratio: 1 });
   await info.attach('points-loss-phone', {
@@ -328,7 +328,7 @@ test('a guest can see how the computer passed 48 points and start over', async (
   await again.tap();
   await expect(guide).toContainText('Your turn: place a ring');
   await expect(guide).not.toContainText('Winning turn');
-  await expect(page.getByTestId('player-panel-2')).toContainText('0 of 48');
+  await expect(page.getByTestId('player-panel-2')).toContainText('0 of 36');
   expect(errors).toEqual([]);
 });
 
@@ -341,7 +341,7 @@ for (const boardType of ['square8', 'hex8'] as const) {
       boardType,
       currentPlayer: 1,
       currentPhase: 'movement',
-      rulesOptions: rulesForNewGame(boardType, 2),
+      rulesOptions: rulesForNewGame(boardType, 2, { level: 'expert' }),
       turnPoints: { points: [0, 0], ringsAtTurnStart: 0 },
       totalRingsInPlay: 48,
     });

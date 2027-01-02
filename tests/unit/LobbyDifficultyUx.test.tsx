@@ -301,7 +301,7 @@ describe('Lobby difficulty UX and calibration integration', () => {
       expect(gameApi.createGame).not.toHaveBeenCalled();
     });
 
-    it('offers a guided intro that starts an easy game with the starter rules', async () => {
+    it('offers a guided intro that starts an easy game with the simple rules', async () => {
       setupLobbyWithNoGames();
       fireEvent.click(screen.getByRole('button', { name: /Guided Intro vs AI/i }));
       await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/game/calibration-game-1'));
@@ -314,7 +314,7 @@ describe('Lobby difficulty UX and calibration integration', () => {
         aiOpponents: { count: 1, difficulty: [2] },
       });
       expect(sent).not.toHaveProperty('isCalibrationGame');
-      expect(sent.rulesChoice).toEqual({ leaveRing: false });
+      expect(sent.rulesChoice).toEqual({ level: 'simple' });
       expect(mockStoreDifficultyCalibrationSession).not.toHaveBeenCalled();
       expect(mockSendDifficultyCalibrationEvent).not.toHaveBeenCalled();
     });

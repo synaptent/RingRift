@@ -1282,9 +1282,10 @@ describe('WebSocket Server - Error Paths', () => {
 
     it.each([
       ['square8', undefined],
-      ['square8', { leaveRing: false }],
+      ['square8', { level: 'simple' }],
+      ['square8', { level: 'expert' }],
       ['hex8', undefined],
-      ['hex8', { leaveRing: false }],
+      ['hex8', { level: 'simple' }],
     ] as const)('repeats a %s game for two with the rules %j', async (board, choice) => {
       const rulesOptions = rulesForNewGame(board, 2, choice);
       const create = await acceptFrom({ rulesOptions }, 2, false, null, people(2), board);
@@ -1313,15 +1314,17 @@ describe('WebSocket Server - Error Paths', () => {
     it.each([
       [2, { landTarget: 'alone' }],
       [2, { claimStacks: 'one-player' }],
-      [2, { realMoves: 'played' }],
+      [2, { realMoves: undefined }],
       [2, { leaveRing: 'either' }],
+      [2, { recovery: 'empty-hand' }],
+      [2, { territoryClaim: 'any-when-ahead' }],
       [2, { boardEdges: 'joined' }],
       [2, { boardEdges: 'joined', territoryJoins: 'corners' }],
       [3, { leaveRing: 'either' }],
       [4, { territoryRules: 'land-target' }],
     ])('refuses practice rules with %i players: %j', async (players, practice) => {
-      const starter = rulesForNewGame('square8', players, { leaveRing: false });
-      const rulesOptions = { ...starter, ...practice };
+      const simple = rulesForNewGame('square8', players, { level: 'simple' });
+      const rulesOptions = { ...simple, ...practice };
       const create = await acceptFrom({ rulesOptions }, players, false, null, people(players));
       expect(create).not.toHaveBeenCalled();
     });

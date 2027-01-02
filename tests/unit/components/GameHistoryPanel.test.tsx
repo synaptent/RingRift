@@ -465,10 +465,9 @@ describe('GameHistoryPanel', () => {
         const to = boardType === 'hex8' ? { x: 0, y: 0, z: 0 } : { x: 3, y: 3 };
         addStack(state.board, to, 1, 1);
         state.turnPoints = { points: [0, 0], ringsAtTurnStart: 0 };
-        const standard = rulesForNewGame(boardType, 2, { leaveRing: false });
+        const standard = rulesForNewGame(boardType, 2);
         state.players = openingHands(state, standard.ringsPerPlayer);
-        const sudden = rulesForNewGame(boardType, 2, { claim: 'last-stack' });
-        expect(standard).toEqual({ ...sudden, territoryClaim: 'keep-a-stack' });
+        const { territoryClaim: _, ...sudden } = standard;
         const save = (rulesOptions: typeof standard) =>
           mockGetGameHistory.mockResolvedValue({
             gameId: state.id,

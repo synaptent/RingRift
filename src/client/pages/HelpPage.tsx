@@ -9,7 +9,9 @@ import {
 import { StatusBanner } from '../components/ui/StatusBanner';
 import { Button } from '../components/ui/Button';
 import { ButtonLink } from '../components/ui/ButtonLink';
-import { rulesForNewGame } from '../../shared/engine/standardRules';
+import { computeTerritoryVictoryMinimum } from '../../shared/engine/core';
+import { RULES_LEVELS, rulesForNewGame } from '../../shared/engine/standardRules';
+import { BOARD_CONFIGS } from '../../shared/types/game';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { Input } from '../components/ui/Input';
 import { SiteNav } from '../components/SiteNav';
@@ -20,6 +22,59 @@ function searchText(text: string) {
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
+}
+
+/** What wins at each level on one of the small boards. */
+function LevelNumbers({ board, name }: { board: 'square8' | 'hex8'; name: string }) {
+  const seats = [2, 3, 4];
+  const games = RULES_LEVELS.map((level) => ({
+    level,
+    rules: seats.map((players) => rulesForNewGame(board, players, { level })),
+  }));
+  const [{ rules: simple }] = games;
+  const spaces = BOARD_CONFIGS[board].totalSpaces;
+  const rows = [
+    { title: 'Rings for each player', cells: simple.map((rules) => rules.ringsPerPlayer) },
+    ...games.map(({ level, rules }) => ({
+      title: `Points that win, ${level[0].toUpperCase()}${level.slice(1)}`,
+      cells: rules.map(({ pointsTarget }) => pointsTarget),
+    })),
+    {
+      title: 'Spaces that win',
+      cells: simple.map((rules, i) => computeTerritoryVictoryMinimum(spaces, seats[i], rules)),
+    },
+  ];
+  return (
+    <table className="w-full max-w-xl text-left tabular-nums">
+      <caption className="mb-1 text-left text-lg font-bold">{name}</caption>
+      <thead>
+        <tr className="border-b border-line">
+          <th scope="col" className="py-1.5 font-normal text-soft">
+            Players
+          </th>
+          {seats.map((players) => (
+            <th key={players} scope="col" className="px-2 py-1.5 text-right">
+              {players}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ title, cells }) => (
+          <tr key={title} className="border-b border-line">
+            <th scope="row" className="py-1.5 font-normal">
+              {title}
+            </th>
+            {cells.map((cell, i) => (
+              <td key={seats[i]} className="px-2 py-1.5 text-right">
+                {cell}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }
 
 export default function HelpPage() {
@@ -67,20 +122,31 @@ export default function HelpPage() {
             You win by scoring enough points for the rings you knock out, by owning enough of the
             board, or by being the last player who can still move.
           </p>
-          <p className="max-w-[60ch] text-soft">
-            Two players start with 24 rings each on the small boards. On the small square board{' '}
-            {rulesForNewGame('square8', 2).pointsTarget} points win, on the small hex board{' '}
-            {rulesForNewGame('hex8', 2).pointsTarget}. With three or four players you need less of
-            the board, and on the small hex board everyone starts with{' '}
-            {rulesForNewGame('hex8', 3).ringsPerPlayer} rings.
-          </p>
-          <p className="max-w-[60ch] text-soft">
-            With two players on the small boards, a stack may leave one of its rings behind instead
-            of a marker. The starter rules leave that out, and the guided game uses them. Then{' '}
-            {rulesForNewGame('square8', 2, { leaveRing: false }).pointsTarget} points win on the
-            small square board and {rulesForNewGame('hex8', 2, { leaveRing: false }).pointsTarget}{' '}
-            on the small hex board.
-          </p>
+          <div className="space-y-4">
+            <h2 className="text-3xl font-bold">Three sets of rules</h2>
+            <p className="max-w-[60ch] text-soft">
+              On the small boards you choose how much a player may do. The guided game is Simple.
+            </p>
+            <ul className="max-w-[60ch] list-disc space-y-2 pl-5">
+              <li>
+                <b>Simple:</b> a stack that moves or jumps always leaves a marker. You may claim an
+                area only if a stack of yours is left after you pay.
+              </li>
+              <li>
+                <b>Skilled:</b> a stack that jumps may leave one of its rings instead of a marker.
+                Your last stack may pay for an area, but you may claim only if you had a stack when
+                your turn began. And once you have no rings left to place, you may slide a marker
+                instead of moving a stack.
+              </li>
+              <li>
+                <b>Expert:</b> a stack that moves may leave a ring too. While one player is far
+                ahead on points, everyone may claim, with or without a stack at the start. And
+                without a stack you may slide a marker instead of placing a ring.
+              </li>
+            </ul>
+            <LevelNumbers board="square8" name="Small square board" />
+            <LevelNumbers board="hex8" name="Small hex board" />
+          </div>
           <p className="max-w-[60ch] text-soft">
             On this device you can also try a 10x10 board. It is still being tested. Everyone starts
             with {rulesForNewGame('square10', 2).ringsPerPlayer} rings, and{' '}

@@ -29,6 +29,7 @@ import type { Position, GameState, MoveType } from '../../shared/types/game';
 import { positionToString } from '../../shared/types/game';
 import { calculateDistance, getPathPositions } from '../../shared/engine/core';
 import { hasJoinedEdges } from '../../shared/engine/standardRules';
+import { hasOnlySlides } from '../components/game/turnGuide';
 import { useSoundOptional } from '../contexts/SoundContext';
 import { onlineCellMatch } from '../utils/onlineChoice';
 
@@ -134,7 +135,7 @@ export function getReasonExplanation(reason: InvalidMoveReason): string {
     case 'empty_cell_in_movement':
       return 'There is no stack there. Press a stack with your ring on top.';
     case 'must_slide_marker':
-      return 'You have no stacks left. Press one of your markers to slide it.';
+      return 'You have no stack to move. Press one of your markers to slide it.';
     case 'opponent_stack':
       return 'You can only move a stack with your ring on top.';
     case 'jump_landing':
@@ -279,8 +280,7 @@ export function analyzeInvalidMove(
 
     // Selecting a source
     if (!selectedPosition) {
-      // Recovery slides are legal only for a player who controls no stacks.
-      if (validMoves.some((m) => m.type === 'recovery_slide')) {
+      if (hasOnlySlides(validMoves)) {
         return 'must_slide_marker';
       }
 

@@ -395,15 +395,9 @@ describe('the state of the board', () => {
     const sides = { scoring: 'multiplier', boardEdges: 'joined', ringsPerPlayer: 24 };
     const rings = { leaveRing: 'either', realMoves: 'played', pointsTarget: 54 };
     expect(rulesForNewGame('square8', 2, { edges: 'sides' })).toMatchObject({ ...sides, ...rings });
-    // The rules from before 30 December 2026.
-    const before = rulesForNewGame('square8', 2, {
-      edges: 'sides',
-      leaveRing: false,
-      realMoves: false,
-    });
-    expect(before).toMatchObject({ ...sides, pointsTarget: 40 });
-    expect(before).not.toHaveProperty('leaveRing');
-    expect(before).not.toHaveProperty('realMoves');
+    const starter = rulesForNewGame('square8', 2, { edges: 'sides', leaveRing: false });
+    expect(starter).toMatchObject({ ...sides, pointsTarget: 40, realMoves: 'played' });
+    expect(starter).not.toHaveProperty('leaveRing');
     expect(rulesForNewGame('square8', 2, { edges: 'sides' })).not.toHaveProperty('territoryJoins');
     expect(rulesForNewGame('square8', 2, { edges: 'corners' })).toMatchObject({
       ...sides,

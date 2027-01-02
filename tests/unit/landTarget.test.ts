@@ -17,11 +17,7 @@ import {
 import { replayGameNotation, serializeGameNotation } from '../../src/shared/engine/gameNotation';
 import { createInitialGameState } from '../../src/shared/engine/initialState';
 import { getValidMoves } from '../../src/shared/engine/orchestration/turnOrchestrator';
-import {
-  canLeaveRings,
-  hasTrialRules,
-  rulesForNewGame,
-} from '../../src/shared/engine/standardRules';
+import { hasTrialRules, rulesForNewGame } from '../../src/shared/engine/standardRules';
 import {
   BOARD_CONFIGS,
   type BoardType,
@@ -129,8 +125,13 @@ describe('the land target', () => {
     }
     for (const board of BOARDS) {
       for (const count of [2, 3, 4]) {
-        const has = board !== 'square8' && count > 2;
-        expect('landSpaces' in rulesForNewGame(board, count)).toBe(has);
+        const rules = rulesForNewGame(board, count);
+        const { totalSpaces } = BOARD_CONFIGS[board];
+        const share = count === 2 ? 1 / 2 : count === 3 ? 3 / 8 : 3 / 10;
+        const own = { square104: 31, hexagonal3: 149, hexagonal4: 141 }[`${board}${count}`];
+        expect(computeTerritoryVictoryMinimum(totalSpaces, count, rules)).toBe(
+          own ?? Math.ceil(totalSpaces * share)
+        );
         expect('landSpaces' in rulesForNewGame(board, count, { classic: true })).toBe(false);
       }
     }
@@ -274,8 +275,7 @@ describe('a new game', () => {
           expect({ ...loose, ...(usual && CLAIMS) }).toEqual(rules);
           expect(loose).not.toHaveProperty('claimStacks');
           expect(hasTrialRules(board, loose)).toBe(usual);
-          const counted = count > 2 || claim === 'keep-a-stack' || !canLeaveRings(board, 2);
-          expect(rules.realMoves).toBe(counted ? 'played' : undefined);
+          expect(rules.realMoves).toBe('played');
           expect(hasTrialRules(board, rules)).toBe(false);
         }
         const classic = rulesForNewGame(board, count, { classic: true });
@@ -295,6 +295,7 @@ describe('a new game', () => {
     const rulesOptions = {
       ...rulesForNewGame('square8', 4),
       landTarget: undefined,
+      landSpaces: undefined,
       claimStacks: undefined,
       ...land,
     };

@@ -80,8 +80,10 @@ export interface TurnGuideInput {
   leaving?: string | null | undefined;
   /** The player's move is on its way to the server. */
   isSending?: boolean | undefined;
-  /** The player holds no stack and can only slide a marker. */
+  /** The player has no stack to move and can only slide a marker. */
   mustSlide: boolean;
+  /** The player may slide a marker, perhaps instead of moving a stack (RR-CANON-R110). */
+  canSlide?: boolean;
   /** What a slide from the selected marker would cost. */
   slideCost?: 'ring' | 'strike' | 'lineChoice' | 'mixed';
   /** One of the offered jump landings would cost the top ring. */
@@ -144,26 +146,32 @@ function hasMarker(board: Pick<BoardState, 'type' | 'markers'>, to: Position) {
   return board.markers.has(storedKey(board.markers, to, board.type));
 }
 
+/** Whether the player can slide a marker and has no stack to move. */
+export const hasOnlySlides = (moves: readonly { type?: string | undefined }[]): boolean =>
+  moves.some(({ type }) => type === 'recovery_slide') &&
+  moves.every(({ type }) => type === 'recovery_slide' || type === 'skip_recovery');
+
 /** A single legal slide can go through without a payment dialog. Warn before the tap. */
 export function describeRecovery(
   moves: readonly Move[],
   selected: Position | undefined
-): Pick<TurnGuideInput, 'mustSlide' | 'slideCost'> {
-  const mustSlide = moves.some((move) => move.type === 'recovery_slide');
-  if (!mustSlide || !selected) return { mustSlide };
+): Pick<TurnGuideInput, 'mustSlide' | 'canSlide' | 'slideCost'> {
+  const canSlide = moves.some((move) => move.type === 'recovery_slide');
+  const may = { mustSlide: hasOnlySlides(moves), canSlide };
+  if (!canSlide || !selected) return may;
   const slides = moves.filter(
     (move) => move.type === 'recovery_slide' && move.from && positionsEqual(move.from, selected)
   );
-  if (!slides.length) return { mustSlide };
+  if (!slides.length) return may;
   const free = slides.filter((move) => move.recoveryOption === 2);
   if (free.length) {
     // An exact line has no free part, even beside a landing that has one.
     const everywhere = slides.every(({ to }) => free.some((move) => positionsEqual(move.to, to)));
-    return { mustSlide, slideCost: everywhere ? 'lineChoice' : 'mixed' };
+    return { ...may, slideCost: everywhere ? 'lineChoice' : 'mixed' };
   }
   if (slides.some((move) => move.recoveryMode === 'stack_strike'))
-    return { mustSlide, slideCost: 'strike' };
-  return { mustSlide, slideCost: 'ring' };
+    return { ...may, slideCost: 'strike' };
+  return { ...may, slideCost: 'ring' };
 }
 
 /** A jump can be offered before the player selects anything. Use the actual landing choices. */
@@ -443,11 +451,11 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
     };
   }
 
-  if (mustSlide) {
+  if (mustSlide || input.slideCost) {
     if (!picked && !input.slideCost) {
       return {
         title: opening(actor, 'slide a marker'),
-        text: 'You have no stacks left, but you can still slide one of your markers.',
+        text: 'You have no stack to move, but you can still slide one of your markers.',
         topic: 'recovery_action',
       };
     }
@@ -559,6 +567,13 @@ export function getTurnGuide(input: TurnGuideInput): TurnGuide {
         };
   }
 
+  if (input.canSlide) {
+    return {
+      title: opening(actor, 'pick a stack or a marker'),
+      text: 'You can move any stack with your ring on top. Or slide one of your markers, which costs one buried ring.',
+      topic: 'recovery_action',
+    };
+  }
   return {
     title: opening(actor, 'pick a stack'),
     text: 'You can move any stack with your ring on top.',
