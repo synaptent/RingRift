@@ -47,7 +47,15 @@ def get_db_schema_version(db_path: str) -> int:
 
         if has_metadata:
             row = conn.execute("SELECT value FROM schema_metadata WHERE key = 'schema_version'").fetchone()
-            return int(row["value"]) if row else 1
+            if not row:
+                return 1
+            raw_version = row["value"]
+            if raw_version is None or isinstance(raw_version, bool):
+                raise ValueError(f"Invalid schema_version in schema_metadata: {raw_version!r}")
+            try:
+                return int(raw_version)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid schema_version in schema_metadata: {raw_version!r}") from exc
         else:
             # Check if games table exists (v1 schema)
             has_games = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='games'").fetchone()
@@ -95,14 +103,22 @@ def create_backup(db_path: str) -> str:
     return str(backup_sqlite(Path(db_path), Path(f"{db_path}.backup.{timestamp}")))
 
 
-def show_status(db_path: str) -> None:
-    """Show current database status."""
-    if not Path(db_path).exists():
+def show_status(db_path: str) -> bool:
+    """Show current database status. Returns True on success, False on error."""
+    path = Path(db_path)
+    if not path.exists():
         print(f"Database not found: {db_path}")
-        return
+        return False
+    if not path.is_file():
+        print(f"Database path is not a regular file: {db_path}")
+        return False
 
-    current_version = get_db_schema_version(db_path)
-    stats = get_db_stats(db_path)
+    try:
+        current_version = get_db_schema_version(db_path)
+        stats = get_db_stats(db_path)
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        print(f"Cannot read database status: {exc}")
+        return False
 
     print(f"\n{'=' * 60}")
     print(f"Database: {db_path}")
@@ -146,17 +162,22 @@ def show_status(db_path: str) -> None:
             status = "present" if col in stats["games_columns"] else "MISSING"
             print(f"  - {col}: {status}")
         print()
+    return True
 
 
 def run_migration(db_path: str, dry_run: bool = False, force: bool = False) -> bool:
     """Run schema migration on database."""
-    if not Path(db_path).exists():
+    path = Path(db_path)
+    if not path.exists():
         print(f"Database not found: {db_path}")
+        return False
+    if not path.is_file():
+        print(f"Database path is not a regular file: {db_path}")
         return False
 
     try:
         current_version = get_db_schema_version(db_path)
-    except (sqlite3.Error, OSError, ValueError) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
         print(f"Cannot read database version: {exc}")
         return False
     if current_version > SCHEMA_VERSION:
@@ -205,7 +226,7 @@ def run_migration(db_path: str, dry_run: bool = False, force: bool = False) -> b
         return False
 
 
-def main():
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Manage GameReplayDB schema migrations",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -237,14 +258,18 @@ def main():
         help="Back up and check the database even if already at the target version",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.status and not args.migrate:
         parser.print_help()
         return 1
 
-    if args.status:
-        show_status(args.db)
+    db_path = Path(args.db)
+    if db_path.exists() and db_path.is_dir():
+        parser.error(f"--db must be a file path, not a directory: {args.db}")
+
+    if args.status and not show_status(args.db):
+        return 1
 
     if args.migrate:
         success = run_migration(args.db, dry_run=args.dry_run, force=args.force)
