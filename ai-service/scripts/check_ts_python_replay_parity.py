@@ -68,6 +68,7 @@ You can optionally restrict to a single DB:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -82,14 +83,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from scripts.lib.paths import AI_SERVICE_ROOT, REPO_ROOT
-from scripts.replay_summary import check_summary_path
-
-# Ensure `app.*` imports resolve when invoked from repo root.
-if str(AI_SERVICE_ROOT) not in sys.path:
-    sys.path.insert(0, str(AI_SERVICE_ROOT))
-
-import contextlib
+_AI_SERVICE_ROOT = str(Path(__file__).resolve().parents[1])
+if _AI_SERVICE_ROOT not in sys.path:
+    sys.path.insert(0, _AI_SERVICE_ROOT)
 
 from app.db.game_replay import GameReplayDB, _compute_state_hash
 from app.db.parity_validator import _find_npx
@@ -101,6 +97,8 @@ from app.rules.history_validation import validate_canonical_history_for_game
 from app.rules.serialization import serialize_game_state
 from app.utils.file_utils import atomic_write
 from scripts.check_canonical_phase_history import replay_database_kind
+from scripts.lib.paths import AI_SERVICE_ROOT, REPO_ROOT
+from scripts.replay_summary import check_summary_path
 
 
 def _load_create_initial_state():
@@ -461,15 +459,53 @@ def _write_json_game(conn: sqlite3.Connection, data: dict, json_path: str) -> st
     """
     )
 
+    # Preserve optional outcome metadata from JSON exports so canonical
+    # recorded_outcome_mismatches() and seeded replays see the recorded values.
+    self_play_meta = data.get("selfPlayMeta") if isinstance(data.get("selfPlayMeta"), dict) else {}
+    raw_winner = data.get("winner")
+    if raw_winner is None:
+        raw_winner = self_play_meta.get("winner")
+    winner = raw_winner if type(raw_winner) is int else None
+
+    raw_status = data.get("gameStatus") or data.get("game_status") or data.get("status")
+    game_status = raw_status if isinstance(raw_status, str) and raw_status else "completed"
+
+    raw_seed = data.get("rngSeed")
+    if raw_seed is None:
+        raw_seed = data.get("rng_seed")
+    if raw_seed is None and isinstance(state_json, dict):
+        raw_seed = state_json.get("rngSeed")
+        if raw_seed is None:
+            raw_seed = state_json.get("rng_seed")
+    rng_seed = raw_seed if type(raw_seed) is int else None
+
+    raw_reason = (
+        data.get("terminationReason")
+        or data.get("termination_reason")
+        or data.get("outcome")
+    )
+    termination_reason = raw_reason if isinstance(raw_reason, str) and raw_reason else None
+
     # Insert game record
     now = datetime.now().isoformat()
     cur.execute(
         """
-        INSERT INTO games (game_id, board_type, num_players, created_at, game_status,
-                          total_moves, total_turns, source, schema_version)
-        VALUES (?, ?, ?, ?, 'completed', ?, ?, 'json_import', 6)
+        INSERT INTO games (game_id, board_type, num_players, rng_seed, created_at, game_status,
+                          winner, termination_reason, total_moves, total_turns, source, schema_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'json_import', 6)
     """,
-        (game_id, board_type, num_players, now, len(moves), len(moves)),
+        (
+            game_id,
+            board_type,
+            num_players,
+            rng_seed,
+            now,
+            game_status,
+            winner,
+            termination_reason,
+            len(moves),
+            len(moves),
+        ),
     )
 
     # Insert player records (GameRecord format has players, others generate defaults)
@@ -548,6 +584,7 @@ def summarize_python_state(db: GameReplayDB, game_id: str, move_index: int) -> S
             state.game_status.value if hasattr(state.game_status, "value") else str(state.game_status)
         ),
         state_hash=_compute_state_hash(state),
+        winner=state.winner,
         is_anm=ga.is_anm_state(state),
     )
 
@@ -667,6 +704,7 @@ def summarize_python_initial_state(db: GameReplayDB, game_id: str) -> StateSumma
             state.game_status.value if hasattr(state.game_status, "value") else str(state.game_status)
         ),
         state_hash=_compute_state_hash(state),
+        winner=state.winner,
         is_anm=ga.is_anm_state(state),
     )
 
