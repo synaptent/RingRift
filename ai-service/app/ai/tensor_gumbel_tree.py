@@ -1372,6 +1372,7 @@ class GPUGumbelMCTS:
         for phase_idx, (_n_phase, sims_per_action) in enumerate(phases):
             # Only complete equal-width waves contribute on a timed cutoff.
             # Cancellation still discards the search immediately.
+            check_search_cancelled()
             if not sims_per_action or decision_expired():
                 break
             if tree_mode:
@@ -1394,8 +1395,10 @@ class GPUGumbelMCTS:
             width = int(sims_per_action)
             wave = width if active_deadline() is None else max(1, 16 // len(remaining))
             while not decision_expired():
+                check_search_cancelled()
                 pending: list[tuple[int, Any]] = []
                 for i in remaining:
+                    check_search_cancelled()
                     if decision_expired():
                         break
                     child = children[i]
@@ -1409,9 +1412,11 @@ class GPUGumbelMCTS:
                         r = replies[i] = {"moves": moves, "vals": []}
                     start = len(r["vals"])
                     for m in r["moves"][start:min(width, start + wave)]:
+                        check_search_cancelled()
                         if decision_expired():
                             break
                         pending.append((i, self._advance_forced(rules.apply_move(child, m))))
+                check_search_cancelled()
                 if not pending or decision_expired():
                     break
                 vals, _ = self._values_root_view(
@@ -1430,12 +1435,14 @@ class GPUGumbelMCTS:
                     mover_is_root = children[i].current_player == root_player
                     q[i] = max(rv) if mover_is_root else min(rv)
                     visits[i] = 1 + len(rv)
+            check_search_cancelled()
             if decision_expired():
                 break
             if phase_idx < len(phases) - 1 and len(remaining) > 1:
                 keep = max(1, (len(remaining) + 1) // 2)
                 remaining = sorted(remaining, key=score, reverse=True)[:keep]
 
+        check_search_cancelled()
         best_local = max(remaining, key=score)
 
         # Mirror the result into the tree tensors (stats and training policy).
@@ -1686,6 +1693,8 @@ class GPUGumbelMCTS:
                 nn_vals, nn_pols = checked_values(v, len(live_states)), p
                 if want_policy and (p is None or len(p) != len(live_states)):
                     raise ValueError("incomplete leaf policies")
+            except TimeoutError:
+                raise
             except Exception as e:  # keep searching on heuristic values
                 record_fallback()
                 logger.warning(f"GPU tree: network evaluation failed ({e}); using heuristic")
@@ -1821,6 +1830,8 @@ class GPUGumbelMCTS:
         # Try GPU-native batch encoding (5-10x faster)
         try:
             return self._nn_rollout_gpu_native(batch_state, neural_net)
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.debug(f"GPU-native NN rollout failed, using fallback: {e}")
 
@@ -1848,6 +1859,8 @@ class GPUGumbelMCTS:
             nn_values, _ = neural_net.evaluate_batch(valid_states)
             for idx, val in zip(valid_indices, nn_values):
                 values[idx] = float(val)
+        except TimeoutError:
+            raise
         except Exception as e:
             record_fallback()
             logger.warning(f"NN batch evaluation failed: {e}, using heuristic fallback")
@@ -2023,6 +2036,8 @@ class GPUGumbelMCTS:
                 if self._prior_source == "policy":
                     self._prior_source = "uniform"
                 value = 0.0
+        except TimeoutError:
+            raise
         except Exception as e:
             record_fallback()
             self._prior_source = "neural_inference_failed"
@@ -2056,6 +2071,8 @@ class GPUGumbelMCTS:
                     vals.append(self._terminal_value(st, root_player))
                 else:
                     vals.append(self._heuristic_root_value(st, root_player))
+            except TimeoutError:
+                raise
             except Exception:  # noqa: BLE001 - an unscorable move gets the lowest prior
                 vals.append(None)
         known = [v for v in vals if v is not None]
@@ -2325,6 +2342,8 @@ class MultiTreeMCTS:
             _, rows = neural_net.evaluate_batch(states)
             if rows is None or len(rows) != len(states):
                 raise ValueError("mismatched batch policy count")
+        except TimeoutError:
+            raise
         except Exception as exc:
             logger.warning("Batch policy inference failed: %s", exc)
             return [uniform_prior(len(moves), "neural_inference_failed") for moves in moves_by_state]
