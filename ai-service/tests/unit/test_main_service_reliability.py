@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import Response
-from pydantic import ValidationError
+from fastapi.testclient import TestClient
 
 from app import main as app_main
 from app.ai.move_capacity import MoveCapacity
@@ -246,34 +246,92 @@ async def test_model_freshness_rejects_directory_named_as_model_file(
     assert result["stale_count"] == result["total_configs"]
 
 
-def test_batch_move_request_rejects_mixed_board_type() -> None:
-    """POST /ai/moves_batch must reject mixed board types instead of running all states on game 0's board."""
-    sq8 = _square8_state()
-    hex8 = create_initial_state(BoardType.HEX8, 2)
-    hex8.id = str(uuid4())
+@pytest.mark.parametrize("mode", ["batch", "tensor"])
+def test_select_batch_groups_mixed_board_and_player_counts_in_input_order(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """POST /ai/moves_batch must search each (board_type, num_players) group with its own MCTS and return moves in input order."""
+    hex8_2p_a = create_initial_state(BoardType.HEX8, 2)
+    hex8_2p_a.id = str(uuid4())
+    sq8_3p = create_initial_state(BoardType.SQUARE8, 3)
+    sq8_3p.id = str(uuid4())
+    hex8_2p_b = create_initial_state(BoardType.HEX8, 2)
+    hex8_2p_b.id = str(uuid4())
+    states = [hex8_2p_a, sq8_3p, hex8_2p_b]
 
-    with pytest.raises(ValidationError, match="board type and player count"):
-        app_main.BatchMoveRequest(
-            game_states=[sq8, hex8],
-            player_numbers=[1, 1],
-            mode="tensor",
-            device="cpu",
-        )
+    seen_groups: list[tuple[BoardType, int, int]] = []
+
+    class RecordingMCTS:
+        def __init__(self, board_type: BoardType, num_players: int, batch_size: int) -> None:
+            self.board_type = board_type
+            self.num_players = num_players
+            self.batch_size = batch_size
+            self.device = "cpu"
+
+        def _pick(self, group_states):
+            assert all(
+                s.board.type == self.board_type and len(s.players) == self.num_players
+                for s in group_states
+            )
+            return [GameEngine.get_valid_moves(s, s.current_player)[0] for s in group_states]
+
+        def search_batch(self, group_states, _nn):
+            return self._pick(group_states), []
+
+        def select_moves_batch(self, group_states):
+            return self._pick(group_states)
+
+    def fake_create_mcts(*, board_type, num_players, batch_size, **_kwargs):
+        seen_groups.append((board_type, num_players, batch_size))
+        return RecordingMCTS(board_type, num_players, batch_size)
+
+    monkeypatch.setattr("app.ai.factory.create_mcts", fake_create_mcts)
+    req = app_main.BatchMoveRequest(
+        game_states=states,
+        player_numbers=[1, 1, 1],
+        mode=mode,
+        device="cpu",
+    )
+    resp = app_main._select_batch(req)
+
+    assert seen_groups == [(BoardType.HEX8, 2, 2), (BoardType.SQUARE8, 3, 1)]
+    assert resp.games_processed == 3
+    assert [item.game_index for item in resp.moves] == [0, 1, 2]
+    assert all(item.move is not None for item in resp.moves)
+    assert resp.moves[0].move.to.z is not None  # hex8 coordinate
+    assert resp.moves[1].move.to.z is None  # square8 coordinate
+    assert resp.moves[2].move.to.z is not None  # hex8 coordinate
 
 
-def test_batch_move_request_rejects_mixed_player_count() -> None:
-    """POST /ai/moves_batch must reject mixed player counts in a single batch."""
-    two_p = _square8_state()
-    three_p = create_initial_state(BoardType.SQUARE8, 3)
-    three_p.id = str(uuid4())
+def test_batch_same_shape_controls_preserve_wrong_seat_503_and_partial_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same-shape controls must keep wrong-seat (422), unavailable CUDA (503), and partial results (>=500)."""
+    s1 = _square8_state()
+    s2 = _square8_state()
+    base = {
+        "game_states": [
+            s1.model_dump(mode="json", by_alias=True),
+            s2.model_dump(mode="json", by_alias=True),
+        ],
+        "player_numbers": [1, 1],
+        "mode": "tensor",
+        "device": "cpu",
+        "simulation_budget": 10,
+    }
+    client = TestClient(app_main.app)
 
-    with pytest.raises(ValidationError, match="board type and player count"):
-        app_main.BatchMoveRequest(
-            game_states=[two_p, three_p],
-            player_numbers=[1, 1],
-            mode="tensor",
-            device="cpu",
-        )
+    wrong_seat = {**base, "player_numbers": [2, 1]}
+    assert client.post("/ai/moves_batch", json=wrong_seat).status_code == 422
+
+    monkeypatch.setenv("RINGRIFT_FORCE_CPU", "1")
+    cuda_req = {**base, "device": "cuda"}
+    assert client.post("/ai/moves_batch", json=cuda_req).status_code == 503
+
+    from app.ai.tensor_gumbel_tree import MultiTreeMCTS
+
+    monkeypatch.setattr(MultiTreeMCTS, "search_batch", lambda *_a: ([None], []))
+    assert client.post("/ai/moves_batch", json=base).status_code >= 500
 
 
 def _whole_turn_tier() -> LadderTierConfig:

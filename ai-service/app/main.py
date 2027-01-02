@@ -937,16 +937,13 @@ class BatchMoveRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_lengths(self) -> Self:
-        """Ensure game_states and player_numbers have matching lengths and batch shape."""
+        """Ensure game_states and player_numbers have matching lengths."""
         if len(self.game_states) != len(self.player_numbers):
             raise ValueError(
                 f"game_states ({len(self.game_states)}) and player_numbers "
                 f"({len(self.player_numbers)}) must have the same length"
             )
-        first_board, first_players = self.game_states[0].board.type, len(self.game_states[0].players)
         for i, (state, seat) in enumerate(zip(self.game_states, self.player_numbers, strict=True)):
-            if state.board.type != first_board or len(state.players) != first_players:
-                raise ValueError("All game_states in a batch must share the same board type and player count")
             if not 1 <= seat <= len(state.players) or seat != state.current_player:
                 raise ValueError(f"player_numbers[{i}] must identify the current seat")
             if (
@@ -2273,27 +2270,27 @@ def _select_batch(request: BatchMoveRequest) -> BatchMoveResponse:
             detail=f"Invalid mode '{mode}'. Must be 'batch' or 'tensor'."
         )
 
-    # Create the appropriate MCTS instance
-    mcts = create_mcts(
-        board_type=request.game_states[0].board.type,
-        num_players=len(request.game_states[0].players),
-        mode=mode,
-        device=device,
-        simulation_budget=request.simulation_budget,
-        batch_size=len(request.game_states),
-        eval_mode="heuristic",  # Fast mode for batch processing
-    )
+    # Group mixed batches by (board_type, num_players) and reassemble moves in input order.
+    groups: dict[tuple[BoardType, int], list[tuple[int, GameState]]] = {}
+    for idx, state in enumerate(request.game_states):
+        groups.setdefault((state.board.type, len(state.players)), []).append((idx, state))
 
-    if mode == "tensor":
-        moves, _ = mcts.search_batch(request.game_states, None)
-    else:
-        moves = mcts.select_moves_batch(request.game_states)
+    moves: list[Move | None] = [None] * len(request.game_states)
+    device_label = device
+    for (board_type, num_players), entries in groups.items():
+        group_states = [state for _, state in entries]
+        mcts = create_mcts(
+            board_type=board_type, num_players=num_players, mode=mode, device=device,
+            simulation_budget=request.simulation_budget, batch_size=len(group_states), eval_mode="heuristic",
+        )
+        device_label = str(mcts.device)
+        group_moves = mcts.search_batch(group_states, None)[0] if mode == "tensor" else mcts.select_moves_batch(group_states)
+        for (idx, _), move in zip(entries, group_moves, strict=True):
+            moves[idx] = move
 
     thinking_time_ms = int((time.monotonic() - start_time) * 1000)
     games_processed = len(request.game_states)
     throughput = games_processed / max(0.001, time.monotonic() - start_time)
-
-    # Build response items
     move_items = []
     rules = DefaultRulesEngine()
     for idx, (state, move) in enumerate(zip(request.game_states, moves, strict=True)):
@@ -2305,30 +2302,16 @@ def _select_batch(request: BatchMoveRequest) -> BatchMoveResponse:
                 raise ValueError(f"Missing or invalid batch move at index {idx}")
         elif move is not None:
             raise ValueError(f"Unexpected batch move for finished game {idx}")
-        move_items.append(BatchMoveItem(
-            move=move,
-            evaluation=0.0,  # Batch mode doesn't compute per-game evaluation
-            game_index=idx,
-        ))
+        move_items.append(BatchMoveItem(move=move, evaluation=0.0, game_index=idx))
 
     logger.info(
         "Batch AI moves: mode=%s, games=%d, time=%dms, throughput=%.1f games/sec",
-        mode,
-        games_processed,
-        thinking_time_ms,
-        throughput,
+        mode, games_processed, thinking_time_ms, throughput,
     )
-
     return BatchMoveResponse(
-        moves=move_items,
-        total_thinking_time_ms=thinking_time_ms,
-        games_processed=games_processed,
-        mode=mode,
-        throughput_games_per_sec=throughput,
-        device=str(mcts.device),
-        eval_mode="heuristic",
-        difficulty_applied=False,
-        evaluation_available=False,
+        moves=move_items, total_thinking_time_ms=thinking_time_ms, games_processed=games_processed,
+        mode=mode, throughput_games_per_sec=throughput, device=device_label,
+        eval_mode="heuristic", difficulty_applied=False, evaluation_available=False,
     )
 
 @app.post("/ai/moves_batch", response_model=BatchMoveResponse, name="get_ai_moves_batch")
