@@ -80,7 +80,7 @@ def _policy_entropy_bits(mcts_policy: dict[str, float]) -> float:
 def _load_index(path: Path) -> set[str]:
     if not path.exists():
         return set()
-    return {line.strip() for line in path.read_text().splitlines() if line.strip()}
+    return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
 
 
 def _append_index(path: Path, values: Iterable[str]) -> None:
@@ -93,23 +93,81 @@ def _append_index(path: Path, values: Iterable[str]) -> None:
             handle.write(value + "\n")
 
 
+def _is_directory_checked(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError as exc:
+        raise ValueError(f"Cannot resolve input path {path}: {exc}") from exc
+
+
+def _resolve_input_file(path: Path) -> Path:
+    try:
+        resolved = path.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Input JSONL path does not exist: {path}") from exc
+    except (RuntimeError, OSError) as exc:
+        raise ValueError(f"Cannot resolve input path {path}: {exc}") from exc
+    if not resolved.is_file():
+        raise ValueError(f"Input path is not a regular file: {path}")
+    return resolved
+
+
 def _iter_input_files(inputs: list[Path]) -> list[Path]:
-    files: list[Path] = []
+    candidates: list[Path] = []
     for input_path in inputs:
-        if input_path.is_file():
-            files.append(input_path)
-            continue
-        if input_path.is_dir():
-            files.extend(sorted(input_path.rglob("*.jsonl")))
+        if _is_directory_checked(input_path):
+            for entry in sorted(input_path.rglob("*.jsonl")):
+                if _is_directory_checked(entry):
+                    continue
+                candidates.append(entry)
+        else:
+            candidates.append(input_path)
     seen: set[Path] = set()
     ordered: list[Path] = []
-    for path in files:
-        resolved = path.resolve()
+    for path in candidates:
+        resolved = _resolve_input_file(path)
         if resolved in seen:
             continue
         seen.add(resolved)
         ordered.append(path)
     return ordered
+
+
+def _record_num_players(record: dict[str, Any]) -> int | None:
+    raw = record.get("num_players")
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return int(raw.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _validate_quality_limits(
+    *,
+    policy_entropy_threshold: float,
+    completion_rate_threshold: float,
+    min_value_std: float,
+) -> None:
+    for name, value in (
+        ("policy_entropy_threshold", policy_entropy_threshold),
+        ("completion_rate_threshold", completion_rate_threshold),
+        ("min_value_std", min_value_std),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if policy_entropy_threshold < 0.0:
+        raise ValueError(f"policy_entropy_threshold must be >= 0.0, got {policy_entropy_threshold!r}")
+    if not 0.0 <= completion_rate_threshold <= 1.0:
+        raise ValueError(
+            f"completion_rate_threshold must be in [0.0, 1.0], got {completion_rate_threshold!r}"
+        )
+    if min_value_std < 0.0:
+        raise ValueError(f"min_value_std must be >= 0.0, got {min_value_std!r}")
 
 
 def _normalize_policy_target(move: dict[str, Any]) -> bool:
@@ -201,6 +259,11 @@ def ingest_policy_selfplay_files(
     remote_key: str = "",
     remote_port: int = 22,
 ) -> IngestSummary:
+    _validate_quality_limits(
+        policy_entropy_threshold=policy_entropy_threshold,
+        completion_rate_threshold=completion_rate_threshold,
+        min_value_std=min_value_std,
+    )
     files = _iter_input_files(input_paths)
     seen_game_ids = _load_index(state_dir / "seen_game_ids.txt")
     # Files can grow. Only previously committed game IDs identify consumed records.
@@ -236,7 +299,7 @@ def ingest_policy_selfplay_files(
                     raise ValueError(f"Malformed JSONL input in {file_path.name}") from exc
                 if not isinstance(record, dict):
                     raise ValueError(f"Invalid JSONL record in {file_path.name}")
-                if record.get("board_type") != board_type or int(record.get("num_players", 0) or 0) != num_players:
+                if record.get("board_type") != board_type or _record_num_players(record) != num_players:
                     continue
                 moves = record.get("moves", [])
                 if not isinstance(moves, list) or not moves:
