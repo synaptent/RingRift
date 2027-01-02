@@ -55,8 +55,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Jobs do not wait for each other: each checks out and builds what it needs. Only
-# test-coverage waits, for the parts of the test job whose reports it merges, and
-# all-checks, for every job.
+# test-coverage waits, for the parts of the test job whose reports it merges,
+# skipped-tests, for the jobs whose results it lists, and all-checks, for every job.
 jobs:
   lint-and-typecheck:
     name: Lint and Type Check
@@ -118,7 +118,17 @@ jobs:
       # One part covers too little to judge, so it prints no coverage table.
       - name: Run tests with coverage report
         run: |
-          npm run test:ci -- --shard=${{ matrix.part }}/5 --coverageReporters=lcovonly --coverageThreshold='{"global":{"branches":0,"functions":0,"lines":0,"statements":0}}'
+          npm run test:ci -- --shard=${{ matrix.part }}/5 --coverageReporters=lcovonly --coverageThreshold='{"global":{"branches":0,"functions":0,"lines":0,"statements":0}}' --json --outputFile=jest-results.json
+
+      - name: Keep the results for the table of skipped tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-jest-${{ matrix.part }}
+          path: jest-results.json
+          retention-days: 7
 
       - name: Save the coverage of this part
         uses: actions/upload-artifact@v7
@@ -236,7 +246,17 @@ jobs:
           run-prisma-generate: 'true'
 
       - name: Run TS parity / trace suites
-        run: npm run test:ts-parity
+        run: npm run test:ts-parity -- --json --outputFile=jest-results.json
+
+      - name: Keep the results for the table of skipped tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-ts-parity
+          path: jest-results.json
+          retention-days: 7
 
   ts-integration:
     name: TS Integration (routes, WebSocket, AI integration)
@@ -259,7 +279,17 @@ jobs:
           run-prisma-generate: 'true'
 
       - name: Run TS integration suites
-        run: npm run test:ts-integration
+        run: npm run test:ts-integration -- --json --outputFile=jest-results.json
+
+      - name: Keep the results for the table of skipped tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-ts-integration
+          path: jest-results.json
+          retention-days: 7
 
   p0-robustness:
     name: P0 Robustness (rules + integration + parity/cancellation)
@@ -681,16 +711,18 @@ jobs:
       # exactly one of the three core processes, and so does a new one. The transfer tests
       # have their own because they wait the most.
       - name: Run bounded Python core suite, compare the compiled turn search with GameEngine and stop the AI service during a move
+        id: core
         working-directory: ai-service
         env:
           PYTHONPATH: .
         run: |
           processes=()
           logs=$(mktemp -d)
+          echo "logs=$logs" >> "${GITHUB_OUTPUT:-/dev/null}"
           start() {
             local name=$1
             shift
-            ../scripts/run-isolated.sh python -m pytest -p no:cacheprovider "$@" > "$logs/$name.log" 2>&1 &
+            ../scripts/run-isolated.sh python -m pytest -rfEs -p no:cacheprovider "$@" > "$logs/$name.log" 2>&1 &
             processes+=("$name=$!")
           }
           bounded="not slow and not integration and not gpu and not mcts"
@@ -726,6 +758,16 @@ jobs:
           done
           exit "$failed"
 
+      - name: Keep the results for the table of skipped tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-python-core
+          path: ${{ steps.core.outputs.logs }}
+          retention-days: 7
+
   # Every other ai-service test file: tests/unit, rules, parity, gpu and integration.
   # The script finds them, so a new file is included automatically.
   python-unit:
@@ -754,11 +796,59 @@ jobs:
           python-version: '3.11'
 
       - name: Run Python unit tests
+        id: unit
         run: |
           # The cluster update tests look up a local main branch.
           git show-ref --verify --quiet refs/heads/main || git branch main
           # HEAD^1 is main in a pull request and the commit before in the merge queue.
           scripts/run-python-unit-tests.sh ${{ matrix.part }} 14 HEAD^1
+
+      - name: Keep the results for the table of skipped tests
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-python-unit-${{ matrix.part }}
+          path: ${{ steps.unit.outputs.logs }}
+          retention-days: 7
+
+  # One table on the run's summary page. It only reports: no number here fails a run.
+  skipped-tests:
+    name: Skipped Tests Summary
+    runs-on: ubuntu-latest
+    if: ${{ !cancelled() }}
+    timeout-minutes: 10
+    needs: [test, ts-parity, ts-integration, python-core, python-unit]
+
+    steps:
+      # Each step may fail, and ends well before the limit of the job, so that a problem
+      # here cannot fail a run whose tests passed.
+      - name: Checkout code
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/checkout@v7
+
+      - name: Download the results
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v8
+        with:
+          pattern: test-results-*
+          path: results
+
+      # Naming each part makes a missing one visible in the table.
+      - name: Write the table
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          python3 scripts/skipped_tests_summary.py \
+            "Run Tests="results/test-results-jest-{1,2,3,4,5} \
+            "TS Parity="results/test-results-ts-parity \
+            "TS Integration="results/test-results-ts-integration \
+            "Python Core Tests="results/test-results-python-core \
+            "Python Unit Tests="results/test-results-python-unit-{1,2,3,4,5,6,7,8,9,10,11,12,13,14} \
+            >> "$GITHUB_STEP_SUMMARY"
 
   python-ai-healthcheck:
     name: Python AI Self-Play Healthcheck
@@ -1438,6 +1528,7 @@ jobs:
       - python-rules-parity
       - python-core
       - python-unit
+      - skipped-tests
       - python-ai-healthcheck
       - python-parity-healthcheck
       - canonical-selfplay-parity-gate
