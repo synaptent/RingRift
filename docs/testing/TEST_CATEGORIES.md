@@ -361,6 +361,7 @@ PYTHONPATH=. pytest tests/parity/test_differential_replay.py
 
 - Backend server running
 - Browser environment
+- A database that may be written to. The tests sign up users and create games in the one that the server uses, which is the one in `.env` unless the shell names another.
 
 **Files:** Playwright specs under `tests/e2e/`:
 

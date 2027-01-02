@@ -47,7 +47,9 @@ DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev" npm ru
 
 **This command changes a database.** Without `DATABASE_URL`, it applies all
 migrations to the database `ringrift` on `localhost:5432`. It does so even if `.env`
-names another database, because it only looks at the shell.
+names another database, because it only looks at the shell. If you have no `.env`, it
+creates one that names `ringrift`. Put your address there before you start the server
+with another command.
 
 ## Run the web app
 
@@ -57,7 +59,8 @@ browser sandbox demo.
 **Read this before `npm run db:migrate`:**
 
 - It changes the database that `DATABASE_URL` names in your shell. If that database
-  doesn't match the migrations, Prisma can ask to reset it, which deletes its data.
+  doesn't match the migrations, Prisma stops and names `prisma migrate reset`. Don't run
+  that on a database you want to keep: it deletes everything in it.
 - It doesn't read `.env`. Without `DATABASE_URL` in the shell, it stops with an error.
 - The example settings name the database `ringrift` on `localhost:5432`. You may already
   have one there. Use a name that is still free, such as `ringrift_dev` below. Prisma

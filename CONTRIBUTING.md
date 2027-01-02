@@ -66,6 +66,8 @@ npm run db:generate
 npm run dev
 ```
 
+Put the same address in `.env` too. The server reads `.env`, so it then finds this database from a new terminal as well.
+
 ### AI service
 
 ```bash

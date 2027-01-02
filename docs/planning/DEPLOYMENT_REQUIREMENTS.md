@@ -70,6 +70,8 @@ npm run db:migrate
 npm run dev
 ```
 
+Put the same address in `.env` too. The server reads `.env`, so it then finds this database from a new terminal as well.
+
 ### Optional Services
 
 | Service    | Required | Fallback Behavior                           |
@@ -488,6 +490,8 @@ docker-compose --profile monitoring up -d
 export COMPOSE_PROFILES=monitoring
 docker-compose up -d
 ```
+
+Both commands also start the app container. It always uses the database `ringrift` in the Postgres container, whatever `DATABASE_URL` says in your shell.
 
 ### Monitoring Services
 

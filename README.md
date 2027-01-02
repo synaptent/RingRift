@@ -62,7 +62,7 @@ DATABASE_URL="postgresql://ringrift:password@localhost:5432/ringrift_dev" npm ru
 ```
 
 **This command changes a database.** Without `DATABASE_URL`, it applies all migrations to the database `ringrift` on
-`localhost:5432`, even if `.env` names another one.
+`localhost:5432`, even if `.env` names another one. If you have no `.env`, it creates one that names `ringrift`.
 
 ## Quick Start: Play The Game
 
@@ -83,6 +83,8 @@ npm run db:migrate
 npm run db:generate
 npm run dev
 ```
+
+Put the same address in `.env` too. The server reads `.env`, so it then finds this database from a new terminal as well.
 
 Then open:
 

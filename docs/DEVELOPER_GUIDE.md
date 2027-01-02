@@ -32,7 +32,7 @@ Run the web app:
 npm run dev
 ```
 
-The backend needs a database. Before you create one with `npm run db:migrate` or `npm run play:full`, read the warning in [QUICKSTART.md](/QUICKSTART.md#run-the-web-app): both can change a database that you already have.
+The backend needs a database. Before you create one with `npm run db:migrate` or `npm run play:full`, read the warning in [QUICKSTART.md](/QUICKSTART.md#run-the-web-app): both can change a database that you already have. The server itself reads the address from `.env`.
 
 Run the Python AI service separately if needed:
 
@@ -145,7 +145,7 @@ npm run test:coverage:rules-critical
 npm run test:e2e
 ```
 
-GitHub runs `test:ci` on pull requests. `test:core` is a smaller selection for local use.
+`test:e2e` signs up users and creates games in the database that the server uses. GitHub runs `test:ci` on pull requests. `test:core` is a smaller selection for local use.
 
 ## Where To Work
 

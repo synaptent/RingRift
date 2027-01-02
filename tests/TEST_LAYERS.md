@@ -363,7 +363,7 @@ cd ai-service && pytest tests/contracts/
 ### Release Gate
 
 ```bash
-# All tests including E2E
+# All tests including E2E, which writes to the database that the server uses
 npm run test
 npm run test:e2e
 

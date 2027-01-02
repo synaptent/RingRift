@@ -430,7 +430,8 @@ source ai-service/venv/bin/activate  # Once per terminal, before python or pytes
 
 **Databases:** `npm run db:migrate` changes the database that `DATABASE_URL` names in the shell. It doesn't read `.env`.
 `npm run play:full` applies migrations to `ringrift` on `localhost:5432` if `DATABASE_URL` isn't set in the shell. Set it to
-a separate database first, see [QUICKSTART.md](/QUICKSTART.md#run-the-web-app).
+a separate database first, see [QUICKSTART.md](/QUICKSTART.md#run-the-web-app). Put the same address in `.env` too: the
+server reads `.env`. The browser tests sign up users and create games in the database that the server uses.
 
 ### Testing
 
@@ -454,7 +455,7 @@ The commit hook checks no Python and runs no tests. In a new worktree it doesn't
 ```bash
 npm run build                  # Build server + client
 npm start                      # Run production build
-docker-compose up -d           # Full stack in Docker
+docker-compose up -d           # Full stack in Docker, uses the database ringrift
 ```
 
 ---

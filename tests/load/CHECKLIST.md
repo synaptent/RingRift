@@ -12,7 +12,7 @@ Use this checklist before running baseline or stress load tests to ensure accura
   curl -f http://localhost:3000/health
   ```
 
-- [ ] **Database Ready** - PostgreSQL is running and accessible
+- [ ] **Database Ready** - PostgreSQL is running and accessible, and may be written to: the load tests create games in the database that the server uses
 
   ```bash
   docker ps | grep postgres

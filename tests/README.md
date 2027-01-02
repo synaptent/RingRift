@@ -638,7 +638,9 @@ GAME_PHASES.forEach((phase) => {
 
 The `tests/e2e` directory contains Playwright tests, shared helpers, and
 Page Object Models (POMs) for end‑to‑end coverage of auth, lobby, game
-flows, and the sandbox host:
+flows, and the sandbox host. They sign up users and create games in the
+database that the server uses, which is the one in `.env` unless the shell
+names another:
 
 - `tests/e2e/helpers/test-utils.ts` – canonical E2E helper surface:
   - Auth helpers: `generateTestUser`, `registerUser`, `loginUser`,

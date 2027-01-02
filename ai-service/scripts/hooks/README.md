@@ -16,8 +16,8 @@ Run them from `ai-service` on the files you changed:
 
 ```bash
 source venv/bin/activate
-python scripts/hooks/check_file_size.py app/main.py
-python scripts/hooks/check_resource_thresholds.py app/main.py
+python scripts/hooks/check_file_size.py app/models/core.py
+python scripts/hooks/check_resource_thresholds.py app/models/core.py
 ```
 
 Without file names, `check_file_size.py` checks nothing. `check_resource_thresholds.py` then checks every Python file in

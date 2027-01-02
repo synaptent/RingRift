@@ -70,8 +70,8 @@ two checks also look for their scripts in the repo root and don't find them. Run
 you changed:
 
 ```bash
-python scripts/hooks/check_file_size.py app/main.py
-python scripts/hooks/check_resource_thresholds.py app/main.py
+python scripts/hooks/check_file_size.py app/models/core.py
+python scripts/hooks/check_resource_thresholds.py app/models/core.py
 ```
 
 ### 4. Verify Setup
