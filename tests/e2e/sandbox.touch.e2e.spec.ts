@@ -472,6 +472,14 @@ test.describe('First turn on a landscape phone', () => {
       await expect(guide.getByRole('heading')).toHaveText('Looking back');
       await expect(board).toBeInViewport({ ratio: 1 });
 
+      const nearby = page.getByRole('button', { name: 'Pause history' });
+      await expect(nearby).toBeInViewport({ ratio: 1 });
+      await nearby.tap();
+      await expect(play).toBeVisible();
+      await page.getByRole('button', { name: 'Play history' }).tap();
+      await expect(pause).toBeVisible();
+      await expect(board).toBeInViewport({ ratio: 1 });
+
       // Reading the timeline or continuing with the keyboard keeps the controls in view.
       await pause.evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
       await pause.tap();

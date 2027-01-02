@@ -19,6 +19,7 @@ import {
   type Ref,
   type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   isScrubberSeek,
   isSidebarPlaybackBlocked,
@@ -58,6 +59,8 @@ export interface HistoryPlaybackPanelProps {
   reviewOnly?: boolean;
   /** Show the board for a pointer jump to an endpoint or a tap on Play. */
   onPointerJump?: () => void;
+  /** Also offer the timeline button beside the board while Undo is unavailable. */
+  historyControl?: HTMLElement | null | undefined;
   /** A local game can show the board for Play without moving the controls on a single step. */
   onPointerPlay?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
   /** A finished sidebar replay must still yield keyboard shortcuts to dialogs. */
@@ -89,6 +92,7 @@ export function HistoryPlaybackPanel({
   hasSnapshots = true,
   reviewOnly = false,
   onPointerJump,
+  historyControl,
   onPointerPlay = onPointerJump,
   shortcutScope = reviewOnly ? 'review' : 'sidebar',
   pauseRef,
@@ -361,6 +365,12 @@ export function HistoryPlaybackPanel({
   const atEnd = currentMoveIndex >= totalMoves;
   const shownMove = isViewingHistory ? currentMoveIndex : totalMoves;
 
+  const icon = (
+    <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+      <path d={isPlaying ? 'M4 3h4v14H4zM12 3h4v14h-4z' : 'M5 2.5v15L18 10z'} />
+    </svg>
+  );
+
   return (
     <div
       ref={panelRef}
@@ -372,6 +382,20 @@ export function HistoryPlaybackPanel({
         }
       }}
     >
+      {historyControl &&
+        canAdvance &&
+        createPortal(
+          <button
+            type="button"
+            {...playToggle}
+            className="grid size-[44px] place-items-center rounded-full bg-accent text-on-accent hover:bg-accent-hover"
+            aria-label={isPlaying ? 'Pause history' : 'Play history'}
+            title={isPlaying ? 'Pause history' : 'Play history'}
+          >
+            {icon}
+          </button>,
+          historyControl
+        )}
       {shortcutScope === 'sidebar' && (
         <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl">Look back</h2>
@@ -413,9 +437,7 @@ export function HistoryPlaybackPanel({
           title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
           aria-label={isPlaying ? 'Pause' : 'Play'}
         >
-          <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-            <path d={isPlaying ? 'M4 3h4v14H4zM12 3h4v14h-4z' : 'M5 2.5v15L18 10z'} />
-          </svg>
+          {icon}
         </button>
         <StepButton
           label="Step forward"

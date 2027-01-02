@@ -955,6 +955,7 @@ export const SandboxGameHost: React.FC = () => {
     }
   };
 
+  const [historyControl, setHistoryControl] = useState<HTMLSpanElement | null>(null);
   const canUndo = !reviewing && (sandboxEngine?.getUndoIndex?.() ?? null) !== null;
 
   /** Back to the person's last step. The old engine keeps its game, so nothing is half undone. */
@@ -2623,19 +2624,23 @@ export const SandboxGameHost: React.FC = () => {
             Reset
           </Button>
         )}
-        {!onlyComputers && !isInReplayMode && (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
-            title="Take back your last move (Ctrl+Z or ⌘Z)"
-            disabled={!canUndo}
-            onClick={undoLastStep}
-            onKeyDown={preventHeldEnter}
-          >
-            Undo
-          </Button>
-        )}
+        {!onlyComputers &&
+          !isInReplayMode &&
+          (isViewingHistory && showAdvancedSidebarPanels && hasHistorySnapshots ? (
+            <span ref={setHistoryControl} />
+          ) : (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="min-h-11! shrink-0 whitespace-nowrap max-sm:px-2.5"
+              title="Take back your last move (Ctrl+Z or ⌘Z)"
+              disabled={!canUndo}
+              onClick={undoLastStep}
+              onKeyDown={preventHeldEnter}
+            >
+              Undo
+            </Button>
+          ))}
         <Button
           variant="secondary"
           size="sm"
@@ -2823,6 +2828,7 @@ export const SandboxGameHost: React.FC = () => {
                       setIsViewingHistory(false);
                     }
                   }}
+                  historyControl={historyControl}
                   {...navigation.timeline(rematch.rememberDismiss)}
                   onEnterHistoryView={() => setIsViewingHistory(true)}
                   onToggleMovementGrid={setShowMovementGrid}
