@@ -523,6 +523,36 @@ test.describe('First turn on a landscape phone', () => {
       await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
     });
 
+    test(`${preset} returns to a missed landing on Escape without rotating the phone`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const board = await startWithLargeText(page);
+      const stack = board.locator('button[data-x="0"][data-y="0"]');
+      await stack.tap();
+      const guide = page.getByTestId('turn-guide');
+      const three = guide.getByRole('button', { name: '3', exact: true });
+      await three.tap();
+      await board.locator('button[data-x="1"][data-y="0"]').tap();
+      await expect(guide.getByTestId('invalid-move-reason')).toContainText('Too close');
+      const help = guide.getByTestId('turn-guide-help');
+      await help.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await help.tap();
+      const close = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+      await expect(close).toBeVisible();
+      await help.focus();
+      await expect(board).not.toBeInViewport();
+      await page.keyboard.press('Escape');
+      await expect(close).toBeHidden();
+      await expect(stack).toBeFocused();
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      const landing = board.locator('button[data-x="3"][data-y="0"]');
+      await landing.tap();
+      await expect(landing).toHaveAccessibleName(/Stack height 3, cap 3/);
+    });
+
     test(`${preset} restores the landing cells after reading help upright`, async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 568 });
       const board = await startWithLargeText(page);
