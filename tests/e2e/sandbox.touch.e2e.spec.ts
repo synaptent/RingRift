@@ -446,6 +446,27 @@ test.describe('First turn on a landscape phone', () => {
       await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
     });
 
+    test(`${preset} can choose three rings with the landscape browser bar showing`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 568, height: 280 });
+      await page.addInitScript(() => localStorage.setItem('ringrift:look', 'tabletop'));
+      const board = await startWithLargeText(page);
+      await board.locator('button[data-x="0"][data-y="0"]').tap();
+      const counts = page.getByRole('group', { name: 'Rings to place' });
+      const three = counts.getByRole('button', { name: '3', exact: true });
+      await expect(counts).toBeInViewport({ ratio: 1 });
+      await expect(three).toBeInViewport({ ratio: 1 });
+      const before = await board.boundingBox();
+      await three.tap();
+      await expect(three).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('player-clock-1')).toBeInViewport({ ratio: 1 });
+      await expect(board).toBeInViewport({ ratio: 1 });
+      expect(await board.boundingBox()).toEqual(before);
+      await board.locator('.valid-move-cell').first().tap();
+      await expect(board.getByRole('button', { name: /Stack height 3, cap 3/ })).toBeVisible();
+    });
+
     test(`${preset} restores the first instruction and ring choices after closing help`, async ({
       page,
     }) => {

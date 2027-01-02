@@ -193,6 +193,25 @@
   }
 }
 
+/* Keep “Rings to place” as the accessible name. Use one line for
+   “Rings” and all three counts when the browser bar takes a row. */
+@media (width < 35rem), (width < 64rem) and (orientation: landscape) and (height < 20rem) {
+  @container local-guide (width < 16rem) {
+    .game-table-guide fieldset[aria-live='off'] legend span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .game-table-guide fieldset[aria-live='off'] button {
+      min-height: 44px;
+      line-height: 1.15;
+    }
+  }
+}
+
 /* Keep the scores below the local board at every phone height. Showing
    or hiding the browser bar must not move a different cell under a tap. */
 @media (width < 35rem) {
@@ -274,19 +293,6 @@
       float: left;
       margin-right: 0;
       font-size: 0.875rem;
-      line-height: 1.15;
-    }
-
-    .game-table-guide fieldset[aria-live='off'] legend span {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
-
-    .game-table-guide fieldset[aria-live='off'] button {
-      min-height: 44px;
       line-height: 1.15;
     }
   }
@@ -579,6 +585,24 @@
 
     .game-table-guide fieldset[aria-live='off'] button {
       min-height: 44px;
+    }
+
+    /* At double text size leave room for three lines beside the clock
+       or two below it, without moving the board or reducing tap targets. */
+    @media (height < 20rem) {
+      .game-table-guide [role='status']:has(> h2 + fieldset[aria-live='off']) {
+        row-gap: 4px;
+      }
+
+      .game-table-guide h2:has(+ fieldset[aria-live='off']) {
+        font-size: 1rem;
+      }
+
+      @container local-guide (width < 10rem) {
+        .game-table:has([data-turn-clock]) .game-table-guide h2:has(+ fieldset[aria-live='off']) {
+          padding-top: 1.25rem;
+        }
+      }
     }
   }
 
