@@ -223,8 +223,8 @@ def get_territory_victory_minimum(board_type: BoardType, num_players: int, rules
     This dual-condition rule makes territory victory more achievable in
     multiplayer games while maintaining balance.
 
-    ``landSpaces`` replaces that number. With ``landTarget: alone`` it is the land target of
-    RR-CANON-R064, otherwise more than 2 / (players + 2) of the board, which wins alone.
+    ``landSpaces`` replaces that number. With ``landTarget: alone`` (RR-CANON-R064) the minimum is
+    enough by itself, and without ``landSpaces`` it is more than 2 / (players + 2) of the board.
 
     Args:
         board_type: The board type.

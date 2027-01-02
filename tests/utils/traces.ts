@@ -8,6 +8,7 @@ import {
   PlayerChoice,
   PlayerChoiceResponseFor,
   CaptureDirectionChoice,
+  RulesOptions,
 } from '../../src/shared/types/game';
 import {
   ClientSandboxEngine,
@@ -101,7 +102,8 @@ export async function runSandboxAITrace(
   boardType: BoardType,
   numPlayers: number,
   seed: number,
-  maxSteps: number
+  maxSteps: number,
+  rulesOptions?: RulesOptions
 ): Promise<GameTrace> {
   const rng = makePrng(seed);
   const originalRandom = Math.random;
@@ -112,6 +114,7 @@ export async function runSandboxAITrace(
       boardType,
       numPlayers,
       playerKinds: Array.from({ length: numPlayers }, () => 'ai'),
+      ...(rulesOptions && { rulesOptions }),
     };
 
     const handler = createDeterministicSandboxHandler();
@@ -215,7 +218,10 @@ export async function runSandboxAITrace(
  * player seats; canonical moves from the trace are then applied to reach
  * comparable positions for parity debugging.
  */
-export function createBackendEngineFromInitialState(initial: GameState): GameEngine {
+export function createBackendEngineFromInitialState(
+  initial: GameState,
+  rulesOptions?: RulesOptions
+): GameEngine {
   const timeControl = initial.timeControl;
   const boardType = initial.boardType;
   const boardConfig = BOARD_CONFIGS[boardType];
@@ -253,7 +259,7 @@ export function createBackendEngineFromInitialState(initial: GameState): GameEng
     false,
     undefined,
     undefined,
-    undefined,
+    rulesOptions,
     true
   );
   const started = engine.startGame();
@@ -468,7 +474,10 @@ export async function replayTraceOnBackend(trace: GameTrace): Promise<GameTrace>
  * the same boardType and player count; all players are treated as AI for
  * replay purposes.
  */
-export function createSandboxEngineFromInitialState(initial: GameState): ClientSandboxEngine {
+export function createSandboxEngineFromInitialState(
+  initial: GameState,
+  rulesOptions?: RulesOptions
+): ClientSandboxEngine {
   const boardType = initial.boardType;
   const numPlayers = initial.players.length;
 
@@ -479,6 +488,7 @@ export function createSandboxEngineFromInitialState(initial: GameState): ClientS
       .slice()
       .sort((a, b) => a.playerNumber - b.playerNumber)
       .map((p) => p.type as 'human' | 'ai'),
+    ...(rulesOptions && { rulesOptions }),
   };
 
   const handler = createDeterministicSandboxHandler();
