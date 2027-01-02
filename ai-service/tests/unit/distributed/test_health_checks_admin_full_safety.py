@@ -173,3 +173,43 @@ def test_admin_health_full_isolates_unexpected_component_exception(
     assert body["components"]["data_sync"]["status"] == "error"
     assert "unexpected probe crash" in body["components"]["data_sync"]["message"]
     assert body["components"]["resources"]["status"] == "ok"
+
+
+def test_check_socket_connections_prefers_net_connections_without_deprecation_warning() -> None:
+    """check_socket_connections must use psutil.Process.net_connections() when available."""
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", DeprecationWarning)
+        result = health_checks.check_socket_connections()
+
+    deprecations = [
+        w for w in caught
+        if issubclass(w.category, DeprecationWarning) and "connections" in str(w.message)
+    ]
+    assert deprecations == [], f"Unexpected psutil deprecation warnings: {[str(w.message) for w in deprecations]}"
+    assert result["status"] in ("ok", "warning", "critical", "unknown")
+
+
+def test_check_socket_connections_works_when_legacy_connections_method_removed() -> None:
+    """Simulate psutil 7.x where Process.connections() is removed and only net_connections() exists."""
+    import socket
+
+    fake_conn = SimpleNamespace(
+        family=socket.AF_INET,
+        type=socket.SOCK_STREAM,
+        status="LISTEN",
+    )
+
+    class _Psutil7Process:
+        def net_connections(self, kind: str = "all"):
+            assert kind == "all"
+            return [fake_conn]
+
+    with patch.object(health_checks.psutil, "Process", return_value=_Psutil7Process()):
+        result = health_checks.check_socket_connections()
+
+    assert result["status"] == "ok"
+    assert result["total"] == 1
+    assert result["by_type"]["tcp"] == 1
+    assert result["by_status"]["LISTEN"] == 1

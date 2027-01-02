@@ -235,6 +235,13 @@ def check_file_descriptors() -> dict[str, Any]:
         }
 
 
+def _process_connections(proc: Any) -> list[Any]:
+    """Read process sockets using psutil 6+ net_connections(), keeping legacy fallback."""
+    if hasattr(type(proc), "net_connections") or not hasattr(proc, "connections"):
+        return proc.net_connections(kind="all")
+    return proc.connections(kind="all")
+
+
 def check_socket_connections() -> dict[str, Any]:
     """Check socket connection status for the current process.
 
@@ -252,7 +259,7 @@ def check_socket_connections() -> dict[str, Any]:
     """
     try:
         proc = psutil.Process()
-        connections = proc.connections(kind="all")
+        connections = _process_connections(proc)
 
         # Count by type (check AF_UNIX first since Unix sockets also use SOCK_STREAM/SOCK_DGRAM)
         af_unix = getattr(socket, "AF_UNIX", None)

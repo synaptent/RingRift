@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -39,6 +40,14 @@ from typing import Any
 from app.config.thresholds import DISK_SYNC_TARGET_PERCENT
 
 logger = logging.getLogger(__name__)
+
+
+def _finite_float(value: Any) -> float | None:
+    """Return a finite float or None (rejecting bool, NaN, and Inf)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    return fval if math.isfinite(fval) else None
 
 
 # =============================================================================
@@ -208,14 +217,18 @@ class HealthRegistry:
         if self._initialized:
             return
 
-        self._initialized = True
-        self._checks: dict[str, HealthCheckFunc] = {}
-        self._check_history: dict[str, list[ComponentHealth]] = {}
-        self._check_counts: dict[str, tuple[int, int]] = {}
-        self._registry_lock = threading.RLock()
+        with self._lock:
+            if self._initialized:
+                return
 
-        # Register built-in checks
-        self._register_builtin_checks()
+            self._checks: dict[str, HealthCheckFunc] = {}
+            self._check_history: dict[str, list[ComponentHealth]] = {}
+            self._check_counts: dict[str, tuple[int, int]] = {}
+            self._registry_lock = threading.RLock()
+
+            # Register built-in checks before publishing initialized state
+            self._register_builtin_checks()
+            self._initialized = True
 
     def _register_builtin_checks(self) -> None:
         """Register built-in health checks."""
@@ -379,35 +392,47 @@ class HealthRegistry:
         try:
             import psutil
 
-            cpu_percent = psutil.cpu_percent(interval=None)
+            raw_cpu = psutil.cpu_percent(interval=None)
             memory = psutil.virtual_memory()
             disk = psutil.disk_usage("/")
 
+            cpu_percent = _finite_float(raw_cpu)
+            mem_percent = _finite_float(memory.percent)
+            mem_avail = _finite_float(memory.available)
+            disk_percent = _finite_float(disk.percent)
+            disk_free = _finite_float(disk.free)
+
             details = {
                 "cpu_percent": cpu_percent,
-                "memory_percent": memory.percent,
-                "memory_available_gb": memory.available / (1024**3),
-                "disk_percent": disk.percent,
-                "disk_free_gb": disk.free / (1024**3),
+                "memory_percent": mem_percent,
+                "memory_available_gb": mem_avail / (1024**3) if mem_avail is not None else None,
+                "disk_percent": disk_percent,
+                "disk_free_gb": disk_free / (1024**3) if disk_free is not None else None,
             }
 
             # Check thresholds - 80% max utilization (enforced 2025-12-16)
             issues = []
-            if cpu_percent > 80:
+            if cpu_percent is None:
+                issues.append(f"Invalid CPU usage reading: {raw_cpu!r}")
+            elif cpu_percent > 80:
                 issues.append(f"High CPU usage: {cpu_percent}%")
-            if memory.percent > 80:
-                issues.append(f"High memory usage: {memory.percent}%")
-            if disk.percent > DISK_SYNC_TARGET_PERCENT:
-                issues.append(f"High disk usage: {disk.percent}%")
+            if mem_percent is None:
+                issues.append(f"Invalid memory usage reading: {memory.percent!r}")
+            elif mem_percent > 80:
+                issues.append(f"High memory usage: {mem_percent}%")
+            if disk_percent is None:
+                issues.append(f"Invalid disk usage reading: {disk.percent!r}")
+            elif disk_percent > DISK_SYNC_TARGET_PERCENT:
+                issues.append(f"High disk usage: {disk_percent}%")
 
-            if issues and any("High" in i for i in issues):
+            if issues:
                 return ComponentHealthStatus.warning("; ".join(issues), **details)
 
             return ComponentHealthStatus.ok("Resources OK", **details)
 
         except ImportError:
             return ComponentHealthStatus.unknown("psutil not available")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return ComponentHealthStatus.error(f"Resource check failed: {e}")
 
     def _check_database(self) -> ComponentHealthStatus:
@@ -440,7 +465,9 @@ def get_registry() -> HealthRegistry:
     """Get the singleton health registry."""
     global _registry
     if _registry is None:
-        _registry = HealthRegistry()
+        with HealthRegistry._lock:
+            if _registry is None:
+                _registry = HealthRegistry()
     return _registry
 
 
@@ -533,28 +560,36 @@ def check_memory() -> ComponentHealthStatus:
     try:
         import psutil
         mem = psutil.virtual_memory()
-        pct = mem.percent
+        pct = _finite_float(mem.percent)
+        avail = _finite_float(mem.available)
+        avail_mb = avail / (1024 * 1024) if avail is not None else None
 
+        if pct is None:
+            return ComponentHealthStatus.warning(
+                f"Invalid memory reading: {mem.percent!r}",
+                percent=None,
+                available_mb=avail_mb,
+            )
         if pct >= 95:
             return ComponentHealthStatus.error(
                 f"Memory critically high: {pct:.1f}%",
                 percent=pct,
-                available_mb=mem.available / (1024 * 1024),
+                available_mb=avail_mb,
             )
         elif pct >= 85:
             return ComponentHealthStatus.warning(
                 f"Memory high: {pct:.1f}%",
                 percent=pct,
-                available_mb=mem.available / (1024 * 1024),
+                available_mb=avail_mb,
             )
         return ComponentHealthStatus.ok(
             f"Memory OK: {pct:.1f}%",
             percent=pct,
-            available_mb=mem.available / (1024 * 1024),
+            available_mb=avail_mb,
         )
     except ImportError:
         return ComponentHealthStatus.unknown("psutil not installed")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         return ComponentHealthStatus.error(f"Memory check failed: {e}")
 
 
@@ -563,6 +598,7 @@ def check_disk() -> ComponentHealthStatus:
     """Check disk usage for data directory."""
     try:
         import psutil
+
         from app.utils.paths import DATA_DIR
 
         target = DATA_DIR
@@ -570,31 +606,40 @@ def check_disk() -> ComponentHealthStatus:
             target = target.parent
 
         disk = psutil.disk_usage(str(target))
-        pct = disk.percent
+        pct = _finite_float(disk.percent)
+        free = _finite_float(disk.free)
+        free_gb = free / (1024 ** 3) if free is not None else None
 
+        if pct is None:
+            return ComponentHealthStatus.warning(
+                f"Invalid disk reading: {disk.percent!r}",
+                percent=None,
+                free_gb=free_gb,
+                path=str(target),
+            )
         if pct >= 95:
             return ComponentHealthStatus.error(
                 f"Disk critically full: {pct:.1f}%",
                 percent=pct,
-                free_gb=disk.free / (1024 ** 3),
+                free_gb=free_gb,
                 path=str(target),
             )
         elif pct >= 85:
             return ComponentHealthStatus.warning(
                 f"Disk usage high: {pct:.1f}%",
                 percent=pct,
-                free_gb=disk.free / (1024 ** 3),
+                free_gb=free_gb,
                 path=str(target),
             )
         return ComponentHealthStatus.ok(
             f"Disk OK: {pct:.1f}%",
             percent=pct,
-            free_gb=disk.free / (1024 ** 3),
+            free_gb=free_gb,
             path=str(target),
         )
     except ImportError:
         return ComponentHealthStatus.unknown("psutil not installed")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         return ComponentHealthStatus.error(f"Disk check failed: {e}")
 
 
