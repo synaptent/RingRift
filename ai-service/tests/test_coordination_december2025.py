@@ -16,9 +16,6 @@ from unittest.mock import patch
 
 import pytest
 
-# Skip if coordination modules not available
-pytest.importorskip("app.coordination")
-
 from tests.fixtures.module_state import preserve_modules
 
 

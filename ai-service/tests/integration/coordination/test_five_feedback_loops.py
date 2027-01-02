@@ -462,49 +462,37 @@ class TestFeedbackLoopWiringVerification:
 
     def test_all_five_event_types_are_defined(self):
         """Verify all 5 feedback loop event types exist in DataEventType."""
-        try:
-            from app.distributed.data_events import DataEventType
+        from app.distributed.data_events import DataEventType
 
-            # Loop 1 - Quality (uses QUALITY_SCORE_UPDATED or QUALITY_DEGRADED)
-            assert hasattr(DataEventType, "QUALITY_SCORE_UPDATED")
-            # Loop 2
-            assert hasattr(DataEventType, "ELO_UPDATED")
-            # Loop 3
-            assert hasattr(DataEventType, "REGRESSION_DETECTED")
-            # Loop 4 - Loss anomaly (uses TRAINING_LOSS_ANOMALY)
-            assert hasattr(DataEventType, "TRAINING_LOSS_ANOMALY")
-            # Loop 5
-            assert hasattr(DataEventType, "CURRICULUM_REBALANCED")
-        except ImportError:
-            pytest.skip("DataEventType not available")
+        # Loop 1 - Quality (uses QUALITY_SCORE_UPDATED or QUALITY_DEGRADED)
+        assert hasattr(DataEventType, "QUALITY_SCORE_UPDATED")
+        # Loop 2
+        assert hasattr(DataEventType, "ELO_UPDATED")
+        # Loop 3
+        assert hasattr(DataEventType, "REGRESSION_DETECTED")
+        # Loop 4 - Loss anomaly (uses TRAINING_LOSS_ANOMALY)
+        assert hasattr(DataEventType, "TRAINING_LOSS_ANOMALY")
+        # Loop 5
+        assert hasattr(DataEventType, "CURRICULUM_REBALANCED")
 
     def test_feedback_loop_controller_exists(self):
         """Verify FeedbackLoopController can be imported."""
-        try:
-            from app.coordination.feedback_loop_controller import FeedbackLoopController
+        from app.coordination.feedback_loop_controller import FeedbackLoopController
 
-            assert FeedbackLoopController is not None
-        except ImportError:
-            pytest.skip("FeedbackLoopController not available")
+        assert FeedbackLoopController is not None
 
     def test_selfplay_scheduler_has_elo_handler(self):
         """Verify SelfplayScheduler has _on_elo_updated handler."""
-        try:
-            from app.coordination.selfplay_scheduler import SelfplayScheduler
+        from app.coordination.selfplay_scheduler import SelfplayScheduler
 
-            scheduler = SelfplayScheduler()
-            assert hasattr(scheduler, "_on_elo_updated")
-            assert callable(scheduler._on_elo_updated)
-        except ImportError:
-            pytest.skip("SelfplayScheduler not available")
+        scheduler = SelfplayScheduler()
+        assert hasattr(scheduler, "_on_elo_updated")
+        assert callable(scheduler._on_elo_updated)
 
     def test_selfplay_scheduler_has_curriculum_handler(self):
         """Verify SelfplayScheduler has _on_curriculum_rebalanced handler."""
-        try:
-            from app.coordination.selfplay_scheduler import SelfplayScheduler
+        from app.coordination.selfplay_scheduler import SelfplayScheduler
 
-            scheduler = SelfplayScheduler()
-            assert hasattr(scheduler, "_on_curriculum_rebalanced")
-            assert callable(scheduler._on_curriculum_rebalanced)
-        except ImportError:
-            pytest.skip("SelfplayScheduler not available")
+        scheduler = SelfplayScheduler()
+        assert hasattr(scheduler, "_on_curriculum_rebalanced")
+        assert callable(scheduler._on_curriculum_rebalanced)

@@ -29,11 +29,8 @@ def reset_coordinators():
     """Reset coordinator singletons before and after each test."""
     yield
     # Reset singletons after test
-    try:
-        from app.coordination.unified_health_manager import UnifiedHealthManager
-        UnifiedHealthManager._instance = None
-    except ImportError:
-        pass
+    from app.coordination.unified_health_manager import UnifiedHealthManager
+    UnifiedHealthManager._instance = None
 
 
 @pytest.fixture
@@ -59,8 +56,6 @@ class TestHealthDegradation:
     @pytest.mark.asyncio
     async def test_sync_router_has_recovery_handler(self, reset_coordinators):
         """Verify SyncRouter has node recovery handler."""
-        pytest.importorskip("app.coordination.sync_router")
-
         from app.coordination.sync_router import SyncRouter
 
         router = SyncRouter()
@@ -71,8 +66,6 @@ class TestHealthDegradation:
     @pytest.mark.asyncio
     async def test_node_recovery_event_handler_signature(self, reset_coordinators):
         """Verify NODE_RECOVERED handler has correct signature."""
-        pytest.importorskip("app.coordination.sync_router")
-
         import inspect
         from app.coordination.sync_router import SyncRouter
 
@@ -87,8 +80,6 @@ class TestHealthDegradation:
     @pytest.mark.asyncio
     async def test_health_state_transitions(self, reset_coordinators):
         """Verify health state transitions work correctly."""
-        pytest.importorskip("app.coordination.node_status")
-
         from app.coordination.node_status import NodeHealthState
 
         # Verify state enum values
@@ -99,8 +90,6 @@ class TestHealthDegradation:
     @pytest.mark.asyncio
     async def test_system_health_score_returns_int(self, reset_coordinators):
         """Verify system health score is available."""
-        pytest.importorskip("app.coordination.unified_health_manager")
-
         from app.coordination.unified_health_manager import get_system_health_score
 
         # Get health score (returns int 0-100)
@@ -113,8 +102,6 @@ class TestHealthDegradation:
     @pytest.mark.asyncio
     async def test_health_degradation_triggers_alert(self, reset_coordinators):
         """Verify health degradation triggers appropriate alerts."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Verify health-related event types exist
@@ -140,8 +127,6 @@ class TestRecoveryMechanisms:
     @pytest.mark.asyncio
     async def test_node_recovery_config_exists(self, reset_coordinators):
         """Verify NodeRecoveryConfig has expected fields."""
-        pytest.importorskip("app.coordination.node_recovery_daemon")
-
         from app.coordination.node_recovery_daemon import NodeRecoveryConfig
 
         # Create config
@@ -155,8 +140,6 @@ class TestRecoveryMechanisms:
     @pytest.mark.asyncio
     async def test_recovery_backoff_on_repeated_failures(self, reset_coordinators):
         """Verify recovery applies backoff on repeated failures."""
-        pytest.importorskip("app.coordination.daemon_manager")
-
         from app.coordination.daemon_manager import DaemonManagerConfig
 
         # Backoff configuration
@@ -172,8 +155,6 @@ class TestRecoveryMechanisms:
     @pytest.mark.asyncio
     async def test_task_lifecycle_coordinator_has_handlers(self, reset_coordinators):
         """Verify TaskLifecycleCoordinator has node event handlers."""
-        pytest.importorskip("app.coordination.task_lifecycle_coordinator")
-
         from app.coordination.task_lifecycle_coordinator import TaskLifecycleCoordinator
 
         coordinator = TaskLifecycleCoordinator()
@@ -195,8 +176,6 @@ class TestPipelinePauseResume:
     @pytest.mark.asyncio
     async def test_should_pause_pipeline_function_exists(self, reset_coordinators):
         """Verify should_pause_pipeline function is available."""
-        pytest.importorskip("app.coordination.unified_health_manager")
-
         from app.coordination.unified_health_manager import should_pause_pipeline
 
         # Function should return tuple
@@ -211,8 +190,6 @@ class TestPipelinePauseResume:
     @pytest.mark.asyncio
     async def test_system_health_levels_exist(self, reset_coordinators):
         """Verify SystemHealthLevel enum exists with expected values."""
-        pytest.importorskip("app.coordination.unified_health_manager")
-
         from app.coordination.unified_health_manager import SystemHealthLevel
 
         # Check expected levels (HEALTHY not OPTIMAL per actual implementation)
@@ -224,8 +201,6 @@ class TestPipelinePauseResume:
     @pytest.mark.asyncio
     async def test_backpressure_integration(self, reset_coordinators):
         """Verify backpressure events affect sync operations."""
-        pytest.importorskip("app.coordination.sync_router")
-
         from app.coordination.sync_router import SyncRouter
 
         router = SyncRouter()
@@ -248,8 +223,6 @@ class TestCircuitBreakerRecovery:
     @pytest.mark.asyncio
     async def test_circuit_breaker_config_exists(self, reset_coordinators):
         """Verify circuit breaker configuration is available."""
-        pytest.importorskip("app.coordination.transport_base")
-
         from app.coordination.transport_base import CircuitBreakerConfig
 
         # Create config
@@ -263,8 +236,6 @@ class TestCircuitBreakerRecovery:
     @pytest.mark.asyncio
     async def test_transport_state_enum_exists(self, reset_coordinators):
         """Verify TransportState enum has expected values."""
-        pytest.importorskip("app.coordination.transport_base")
-
         from app.coordination.transport_base import TransportState
 
         # Check expected states
@@ -275,8 +246,6 @@ class TestCircuitBreakerRecovery:
     @pytest.mark.asyncio
     async def test_circuit_breaker_factory_methods(self, reset_coordinators):
         """Verify circuit breaker factory methods work."""
-        pytest.importorskip("app.coordination.transport_base")
-
         from app.coordination.transport_base import CircuitBreakerConfig
 
         # Test factory methods exist and return valid configs
@@ -299,8 +268,6 @@ class TestHealthAggregation:
 
     def test_health_facade_module_exists(self, reset_coordinators):
         """Verify health_facade module exists and has expected exports."""
-        pytest.importorskip("app.coordination.health_facade")
-
         from app.coordination import health_facade
 
         # Check module has expected items
@@ -309,8 +276,6 @@ class TestHealthAggregation:
     @pytest.mark.asyncio
     async def test_daemon_manager_health_methods(self, reset_coordinators):
         """Verify DaemonManager has health methods."""
-        pytest.importorskip("app.coordination.daemon_manager")
-
         from app.coordination.daemon_manager import DaemonManager
 
         DaemonManager.reset_instance()
@@ -324,8 +289,6 @@ class TestHealthAggregation:
 
     def test_health_check_result_protocol(self, reset_coordinators):
         """Verify HealthCheckResult follows protocol."""
-        pytest.importorskip("app.coordination.protocols")
-
         from app.coordination.protocols import HealthCheckResult
 
         # Create a health check result
@@ -351,8 +314,6 @@ class TestEventDrivenHealthUpdates:
     @pytest.mark.asyncio
     async def test_task_lifecycle_has_online_offline_handlers(self, reset_coordinators):
         """Verify TaskLifecycleCoordinator has HOST_ONLINE/OFFLINE handlers."""
-        pytest.importorskip("app.coordination.task_lifecycle_coordinator")
-
         from app.coordination.task_lifecycle_coordinator import TaskLifecycleCoordinator
 
         coordinator = TaskLifecycleCoordinator()
@@ -366,8 +327,6 @@ class TestEventDrivenHealthUpdates:
     @pytest.mark.asyncio
     async def test_host_events_exist_in_data_event_type(self, reset_coordinators):
         """Verify HOST_ONLINE and HOST_OFFLINE event types exist."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Verify event types exist
@@ -377,8 +336,6 @@ class TestEventDrivenHealthUpdates:
     @pytest.mark.asyncio
     async def test_regression_detected_event(self, reset_coordinators):
         """Verify REGRESSION_DETECTED event triggers appropriate response."""
-        pytest.importorskip("app.distributed.data_events")
-
         from app.distributed.data_events import DataEventType
 
         # Verify event type exists
