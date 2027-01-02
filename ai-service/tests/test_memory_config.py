@@ -1,5 +1,6 @@
 """Unit tests for MemoryConfig."""
 
+import logging
 import os
 from unittest.mock import patch
 
@@ -165,3 +166,71 @@ class TestCheckAvailableMemory:
 
         assert ok is False
         assert available == pytest.approx(1.0)
+
+
+class TestMemoryConfigValidation:
+    """Regression tests for env parsing and direct parameter validation."""
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["", "   ", "invalid", "nan", "inf", "-inf", "0", "-4.0"],
+    )
+    def test_from_env_falls_back_to_default_on_empty_or_invalid_values(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        raw: str,
+    ) -> None:
+        monkeypatch.setenv("RINGRIFT_MAX_MEMORY_GB", raw)
+
+        with caplog.at_level(logging.WARNING, logger="app.utils.memory_config"):
+            config = MemoryConfig.from_env()
+
+        assert config.max_memory_gb == 16.0
+        assert config.get_transposition_table_limit_bytes() > 0
+        if raw.strip():
+            assert any("RINGRIFT_MAX_MEMORY_GB" in rec.message for rec in caplog.records)
+
+    @pytest.mark.parametrize(
+        "bad_gb",
+        [0, 0.0, -1.0, float("nan"), float("inf"), float("-inf"), True, False],
+    )
+    def test_post_init_rejects_invalid_max_memory_gb(self, bad_gb: float | bool) -> None:
+        with pytest.raises(ValueError, match="max_memory_gb"):
+            MemoryConfig(max_memory_gb=bad_gb)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        "field",
+        ["training_allocation", "inference_allocation", "system_reserve"],
+    )
+    @pytest.mark.parametrize(
+        "bad_value",
+        [-0.1, 1.1, float("nan"), float("inf"), True],
+    )
+    def test_post_init_rejects_invalid_allocation_fractions(
+        self, field: str, bad_value: float | bool
+    ) -> None:
+        with pytest.raises(ValueError, match=field):
+            MemoryConfig(**{field: bad_value})  # type: ignore[arg-type]
+
+    def test_post_init_allows_boundary_zero_and_one_allocations(self) -> None:
+        config = MemoryConfig(
+            max_memory_gb=4.0,
+            training_allocation=0.0,
+            inference_allocation=1.0,
+            system_reserve=0.0,
+        )
+        assert config.get_training_limit_bytes() == 0
+        assert config.get_inference_limit_bytes() == int(4.0 * 1024**3)
+
+    @pytest.mark.parametrize("raw", ["", "nan", "-2"])
+    def test_descent_ai_construction_survives_bad_ringrift_max_memory_gb(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str
+    ) -> None:
+        from app.ai.descent_ai import DescentAI
+        from app.models import AIConfig
+
+        monkeypatch.setenv("RINGRIFT_MAX_MEMORY_GB", raw)
+        ai = DescentAI(1, AIConfig(difficulty=6, use_neural_net=False))
+        assert ai.memory_config.max_memory_gb == 16.0
+        assert ai.memory_config.get_transposition_table_limit_bytes() > 0
