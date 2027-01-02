@@ -44,12 +44,23 @@ class TestAvailabilityChecks:
         assert isinstance(result, bool)
 
     def test_get_event_bus_safe_returns_bus_or_none(self):
-        """Test get_event_bus_safe returns bus or None."""
+        """Test get_event_bus_safe returns the bus when wired and None on unavailable/error."""
+        import app.distributed.event_helpers as eh
         from app.distributed.event_helpers import get_event_bus_safe
 
-        result = get_event_bus_safe()
-        # Should be either a bus instance or None
-        assert result is not None or result is None
+        fake_bus = object()
+        with patch.object(eh, "_HAS_EVENT_BUS", True), patch.object(
+            eh, "_get_event_bus", return_value=fake_bus
+        ):
+            assert get_event_bus_safe() is fake_bus
+
+        with patch.object(eh, "_HAS_EVENT_BUS", False):
+            assert get_event_bus_safe() is None
+
+        with patch.object(eh, "_HAS_EVENT_BUS", True), patch.object(
+            eh, "_get_event_bus", side_effect=RuntimeError("bus down")
+        ):
+            assert get_event_bus_safe() is None
 
     def test_get_event_types_returns_enum_or_none(self):
         """Test get_event_types returns DataEventType or None."""

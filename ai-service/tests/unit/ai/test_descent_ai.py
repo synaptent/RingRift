@@ -149,8 +149,7 @@ class TestDescentAISearch:
         # Configure with short think time
         simple_ai.config.think_time = 50  # 50ms
 
-        # Start time should be tracked during search
-        assert hasattr(simple_ai, 'start_time') or True  # May not be set until search
+        assert simple_ai._think_time_seconds() == pytest.approx(0.05)
 
 
 class TestDescentAIInheritance:
@@ -186,8 +185,8 @@ class TestDescentAITranspositionTable:
         """Test DescentAI has transposition table attribute."""
         config = AIConfig(difficulty=5)
         ai = DescentAI(player_number=0, config=config)
-        # Should have some form of caching for positions
-        assert hasattr(ai, 'transposition_table') or True  # May use different name
+        assert hasattr(ai, 'transposition_table')
+        assert ai.transposition_table is not None
 
     def test_table_size_from_memory_config(self):
         """Test transposition table size respects memory config."""

@@ -510,9 +510,6 @@ class TestCloudProviderProtocol:
 
     def test_protocol_is_runtime_checkable(self):
         """Test CloudProviderProtocol is runtime checkable."""
-        config = ProviderConfig(name="test")
-
-        # Note: ProviderConfig doesn't have is_ephemeral() as method,
-        # it has it as property, so isinstance may not work
-        # But we can verify the protocol is defined correctly
-        assert hasattr(CloudProviderProtocol, "__protocol_attrs__") or True
+        assert getattr(CloudProviderProtocol, "_is_runtime_protocol", False) is True
+        assert callable(getattr(CloudProviderProtocol, "get_shutdown_command", None))
+        assert hasattr(CloudProviderProtocol, "is_ephemeral")

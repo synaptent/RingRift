@@ -883,14 +883,18 @@ class TestRetryableTransportError:
 
     def test_indicates_safe_retry(self):
         """RetryableTransportError indicates retry is safe."""
+        from app.coordination.transport_base import TransportError as BaseTransportError
+
         error = RetryableTransportError(
             message="Network timeout",
             transport="ssh",
             target="test-host"
         )
-        # The type itself indicates retry is safe
-        assert "Timeout" in error.message or "timeout" in error.message.lower() or \
-               "Network" in error.message or True  # Just check it's constructable
+        assert isinstance(error, BaseTransportError)
+        assert not isinstance(error, PermanentTransportError)
+        assert error.message == "Network timeout"
+        assert error.transport == "ssh"
+        assert error.target == "test-host"
 
 
 class TestPermanentTransportError:
@@ -907,13 +911,18 @@ class TestPermanentTransportError:
 
     def test_indicates_no_retry(self):
         """PermanentTransportError indicates retry is pointless."""
+        from app.coordination.transport_base import TransportError as BaseTransportError
+
         error = PermanentTransportError(
             message="Invalid credentials",
             transport="ssh",
             target="test-host"
         )
-        # The type itself indicates no retry
-        assert "Invalid" in error.message or True  # Just check it's constructable
+        assert isinstance(error, BaseTransportError)
+        assert not isinstance(error, RetryableTransportError)
+        assert error.message == "Invalid credentials"
+        assert error.transport == "ssh"
+        assert error.target == "test-host"
 
 
 # =============================================================================
