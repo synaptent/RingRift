@@ -46,6 +46,7 @@ jobs:
             --junit-xml=results/cpu_regression_results.xml
 
       - name: Run data validation tests
+        if: ${{ !cancelled() }}
         working-directory: ai-service
         run: |
           python -m pytest tests/training/test_data_validation.py -v \
@@ -53,6 +54,7 @@ jobs:
             --junit-xml=results/data_validation_results.xml
 
       - name: Run tracing tests
+        if: ${{ !cancelled() }}
         working-directory: ai-service
         run: |
           python -m pytest tests/test_tracing.py -v \
@@ -60,11 +62,79 @@ jobs:
             --junit-xml=results/tracing_results.xml
 
       - name: Run AI decision log tests
+        if: ${{ !cancelled() }}
         working-directory: ai-service
         run: |
           python -m pytest tests/test_ai_decision_log.py -v \
             --tb=short \
             --junit-xml=results/decision_log_results.xml
+
+      # The tests below are too long, or depend too much on the machine, for every
+      # pull request.
+      - name: Compare a deep search with and without its table of known positions
+        if: ${{ !cancelled() }}
+        timeout-minutes: 18
+        working-directory: ai-service
+        run: |
+          python -m pytest tests/unit/ai/test_minimax_tt_bounds.py -v \
+            --tb=short \
+            -m slow \
+            --durations=0 \
+            --junit-xml=results/search_table_results.xml
+
+      - name: Play whole games between computer players
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        working-directory: ai-service
+        run: |
+          python -m pytest tests/test_self_play_stability.py -v \
+            --tb=short \
+            --durations=0 \
+            --junit-xml=results/self_play_results.xml
+
+      # Only speed tests that use less than a third of their limit on GitHub, so that a
+      # busy runner doesn't fail them. Left out: the training step, which trains a small
+      # network; the comparison of batch sizes, which is too close to its limit; and
+      # loading a NumPy file, which checks no value.
+      # -rP: shows the measured speeds.
+      - name: Run speed tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        working-directory: ai-service
+        run: |
+          python -m pytest tests/benchmarks -v \
+            --tb=short \
+            -rP \
+            -k "not training_step_latency and not linear_scaling and not numpy_load" \
+            --junit-xml=results/speed_results.xml
+
+      # pytest also succeeds when it skips a test. So count the tests that passed.
+      - name: Check that the long tests and the speed tests really ran
+        if: ${{ !cancelled() }}
+        working-directory: ai-service/results
+        run: |
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          at_least = {
+              "search_table_results.xml": 1,
+              "self_play_results.xml": 1,
+              "speed_results.xml": 22,
+          }
+          too_few = False
+          for file, expected in at_least.items():
+              passed = 0
+              if Path(file).exists():
+                  suite = ET.parse(file).find("testsuite")
+                  tests, *others = (int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped"))
+                  passed = tests - sum(others)
+              if passed < expected:
+                  print(f"::error::{file}: {passed} tests passed, expected at least {expected}.")
+                  too_few = True
+          sys.exit(too_few)
+          PY
 
       - name: Upload test results
         if: always()
@@ -143,20 +213,31 @@ jobs:
           echo "## GPU Training Regression Test Results" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### CPU Regression Tests" >> $GITHUB_STEP_SUMMARY
-          if [ -f results/cpu_regression_results.xml ]; then
-            echo "- CPU training regression: Completed" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "- CPU training regression: Not found" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ -f results/data_validation_results.xml ]; then
-            echo "- Data validation: Completed" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ -f results/tracing_results.xml ]; then
-            echo "- Tracing: Completed" >> $GITHUB_STEP_SUMMARY
-          fi
-          if [ -f results/decision_log_results.xml ]; then
-            echo "- AI decision log: Completed" >> $GITHUB_STEP_SUMMARY
-          fi
+          python3 - >> $GITHUB_STEP_SUMMARY <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          names = {
+              "cpu_regression_results.xml": "CPU training regression",
+              "data_validation_results.xml": "Data validation",
+              "tracing_results.xml": "Tracing",
+              "decision_log_results.xml": "AI decision log",
+              "search_table_results.xml": "Deep search with and without its table",
+              "self_play_results.xml": "Whole games between computer players",
+              "speed_results.xml": "Speed tests",
+          }
+          print("| Tests | Passed | Failed | Skipped |")
+          print("| --- | --- | --- | --- |")
+          for file, name in names.items():
+              path = Path("results", file)
+              if not path.exists():
+                  print(f"| {name} | no results | | |")
+                  continue
+              suite = ET.parse(path).find("testsuite")
+              tests, failures, errors, skipped = (int(suite.get(key)) for key in ("tests", "failures", "errors", "skipped"))
+              failed = failures + errors
+              print(f"| {name} | {tests - failed - skipped} | {failed} | {skipped} |")
+          PY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### GPU Regression Tests" >> $GITHUB_STEP_SUMMARY
           if [ "$GPU_RUNNER_AVAILABLE" = "true" ]; then

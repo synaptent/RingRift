@@ -9,8 +9,8 @@ Tests the training environment module including:
 - RingRiftEnv class
 
 Note: Integration tests that use the actual game engine may fail on systems
-with Pydantic v1 installed (requires v2 for model_construct). These tests
-are marked with pytest.mark.integration and can be skipped if needed.
+with Pydantic v1 installed (requires v2 for model_construct). Where that
+matters they are skipped on v1 through SKIP_INTEGRATION below.
 """
 
 from unittest.mock import MagicMock, patch
@@ -479,7 +479,6 @@ class TestRingRiftEnv:
                 assert 'victory_reason' in info
 
 
-@pytest.mark.integration
 class TestRingRiftEnvIntegration:
     """Integration tests for RingRiftEnv.
 

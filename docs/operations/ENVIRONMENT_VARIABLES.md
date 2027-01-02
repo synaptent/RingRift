@@ -1949,14 +1949,14 @@ Test-related environment variables for controlling test execution and behavior.
 
 ### `ENABLE_MCTS_TESTS`
 
-| Property | Value                     |
-| -------- | ------------------------- |
-| Type     | `boolean`                 |
-| Values   | `true`, `false`, `1`, `0` |
-| Default  | `false`                   |
-| Required | No                        |
+| Property | Value           |
+| -------- | --------------- |
+| Type     | `boolean`       |
+| Values   | `true`, `false` |
+| Default  | `true`          |
+| Required | No              |
 
-Enable MCTS (Monte Carlo Tree Search) AI tests. These tests are computationally expensive and are disabled by default to speed up CI.
+Controls the MCTS (Monte Carlo Tree Search) AI tests in `ai-service/tests/test_mcts_ai.py`. They run by default, also in CI. Any value other than `true` skips them.
 
 ### `MCTS_TEST_TIMEOUT`
 

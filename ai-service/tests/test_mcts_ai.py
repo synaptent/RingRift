@@ -11,33 +11,22 @@ which involves:
 
 Configuration
 -------------
-MCTS tests are disabled by default for fast CI execution. To enable:
+MCTS tests run by default, also in CI on every pull request. They take a few
+seconds in total.
 
-    # Enable MCTS tests with default 60s timeout
-    ENABLE_MCTS_TESTS=true pytest tests/test_mcts_ai.py -v
+    # Run with the default 60s timeout per test
+    pytest tests/test_mcts_ai.py -v
 
-    # Enable with custom timeout (30 seconds)
-    ENABLE_MCTS_TESTS=true MCTS_TEST_TIMEOUT=30 pytest tests/test_mcts_ai.py -v
+    # Run with a custom timeout (30 seconds)
+    MCTS_TEST_TIMEOUT=30 pytest tests/test_mcts_ai.py -v
 
-    # Run all tests EXCEPT mcts tests
-    pytest -m "not mcts" -v
+    # Skip them
+    ENABLE_MCTS_TESTS=false pytest tests/test_mcts_ai.py -v
 
 Environment Variables
 ---------------------
-- ENABLE_MCTS_TESTS: Set to 'true' to enable MCTS tests (default: false)
+- ENABLE_MCTS_TESTS: Any value other than 'true' skips the MCTS tests (default: true)
 - MCTS_TEST_TIMEOUT: Timeout in seconds per test (default: 60)
-
-CI Integration
---------------
-For CI pipelines, MCTS tests should remain disabled (default) to prevent
-slow builds. Enable selectively for nightly or dedicated AI test runs:
-
-    # Fast CI (default) - skips MCTS tests
-    pytest tests/
-
-    # Dedicated AI test job
-    ENABLE_MCTS_TESTS=true MCTS_TEST_TIMEOUT=120 \\
-        pytest tests/test_mcts_ai.py -v
 """
 import os
 import unittest
@@ -69,17 +58,13 @@ from app.models import (
 # ==============================================================================
 # MCTS TEST CONFIGURATION
 # ==============================================================================
-# By default, MCTS tests are skipped because they involve expensive tree search
-# and neural network inference. Enable via ENABLE_MCTS_TESTS=true for local
-# development or dedicated CI jobs.
+# MCTS tests run by default. Set ENABLE_MCTS_TESTS=false to skip them.
 
-MCTS_TESTS_ENABLED = os.getenv('ENABLE_MCTS_TESTS', 'false').lower() == 'true'
+MCTS_TESTS_ENABLED = os.getenv('ENABLE_MCTS_TESTS', 'true').lower() == 'true'
 MCTS_TEST_TIMEOUT = int(os.getenv('MCTS_TEST_TIMEOUT', '60'))
 
-# Apply markers and conditional skip at module level
+# Apply the conditional skip at module level
 pytestmark = [
-    pytest.mark.mcts,
-    pytest.mark.slow,
     pytest.mark.skipif(
         not MCTS_TESTS_ENABLED,
         reason="MCTS tests disabled (set ENABLE_MCTS_TESTS=true to enable)"

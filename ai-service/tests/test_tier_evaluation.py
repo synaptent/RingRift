@@ -154,7 +154,6 @@ def test_run_tier_evaluation_multiboard_and_multiplayer_smoke(
 class TestTierEvaluationCli:
     """CLI smoke test for run_tier_evaluation.py."""
 
-    @pytest.mark.slow
     def test_run_tier_evaluation_cli_smoke(self, tmp_path) -> None:
         """Run a tiny D2 evaluation via the CLI and check JSON output."""
         output_path = tmp_path / "tier_eval_d2.json"
