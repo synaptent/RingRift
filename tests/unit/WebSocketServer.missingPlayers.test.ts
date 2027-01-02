@@ -2,6 +2,11 @@
  * Who wins when players lose their connection for good (RR-CANON-R185). The
  * server, sessions, rules, clocks and save code are real; the network and the
  * database are simulated.
+ *
+ * In jsdom every timer that fires under advanceTimersByTimeAsync costs a real
+ * setTimeout, and these games fire thousands.
+ *
+ * @jest-environment node
  */
 import type { Move as Row } from '@prisma/client';
 import { config } from '../../src/server/config';

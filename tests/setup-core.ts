@@ -55,7 +55,7 @@ Object.defineProperty(global, 'import.meta', {
 
 jest.setTimeout(10000);
 
-Object.defineProperty(window, 'matchMedia', {
+Object.defineProperty(globalThis, 'matchMedia', {
   writable: true,
   value: jest.fn().mockImplementation((query) => ({
     matches: false,

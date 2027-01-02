@@ -6,4 +6,5 @@
  */
 
 import './setup-core';
-import './setup-react';
+// Tests in plain Node have no page to clean up.
+if (typeof window !== 'undefined') require('./setup-react');

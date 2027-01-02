@@ -76,6 +76,9 @@ This table mirrors the Jest layer/profile mapping in `../docs/testing/TEST_INFRA
 | **All Playwright E2E tests**             | Browser-based journeys in `tests/e2e/**`                                                                               | `npm run test:e2e`                         |
 | **Python contract vectors (AI/rules)**   | `ai-service/tests/contracts/test_contract_vectors.py` and related parity/contract tests                                | `cd ai-service && pytest tests/contracts/` |
 
+Jest tests run in a simulated browser (jsdom). A server test that steps a fake clock through many timers can be much
+faster in plain Node: put `@jest-environment node` in the comment at the top of the file.
+
 The Python commands need the environment from `ai-service/setup.sh`. Switch it on first with
 `source ai-service/venv/bin/activate`.
 
