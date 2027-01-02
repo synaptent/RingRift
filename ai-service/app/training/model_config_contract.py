@@ -195,7 +195,20 @@ class ModelConfigContract:
         """
         violations = []
 
-        config = metadata.get('config', {})
+        if not isinstance(metadata, dict):
+            return [
+                f"Invalid checkpoint metadata: expected dict, got {type(metadata).__name__}"
+            ]
+
+        raw_config = metadata.get("config")
+        if raw_config is None:
+            config: dict[str, Any] = {}
+        elif isinstance(raw_config, dict):
+            config = raw_config
+        else:
+            return [
+                f"Invalid checkpoint config metadata: expected dict, got {type(raw_config).__name__}"
+            ]
 
         # Check num_players
         checkpoint_num_players = config.get('num_players')
@@ -382,37 +395,64 @@ def validate_model_path_for_config(
 
     # Optional: Load model and check architecture
     if check_architecture and not violations:
-        try:
-            import torch
-            from pathlib import Path
+        from pathlib import Path
 
+        from app.utils.torch_utils import ModelCorruptionError, safe_load_checkpoint
+
+        try:
             if not Path(model_path).exists():
                 violations.append(f"Model file does not exist: {model_path}")
             else:
-                # Load checkpoint
-                checkpoint = torch.load(model_path, map_location="cpu", weights_only=False)
+                # Load checkpoint safely (weights_only first + sidecar checksum verification)
+                checkpoint = safe_load_checkpoint(
+                    model_path,
+                    map_location="cpu",
+                    warn_on_unsafe=False,
+                )
 
                 # Get model state dict
-                if isinstance(checkpoint, dict):
-                    state_dict = checkpoint.get("model_state_dict", checkpoint.get("state_dict", checkpoint))
+                if not isinstance(checkpoint, dict):
+                    violations.append(
+                        f"Invalid checkpoint payload: expected dict, got {type(checkpoint).__name__}"
+                    )
+                    state_dict = None
                 else:
-                    state_dict = checkpoint
+                    raw_sd = checkpoint.get("model_state_dict")
+                    if raw_sd is None:
+                        raw_sd = checkpoint.get("state_dict")
+                    state_dict = checkpoint if raw_sd is None else raw_sd
+                    if not isinstance(state_dict, dict):
+                        violations.append(
+                            f"Invalid checkpoint state_dict: expected dict, got {type(state_dict).__name__}"
+                        )
+                        state_dict = None
 
                 # Check value head output dimension
                 # Look for value_fc2 or value_fc3 (final layer)
-                value_output_dim = None
-                for key in ["value_fc3.weight", "value_fc2.weight"]:
-                    if key in state_dict:
-                        value_output_dim = state_dict[key].shape[0]
-                        break
+                if state_dict is not None:
+                    value_output_dim = None
+                    for key in ["value_fc3.weight", "value_fc2.weight"]:
+                        weight = state_dict.get(key)
+                        weight_shape = getattr(weight, "shape", None)
+                        if weight_shape is not None and len(weight_shape) >= 1:
+                            value_output_dim = weight_shape[0]
+                            break
 
-                if value_output_dim is not None and value_output_dim != expected_num_players:
-                    violations.append(
-                        f"Architecture mismatch: value head has {value_output_dim} outputs "
-                        f"but config expects {expected_num_players} players"
-                    )
+                    if value_output_dim is not None and value_output_dim != expected_num_players:
+                        violations.append(
+                            f"Architecture mismatch: value head has {value_output_dim} outputs "
+                            f"but config expects {expected_num_players} players"
+                        )
 
-        except (OSError, RuntimeError, KeyError, AttributeError) as e:
+        except (
+            ModelCorruptionError,
+            OSError,
+            RuntimeError,
+            KeyError,
+            AttributeError,
+            TypeError,
+            ValueError,
+        ) as e:
             violations.append(f"Failed to load model for architecture check: {e}")
 
     return len(violations) == 0, violations

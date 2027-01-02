@@ -294,3 +294,79 @@ class TestAllBoardTypes:
         """Test that value head output always equals num_players."""
         contract = ModelConfigContract.for_config(BoardType.SQUARE8, num_players)
         assert contract.value_head_outputs == num_players
+
+
+def test_validate_checkpoint_metadata_handles_null_or_non_dict_config() -> None:
+    """Null or non-dict checkpoint metadata/config must not raise AttributeError."""
+    contract = ModelConfigContract.for_config(BoardType.SQUARE8, 2)
+
+    assert contract.validate_checkpoint_metadata({"config": None}) == []
+    bad_cfg = contract.validate_checkpoint_metadata({"config": "not-a-dict"})
+    assert len(bad_cfg) == 1
+    assert "config" in bad_cfg[0].lower()
+
+    bad_meta = contract.validate_checkpoint_metadata("not-a-dict")  # type: ignore[arg-type]
+    assert len(bad_meta) == 1
+    assert "metadata" in bad_meta[0].lower()
+
+
+def test_validate_model_path_for_config_uses_safe_load_and_handles_state_dict_and_corrupt_payloads(
+    tmp_path, monkeypatch
+) -> None:
+    """Architecture check must use safe_load_checkpoint, support state_dict, and never crash on malformed payloads."""
+    from app.training.model_config_contract import validate_model_path_for_config
+    from app.utils import torch_utils
+
+    # 1) model_state_dict=None with valid state_dict containing wrong value_fc2 shape (4 vs 3)
+    mismatch_ckpt = tmp_path / "canonical_hex8_3p.pth"
+    torch.save(
+        {
+            "model_state_dict": None,
+            "state_dict": {"value_fc2.weight": torch.zeros(4, 128)},
+        },
+        mismatch_ckpt,
+    )
+
+    safe_calls: list[str] = []
+    orig_safe_load = torch_utils.safe_load_checkpoint
+
+    def spy_safe_load(path, *args, **kwargs):
+        safe_calls.append(str(path))
+        return orig_safe_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(torch_utils, "safe_load_checkpoint", spy_safe_load)
+
+    ok, violations = validate_model_path_for_config(
+        str(mismatch_ckpt),
+        expected_board_type="hex8",
+        expected_num_players=3,
+        check_architecture=True,
+    )
+    assert ok is False
+    assert safe_calls == [str(mismatch_ckpt)]
+    assert any("value head has 4 outputs" in v for v in violations)
+
+    # 2) Non-dict checkpoint payload must return a violation instead of raising TypeError
+    non_dict_ckpt = tmp_path / "non_dict_hex8_3p.pth"
+    torch.save(["not", "a", "dict"], non_dict_ckpt)
+    ok_nd, violations_nd = validate_model_path_for_config(
+        str(non_dict_ckpt),
+        expected_board_type="hex8",
+        expected_num_players=3,
+        check_architecture=True,
+    )
+    assert ok_nd is False
+    assert violations_nd
+
+    # 3) Corrupted sidecar checksum must fail safe_load_checkpoint with a violation
+    corrupt_ckpt = tmp_path / "corrupt_hex8_3p.pth"
+    torch.save({"model_state_dict": {"value_fc2.weight": torch.zeros(3, 128)}}, corrupt_ckpt)
+    corrupt_ckpt.with_suffix(".pth.sha256").write_text("0" * 64 + "\n", encoding="utf-8")
+    ok_bad_sha, violations_bad_sha = validate_model_path_for_config(
+        str(corrupt_ckpt),
+        expected_board_type="hex8",
+        expected_num_players=3,
+        check_architecture=True,
+    )
+    assert ok_bad_sha is False
+    assert violations_bad_sha
