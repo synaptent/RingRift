@@ -23,6 +23,20 @@ describe('useSandboxClock', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
+  it('samples a clock between ticks at each save, including at the deadline', () => {
+    const board = state(1, 1);
+    const { result } = renderHook(() => useSandboxClock(board));
+    const { initialTimeMs: full } = result.current.timeControl;
+    const start = Date.now();
+    const read = result.current.readClock;
+    for (const elapsed of [731, 3534, full, full + 1]) {
+      // No React update or timer callback before the phone saves the game.
+      jest.setSystemTime(start + elapsed);
+      expect(read?.()?.times).toEqual({ 1: Math.max(0, full - elapsed), 2: full });
+      expect(result.current.playerTimes[1]).toBe(full);
+    }
+  });
+
   it('starts a retained untimed board without a first-frame timer or a later flag', () => {
     const active = state(1, 4);
     const enabled: boolean[] = [];
@@ -32,6 +46,7 @@ describe('useSandboxClock', () => {
       return clock;
     });
     expect(enabled[0]).toBe(false);
+    expect(result.current.readClock).toBeUndefined();
     act(() => jest.advanceTimersByTime(result.current.timeControl.initialTimeMs + 1000));
     expect(result.current.playerTimes).toEqual({});
     expect(result.current.flaggedPlayer).toBeNull();
@@ -403,6 +418,18 @@ describe('useSandboxClock', () => {
       });
       return { ...hook, ...hook.result.current.timeControl, times: () => hook.result.current };
     };
+
+    it('saves neither thinking nor playback time against the player', () => {
+      const { rerender, times, initialTimeMs: full } = mount();
+      jest.setSystemTime(Date.now() + 4321);
+      expect(times().readClock?.()?.times).toEqual({ 1: full, 2: full });
+      rerender({ s: vsComputer(1, 2), showing: true });
+      jest.setSystemTime(Date.now() + 3456);
+      expect(times().readClock?.()?.times).toEqual({ 1: full, 2: full });
+      rerender({ s: vsComputer(1, 2), showing: false });
+      jest.setSystemTime(Date.now() + 654);
+      expect(times().readClock?.()?.times).toEqual({ 1: full - 654, 2: full });
+    });
 
     it('starts the next turn when the move has been shown, and charges it once', () => {
       const { rerender, times, initialTimeMs, incrementMs } = mount();

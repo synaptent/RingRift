@@ -14,7 +14,9 @@ import { restoreOpening } from '../sandbox/sandboxHistoryManager';
 import {
   dropUnfinishedGame,
   keepUnfinishedGame,
+  pauseUnfinishedGame,
   readUnfinishedGame,
+  writeUnfinishedGame,
   type UnfinishedClock,
   type UnfinishedGame,
 } from '../sandbox/unfinishedGame';
@@ -28,11 +30,12 @@ interface Options {
   engine: ClientSandboxEngine | null;
   /** Changes with every step of the game. */
   version: number;
+  autoSaveGames: boolean;
   /** The board as last drawn. Within a turn that asks a question it is halfway. */
   position: GameState | null;
   /** The signed-in account, null for a guest, undefined until that is known. */
   account: string | null | undefined;
-  clock: UnfinishedClock | undefined;
+  readClock: (() => UnfinishedClock) | undefined;
   /** The engine waits for an answer, which a saved position cannot ask for again. */
   choosing: boolean;
   /** Find out who plays the computer's seats. Null means the player went back. */
@@ -58,53 +61,62 @@ export interface UnfinishedGameOffer {
   continueGame: () => void;
 }
 
-export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
-  const { engine, version, account } = options;
+// Help unmounts the board, but its engine can still be waiting for an answer.
+// Keep the last whole step with that engine so the clock can resume on return.
+type ResumeStep = Pick<Options, 'readClock' | 'choosing' | 'position' | 'version'>;
+const resumeSteps = new WeakMap<ClientSandboxEngine, ResumeStep>();
+
+export function useUnfinishedGame(options: Options): UnfinishedGameOffer & { saveFailed: boolean } {
+  const { engine, version, account, autoSaveGames } = options;
   const latest = useRef(options);
   latest.current = options;
+  const [failedId, setFailedId] = useState<string | null>(null);
   const [game, setGame] = useState<UnfinishedGame | null>(null);
 
-  // A question can open before the step ahead of it is written, and a turn can ask
-  // twice. Keep the position of the last whole step, but let the clock run on.
-  const details = useRef(
-    new WeakMap<ClientSandboxEngine, Pick<Options, 'clock' | 'choosing' | 'position' | 'version'>>()
-  );
-  const { clock, choosing, position } = options;
+  const { readClock, choosing, position } = options;
   useLayoutEffect(() => {
     if (!engine) return;
-    const last = details.current.get(engine);
+    const last = resumeSteps.get(engine);
     const isStep = !choosing && last?.version !== version;
-    details.current.set(engine, {
-      clock,
+    resumeSteps.set(engine, {
+      readClock,
       choosing,
       version,
       position: isStep ? position : (last?.position ?? null),
     });
-  }, [engine, version, clock, choosing, position]);
+  }, [engine, version, readClock, choosing, position]);
 
   const write = useCallback(() => {
     if (!engine) return;
+    if (latest.current.engine === engine && !latest.current.autoSaveGames) {
+      pauseUnfinishedGame(engine);
+      return;
+    }
     const state = engine.getGameState();
     const recording = openRecording(engine);
     if (!recording || state.gameStatus !== 'active') {
       dropUnfinishedGame(state.id);
       return;
     }
-    const entry = details.current.get(engine);
+    const entry = resumeSteps.get(engine);
     const saved = entry?.choosing ? entry.position : state;
     if (!saved || saved.id !== state.id) return;
-    keepUnfinishedGame(saved, recording.opening, {
+    const result = writeUnfinishedGame(saved, recording.opening, {
       board: engine,
       accountId: recording.accountId,
-      clock: entry?.clock,
+      clock: entry?.readClock?.(),
       levelOf: (player) => engine.getAIDifficulty(player),
     });
+    // A final write from a previous board must not change the current notice.
+    if (latest.current.engine === engine) setFailedId(result === 'failed' ? state.id : null);
   }, [engine]);
 
   useEffect(() => {
+    // Switching saving off or back on need not change the position.
+    if (!autoSaveGames) return write();
     const timer = window.setTimeout(write, WRITE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [write, version]);
+  }, [write, version, autoSaveGames]);
 
   useEffect(() => {
     // A phone can end a page in the background without another event.
@@ -146,6 +158,13 @@ export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
           );
     // The viewer can change while the opponents are being checked.
     if (!mode || latest.current.account !== game.accountId || latest.current.engine) return;
+    // Another tab can finish or replace the game before its storage event arrives.
+    // Refresh the offer instead of opening a different turn or restoring the old clock.
+    const current = readUnfinishedGame(game.accountId);
+    if (!current || JSON.stringify(current) !== JSON.stringify(game)) {
+      setGame(current);
+      return;
+    }
     setConfig((previous) => ({
       ...previous,
       boardType,
@@ -188,5 +207,6 @@ export function useUnfinishedGame(options: Options): UnfinishedGameOffer {
     onOpen(next, !!clock);
   }, [game]);
 
-  return { game, continueGame: () => void continueGame() };
+  const saveFailed = autoSaveGames && position?.gameStatus === 'active' && position.id === failedId;
+  return { game, saveFailed, continueGame: () => void continueGame() };
 }

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { type ReactNode, useLayoutEffect, useMemo, useRef } from 'react';
 import { formatPosition } from '../../../shared/engine/notation';
 import { storedKey } from '../../../shared/engine/positionKeys';
 import { positionsEqual, type GameState, type Position } from '../../../shared/types/game';
@@ -7,6 +7,20 @@ import { TurnGuidePanel, type TurnGuidePanelProps } from '../game/TurnGuidePanel
 import { revealLocalBoard } from '../../hooks/useLineRewardVisibility';
 import { describeLastTurn } from '../game/turnGuide';
 import { lastTurnScore } from './lastTurnScore';
+
+/** Keep the warning below the controls so a failed write never shifts a landing target. */
+export function withSaveWarning(guide: ReactNode, failed: boolean) {
+  return (
+    <>
+      {guide}
+      {failed && (
+        <p role="status" className="text-base font-semibold text-ink">
+          Keep this tab open. Your progress couldn’t be saved.
+        </p>
+      )}
+    </>
+  );
+}
 
 interface Props extends Omit<
   TurnGuidePanelProps,
