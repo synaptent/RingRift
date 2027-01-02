@@ -79,10 +79,26 @@ def _config(game: dict[str, Any]) -> dict[str, Any]:
 def get_board_type(game: dict[str, Any]) -> BoardType | None:
     """Use the declared board, never an arbitrary board close in size."""
     config = _config(game)
-    named = game.get("board_type") or game.get("boardType") or config.get("board_type") or config.get("boardType")
-    size = game.get("board_size") or config.get("board_size")
-    if named:
-        board = BOARD_TYPE_STR_MAP.get(named.lower())
+    named = next(
+        (
+            val
+            for val in (
+                game.get("board_type"),
+                game.get("boardType"),
+                config.get("board_type"),
+                config.get("boardType"),
+            )
+            if val is not None and val != ""
+        ),
+        None,
+    )
+    size = game.get("board_size") if game.get("board_size") is not None else config.get("board_size")
+    if size is not None and (isinstance(size, bool) or not isinstance(size, int)):
+        raise ValueError("Invalid board size")
+    if named is not None:
+        if not isinstance(named, str):
+            raise ValueError("Invalid board type")
+        board = BOARD_TYPE_STR_MAP.get(named.strip().lower())
         if size is not None and BOARD_SIZE_TO_TYPE.get(size) != board:
             raise ValueError("Inconsistent board name and size")
         return board
@@ -283,6 +299,10 @@ def main():
 
     if args.in_place and (args.output or args.output_dir):
         parser.error("Choose --in-place or a separate output")
+    if args.limit is not None and args.limit < 0:
+        parser.error("--limit must be non-negative")
+    if args.input_dir is not None and not args.input_dir.is_dir():
+        parser.error(f"--input-dir is not an existing directory: {args.input_dir}")
     stats = Counter()
     files_to_process = []
 
@@ -291,6 +311,11 @@ def main():
         files_to_process.append((args.input, args.output or args.input))
     else:
         for jsonl_file in sorted(args.input_dir.rglob("*.jsonl")):
+            try:
+                if jsonl_file.is_dir():
+                    continue
+            except OSError:
+                pass
             if args.output_dir:
                 rel_path = jsonl_file.relative_to(args.input_dir)
                 output_file = args.output_dir / rel_path
@@ -298,7 +323,7 @@ def main():
                 output_file = jsonl_file
             files_to_process.append((jsonl_file, output_file))
 
-    if args.limit:
+    if args.limit is not None:
         files_to_process = files_to_process[: args.limit]
 
     print(f"Processing {len(files_to_process)} file(s)...")
