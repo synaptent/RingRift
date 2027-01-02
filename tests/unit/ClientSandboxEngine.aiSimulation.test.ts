@@ -56,11 +56,12 @@ describe('ClientSandboxEngine AI sandbox simulations (termination / stall classi
   const RUNS_PER_SCENARIO = 20;
   // square8 keeps the canonical budget of the shared aiSimulationPolicy helper. The
   // others get about twice the longest game of these seeds: 381 actions on square19,
-  // 678 on hexagonal.
+  // 678 on hexagonal. Their time is about three times the slowest on GitHub: about 3
+  // and 10 seconds.
   const LIMITS = {
     square8: { maxActions: MAX_AI_ACTIONS_PER_GAME, maxTimeMs: 5_000 },
-    square19: { maxActions: 800, maxTimeMs: 20_000 },
-    hexagonal: { maxActions: 1400, maxTimeMs: 40_000 },
+    square19: { maxActions: 800, maxTimeMs: 10_000 },
+    hexagonal: { maxActions: 1400, maxTimeMs: 30_000 },
   };
   // Longer than all games of a test at their time limit, so that no game goes on
   // beside the next test.

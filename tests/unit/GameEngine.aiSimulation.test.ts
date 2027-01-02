@@ -69,11 +69,12 @@ maybeDescribe(
     // Reduced for faster CI: still enough fuzzing to catch regressions, but
     // without the original 100 * 10_000 move bound per scenario.
     const RUNS_PER_SCENARIO = 10; // Reduced from 20 to prevent timeout
-    // About twice the longest game of these seeds: 587 moves on square19, 946 on hexagonal.
+    // At least twice the longest game of these seeds (587 moves on square19, 946 on
+    // hexagonal) and about three times the slowest on GitHub or more (1 and 5 seconds).
     const LIMITS = {
       square8: { maxMoves: 500, maxTimeMs: 5_000 },
-      square19: { maxMoves: 2000, maxTimeMs: 20_000 },
-      hexagonal: { maxMoves: 2000, maxTimeMs: 40_000 },
+      square19: { maxMoves: 2000, maxTimeMs: 5_000 },
+      hexagonal: { maxMoves: 2000, maxTimeMs: 15_000 },
     };
     // Longer than all games of a test at their time limit, so that no game goes on
     // beside the next test.

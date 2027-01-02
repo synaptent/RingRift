@@ -225,6 +225,8 @@ Each board has its own limit for the steps of one game (`LIMITS` in each file):
 
 The longest games are those of the fixed seeds, measured in January 2027. A change to the rules or to the computer player can change them.
 
+Each game also has a time limit. On the two larger boards it is about three times the slowest game on GitHub, or more. If every game reached its time limit, both files together would take 57.5 minutes; the job stops after 60.
+
 #### AI Stall Diagnostics
 
 ```bash
